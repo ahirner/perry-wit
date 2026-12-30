@@ -147,8 +147,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(());
                 }
                 if self.shapes.bindings.get(*id).is_some() {
-                    if let Some(value) = init {
-                        self.local_set(ctx, *id, value, expressions::Store::Initialize)?;
+                    match init {
+                        Some(Expr::Undefined)
+                            if (self.shapes.specialization.instances.local(*id)?)
+                                .starts_undefined() =>
+                        {
+                            self.reset_local(ctx, *id, storage)?;
+                        }
+                        Some(value) => {
+                            self.local_set(ctx, *id, value, expressions::Store::Initialize)?;
+                        }
+                        None => {}
                     }
                 } else {
                     self.binding(ctx, *id, init, storage).map_err(|error| {
@@ -601,6 +610,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else if is_never {
             let value = self.never_value(ctx);
             self.store(ctx, slot, value);
+        }
+        Ok(())
+    }
+
+    /// Only the storage of a variable admits `undefined` if a write precedes each read.
+    fn reset_local(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        storage: Option<Storage>,
+    ) -> Result<()> {
+        let local = self.local_binding(ctx, id)?;
+        let Some(Storage::Boxed { ty, local: boxed }) = storage else {
+            let held = self.slot_type(ctx, local.slot)?;
+            let undefined = self.absent_literal(ctx, Absent::Undefined, Some(held))?;
+            self.store(ctx, local.slot, undefined);
+            return Ok(());
+        };
+        let (layout, held) = self.shapes.box_layout(ctx, ty, boxed)?;
+        let undefined = self.absent_literal(ctx, Absent::Undefined, Some(held))?;
+        let cell = self.load(ctx, local.slot)?;
+        self.emit(FieldSetOp::private(ctx, cell, "v".into(), undefined), ctx);
+        if layout.guard.is_some() {
+            self.initialize_cell(ctx, local)?;
         }
         Ok(())
     }

@@ -32,6 +32,7 @@ commands. Update it with each law.
 | --- | --- |
 | Numbers | `runtime/abi/src/layout/{range,numeric,native}.rs`, `crates/perry-mir/src/{facts/carriers,ranges/slack,attrs/keys}.rs` |
 | Compile time | `crates/perry-frontend/src/engine/solve/{subscriptions,property,effects,events,locations}.rs`, `crates/perry-mir/src/facts/requirements.rs`, `runtime/abi/src/join.rs` |
+| Variables | `crates/perry-frontend/src/engine/solve/variables.rs`, `crates/perry-frontend/src/hir_compat/iterations.rs` |
 | Types | `crates/perry-frontend/src/engine/types/{fields,algebra,arguments,slots,storage,unions,joins,records}.rs`, `crates/perry-frontend/src/engine/types/idx/{form,dense}.rs` |
 
 ## Mutation
@@ -52,6 +53,7 @@ commands. Update it with each law.
   Take defects from the laws, the language specification and our own programs,
   not from its cases or its list of failures. Before a push, state for each
   commit how many cases it will gain. Look up a case only after it was lost.
-- On a pull request, let the Verus job report a failing law before pushing the
-  repair. A new push cancels the run.
+- Let the Verus job report a failing law before pushing the repair. Push it while
+  the pull request is a draft, because a draft skips Test262. A new push cancels
+  the run.
 - Report compile time and component size besides the general measures.

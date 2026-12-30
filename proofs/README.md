@@ -26,6 +26,8 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | [Creation sites](rows.rs) and [functions](function_ids.rs) | R2 | A site keeps its row and location, whichever rows follow. Each function id is given out once. | The solver fills the contents of a row. |
 | [Property edits](property.rs) | R3 | An edit wakes each reader whose answer it can change. A layout is replaced exactly if it cannot describe the object after the edit. | The solver classifies the writes of the program and the objects that they reach. |
 | [Runtime lookup](holder.rs) | R2 | A lookup finds the nearest own entry on the prototype chain. A numeric key that a typed array lacks ends there. | Reading the heap is assumed. |
+| [Variables](variables.rs) | R3 | All functions inside an activation find one location for a variable. Its type admits every value that any of them writes there. A read that no write precedes can [find `undefined`](fields.rs). | The solver states which writes precede a read. Each function is assumed to start inside an existing activation. |
+| [Loop variables](iterations.rs) | R2 | Each iteration of a `for` loop sees the values that ECMAScript prescribes. A function that captures them keeps the location of its iteration. | The source stage finds the captures and writes each step as statements. |
 | [Functions in blocks](scopes.rs) | R2 | A function in a block is also a `var` exactly if a `var` could replace it and no parameter has its name. | The source stage lists the declarations between the block and its function. |
 
 ## Representation

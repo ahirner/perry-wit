@@ -47,15 +47,6 @@ impl Visit for Captured {
     }
 }
 
-struct Suspends(bool);
-
-impl Visit for Suspends {
-    fn visit_function(&mut self, _: &ast::Function) {}
-    fn visit_yield_expr(&mut self, _: &ast::YieldExpr) {
-        self.0 = true;
-    }
-}
-
 /// Turns each `continue` of a loop into a `break` out of its body.
 struct Continues<'a> {
     labels: &'a [(swc_common::Span, ast::Ident)],
@@ -134,9 +125,7 @@ impl super::Prepare<'_> {
         }
         declaration.visit_with(&mut captured);
         loop_.visit_with(&mut captured);
-        let mut suspends = Suspends(false);
-        loop_.visit_with(&mut suspends);
-        let steps = iteration(!captured.found.is_empty(), suspends.0);
+        let steps = iteration(!captured.found.is_empty());
         if !steps.contains(&Step::Copy) {
             return Vec::new();
         }

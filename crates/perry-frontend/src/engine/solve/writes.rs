@@ -143,7 +143,7 @@ impl<'h> Solver<'h, '_> {
                 .index
                 .locals
                 .row(*id)
-                .is_some_and(|info| info.infers_assignments())
+                .is_some_and(|info| info.starts_undefined())
             {
                 self.guards.mark_assigned(*id);
             }

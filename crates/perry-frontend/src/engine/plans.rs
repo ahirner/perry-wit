@@ -168,11 +168,7 @@ impl Variables {
         (index, local): (LocalIdx, LocalInfo<'_>),
     ) -> Option<super::Storage> {
         let body = body.map_or(CaptureOwner::None, CaptureOwner::Instance);
-        let location = (body.home(local.owner, &self.instances)).location(
-            &self.instances,
-            local,
-            self.collapsed[index],
-        )?;
+        let location = body.location(&self.instances, local, self.collapsed[index])?;
         self.storage.get(&location).copied()
     }
 }

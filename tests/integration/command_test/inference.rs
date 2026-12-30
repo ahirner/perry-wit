@@ -1514,6 +1514,17 @@ function makeLoopFns() {
 }
 const modLoopFns = [];
 for (let i = 0; i < 3; i++) modLoopFns.push(() => i);
+function redeclare(n) {
+  let seen = "";
+  var held;
+  for (let i = 0; i < n; i++) {
+    var held = undefined;
+    seen += typeof held;
+    held = [i];
+    seen += held.length;
+  }
+  return seen;
+}
 
 function maybeFn(b) { return b ? () => 1 : null; }
 function runOpt(cb) { if (cb) return cb(2); return 0; }
@@ -1539,6 +1550,8 @@ const wide = {
 console.log(
   makeLoopFns().map((f) => f()).join(","),
   modLoopFns.map((f) => f()).join(","),
+  redeclare(2),
+  eval("[4, 5]").length,
   mf1 ? mf1() : -1,
   mf2 ? mf2() : -1,
   ifRes,
@@ -1554,7 +1567,7 @@ console.log(
   wide.m(),
 );
 "#,
-            "0,1,2 0,1,2 1 -1 1 6 0 TypeError function function function function object 69 1\n",
+            "0,1,2 0,1,2 undefined1undefined1 2 1 -1 1 6 0 TypeError function function function function object 69 1\n",
         ),
         (
             "recursive_env_classes_identity_widening_and_class_field_init",

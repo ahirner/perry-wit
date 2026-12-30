@@ -77,3 +77,18 @@ defective = 'first == equal || equal == last'
 file = "runtime/abi/src/layout/range.rs"
 correct = '(Self::And, Range::Bounds(a), _, _) if a.lower >= 0 => a,'
 defective = ''
+
+["a yield leaves all iterations of a loop one location"]
+file = "crates/perry-frontend/src/hir_compat/iterations.rs"
+correct = '&[Copy, Update, Test, Body, Keep]'
+defective = '&[Update, Test, Body]'
+
+["a function lacks the variables of the functions around it"]
+file = "crates/perry-frontend/src/engine/solve/variables.rs"
+correct = 'instances[id].capture_owner.home(owner, instances)'
+defective = 'Self::None'
+
+["a read before the first write finds the declared type only"]
+file = "crates/perry-frontend/src/engine/types/fields.rs"
+correct = 'with_absences(self, held, Some(Absence::Undefined))'
+defective = 'held'

@@ -382,6 +382,13 @@ impl<'s> Guards<'s> {
         }
     }
 
+    pub(crate) fn reset(&mut self, local: LocalId) {
+        self.invalidate(|guard| {
+            guard.path.root() == Some(local)
+                || matches!(guard.fact, Fact::Present(key, _) if key == local)
+        });
+    }
+
     pub(crate) fn was_assigned(&self, local: LocalId) -> bool {
         self.facts(&Path::local(local))
             .any(|fact| matches!(fact, Fact::Assigned))

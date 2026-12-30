@@ -452,6 +452,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_local_value(s, lidx, declared)?;
         }
 
+        if local.starts_undefined() {
+            self.guards.reset(local.id);
+        }
         if let Some(init_expr) = init {
             self.note_initializer(lidx, init_expr);
             if needs_context

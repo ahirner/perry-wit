@@ -67,7 +67,9 @@ After the worklist drains, empty elements settle to `never`, and an observed ref
 
 The frontend records each declaration’s initializer, assignments and captures in `LocalInfo`. It consults the source where HIR represents a missing initializer and an explicit `undefined` alike. A generator frame slot reserves space without contributing a value to inference.
 
-Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/semantics.md#bindings) that code can access before initialization carries a readiness bit and its source name. If no path reaches the declaration, its payload type settles to `never`. A captured loop variable gets a fresh cell before the first test and before each update.
+Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/semantics.md#bindings) that code can access before initialization carries a readiness bit and its source name. If no path reaches the declaration, its payload type settles to `never`. The source step gives each iteration of a `for` loop its own copy of the head variables that a function captures.
+
+Storage belongs to the location of a variable. A body finds the location through the activations that enclose it, so the functions that a generator is split into read the variables of the generator like any other function inside it.
 
 ### Objects
 

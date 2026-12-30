@@ -40,13 +40,11 @@ impl Ty {
 impl TypeTable {
     /// What a read finds in a variable that no path has written before.
     #[cfg_attr(verus_keep_ghost, verus_spec(found => ensures within(held, found), admits(found, Content::Undefined)))]
-    pub(in crate::engine) fn unwritten(&mut self, held: Ty, optional: bool) -> Ty {
+    pub(in crate::engine) fn unwritten(&mut self, held: Ty) -> Ty {
         if held == Ty::BOTTOM {
             Ty::VOID
-        } else if optional {
-            with_absences(self, held, Some(Absence::Undefined))
         } else {
-            held
+            with_absences(self, held, Some(Absence::Undefined))
         }
     }
 

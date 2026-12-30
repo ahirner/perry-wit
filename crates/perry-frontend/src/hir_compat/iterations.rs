@@ -11,9 +11,9 @@ pub(crate) enum Step {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(steps => ensures forall |start: int, leaves: Leaves, rounds: nat| #[trigger] observes(runs(steps@, start, leaves, rounds), runs(standard(), start, leaves, rounds), captured)))]
-pub(crate) fn iteration(captured: bool, suspends: bool) -> &'static [Step] {
+pub(crate) fn iteration(captured: bool) -> &'static [Step] {
     use Step::*;
-    if captured && !suspends {
+    if captured {
         &[Copy, Update, Test, Body, Keep]
     } else {
         &[Update, Test, Body]

@@ -14,7 +14,7 @@ pub(crate) use super::super::types::Receiver;
 
 impl CaptureOwner {
     pub(in crate::engine) fn location(
-        mut self,
+        self,
         instances: &IdxVec<InstanceId, Instance>,
         local: LocalInfo<'_>,
         collapsed: Option<LocId>,
@@ -23,18 +23,10 @@ impl CaptureOwner {
             LocalStorage::Module(loc) => return Some(loc),
             LocalStorage::Activation(slot) => slot,
         };
-        loop {
-            match self {
-                Self::Instance(id) => {
-                    let inst = &instances[id];
-                    if inst.template == local.owner {
-                        return inst.activation.locations().nth(slot as usize);
-                    }
-                    self = inst.capture_owner;
-                }
-                Self::Template(..) => return collapsed,
-                Self::None => return None,
-            }
+        match self.home(local.owner, instances) {
+            Self::Instance(id) => instances[id].activation.locations().nth(slot as usize),
+            Self::Template(..) => collapsed,
+            Self::None => None,
         }
     }
 

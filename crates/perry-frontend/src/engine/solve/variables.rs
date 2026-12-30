@@ -9,7 +9,9 @@ impl CaptureOwner {
         instances: &IdxVec<InstanceId, Instance>,
     ) -> Self {
         match self {
-            Self::Instance(id) if instances[id].template != owner => Self::None,
+            Self::Instance(id) if instances[id].template != owner => {
+                instances[id].capture_owner.home(owner, instances)
+            }
             _ => self,
         }
     }

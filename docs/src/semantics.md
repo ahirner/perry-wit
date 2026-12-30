@@ -11,7 +11,7 @@ Functions specialize on argument types at their call sites, up to 256 specializa
 - Reading or assigning a `let` or `const` binding before initialization throws a catchable `ReferenceError`. A closure can capture the binding before its declaration and read it after initialization.
 - A `var` binding starts as `undefined` on entry to its scope. A `let` declaration without an initializer supplies `undefined` when execution reaches it. The compiler infers storage from the values assigned to the binding.
 - Reassigning an initialized `const` throws `TypeError`. The object it refers to can still change through any of its aliases.
-- Closures over a `for (let …)` variable keep the binding for their iteration. Closures over a `var` loop variable share one binding. In a generator, closures over the counter of a `for (let i = 0; …)` loop that contains a `yield` share one binding too.
+- Closures over a `for (let …)` variable keep the binding for their iteration. Closures over a `var` loop variable share one binding.
 
 ## Objects
 
