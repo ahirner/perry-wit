@@ -110,11 +110,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 for (param, &value) in signature.params.iter().zip(&inputs) {
                     self.bind_argument(ctx, param, value)?;
                 }
-                let instance = self.construct(
-                    ctx,
-                    class,
-                    class.direct_constructor.then_some(inputs.as_slice()),
-                )?;
+                let instance = self.construct(ctx, class)?;
                 let mut result = instance;
                 if !class.direct_constructor {
                     let explicit = class.declaration.constructor.is_some();

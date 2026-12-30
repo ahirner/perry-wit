@@ -470,6 +470,26 @@ export function run(): number {
 }
 "#,
         &[("run", &[], 8.0)],
+    )?;
+    assert_numbers(
+        r#"
+class Task {
+    step: () => number;
+    weight: number;
+    constructor(step: () => number, weight: number) { this.step = step; this.weight = weight; }
+}
+const total = (...steps: (() => number)[]) => {
+    let sum = 0;
+    for (const step of steps) sum += step();
+    return sum + steps.filter((step) => step() > 1).length;
+};
+export function run(): number {
+    const task = new Task(() => 2, 5);
+    task.step = () => 3;
+    return task.step() * task.weight + total();
+}
+"#,
+        &[("run", &[], 15.0)],
     )
 }
 

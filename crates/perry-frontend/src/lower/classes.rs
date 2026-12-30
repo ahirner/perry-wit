@@ -185,7 +185,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         class: &'s crate::source::InstanceClass<'s>,
-        arguments: Option<&[Value]>,
     ) -> Result<Value> {
         if class.mode.reflective() {
             return self.class_this(ctx);
@@ -203,21 +202,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut operands = Vec::with_capacity(fields.len());
         let mut order = Vec::new();
         for (index, &(field, ty)) in fields.iter().enumerate() {
-            let value = if let Some(args) = arguments {
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| internal!("missing direct field argument"))?;
+            let value = if class.direct_constructor {
+                let assigned = hir_compat::assigned_value(class.declaration, index)
+                    .ok_or_else(|| internal!("missing direct field value"))?;
                 if !hir_compat::hidden_field(field) {
                     order.push(index as u32);
                 }
-                self.fit(ctx, *value, ty)?
+                let value = self.expression_with(ctx, assigned, Some(ty))?;
+                self.fit(ctx, value, ty)?
             } else {
                 self.emit_value(OmittedOp::with_type(ctx, ty), ctx)
             };
             operands.push(value);
         }
         let instance = self.emit_value(AllocOp::ordered(ctx, rec, operands, order), ctx);
-        if arguments.is_none() {
+        if !class.direct_constructor {
             self.frame.this = This::Bound(instance);
         }
         Ok(instance)

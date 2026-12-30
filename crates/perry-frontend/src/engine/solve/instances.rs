@@ -317,7 +317,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                     self.types.array(elem)
-                } else if !self.types.is_open(declared) {
+                } else if self.types.fixes_layout(declared) {
                     declared
                 } else {
                     self.types.array(Ty::NEVER)

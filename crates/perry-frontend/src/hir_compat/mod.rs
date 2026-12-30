@@ -26,8 +26,9 @@ pub(crate) use calls::{
     runtime_call, stringify_options,
 };
 pub(crate) use classes::{
-    ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
-    direct_constructor, hidden_field, is_static_block, static_slot, super_arguments, super_member,
+    ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess,
+    assigned_value, class_op, direct_constructor, hidden_field, is_static_block, static_slot,
+    super_arguments, super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
