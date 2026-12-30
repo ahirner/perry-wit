@@ -114,41 +114,40 @@ pub(super) fn prove_initialized(
     else {
         return Ok(result);
     };
-    let entry = init.get_entry_block(ctx);
-    let mut initialized = HSet::new();
-    for (block, op) in crate::block_operations(ctx, init) {
-        if block != entry || crate::exceptions::is_handled(ctx, op) {
-            break;
-        }
-        if Operation::is_op::<crate::StoreOp>(op, ctx)
-            && let Some(cell) = GlobalOp::of(ctx, op.deref(ctx).get_operand(0))
-        {
-            initialized.insert(cell.name(ctx));
-        }
-    }
-    if initialized.is_empty() {
-        return Ok(result);
-    }
     let during = pliron_control::reachable_symbols(
         ctx,
         &functions,
         [init.get_symbol_name(ctx)].into_iter().collect(),
     );
-    for f in &functions {
-        if during.contains(&f.get_symbol_name(ctx)) {
-            continue;
-        }
-        for op in crate::operations(ctx, f).into_iter().rev() {
+    let entry = init.get_entry_block(ctx);
+    let mut initialized = HSet::new();
+    let mut ready = Vec::new();
+    let after = functions
+        .iter()
+        .filter(|f| !during.contains(&f.get_symbol_name(ctx)));
+    for f in std::iter::once(init).chain(after) {
+        let mut mandatory = f == init;
+        for (block, op) in crate::block_operations(ctx, f) {
+            mandatory = mandatory && block == entry && !crate::exceptions::is_handled(ctx, op);
+            if mandatory
+                && Operation::is_op::<crate::StoreOp>(op, ctx)
+                && let Some(cell) = GlobalOp::of(ctx, op.deref(ctx).get_operand(0))
+            {
+                initialized.insert(cell.name(ctx));
+            }
             if let Some(load) = Operation::get_op::<GlobalLoadOp>(op, ctx)
                 && let Some(cell) = GlobalOp::of(ctx, load.get_operand(ctx))
                 && initialized.contains(&cell.name(ctx))
                 && load.get_attr_perry_initialized(ctx).is_none()
             {
-                crate::exceptions::clear_caught(ctx, op);
-                load.set_attr_perry_initialized(ctx, UnitAttr::new());
-                result.ir_changed = pliron::irbuild::IRStatus::Changed;
+                ready.push(load);
             }
         }
+    }
+    for load in ready.into_iter().rev() {
+        crate::exceptions::clear_caught(ctx, load.get_operation());
+        load.set_attr_perry_initialized(ctx, UnitAttr::new());
+        result.ir_changed = pliron::irbuild::IRStatus::Changed;
     }
     Ok(result)
 }

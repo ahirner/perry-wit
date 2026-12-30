@@ -213,21 +213,27 @@ async fn instantiate(check_memory: bool) -> Result<(Store<Host>, Instance)> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn async_exports_wait_for_the_shared_module_initializer() -> Result<()> {
+async fn async_exports_observe_initializer_and_writes_across_suspension() -> Result<()> {
     let bytes = crate::world::Compiler::Standard.component(
         "package test:start; world api { export tick: async func(); export read: async func() -> f64; }",
         "api",
         "start.ts",
         "let n = await 7;
          export async function tick(): Promise<void> { await 1; n++; }
-         export async function read() { return n; }",
+         async function inc() { n++; await 1; n += 2; }
+         export async function read() {
+             const pending = inc();
+             const before = n;
+             await pending;
+             return before * 100 + n;
+         }",
     )?;
     let (mut store, instance) =
         wasi_host::instantiate(&async_engine()?, &bytes, Host::default()).await?;
     let tick = instance.get_typed_func::<(), ()>(&mut store, "tick")?;
     let read = instance.get_typed_func::<(), (f64,)>(&mut store, "read")?;
     tick.call_async(&mut store, ()).await?;
-    assert_eq!(read.call_async(&mut store, ()).await?, (8.,));
+    assert_eq!(read.call_async(&mut store, ()).await?, (911.,));
     Ok(())
 }
 

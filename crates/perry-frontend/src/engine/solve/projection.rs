@@ -19,6 +19,9 @@ impl Summary {
     pub(super) fn resume(&mut self, operand: Register, mode: super::body::Suspension) -> Register {
         let r = self.register();
         self.effects.push(Effect::Resume(operand, mode, r));
+        if matches!(mode, super::body::Suspension::Await(_)) {
+            self.block = self.effects.len();
+        }
         r
     }
 
