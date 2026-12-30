@@ -5,6 +5,8 @@ use super::{
     scripts::is_strict,
 };
 use perry_parser::swc_ecma_ast as ast;
+use std::collections::HashMap;
+use swc_atoms::Atom;
 use swc_common::Span;
 use swc_ecma_visit::{Visit, VisitWith};
 
@@ -16,11 +18,19 @@ enum Super {
     Call,
 }
 
+#[derive(Copy, Clone)]
+enum PrivateSlot {
+    Complete,
+    Getter(bool),
+    Setter(bool),
+}
+
 struct EarlyErrors {
     sloppy: bool,
     blocks: Blocks,
     home: Super,
     derived: bool,
+    private: Vec<HashMap<Atom, PrivateSlot>>,
     first: Option<(Span, String)>,
 }
 
@@ -30,6 +40,7 @@ pub(super) fn first(module: &ast::Module, sloppy: bool) -> Option<(Span, String)
         blocks: Blocks::default(),
         home: Super::None,
         derived: false,
+        private: Vec::new(),
         first: None,
     };
     let declarations = module.body.iter().filter_map(|item| match item {
@@ -203,5 +214,75 @@ impl Visit for EarlyErrors {
             self.report(call.span, "Cannot use new with import");
         }
         new.visit_children_with(self);
+    }
+
+    fn visit_class_members(&mut self, body: &[ast::ClassMember]) {
+        use PrivateSlot::*;
+        use ast::{
+            ClassMember::{AutoAccessor, PrivateMethod, PrivateProp},
+            MethodKind,
+        };
+        // The body sees every declaration. Only outer names are visible in `extends`.
+        let mut names = HashMap::new();
+        for member in body.iter() {
+            let (key, slot) = match member {
+                PrivateProp(f) => (&f.key, Complete),
+                PrivateMethod(m) => (
+                    &m.key,
+                    match m.kind {
+                        MethodKind::Getter => Getter(m.is_static),
+                        MethodKind::Setter => Setter(m.is_static),
+                        MethodKind::Method => Complete,
+                    },
+                ),
+                AutoAccessor(a) if let ast::Key::Private(key) = &a.key => (key, Complete),
+                _ => continue,
+            };
+            if let Some(previous) = names.insert(key.name.clone(), slot) {
+                match (previous, slot) {
+                    (Getter(a), Setter(b)) | (Setter(a), Getter(b)) if a == b => {
+                        names.insert(key.name.clone(), Complete);
+                    }
+                    _ => self.report(
+                        key.span,
+                        format!("Private name '#{}' has already been declared", key.name),
+                    ),
+                }
+            }
+        }
+        self.private.push(names);
+        body.visit_children_with(self);
+        self.private.pop();
+    }
+
+    fn visit_private_name(&mut self, key: &ast::PrivateName) {
+        if !self
+            .private
+            .iter()
+            .rev()
+            .any(|scope| scope.contains_key(&key.name))
+        {
+            self.report(
+                key.span,
+                format!("Private name '#{}' is not declared", key.name),
+            );
+        }
+    }
+
+    fn visit_unary_expr(&mut self, expr: &ast::UnaryExpr) {
+        if expr.op == ast::UnaryOp::Delete {
+            let member = match super::operand(&expr.arg).expr {
+                ast::Expr::Member(m) => Some(m),
+                ast::Expr::OptChain(chain) => chain.base.as_member(),
+                _ => None,
+            };
+            if let Some(ast::MemberProp::PrivateName(key)) = member.map(|m| &m.prop) {
+                self.report(
+                    key.span,
+                    format!("Cannot delete private name '#{}'", key.name),
+                );
+            }
+        }
+        expr.visit_children_with(self);
     }
 }

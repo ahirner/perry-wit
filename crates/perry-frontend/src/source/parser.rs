@@ -2,7 +2,11 @@
 use perry_parser::{Spanned, parse_typescript_with_cache, swc_ecma_ast as ast};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{Diagnostic, SourceSpan, codes};
-use swc_ecma_parser::{Parser, Syntax, TsSyntax, lexer::Lexer};
+use swc_ecma_parser::{
+    Parser, Syntax, TsSyntax,
+    error::{Error, SyntaxError},
+    lexer::Lexer,
+};
 use swc_ecma_visit::VisitMutWith;
 
 fn parser(source: &str, syntax: Syntax) -> Parser<Lexer<'_>> {
@@ -13,7 +17,9 @@ fn parser(source: &str, syntax: Syntax) -> Parser<Lexer<'_>> {
 
 pub(super) fn is_script(source: &str) -> bool {
     let mut parser = parser(source, Syntax::default());
-    parser.parse_script().is_ok() && parser.take_errors().is_empty()
+    // SWC also reports a function as an arm of an `if`, which a sloppy script can have.
+    let allowed = |error: &Error| matches!(error.kind(), SyntaxError::DeclNotAllowed);
+    parser.parse_script().is_ok() && parser.take_errors().iter().all(allowed)
 }
 
 pub(crate) fn parse(source: &str, identity: &str) -> Result<ast::Module> {

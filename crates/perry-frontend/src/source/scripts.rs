@@ -188,8 +188,11 @@ impl Script<'_> {
             return None;
         }
         let text = constant_text(expr)?;
+        if !super::parser::is_script(&text) {
+            return None;
+        }
         let module = super::parse(&text, self.identity).ok()?;
-        if text.contains("super") || !is_sloppy(&module, self.identity) {
+        if !is_sloppy(&module, self.identity) {
             return None;
         }
         let items = module.body.into_iter();

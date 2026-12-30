@@ -61,6 +61,7 @@ assert.notSameValue = function (actual: any, unexpected: any, message?: any) {
   if (assert._isSameValue(actual, unexpected)) failAssertion(message, "Expected a value other than " + assert._toString(actual));
 };
 assert.throws = function (expected: any, run: any, message?: any) {
+  if (typeof run !== "function") failAssertion(message, "Expected a function");
   const name = String(expected.name);
   try {
     run();
