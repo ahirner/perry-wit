@@ -100,7 +100,8 @@ pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
 pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
     &&& w.object is Local && w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
     &&& f==match w.property {
-        Selector::Member(Part::Redefined,_)=>Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
+        Selector::Member(Part::Redefined,_) if !matches!(r.property, Selector::Member(Part::Getter|Part::Setter,_))=>
+            Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
         _=>Fact::Consume(w.at(),Use::Copy(r.at())),
     }
 }
