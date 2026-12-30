@@ -20,6 +20,8 @@ pub(super) enum Datum {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Copy(Slot),
+    Resume(Selector, Slot),
+    Resolve(crate::engine::relation::OriginId, Slot),
     Callable(Slot),
     Builtin(Property, Slot),
     Unary(Apply, Slot),
@@ -89,6 +91,31 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
         (Use::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
         (Use::Copy(t), _) => return Some(Publish(t, d)),
         (_, Datum::Descriptor(..)) => return None,
+        (Use::Resolve(id, out), Datum::Value(v)) => {
+            let value = if v.ty == crate::engine::types::Ty::PENDING {
+                v
+            } else {
+                Value {
+                    ty: crate::engine::types::Ty::PENDING,
+                    origin: Provenance::Object(id),
+                }
+            };
+            return Some(Publish(out, Datum::Value(value)));
+        }
+        (Use::Resume(property, out), Datum::Value(v)) => {
+            if v.ty == crate::engine::types::Ty::PENDING {
+                return Some(Site(Access {
+                    object: v.identity()?,
+                    property,
+                    port: Port::Read(out),
+                }));
+            }
+            return if property == Selector::Fulfilled {
+                Some(Publish(out, d))
+            } else {
+                None
+            };
+        }
         (Use::Callable(out), Datum::Value(v)) => {
             return if matches!(t.kind(v.ty), crate::engine::types::TyKind::Func(_)) {
                 Some(Publish(out, d))
@@ -188,7 +215,13 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             }
             (object, part, k, port)
         }
-        Use::Callable(_) | Use::Builtin(..) | Use::Copy(_) | Use::Unary(..) | Use::Binary(..) => {
+        Use::Resolve(..)
+        | Use::Resume(..)
+        | Use::Callable(_)
+        | Use::Builtin(..)
+        | Use::Copy(_)
+        | Use::Unary(..)
+        | Use::Binary(..) => {
             return None;
         }
     };

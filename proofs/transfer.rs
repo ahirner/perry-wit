@@ -128,8 +128,7 @@ impl Observations {
         x.via matches Some((_,_,v)) ==> forall |a:RegisterPlan| #[trigger] v@.contains(a) ==> a.authorized::<I>(self.0,t)
     }
     spec fn unique_heap(self,t:&TypeTable,x:Slot)->bool {
-        crate::index::evidence(crate::index::published(self.0,x)) matches Evidence::One(v) && v.origin is Object &&
-            (t.form(v.ty) is RecordLiteral || t.form(v.ty) is ListLiteral)
+        crate::contexts::heap(self.0,x,t) is Some
     }
     spec fn routes(self,d:&Dispatch,w:Seq<Context>,x:InstanceId,v:FramePlan,xs:Seq<usize>)->bool {
         forall |j:int| 0<=j<xs.len() ==> {
@@ -141,7 +140,7 @@ impl Observations {
         let n=d.summary(c.actor.0 as int).arity as int;
         let key=c.key(self.0,d);
         &&& key.0==c.actor.0 && key.1.len()==n+1
-        &&& key.1[n] matches Some(h) ==> v.result.storage==h
+        &&& !d.summary(c.actor.0 as int).asynchronous ==> (key.1[n] matches Some(h) ==> v.result.storage==h)
         &&& forall |k:int| 0<=k<n ==> (#[trigger] key.1[k] matches Some(h) ==> v.registers@[k].site.storage==h)
     }
     spec fn result_at<I:Interner>(self,d:&Dispatch,x:Context,out:FramePlan,v:RegisterPlan,k:bool)->bool {
@@ -319,7 +318,7 @@ impl Transfer {
         }
     }
     proof fn reached<I:Interner>(self,d:&Dispatch,work:Contexts,ps:Shapes,roots:usize)
-        requires d.ready(),d.resolved(),roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.reachable(d.code@,roots,d.frames.active@),
+        requires d.ready(),d.resolved(),roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.graph(d.code@).reachable(roots,d.frames.active@),
             work.valid(),derived(self.index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),
             ps.len()==work.nodes@.len(),self.staged::<I>(d,work.nodes@,ps)
         ensures forall |i:u32| i<d.frames.items@.len() && d.frames.active@[i as int] ==> #[trigger] work.groups@.contains_key(i)
@@ -328,28 +327,23 @@ impl Transfer {
         reveal(crate::contexts::located);
         let w=work.nodes@;
         let f=work.groups@;
-        let absent=Seq::new(n,|i:int| !f.contains_key(i as u32));
-        assert forall |i:int| 0<=i<roots implies !#[trigger] absent[i] by {
-            assert(w[i].actor==InstanceId(i as u32));
-            assert(f.contains_key(i as u32));
+        let has=|i:u32| f.contains_key(i);
+        assert forall |i:u32| i<roots implies #[trigger] has(i) by {
+            assert(w[i as int].actor.0==i);
         }
-        assert forall |i:u32,j:usize| i<n && j<d.summary(i as int).calls@.len()
-            && #[trigger] d.frames.edges@.contains_key((i,j))
-            && absent[d.frames.edges@[(i,j)].target.0 as int] implies absent[i as int] by {
-            if f.contains_key(i) {
-                let u=f[i]@[0].0;
-                let p=ps[u as int];
-                let k=p.calls@[j as int] as int;
-                assert(w[u as int].actor==InstanceId(i));
-                assert(p.calls@.len()==d.summary(i as int).calls@.len());
-                assert(w[k].key(self.index@,d)==d.request(self.index@,InstanceId(i),j,p.registers@));
-                assert(w[k].actor==d.frames.edges@[(i,j)].target);
-                assert(f.contains_key(w[k].actor.0));
-            }
+        assert forall |s:(u32,usize)| d.frames.graph(d.code@).site(s) && has(s.0) &&
+            #[trigger] d.frames.edges@.contains_key(s) implies has(d.frames.edges@[s].target.0) by {
+            let i=f[s.0]@[0].0 as int;
+            let k=ps[i].calls@[s.1 as int] as int;
+            assert(w[i].actor.0==s.0);
+            assert(ps[i].calls@.len()==d.summary(s.0 as int).calls@.len());
+            assert(w[k].key(self.index@,d)==d.request(self.index@,InstanceId(s.0),s.1,ps[i].registers@));
+            assert(w[k].actor==d.frames.edges@[s].target);
         }
-        assert(d.frames.free(d.code@,roots,n as int,0,absent));
+        assert(d.frames.graph(d.code@).covers(roots,has));
         assert forall |i:u32| i<n && d.frames.active@[i as int] implies #[trigger] f.contains_key(i) by {
-            assert(!absent[i as int]);
+            assert(d.frames.graph(d.code@).necessary(roots,i));
+            assert(has(i));
         }
     }
 

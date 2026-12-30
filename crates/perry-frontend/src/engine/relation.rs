@@ -46,8 +46,10 @@ impl Slot {
 }
 
 pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
-// Register, captured location and storage projection use disjoint quarters.
-pub(crate) const LOCAL_LIMIT: Register = 0x4000_0000;
+// Disjoint ranges for registers, capture cells, fulfillment and rejection.
+// The final slots are reserved for the function's outputs.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const LOCAL_LIMIT: Register = 0x2000_0000;
 
 impl InstanceId {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires r<LOCAL_LIMIT,returns self.at((LOCAL_LIMIT+r) as u32)))]

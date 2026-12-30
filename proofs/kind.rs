@@ -14,7 +14,7 @@ impl TyKind {
             NumberLiteral(n) => at(Class::Scalar(if crate::domain::exact_i32(n) {Primitive::Int32} else {Primitive::Number})),
             Fixed(Aggregate::Record(_))|Indexed{..} => at(Class::Record),
             Func(_)|ClassConstructor(_)|Signature{..} => at(Class::Callable),
-            Promise(..) => at(Class::Promise),
+            PromiseView | Promise(..) => at(Class::Promise),
             Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) => at(Class::List),
             _ => at(Class::Other),
         }

@@ -45,18 +45,22 @@ spec fn positions(count:nat,n:nat)->Seq<Register> {
     Seq::new(if n<count {n} else {count},|i:int|i as Register)
 }
 impl Summary {
-    pub(super) closed spec fn adapter(self,t:&TypeTable,callee:TemplateId,p:Seq<Ty>,ok:bool)->bool {
+    pub(super) closed spec fn adapter(self,t:&TypeTable,callee:TemplateId,p:Seq<Ty>,asynchronous:bool,ok:bool)->bool {
         if ok {
-            let r=(self.requests@.len()-1) as Register;
+            let last=self.requests@.len()-1;
+            let r=(last-asynchronous as int) as Register;
             let (xs,es)=expansion(t,p,r as nat);
-            &&& r<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==xs.push(Ty::OPEN)
+            &&& last<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==if asynchronous {xs.push(Ty::OPEN).push(Ty::OPEN)} else {xs.push(Ty::OPEN)}
             &&& self.calls@.len()==1 && self.calls@[0].arguments@==positions(p.len(),p.len())
             &&& self.calls@[0]==(Call{callee:crate::body::Callee::Direct(callee),spread:None,handler:None,result:r,..self.calls@[0]})
-            &&& self.effects@==es.push(Effect::Invoke(0)).push(Effect::Copy(r,Place::Result))
+            &&& self.effects@=={
+                let invoke=es.push(Effect::Invoke(0));
+                (if asynchronous {invoke.push(Effect::Resume(r,crate::body::Suspension::Forward,last as u32))} else {invoke}).push(Effect::Copy(last as u32,Place::Result))
+            }
         } else {
             exists |i:nat| i<=LOCAL_LIMIT && {
                 let xs=(#[trigger] expansion(t,p,i)).0;
-                xs.len()>=LOCAL_LIMIT || (i<xs.len() && xs.len()+children(t,xs[i as int]).len()>=LOCAL_LIMIT)
+                xs.len()+asynchronous as int>=LOCAL_LIMIT || (i<xs.len() && xs.len()+children(t,xs[i as int]).len()>=LOCAL_LIMIT)
             }
         }
     }

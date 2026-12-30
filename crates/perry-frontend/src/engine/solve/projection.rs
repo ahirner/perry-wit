@@ -11,6 +11,16 @@ use perry_input::{Access, MemberKey, Reference};
 use perry_mir::site::{Extent, Sequence};
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
+        out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
+        final(self).effects@==old(self).effects@.push(Effect::Resume(operand,mode,out)),
+        *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,..*old(self)})))]
+    pub(super) fn resume(&mut self, operand: Register, mode: super::body::Suspension) -> Register {
+        let r = self.register();
+        self.effects.push(Effect::Resume(operand, mode, r));
+        r
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires fields@.len()==values@.len(),old(self).requests@.len()<LOCAL_LIMIT,
         ensures out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
         *final(self)==(Summary{effects:final(self).effects,requests:final(self).requests,..*old(self)}),
@@ -307,7 +317,7 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()+1<LOCAL_LIMIT, arguments@.len()>0,old(self).block<=old(self).effects@.len(),
         ensures out==old(self).requests@.len()+1, final(self).block>old(self).block,
         final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32)).push(Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee is Callback,final(self).calls@.last().handler==handler,
+        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee is Callback,final(self).calls@.last().handler==handler,final(self).calls@.last().spread==spread,final(self).calls@.last().result==out,
         final(self).calls@.last().arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
     pub(super) fn callback(
         &mut self,

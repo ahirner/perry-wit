@@ -35,6 +35,7 @@ impl Product<'_> {
 pub(super) closed spec fn represents(b:Body,g:Option<&Recipes>,a:Shape)->bool {
     match b {
         Body::Cases(c)=> a matches Shape::Cases(s) && s@==c@,
+        Body::Promise(c)=>a matches Shape::Promise(e) && edge(c@,g,e),
         Body::List(c)=> a matches Shape::List(e) && edge(c@,g,e),
         Body::Values(v,r)=> if v@.len()==0 {a==Shape::Object(Product::Joined(&r,g))} else {
             a matches Shape::Values(ts,p) && ts@==v@ && p.is_some()==(r.rows>0) && (p is Some ==> p.unwrap()==Product::Joined(&r,g))
@@ -47,7 +48,7 @@ pub(super) closed spec fn describes(s:Storage,a:Shape)->bool {
         Storage::Fixed(Aggregate::Tuple(i))=>a==Shape::Tuple(i),
         Storage::Fixed(Aggregate::Array(t))=>a==Shape::List(Edge::Type(t)),
         Storage::Fixed(Aggregate::Record(id))=>a==Shape::Object(Product::Declared(id)),
-        Storage::Promise(value,_)=>a==Shape::Promise(value),
+        Storage::Promise(value,_)=>a==Shape::Promise(Edge::Type(value)),
         Storage::Composite(b,g)=> represents(*b,match g { Some(p)=>Some(&*p.recipes),None=>None },a),
     }
 }
@@ -99,7 +100,7 @@ pub(super) closed spec fn built<I:Dictionary>(t:&TypeTable,s:Shape,id:Option<Chi
         Shape::Known(x)=>x==h,
         Shape::Object(p)=>p.built::<I>(t,id,h),
         Shape::List(e)=>exists |x| #[trigger] I::contains(t,Constructor::List(readable(t,x)),h) && I::assigned(t,e,x),
-        Shape::Promise(y)=>exists |x| #[trigger] I::contains(t,Constructor::Promise(x),h) && I::assigned(t,Edge::Type(y),x),
+        Shape::Promise(y)=>exists |x| #[trigger] I::contains(t,Constructor::Promise(x),h) && I::assigned(t,y,x),
         Shape::Tuple(k)=>exists |fs:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Tuple(fs),h) &&
             fs@.len()==t.members(k).len() && tuple::<I>(t,t.members(k),fs@),
         Shape::Cases(cs)=>exists |fs:Vec<(Label,Option<TypeHandle>)>| #[trigger] I::contains(t,Constructor::Cases(fs),h) &&
@@ -149,7 +150,7 @@ broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,crate::law::later_pu
 type Stack=Seq<(Child,bool)>;
 spec fn needs(b:Body,m:&Recipes,i:int,k:Child)->bool {
     match b {
-        Body::List(c)=>i==0 && follows(c@,Some(m),k),
+        Body::Promise(c)|Body::List(c)=>i==0 && follows(c@,Some(m),k),
         Body::Values(_,r)=>0<=i<r.width() && follows(r.fields@[i].profile(),Some(m),k),
         _=>false,
     }
@@ -176,7 +177,7 @@ impl Shape<'_> {
     spec fn supplied(self,v:Map<Address,Visit>,m:&Recipes)->bool {
         match self {
             Shape::Object(p) | Shape::Values(_,Some(p))=>p.supplied(v,m),
-            Shape::List(Edge::Allocation(k))=>available(v,m,k),
+            Shape::Promise(Edge::Allocation(k))|Shape::List(Edge::Allocation(k))=>available(v,m,k),
             _=>true,
         }
     }

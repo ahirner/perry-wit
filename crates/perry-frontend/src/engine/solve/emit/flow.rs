@@ -74,6 +74,7 @@ fn protect(ctx: &mut Context, start: Block, handler: Block) {
     for block in std::iter::successors(Some(start), |b| b.deref(ctx).get_next()) {
         for op in block.iter(ctx) {
             if perry_mir::may_throw(ctx, op)
+                && !Operation::is_op::<perry_mir::ForwardOp>(op, ctx)
                 && !op
                     .deref(ctx)
                     .get_next()
@@ -101,6 +102,66 @@ impl Flow {
             current: Some(function.get_entry_block(ctx)),
             stack: Vec::new(),
         }
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        ctx: &mut Context,
+        types: &RegisterTypes,
+        v: Value,
+        forward: bool,
+    ) -> Result<Value> {
+        use super::value::put;
+        use perry_mir::{self as mir, Intrinsic, PlironResultExt};
+        use pliron::r#type::Typed;
+        let code = self.code(types).ok_or_else(invalid)?;
+        let wait = |ctx: &mut Context, block: Block, p: Value| -> Result<Value> {
+            if forward {
+                let op = mir::ForwardOp::new(ctx, p).to_diag(ctx)?;
+                Ok(put(block, op, ctx))
+            } else {
+                let op = mir::AwaitOp::new(ctx, p).to_diag(ctx)?;
+                Ok(put(block, op, ctx))
+            }
+        };
+        let plain = |ctx: &mut Context, block: Block| -> Result<Value> {
+            if forward {
+                return Ok(v);
+            }
+            let promise = put(block, mir::PromiseResolvedOp::new(ctx, v), ctx);
+            wait(ctx, block, promise)
+        };
+        let ty = v.get_type(ctx);
+        if ty != types.dynamic {
+            return if mir::typed::<mir::PromiseType>(ctx, ty).is_some() {
+                wait(ctx, code.block, v)
+            } else {
+                plain(ctx, code.block)
+            };
+        }
+        let view = code.service(ctx, Intrinsic::JsonPromiseOrigin, vec![v]);
+        let absent = code.nullish(ctx, view);
+        let immediate = fresh(ctx, self.region);
+        let pending = fresh(ctx, self.region);
+        let exit = BasicBlock::new(ctx, None, vec![types.dynamic]);
+        exit.insert_at_back(self.region, ctx);
+        split(ctx, code.block, absent, immediate, pending);
+        let value = plain(ctx, immediate)?;
+        mir::BrOp::new(ctx, exit, vec![value])
+            .get_operation()
+            .insert_at_back(immediate, ctx);
+        let promise = put(pending, mir::UnwrapOp::new(ctx, view).to_diag(ctx)?, ctx);
+        wait(ctx, pending, promise)?;
+        let value = Code {
+            block: pending,
+            types,
+        }
+        .service(ctx, Intrinsic::JsonPromiseValue, vec![v]);
+        mir::BrOp::new(ctx, exit, vec![value])
+            .get_operation()
+            .insert_at_back(pending, ctx);
+        self.current = Some(exit);
+        Ok(exit.deref(ctx).get_argument(0))
     }
 
     fn join(&mut self, ctx: &mut Context, destination: Option<Block>) {

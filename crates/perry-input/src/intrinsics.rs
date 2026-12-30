@@ -978,6 +978,42 @@ impl ArrayVisit {
     }
 }
 
+pub enum PromiseOperation<'h> {
+    Resolve(Option<&'h perry_hir::ir::Expr>),
+    Reject(Option<&'h perry_hir::ir::Expr>),
+    Timer(
+        Option<&'h perry_hir::ir::Expr>,
+        Option<&'h perry_hir::ir::Expr>,
+    ),
+}
+impl<'h> PromiseOperation<'h> {
+    pub fn from_hir(e: &'h perry_hir::ir::Expr) -> Option<Self> {
+        use perry_hir::ir::Expr;
+        let Expr::Call { callee, args, .. } = e else {
+            return None;
+        };
+        match &**callee {
+            Expr::ExternFuncRef { name, .. }
+                if name.as_str() == "setTimeout" && args.len() <= 2 =>
+            {
+                Some(Self::Timer(args.first(), args.get(1)))
+            }
+            Expr::PropertyGet {
+                object, property, ..
+            } if args.len() <= 1
+                && matches!(&**object,Expr::PropertyGet{object,property,..} if matches!(&**object,Expr::GlobalGet(0)) && property.as_str()=="Promise") =>
+            {
+                match property.as_str() {
+                    "resolve" => Some(Self::Resolve(args.first())),
+                    "reject" => Some(Self::Reject(args.first())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 pub enum Method<'h> {
     Visit(ArrayVisit, &'h str, &'h perry_hir::ir::Expr),
     Text(crate::Routine, &'h perry_hir::ir::Expr),

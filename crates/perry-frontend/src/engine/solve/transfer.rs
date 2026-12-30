@@ -228,7 +228,11 @@ impl Transfer {
             }
             registers.push(plan);
         }
-        let demand = self.index.demand(d, node, summary.arity);
+        let demand = if summary.asynchronous {
+            None
+        } else {
+            self.index.demand(d, node, summary.arity)
+        };
         let slot = match demand {
             Some(x) => x.source,
             None => self.index.projected(d, node, original),
@@ -350,11 +354,10 @@ impl Transfer {
         Ok(next)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),old(self).certified(d),
-        roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.reachable(d.code@,roots,d.frames.active@),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),d.resolved(),old(self).certified(d),
+        roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.graph(d.code@).reachable(roots,d.frames.active@),
         ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
-        out matches Ok(None) ==> !d.resolved(),
-        out matches Ok(Some(v)) ==> {
+        out matches Ok(v) ==> {
             &&& v.origins==origins && d.resolved() && v.compact()
             &&& (Emission{frames:&v,code:d.code,types:d.types}).ready()
             &&& final(self).valid(d.types) && old(self).handoff::<I>(d,v,roots)
@@ -366,22 +369,21 @@ impl Transfer {
         native: I,
         roots: usize,
         origins: Vec<crate::engine::relation::OriginId>,
-    ) -> Result<Option<Bodies>, I::Error> {
+    ) -> Result<Bodies, I::Error> {
         let t = d.types;
         let mut checks = self.index.check(t, Query::Layout);
         let mut render = crate::engine::construction::Pool::new(native);
         let mut lifetimes: Option<super::index::Lifetimes> = None;
         let n = d.frames.items.len();
-        if !d.complete() {
-            return Ok(None);
-        }
         let mut plans = Vec::with_capacity(n);
 
         let mut work = Contexts::new(roots);
         let mut i = 0;
         proof_decl! {
             assert forall |u:int| 0<=u<work.nodes@.len() implies (#[trigger] work.nodes@[u]).basis(d) by {
-                assert(!d.frames.active@.map_values(|v:bool|!v)[u]);
+                let ghost live=|i:u32|d.frames.active@[i as int];
+                assert(d.frames.graph(d.code@).covers(roots,live));
+                assert(live(u as u32));
             }
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
@@ -435,7 +437,7 @@ impl Transfer {
         let candidates = Candidates { items: plans };
         let out = candidates.pack(origins, work.groups);
         proof_decl! {old(self).realize::<I>(d,w,ps,out,roots);}
-        Ok(Some(out))
+        Ok(out)
     }
 
     #[cfg(test)]
@@ -495,36 +497,6 @@ impl Transfer {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Dispatch<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.ready(),ensures out==self.resolved()))]
-    fn complete(&self) -> bool {
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            forall |u:u32,v:usize| u<i && self.frames.valid_site(self.code@,u as int,v as int) ==> #[trigger] self.assigned(u,v)
-        ))]
-        for i in 0..self.frames.items.len() {
-            let owner = i as u32;
-            if self.frames.active[i] {
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                    forall |v:usize| v<j ==> #[trigger] self.assigned(owner,v)
-                ))]
-                for j in 0..self.code[self.frames.items[i].index()].calls.len() {
-                    let Some(edge) = self.frames.edges.at(InstanceId(owner), j) else {
-                        proof_decl! {assert(!self.assigned(owner,j));}
-                        return false;
-                    };
-                    let next = edge.target;
-                    if next.index() >= self.frames.items.len() || !self.frames.active[next.index()]
-                    {
-                        proof_decl! {assert(!self.assigned(owner,j));}
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
-}
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Candidates {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.graph(),self.items@.len()<=u32::MAX,

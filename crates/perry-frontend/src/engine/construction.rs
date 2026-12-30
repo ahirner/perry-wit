@@ -23,7 +23,7 @@ pub(super) enum Edge<'a> {
 pub(super) enum Shape<'a> {
     Known(TypeHandle),
     List(Edge<'a>),
-    Promise(Ty),
+    Promise(Edge<'a>),
     Tuple(TypeListId),
     Object(Product<'a>),
     Cases(&'a [(Label, Option<Ty>)]),
@@ -76,6 +76,7 @@ impl<'a> Shape<'a> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires valid(links),ensures represents(*b,links,out),out.usable()))]
     pub(super) fn body(b: &'a Body, links: Option<&'a Recipes>) -> Self {
         match b {
+            Body::Promise(c) => Self::Promise(Edge::of(c, links)),
             Body::List(c) => Self::List(Edge::of(c, links)),
             Body::Cases(cases) => Self::Cases(cases),
             Body::Values(tags, row) => {
@@ -96,7 +97,7 @@ impl<'a> Shape<'a> {
             Storage::Fixed(Aggregate::Array(item)) => Self::List(Edge::Type(*item)),
             Storage::Fixed(Aggregate::Tuple(items)) => Self::Tuple(*items),
             Storage::Fixed(Aggregate::Record(props)) => Self::Object(Product::Declared(*props)),
-            Storage::Promise(value, _) => Self::Promise(*value),
+            Storage::Promise(value, _) => Self::Promise(Edge::Type(*value)),
             Storage::Composite(b, g) => Self::body(
                 b,
                 match g {
@@ -113,7 +114,7 @@ impl<'a> Shape<'a> {
         sent(*b,m,final(work)@,old(work)@.len()-1,-1)))]
 fn enqueue(b: &Body, m: &Recipes, work: &mut Vec<(Child, bool)>) {
     match b {
-        Body::List(cell) => {
+        Body::List(cell) | Body::Promise(cell) => {
             if let Edge::Allocation(child) = Edge::of(cell, Some(m)) {
                 work.push((child, false));
             }
@@ -209,7 +210,7 @@ impl Shape<'_> {
         let c = match self {
             Self::Known(h) => return Ok(h),
             Self::List(e) => Constructor::List(absence_payload(t, b.resolve(t, m, e, depth)?)),
-            Self::Promise(ty) => Constructor::Promise(b.resolve(t, m, Edge::Type(ty), depth)?),
+            Self::Promise(e) => Constructor::Promise(b.resolve(t, m, e, depth)?),
             Self::Object(row) => return row.build(t, m, id, b, depth),
             Self::Tuple(id) => Constructor::Tuple(b.handles(t, m, t.ty_slice(id), depth)?),
             Self::Cases(cases) => {
@@ -452,7 +453,7 @@ impl<I: Interner> Pool<I> {
                         assert forall |i:int,c:Child| 0<=i<r.width() && #[trigger] follows(r.fields@[i].profile(),Some(m),c)
                             implies available(self.local@,m,c) by {assert(needs(**b,m,i,c));}
                     }
-                    if let Shape::List(Edge::Allocation(c))=node {assert(needs(**b,m,0,c));}
+                    if let Shape::List(Edge::Allocation(c))|Shape::Promise(Edge::Allocation(c))=node {assert(needs(**b,m,0,c));}
                 }
                 let h = node.build(t, m, Some(id), self, u32::MAX as u64 + 1)?;
                 self.local.insert(k, Visit::Done(h));

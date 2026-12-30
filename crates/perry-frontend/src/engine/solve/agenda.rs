@@ -71,6 +71,52 @@ impl Effect {
                 Fact::Publish(b.local(r), Datum::Value(Value::dynamic(Provenance::Open)))
             }
             Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => return,
+            Self::Resume(src, how, r) => {
+                use super::{
+                    body::Suspension::*,
+                    member::{Access, Object},
+                    property::Selector::*,
+                };
+                let x = b.local(src);
+                let out = b.local(r);
+                match how {
+                    Await(_) | Forward => {
+                        let handler = match how {
+                            Await(h) => h,
+                            _ => None,
+                        };
+                        q.push(Fact::Consume(
+                            x,
+                            Use::Resume(Rejected, b.resolve(Place::Exception(handler))),
+                        ));
+                        Fact::Consume(x, Use::Resume(Fulfilled, out))
+                    }
+                    Timer(_) | Reject | Resolve => {
+                        let id = OriginId((b.0, i as u32));
+                        let property = if matches!(how, Reject) {
+                            Rejected
+                        } else {
+                            Fulfilled
+                        };
+                        q.push(Fact::Site(Access {
+                            object: Object::Local(id),
+                            property,
+                            port: Port::Write(x),
+                        }));
+                        if matches!(how, Resolve) {
+                            Fact::Consume(x, Use::Resolve(id, out))
+                        } else {
+                            Fact::Publish(
+                                out,
+                                Datum::Value(Value {
+                                    ty: Ty::PENDING,
+                                    origin: Provenance::Object(id),
+                                }),
+                            )
+                        }
+                    }
+                }
+            }
             Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
             Self::Compute(e, r) => {
                 if let Expression::Update(_, src, before) = e {
@@ -260,7 +306,6 @@ impl Summary {
 }
 
 pub(super) struct Invocation<'a> {
-    pub(super) adapter: bool,
     pub(super) caller: InstanceId,
     pub(super) site: &'a Call,
     pub(super) template: super::TemplateId,
@@ -291,7 +336,7 @@ impl Invocation<'_> {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.pending()))]
     pub(super) fn returns_promise(&self) -> bool {
-        self.body.asynchronous && !self.adapter
+        self.body.asynchronous
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
@@ -319,7 +364,17 @@ impl Invocation<'_> {
         (param, actual)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.exits(),final(args)@==self.inputs(self.length()),
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires self.site.result<LOCAL_LIMIT,returns self.exits()[0]))]
+    pub(super) fn success(&self) -> Slot {
+        let r = self.site.result;
+        self.caller.local(if self.returns_promise() {
+            2 * crate::engine::relation::LOCAL_LIMIT + r
+        } else {
+            r
+        })
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.site.result<LOCAL_LIMIT,ensures out@==self.exits(),final(args)@==self.inputs(self.length()),
         final(q)@==self.promise(old(q)@),self.settles(out@,final(q)@)))]
     pub(super) fn bind(&self, args: &mut Vec<(Register, Slot)>, q: &mut Agenda) -> [Slot; 3] {
         let c = self.caller;
@@ -344,13 +399,47 @@ impl Invocation<'_> {
         let result = c.local(s.result);
         let outside = c.resolve(Place::Outside);
         if self.returns_promise() {
+            use super::{
+                member::{Access, Object},
+                property::Selector,
+            };
+            use crate::engine::relation::LOCAL_LIMIT as LIMIT;
+            let r = s.result;
+            let id = OriginId((c.0, u32::MAX - 1 - r));
+            let fulfilled = self.success();
+            let rejected = c.local(3 * LIMIT + r);
+            let object = Object::Local(id);
             q.push(Fact::Publish(
                 result,
-                Datum::Value(Value::dynamic(Provenance::Open)),
+                Datum::Value(Value {
+                    ty: Ty::PENDING,
+                    origin: Provenance::Object(id),
+                }),
             ));
-            [outside; 3]
+            q.push(Fact::Site(Access {
+                object,
+                property: Selector::Fulfilled,
+                port: Port::Write(fulfilled),
+            }));
+            q.push(Fact::Site(Access {
+                object,
+                property: Selector::Rejected,
+                port: Port::Write(rejected),
+            }));
+            proof_decl! {
+                read_channel(q@,id,Selector::Fulfilled,fulfilled);
+                read_channel(q@,id,Selector::Rejected,rejected);
+                assert(seq![fulfilled,rejected,outside].no_duplicates());
+                assert(q@.contains(Fact::Publish(result,Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))));
+                assert(self.settles(seq![fulfilled,rejected,outside],q@));
+            }
+            [fulfilled, rejected, outside]
         } else {
-            [result, c.resolve(Place::Exception(s.handler)), outside]
+            [
+                self.success(),
+                c.resolve(Place::Exception(s.handler)),
+                outside,
+            ]
         }
     }
 }
@@ -388,7 +477,6 @@ impl<'a> Dispatch<'a> {
         (
             target,
             Invocation {
-                adapter: body.adapter,
                 caller: owner,
                 site: &body.calls[j],
                 template,

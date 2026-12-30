@@ -241,7 +241,7 @@ pub(super) closed spec fn values(t:&TypeTable,xs:Row)->Set<Ty> {
     t.data.flatten(xs.map_values(|f:Fact|arm(f)))
 }
 spec fn complete(t:&TypeTable,k:TyKind,xs:Writes)->bool {
-    &&& k is RecordLiteral || k is ListLiteral
+    &&& k is RecordLiteral || k is ListLiteral || k is PromiseView
     &&& xs.all(|a:Write|plain(t,k,a))
     &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> terms(t,xs,Some(n)).0!=Set::empty()
 }
@@ -251,7 +251,7 @@ impl Initial {
         &&& match self {
             Initial::Fixed(shape,names)=>k==TyKind::Fixed(shape) && (shape matches Aggregate::Record(p) ==> names.ready(t.data.props(p))) &&
                 xs.all(|a:Write|fits(t,shape,a.0,values(t,a.1))),
-            Initial::List(v)=>k is ListLiteral && v.valid() && v@==terms(t,xs,None),
+            Initial::Element(v)=>(k is ListLiteral || k is PromiseView) && v.valid() && v@==terms(t,xs,None),
             Initial::Record(r)=>k is RecordLiteral && r.valid() && forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs,Some(n)),
         }
     }
@@ -264,7 +264,7 @@ spec fn writers(p:Row,o:Object)->Row {
 }
 spec fn initializes(t:&TypeTable,k:crate::TyKind,n:Option<crate::NameId>)->bool {
     match k {
-        crate::TyKind::ListLiteral=>n is None,
+        crate::TyKind::ListLiteral|crate::TyKind::PromiseView=>n is None,
         crate::TyKind::RecordLiteral(r)=>n matches Some(name) && t.data.props(r).any(|f:crate::ObjectProp|f.name==name),
         _=>false,
     }
@@ -272,6 +272,7 @@ spec fn initializes(t:&TypeTable,k:crate::TyKind,n:Option<crate::NameId>)->bool 
 spec fn writes_cell(a:Write,n:Option<crate::NameId>)->bool {
     match a.0 {
         Selector::Member(Part::Data,Property::Field(name))=>n==Some(name),
+        Selector::Fulfilled=>a.1.len()>0 && n is None,
         Selector::Member(Part::Data,Property::Item(_) | Property::Element)=>n is None,
         _=>false,
     }
@@ -283,9 +284,12 @@ spec fn data(p:Row,i:Slot)->bool {
     all_data(published(p,i))
 }
 spec fn plain(t:&TypeTable,k:crate::TyKind,a:Write)->bool {
-    &&& (exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)) ||
-        (k is ListLiteral && (a.0 matches Selector::Absent(Property::Item(_) | Property::Element)))
-    &&& all_data(a.1) && values(t,a.1).len()>0
+    if a.0 is Rejected || (a.0 is Fulfilled && a.1.len()==0) {k is PromiseView} else {
+        &&& (a.0 is Fulfilled)==(k is PromiseView)
+        &&& (exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)) ||
+            (k is ListLiteral && (a.0 matches Selector::Absent(Property::Item(_) | Property::Element)))
+        &&& all_data(a.1) && values(t,a.1).len()>0
+    }
 }
 spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile {
     let written=|w:Write|writes_cell(w,n);
@@ -313,6 +317,7 @@ proof fn append_write(t:&TypeTable,xs:Writes,x:Write,n:Option<crate::NameId>,chi
 }
 spec fn projected(t:&TypeTable,k:crate::TyKind,xs:Writes,s:Storage)->bool {
     s matches Storage::Composite(b,_) && match *b {
+        crate::choice::Body::Promise(v)=>k is PromiseView && v@==terms(t,xs,None),
         crate::choice::Body::List(v)=>k is ListLiteral && v@==terms(t,xs,None),
         crate::choice::Body::Values(tags,r)=> {
             &&& k is RecordLiteral && tags@.len()==0

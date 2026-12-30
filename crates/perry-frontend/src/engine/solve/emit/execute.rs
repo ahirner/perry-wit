@@ -15,7 +15,7 @@ use crate::engine::{
 };
 use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
-use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op};
+use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, r#type::Typed};
 
 struct CallSite<'a> {
     block: Block,
@@ -34,19 +34,14 @@ impl CallWriter for CallSite<'_> {
         Ok(op.deref(self.ctx).get_result(0))
     }
 
-    fn start(&mut self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
+    fn start(self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
         let symbol = self.functions[target].op.get_symbol_name(self.ctx);
-        let args = std::mem::take(&mut self.args);
+        let args = self.args;
         Ok(value::put(
             self.block,
             mir::AsyncCallOp::new(self.ctx, symbol, args, ty),
             self.ctx,
         ))
-    }
-
-    fn forward(self, promise: Self::Value) -> Self::Value {
-        let op = mir::ForwardOp::new(self.ctx, promise?).to_diag(self.ctx)?;
-        Ok(value::put(self.block, op, self.ctx))
     }
 }
 
@@ -272,6 +267,54 @@ pub(super) fn body(
                     v
                 };
                 regs.store(r, checked(ctx, v, plan.registers[r as usize].site.storage)?);
+            }
+            Effect::Resume(src, step, r) => {
+                use crate::engine::solve::body::Suspension;
+                let v = regs.read(block, ctx, src)?;
+                let target = plan.registers[r as usize].site.storage;
+                let result = match step {
+                    Suspension::Timer(d) => {
+                        let delay = regs.read(block, ctx, d)?;
+                        let delay = code.number(ctx, delay);
+                        value::put(block, mir::TimerOp::new(ctx, delay, v, None), ctx)
+                    }
+                    Suspension::Reject => {
+                        let reason = code.json(ctx, v);
+                        let payload = mir::PromiseType::payload(ctx, target).to_diag(ctx)?;
+                        value::put(
+                            block,
+                            mir::PromiseRejectedOp::new(ctx, reason, payload),
+                            ctx,
+                        )
+                    }
+                    Suspension::Resolve
+                        if mir::typed::<mir::PromiseType>(ctx, v.get_type(ctx)).is_some() =>
+                    {
+                        v
+                    }
+                    Suspension::Resolve => {
+                        value::put(block, mir::PromiseResolvedOp::new(ctx, v), ctx)
+                    }
+                    Suspension::Await(h) => {
+                        flow.check_handler(h)?;
+                        flow.settle(ctx, code.types, v, false)?
+                    }
+                    Suspension::Forward => flow.settle(ctx, code.types, v, true)?,
+                };
+                let here = flow
+                    .code(code.types)
+                    .ok_or_else(|| Diagnostic::internal("missing continuation"))?;
+                if target == code.types.never {
+                    flow.unreachable(ctx, checked(ctx, result, target)?)?;
+                } else {
+                    let movement = mir::movement::Movement {
+                        source: result.get_type(ctx),
+                        target,
+                    };
+                    let access = &plan.registers[r as usize].site.access;
+                    let packing = movement.reading(ctx, code.types, access);
+                    regs.store(r, pack(here.block, ctx, result, target, packing)?);
+                }
             }
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Control(..) => unreachable!(),

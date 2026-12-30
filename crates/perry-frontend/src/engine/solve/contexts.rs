@@ -31,7 +31,13 @@ impl Index {
             Evidence::One(Value {
                 ty,
                 origin: Provenance::Object(id),
-            }) if matches!(t.kind(ty), TyKind::RecordLiteral(_) | TyKind::ListLiteral) => Some(id),
+            }) if matches!(
+                t.kind(ty),
+                TyKind::RecordLiteral(_) | TyKind::ListLiteral | TyKind::PromiseView
+            ) =>
+            {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -45,9 +51,6 @@ impl Index {
         let (caller, site, _) = x.via.as_ref()?;
         let (_, c) = d.invoke(*caller, *site);
         let (local, actual) = if k == c.body.arity {
-            if c.body.asynchronous {
-                return None;
-            }
             (x.actor.resolve(Place::Result), c.site.result)
         } else {
             (x.actor.local(k), *c.arguments().get(k as usize)?)
@@ -213,7 +216,11 @@ impl Contexts {
         for k in 0..c.body.arity as u64 + 1 {
             let k = k as u32;
             if let Some((o, r)) = index.crossing(d, &request, k) {
-                let s = plan.registers[r as usize].source;
+                let s = if k == c.body.arity && c.returns_promise() {
+                    index.projected(d, &self.nodes[i], c.success())
+                } else {
+                    plan.registers[r as usize].source
+                };
                 request.aliases.insert(o.0, s);
             }
         }

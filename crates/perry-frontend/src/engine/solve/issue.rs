@@ -50,9 +50,7 @@ pub(super) trait CallWriter {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Call(target,ty)))]
     fn call(self, target: InstanceId, ty: TypeHandle) -> Self::Value;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Start(target,ty)))]
-    fn start(&mut self, target: InstanceId, ty: TypeHandle) -> Self::Value;
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Forward(Box::new(promise.term()))))]
-    fn forward(self, promise: Self::Value) -> Self::Value;
+    fn start(self, target: InstanceId, ty: TypeHandle) -> Self::Value;
 }
 
 pub(super) struct Applied<'a> {
@@ -71,18 +69,13 @@ pub(super) struct Argument {
 
 impl Applied<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.delivers(out.term())))]
-    pub(super) fn receive<W: CallWriter>(&self, mut writer: W) -> W::Value {
+    pub(super) fn receive<W: CallWriter>(&self, writer: W) -> W::Value {
         let target = self.callee.owner;
         let ty = self.callee.result.storage;
-        if !self.call.body.asynchronous {
-            return writer.call(target, ty);
-        }
-        let promise = writer.start(target, ty);
-        proof_decl! {reveal_with_fuel(Term::observe,2);}
-        if self.call.returns_promise() {
-            promise
+        if self.call.body.asynchronous {
+            writer.start(target, ty)
         } else {
-            writer.forward(promise)
+            writer.call(target, ty)
         }
     }
 
@@ -346,7 +339,6 @@ impl<'a> Instructions<'a> {
                 let callee = self.dispatch.frames.body(id);
                 let template = callee.template;
                 let call = Invocation {
-                    adapter: self.source.adapter,
                     caller,
                     site: &self.source.calls[j],
                     template,
@@ -361,6 +353,7 @@ impl<'a> Instructions<'a> {
             }
             Effect::Access(m) => Effect::Access(self.plan.member(self.dispatch.types, m)),
             Effect::Control(b) => Effect::Control(b),
+            Effect::Resume(x, how, r) => Effect::Resume(x, how, r),
             Effect::CheckBinding(r) => Effect::CheckBinding(r),
             Effect::Gather(part, src, dst) => Effect::Gather(part, src, dst),
             Effect::Counter(x, k, r) => Effect::Counter(x, k, r),

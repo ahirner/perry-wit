@@ -108,7 +108,7 @@ impl<'a> Emission<'a> {
     }
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.target(i,j).0 as int;
-        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.node(k).template,body:&self.summary(k)}
+        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.node(k).template,body:&self.summary(k)}
     }
     pub(super) open spec fn ready(self)->bool {
         let v=*self.frames;
@@ -126,28 +126,12 @@ pub(super) trait Observation: Sized { spec fn term(self)->Term; }
 pub(super) enum Term {
     Call(InstanceId,TypeHandle),
     Start(InstanceId,TypeHandle),
-    Forward(Box<Term>),
-}
-enum Arrival<T> { Ready(T), Promise(T), Invalid }
-impl Term {
-    spec fn observe<T>(self,f:InstanceId,t:TypeHandle,asynchronous:bool,x:T)->Arrival<T> decreases self {
-        match self {
-            Term::Call(g,u) if f==g && t==u && !asynchronous => Arrival::Ready(x),
-            Term::Start(g,u) if f==g && t==u && asynchronous => Arrival::Promise(x),
-            Term::Forward(p)=>match p.observe(f,t,asynchronous,x) {
-                Arrival::Promise(y)=>Arrival::Ready(y),
-                _=>Arrival::Invalid,
-            },
-            _=>Arrival::Invalid,
-        }
-    }
 }
 impl Applied<'_> {
     pub(super) closed spec fn delivers(self,term:Term)->bool {
-        let a=self.call.body.asynchronous;
-        forall |outcome:Result<crate::conversion::Source,u64>|
-            #[trigger] term.observe(self.callee.owner,self.callee.result.storage,a,outcome)==
-            if self.call.pending() {Arrival::Promise(outcome)} else {Arrival::Ready(outcome)}
+        let f=self.callee.owner;
+        let t=self.callee.result.storage;
+        term==if self.call.pending() {Term::Start(f,t)} else {Term::Call(f,t)}
     }
 
     pub(super) closed spec fn continuation<L:Layouts>(self,l:L,out:Option<Assignment>)->bool {
@@ -245,9 +229,10 @@ impl<'a> Instructions<'a> {
                         *call.callee==chosen && call.call==request
                     },
                     _=>false,
-                }) && call.valid() && call.caller==self.plan && call.call.adapter==self.source.adapter &&
+                }) && call.valid() && call.caller==self.plan &&
                     call.types==self.dispatch.types,
                 Effect::Callable(x,y)=>self.source.effects@[i as int]==Effect::Callable(x,y),
+                Effect::Resume(x,s,r)=>self.source.effects@[i as int]==Effect::Resume(x,s,r),
                 Effect::CheckBinding(r)=>self.source.effects@[i as int]==Effect::CheckBinding(r),
                 Effect::Control(b)=>self.source.effects@[i as int]==Effect::Control(b),
                 Effect::Gather(p,x,y)=>self.source.effects@[i as int]==Effect::Gather(p,x,y),

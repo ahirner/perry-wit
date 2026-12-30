@@ -49,6 +49,7 @@ pub(crate) enum TyKind {
     BoxedReason,
     /// Fulfillment value and rejection reason.
     Promise(Ty, Ty),
+    PromiseView,
     Union(TypeListId),
     Generic {
         base: TypeName,
@@ -81,7 +82,7 @@ macro_rules! builtins {
             builtins!(@index 0; $($name,)*);
         }
 
-        pub(crate) const INITIAL_KINDS: [TyKind; 15] = [$($form,)*];
+        pub(crate) const INITIAL_KINDS: [TyKind; 16] = [$($form,)*];
     }
 }
 
@@ -100,5 +101,6 @@ builtins! {
     SYMBOL => TyKind::Symbol,
     TIMER => TyKind::Timer,
     BOXED_REASON => TyKind::BoxedReason,
+    PENDING => TyKind::PromiseView,
     DYNAMIC_ARRAY => TyKind::Fixed(Aggregate::Array(Ty::DYNAMIC)),
 }

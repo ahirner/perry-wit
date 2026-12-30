@@ -99,7 +99,7 @@ impl Node {
 
 enum Initial {
     Fixed(Aggregate, Fields),
-    List(Cell),
+    Element(Cell),
     Record(Columns),
 }
 
@@ -403,8 +403,10 @@ impl Index {
             if let (Query::Layout, Fact::Publish(_, Datum::Value(v))) = (query, f) {
                 if let Some(o) = v.identity() {
                     let k = t.kind(v.ty);
-                    if matches!(k, TyKind::ListLiteral | TyKind::RecordLiteral(_))
-                        || matches!(k, TyKind::Fixed(_))
+                    if matches!(
+                        k,
+                        TyKind::ListLiteral | TyKind::PromiseView | TyKind::RecordLiteral(_)
+                    ) || matches!(k, TyKind::Fixed(_))
                     {
                         let address = o.address(v.ty);
                         if !recipes.contains_key(&address) {
@@ -782,7 +784,7 @@ impl Log<Fact> {
     ) -> Option<Checked> {
         let mut initial = match k {
             TyKind::RecordLiteral(r) => Initial::Record(t.initial_columns(r)),
-            TyKind::ListLiteral => Initial::List(Cell::new()),
+            TyKind::ListLiteral | TyKind::PromiseView => Initial::Element(Cell::new()),
             TyKind::Fixed(a) => Initial::Fixed(a, Fields::new()),
             _ => return None,
         };
@@ -794,7 +796,7 @@ impl Log<Fact> {
             assert forall |n| #[trigger] terms(t,xs.take(0),n)==empty() by {
                 assert(terms(t,xs.take(0),n).0 =~= Set::empty()); assert(terms(t,xs.take(0),n).1 =~= empty().1);
             }
-            let ghost init=initial; if let Initial::List(items)=init {
+            let ghost init=initial; if let Initial::Element(items)=init {
                 assert(items@ == empty());
             } else if let Initial::Record(r)=init {
                 assert(k matches TyKind::RecordLiteral(id) && r.initial(t.data.props(id)));
@@ -841,10 +843,17 @@ impl Log<Fact> {
             proof_decl! {
                 values@.lemma_cardinality_of_empty_set_is_0();
             }
-            if !present || values.is_empty() {
+            let empty = matches!(k, TyKind::PromiseView)
+                && match w.property {
+                    Selector::Rejected => true,
+                    Selector::Fulfilled => matches!(evidence, Evidence::Pending),
+                    _ => false,
+                };
+            if !empty && (!present || values.is_empty()) {
                 return None;
             }
             match w.property {
+                _ if empty => {}
                 Selector::Member(Part::Data, Property::Field(key)) => {
                     let Initial::Record(fields) = &mut initial else {
                         return None;
@@ -855,26 +864,30 @@ impl Log<Fact> {
                     proof_decl! {assert(writes_cell(entry,Some(key)));}
                 }
                 Selector::Absent(Property::Item(_) | Property::Element) => {
-                    if !matches!(initial, Initial::List(_)) {
+                    if !matches!(k, TyKind::ListLiteral) {
                         return None;
                     }
-                    proof_decl! {append_write(t,prefix,entry,None,child);}
                 }
-                Selector::Member(Part::Data, Property::Item(_) | Property::Element) => {
-                    let Initial::List(items) = &mut initial else {
+                Selector::Fulfilled
+                | Selector::Member(Part::Data, Property::Item(_) | Property::Element) => {
+                    if matches!(k, TyKind::PromiseView) != matches!(w.property, Selector::Fulfilled)
+                    {
+                        return None;
+                    }
+                    let Initial::Element(items) = &mut initial else {
                         return None;
                     };
                     items.include(values, child);
                     proof_decl! {
                         broadcast use Seq::<_>::lemma_push_map_commute;
                         assert(writes_cell(entry,None));
-                        append_write(t,prefix,entry,None,child);
                     }
                 }
                 _ => return None,
             }
             proof_decl! {
                 broadcast use Seq::<_>::lemma_push_map_commute;
+                append_write(t,prefix,entry,None,child);
                 assert(plain(t,k,entry));
                 crate::law::extend(prefix,entry,|a:Write|plain(t,k,a));
                 assert(xs.take(j+1) =~= prefix.push(entry));
@@ -891,7 +904,8 @@ impl Log<Fact> {
         proof_decl! { assert(initial.accumulated(t,k,xs)); }
         let body = match initial {
             Initial::Fixed(..) => return Some(Checked::Fixed),
-            Initial::List(items) => Body::List(items),
+            Initial::Element(items) if matches!(k, TyKind::PromiseView) => Body::Promise(items),
+            Initial::Element(items) => Body::List(items),
             Initial::Record(fields) => {
                 proof_decl! {
                     assert((|n|fields.has(n)) =~= (|n|initializes(t,k,Some(n))));

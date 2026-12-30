@@ -125,6 +125,11 @@ impl Effect {
             Effect::Control(crate::body::Branch::Protect(r))=>r<n,
             Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::CheckBinding(r)=>r<n,
+            Effect::Resume(x,s,r)=>x<n && r<n && match s {
+                crate::body::Suspension::Timer(k)=>k<n,
+                crate::body::Suspension::Await(h)=>h matches Some(i) ==> i<n,
+                _=>true,
+            },
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
@@ -141,9 +146,19 @@ impl Effect {
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    pub(super) open spec fn additional(self,b:InstanceId)->(Option<Fact>,Option<Fact>) {
+    pub(super) open spec fn additional(self,b:InstanceId,i:int)->(Option<Fact>,Option<Fact>) {
         use crate::site::Sequence;
-        if let Effect::Compute(Expression::Update(_,src,before),_)=self {
+        use crate::body::Suspension;
+        if let Effect::Resume(x,s,_)=self {
+            let rule=if s is Await || s is Forward {
+                let h=match s {Suspension::Await(h)=>h,_=>None};
+                Fact::Consume(b.at(x),Use::Resume(Selector::Rejected,(b.env())(Place::Exception(h))))
+            } else {
+                Fact::Site(Access{object:Object::Local(OriginId((b.0,i as u32))),port:Port::Write(b.at(x)),
+                    property:if s is Reject {Selector::Rejected} else {Selector::Fulfilled}})
+            };
+            (Some(rule),None)
+        } else if let Effect::Compute(Expression::Update(_,src,before),_)=self {
             (Some(Fact::Consume(b.at(src),Use::Unary(Apply::Numeric,b.at(before)))),None)
         } else if let Effect::Access(m)=self {
             let r=m.bind(b);
@@ -159,15 +174,15 @@ impl Effect {
         } else {(None,None)}
     }
     spec fn weight(self)->nat {
-        let (x,y)=self.additional(InstanceId(0));
+        let (x,y)=self.additional(InstanceId(0),0);
         self.primary(InstanceId(0),0).is_some() as nat+x.is_some() as nat+y.is_some() as nat
     }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        let (x,y)=self.additional(b);
+        let (x,y)=self.additional(b,i);
         self.primary(b,i)==Some(f) || x==Some(f) || y==Some(f)
     }
     spec fn requires_at(self,b:InstanceId,i:int,z:Facts)->bool {
-        let (x,y)=self.additional(b);
+        let (x,y)=self.additional(b,i);
         let holds=|o:Option<Fact>| o matches Some(f) ==> z.contains(f);
         holds(self.primary(b,i)) && holds(x) && holds(y)
     }
@@ -175,6 +190,12 @@ impl Effect {
         match self {
             Effect::Control(crate::body::Branch::Protect(r))=>Some(Fact::Publish(b.at(r),Datum::Value(Value::dynamic(Provenance::Open)))),
             Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>None,
+            Effect::Resume(x,s,r)=>Some({
+                let id=OriginId((b.0,i as u32));
+                if s is Await || s is Forward {Fact::Consume(b.at(x),Use::Resume(Selector::Fulfilled,b.at(r)))}
+                else if s is Resolve {Fact::Consume(b.at(x),Use::Resolve(id,b.at(r)))}
+                else {Fact::Publish(b.at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))}
+            }),
             Effect::Callable(x,y)=>Some(Fact::Consume(b.at(x),Use::Callable(b.at(y)))),
             Effect::Compute(e,r)=>Some(Fact::calculate(b,e,r)),
             Effect::Gather(_,x,y)=>Some(Fact::Consume(b.at(x),Use::Copy(b.at(y)))),
@@ -204,13 +225,38 @@ impl Call {
     }
 }
 use crate::{member::{Object,Access},property::Selector};
+spec fn observes(z:Facts,o:OriginId,p:Selector,y:Slot)->bool {
+    z.contains(Fact::Site(Access{object:Object::Local(o),property:p,port:Port::Read(y)})) ||
+        exists |i:Slot| #[trigger] z.contains(Fact::Consume(i,Use::Resume(p,y))) &&
+            z.contains(Fact::Publish(i,Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)})))
+}
 spec fn channel(facts:Facts,o:OriginId,p:Selector,x:Slot)->bool {
     let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
     &&& facts.contains(edge(Port::Write(x)))
     &&& forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
-        #[trigger] z.contains(edge(Port::Read(y))) &&
+        #[trigger] observes(z,o,p,y) &&
         #[trigger] z.contains(Fact::Publish(x,Datum::Value(v)))
         ==> z.contains(Fact::Publish(y,Datum::Value(v)))
+}
+proof fn read_channel(facts:Facts,o:OriginId,p:Selector,x:Slot)
+    requires p is Fulfilled || p is Rejected,
+        facts.contains(Fact::Site(Access{object:Object::Local(o),property:p,port:Port::Write(x)}))
+    ensures channel(facts,o,p,x)
+{
+    let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
+    assert forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
+        #[trigger] observes(z,o,p,y) &&
+        #[trigger] z.contains(Fact::Publish(x,Datum::Value(v)))
+        implies z.contains(Fact::Publish(y,Datum::Value(v))) by {
+        if !z.contains(edge(Port::Read(y))) {
+            let v=Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)});
+            let i=choose |i:Slot| #[trigger] z.contains(Fact::Consume(i,Use::Resume(p,y))) && z.contains(Fact::Publish(i,v));
+            assert(interaction(t,Fact::Publish(i,v),Fact::Consume(i,Use::Resume(p,y)),edge(Port::Read(y))));
+        }
+        let copy=Fact::Consume(x,Use::Copy(y));
+        assert(interaction(t,edge(Port::Write(x)),edge(Port::Read(y)),copy));
+        assert(interaction(t,copy,Fact::Publish(x,Datum::Value(v)),Fact::Publish(y,Datum::Value(v))));
+    }
 }
 impl Invocation<'_> {
     pub(super) open spec fn operands(self)->Seq<Register> { self.site.actuals(*self.body) }
@@ -228,7 +274,7 @@ impl Invocation<'_> {
         let a=self.operands().len();
         if self.body.rest is Some && a>p {a} else {p}
     }
-    pub(super) open spec fn pending(self)->bool { self.body.asynchronous && !self.adapter }
+    pub(super) open spec fn pending(self)->bool { self.body.asynchronous }
     /// Logical arguments, before renaming any of their objects.
     pub(super) open spec fn inputs(self,n:nat)->Seq<(Register,Slot)> decreases n {
         if n==0 {
@@ -254,22 +300,31 @@ impl Invocation<'_> {
             let at=self.caller.at(r);
             &&& ports.len()==3 && ports.no_duplicates()
             &&& ports[2]==(self.caller.env())(Place::Outside)
-            &&& exists |o:OriginId,t:Ty| #[trigger] facts.contains(Fact::Publish(at,
-                Datum::Value(Value{ty:t,origin:Provenance::Object(o)}))) &&
+            &&& exists |o:OriginId| #[trigger] facts.contains(Fact::Publish(at,
+                Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)}))) &&
                 channel(facts,o,Selector::Fulfilled,ports[0]) && channel(facts,o,Selector::Rejected,ports[1])
         }
     }
     pub(super) open spec fn exits(self)->Seq<Slot> {
         let c=self.caller.env();
         let outside=c(Place::Outside);
-        if self.pending() { seq![outside,outside,outside] }
+        if self.pending() {
+            let r=self.site.result;
+            seq![self.caller.at((2*LOCAL_LIMIT+r) as u32),self.caller.at((3*LOCAL_LIMIT+r) as u32),outside]
+        }
         else {
             let failure=match self.site.handler { Some(r)=>self.caller.at(r),None=>c(Place::Exception(None)) };
             seq![self.caller.at(self.site.result),failure,outside]
         }
     }
     pub(super) open spec fn promise(self,q:Facts)->Facts {
-        if self.pending() {q.insert(Fact::Publish(self.caller.at(self.site.result),Datum::Value(Value::dynamic(Provenance::Open))))}
+        if self.pending() {
+            let r=self.site.result;
+            let id=OriginId((self.caller.0,(u32::MAX-1-r) as u32));
+            let put=|property,x|Fact::Site(Access{object:Object::Local(id),property,port:Port::Write(x)});
+            q.insert(Fact::Publish(self.caller.at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)})))
+             .insert(put(Selector::Fulfilled,self.exits()[0])).insert(put(Selector::Rejected,self.exits()[1]))
+        }
         else {q}
     }
 }
@@ -360,7 +415,7 @@ impl<'a> Dispatch<'a> {
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let target=self.frames.edges@[(i as u32,j as usize)].target;
         let k=target.0 as int;
-        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.frames.items@[k],body:&self.summary(k)}
+        Invocation{caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.frames.items@[k],body:&self.summary(k)}
     }
     pub(super) open spec fn ready(self)->bool {
         &&& self.frames.items@.len()<=u32::MAX && self.frames.active@.len()==self.frames.items@.len()

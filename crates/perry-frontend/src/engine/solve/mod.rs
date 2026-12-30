@@ -75,6 +75,15 @@ pub(crate) fn analyze<'r>(
     let mut program = Program::new(ctx, &source.bodies, &mut types);
     let mut graph = Frames::default();
     let roots = program.seed(&mut graph, witnesses, resources)?;
+    if program
+        .code
+        .iter()
+        .any(|b| b.effects.len() > (u32::MAX - super::relation::LOCAL_LIMIT) as usize)
+    {
+        return Err(Diagnostic::internal(
+            "too many allocation sites in one function",
+        ));
+    }
     let layouts = super::layout::Layouts::new(program.ctx);
     let mut kernel = Kernel {
         frames: graph,

@@ -62,12 +62,22 @@ async fn async_results_cross_the_wire_after_settlement() -> Result<()> {
             "boundary",
             "boundary.ts",
             r#"
-export async function run(n: number) { return {value: n + 1}; }
+async function entry(value: number) { return {value}; }
+function wrap(n: number) { return {pending: entry(n)}; }
+export async function run(n: number) {
+    const pending = wrap(n).pending;
+    const first = await pending;
+    first.value++;
+    return pending;
+}
 export function inspect() {
     const p = run(0);
     return p === p && p !== run(0) && typeof p === "object";
 }
-export async function fail() { throw "bad"; }
+async function reject() { throw "bad"; }
+export async function fail() {
+    try { return reject(); } catch { throw "caught before settlement"; }
+}
 "#,
         )?,
     )?;

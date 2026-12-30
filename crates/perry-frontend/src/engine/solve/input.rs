@@ -6,7 +6,10 @@ use super::{
     member::{Key, Port},
     property::{Property, Provenance},
 };
-use super::{arithmetic::Expression, body::Effect};
+use super::{
+    arithmetic::Expression,
+    body::{Effect, Suspension},
+};
 use crate::engine::{
     relation::{Place, Register},
     types::{Fields, Filter, TyKind},
@@ -361,6 +364,11 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 Stmt::Return(value, _) => {
                     let source = self.optional(value.as_ref())?;
+                    let source = if self.body.asynchronous {
+                        self.body.resume(source, Suspension::Forward)
+                    } else {
+                        source
+                    };
                     let source = narrow(&mut self.body, self.returns, source);
                     self.body.effects.push(Effect::Copy(source, Place::Result));
                     terminal = true;
@@ -940,8 +948,30 @@ impl<'a, 'h> Input<'a, 'h> {
             let seed = initial.map(|e| self.expr(e)).transpose()?;
             return self.visit(method, list, callable, seed);
         }
+        if let Some(op) = perry_input::PromiseOperation::from_hir(e) {
+            use perry_input::PromiseOperation;
+            let (mode, value) = match op {
+                PromiseOperation::Timer(duration, value) => {
+                    let delay = match duration {
+                        Some(d) => self.expr(d)?,
+                        None => self
+                            .body
+                            .constant(self.types.number_literal(1.), Provenance::Scalar),
+                    };
+                    (Suspension::Timer(delay), value)
+                }
+                PromiseOperation::Reject(value) => (Suspension::Reject, value),
+                PromiseOperation::Resolve(value) => (Suspension::Resolve, value),
+            };
+            let v = self.optional(value)?;
+            return Ok(self.body.resume(v, mode));
+        }
         let run = |op, x| Expression::Run(op, x, None, None);
         let op = match e {
+            Expr::Await(inner, _) => {
+                let result = self.expr(inner)?;
+                return Ok(self.body.resume(result, Suspension::Await(self.handler)));
+            }
             Expr::FuncRef(id) => {
                 let template = self
                     .index

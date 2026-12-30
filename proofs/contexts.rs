@@ -8,7 +8,7 @@ type Aliases=Map<(u32,u32),Slot>;
 type Groups=Map<u32,Vec<InstanceId>>;
 pub(super) open spec fn heap(p:History,s:Slot,t:&TypeTable)->Option<OriginId> {
     match evidence(published(p,s)) {
-        Evidence::One(Value {ty,origin:Provenance::Object(id)}) if t.form(ty) is RecordLiteral || t.form(ty) is ListLiteral=>Some(id),
+        Evidence::One(Value {ty,origin:Provenance::Object(id)}) if t.form(ty) is RecordLiteral || t.form(ty) is ListLiteral || t.form(ty) is PromiseView=>Some(id),
         _=>None,
     }
 }
@@ -51,7 +51,7 @@ impl Dispatch<'_> {
         let output=k==c.body.arity;
         let local=if output {(y.env())(Place::Result)}else{y.at(k as u32)};
         let r=if output {c.site.result}else{c.operands()[k]};
-        if (if output {!c.body.asynchronous}else{k<c.operands().len()}) && heap(p,x.at(r),self.types) is Some
+        if (output || k<c.operands().len()) && heap(p,x.at(r),self.types) is Some
         {match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None}}else{None}
     }
     pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<RegisterPlan>)->Key {
@@ -73,9 +73,10 @@ impl Context {
         }
     }
     pub(super) open spec fn output(self,p:History,d:&Dispatch)->Slot{
-        match self.offer(p,d,d.summary(self.actor.0 as int).arity as int) {
-            Some(a)=>a.source,
-            None=>self.projected(p,d,(self.actor.env())(Place::Result)),
+        let body=d.summary(self.actor.0 as int);
+        match self.offer(p,d,body.arity as int) {
+            Some(a) if !body.asynchronous=>a.source,
+            _=>self.projected(p,d,(self.actor.env())(Place::Result)),
         }
     }
     pub(super) open spec fn children(self,p:History,d:&Dispatch,x:Seq<(OriginId,Slot)>)->Aliases {
@@ -84,7 +85,11 @@ impl Context {
     pub(super) open spec fn bound(self,p:History,d:&Dispatch,j:usize,v:Seq<RegisterPlan>,base:Aliases,n:nat)->Aliases decreases n {
         if n==0 {base} else {
             let prev=self.bound(p,d,j,v,base,(n-1) as nat);
-            match d.pair(p,self.actor,j,n-1) {Some((o,r))=>prev.insert(o.0,v[r as int].source),None=>prev}
+            let c=d.at(self.actor.0 as int,j as int);
+            match d.pair(p,self.actor,j,n-1) {
+                Some((o,r))=>prev.insert(o.0,if n-1==c.body.arity && c.pending(){self.projected(p,d,c.exits()[0])}else{v[r as int].source}),
+                None=>prev,
+            }
         }
     }
     #[verifier::opaque]

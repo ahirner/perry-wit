@@ -9,8 +9,8 @@ impl View for Calls {
 }
 
 broadcast use vstd::std_specs::vec::lemma_vec_obeys_view_eq;
-use crate::dependencies::subset;
 use vstd::std_specs::hash::hash_map_inv;
+use crate::body::Summary;
 type Code=Seq<Summary>;
 pub(super) open spec fn calls(b:Summary)->nat {b.calls@.len()}
 impl Frames {
@@ -26,21 +26,9 @@ impl Frames {
         &&& self.items@.len()<=u32::MAX && self.known(c)
         &&& forall |s:(u32,usize)| self.edges@.contains_key(s) ==> (#[trigger] self.edges@[s].target).0<self.items@.len()
     }
-    pub(super) open spec fn free(self,c:Code,r:usize,i:int,j:int,x:Seq<bool>)->bool {
-        &&& x.len()==self.items@.len()
-        &&& forall |k:int| 0<=k<r ==> !#[trigger] x[k]
-        &&& forall |u:u32,v:usize| (u<i || (u==i && v<j)) && v<c[self.items@[u as int].0 as int].calls@.len()
-            && #[trigger] self.edges@.contains_key((u,v))
-            ==> (x[self.edges@[(u,v)].target.0 as int] ==> x[u as int])
-    }
-    pub(super) open spec fn reachable(self,c:Code,r:usize,x:Seq<bool>)->bool {
-        let n=self.items@.len() as int;
-        let y=x.map_values(|v:bool|!v);
-        self.free(c,r,n,0,y) && forall |z:Seq<bool>| #[trigger] self.free(c,r,n,0,z) ==> subset(z,y)
-    }
-    spec fn state(self,c:Code,r:usize,i:int,j:int,d:Dependencies)->bool {
-        &&& d.valid() && d.size()==self.items@.len()
-        &&& forall |m:Seq<bool>| #![trigger d.admits(m)] #![trigger self.free(c,r,i,j,m)] d.admits(m) <==> self.free(c,r,i,j,m)
+    #[verifier::inline]
+    pub(super) open spec fn graph(self,c:Code)->Graph {
+        Graph {items:self.items@,edges:self.edges@,code:c}
     }
     pub(super) open spec fn roots(self)->bool { self.edges@==IMap::empty() && self.homes@==Map::empty() }
     pub(super) open spec fn valid_site(self,c:Code,i:int,j:int)->bool {
@@ -49,6 +37,32 @@ impl Frames {
 }
 
 
+pub(super) ghost struct Graph {
+    pub(super) items:Seq<TemplateId>,
+    pub(super) edges:IMap<(u32,usize),Edge>,
+    pub(super) code:Code,
+}
+impl Graph {
+    pub(super) open spec fn site(self,s:(u32,usize))->bool {
+        s.0<self.items.len() && s.1<self.code[self.items[s.0 as int].0 as int].calls@.len()
+    }
+    pub(super) open spec fn covers(self,r:usize,x:spec_fn(u32)->bool)->bool {
+        &&& forall |i:u32| i<r ==> #[trigger] x(i)
+        &&& forall |s:(u32,usize)| self.site(s) && x(s.0) && #[trigger] self.edges.contains_key(s)
+            ==> x(self.edges[s].target.0)
+    }
+    pub(super) open spec fn necessary(self,r:usize,i:u32)->bool {
+        forall |m:spec_fn(u32)->bool| #[trigger] self.covers(r,m) ==> m(i)
+    }
+    pub(super) open spec fn reachable(self,r:usize,x:Seq<bool>)->bool {
+        &&& x.len()==self.items.len()
+        &&& self.covers(r,|i:u32|x[i as int])
+        &&& forall |i:u32| i<x.len() && #[trigger] x[i as int] ==> self.necessary(r,i)
+    }
+    pub(super) open spec fn complete(self,x:Seq<bool>)->bool {
+        forall |s:(u32,usize)| self.site(s) && x[s.0 as int] ==> #[trigger] self.edges.contains_key(s)
+    }
+}
 pub(super) type Shapes=Seq<FramePlan>;
 type Rank=Seq<usize>;
 type Ports=(crate::TypeHandle,Seq<crate::TypeHandle>);
@@ -85,6 +99,7 @@ pub(super) open spec fn observations(n:nat,at:spec_fn(int)->FramePlan)->crate::l
     }
 }
 impl Candidates {
+    #[verifier::inline]
     pub(super) open spec fn graph(self)->bool{
         forall |i:int| live(self.items@,i) ==> (#[trigger] self.items@[i]).safe(self.items@.len())
     }

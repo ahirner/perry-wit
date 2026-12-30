@@ -25,6 +25,7 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
 {
     Control(Branch),
     CheckBinding(Register),
+    Resume(Register, Suspension, Register),
     Invoke(C),
     Callable(Register, Register),
     Copy(Register, D),
@@ -34,6 +35,15 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Access(M),
     Literal(Register, Value),
     Allocate(Register, A),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Suspension {
+    Await(Option<Register>),
+    Forward,
+    Timer(Register),
+    Resolve,
+    Reject,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,7 +102,6 @@ pub(super) struct Capture {
 #[derive(Default)]
 pub(super) struct Summary {
     pub(super) asynchronous: bool,
-    pub(super) adapter: bool,
     pub(super) environment: Vec<Capture>,
     pub(super) links: Vec<Link>,
     pub(super) block: usize,

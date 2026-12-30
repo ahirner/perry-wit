@@ -90,12 +90,8 @@ impl Kernel {
             }
         }
         let n = self.frames.items.len();
-        let active = self.frames.live(code, roots);
-        proof_decl! {
-            let ghost reached=tables;
-            let ghost sites=reached.sites(self.frames,code@,active@,n as int,0);
-        }
-        tables.activate(&self.frames, code, &active);
+        proof_decl! {let ghost basis=tables;}
+        let (active, complete) = tables.activate(&self.frames, code, roots);
         proof_decl! {let ghost raw=self.frames;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.frames.items==raw.items,self.frames.edges==raw.edges,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
         for i in 0..n {
@@ -157,16 +153,8 @@ impl Kernel {
         }
         self.frames.active = active;
         proof_decl! {
-            let ghost mask=self.frames.active@.map_values(|v:bool|!v);
-            assert forall |z:Seq<bool>| #[trigger] self.frames.free(code@,roots,n as int,0,z)
-                implies crate::dependencies::subset(z,mask) by {
-                assert(self.frames.free(code@,roots,n as int,0,z));
-                assert(self.frames.items@==raw.items@ && self.frames.edges@==raw.edges@);
-                assert(raw.free(code@,roots,n as int,0,z));
-            }
-            assert(self.frames.reachable(code@,roots,self.frames.active@));
+            assert(self.frames.graph(code@)==raw.graph(code@));
         }
-
         let d = Dispatch {
             frames: &self.frames,
             code,
@@ -176,20 +164,30 @@ impl Kernel {
             assert forall |i:u32,j:usize| self.frames.valid_site(code@,i as int,j as int) &&
                 self.frames.edges@.contains_key((i,j)) implies #[trigger] d.assigned(i,j) by {
                 let t=self.frames.edges@[(i,j)].target.0 as int;
+                assert(self.frames.graph(code@).site((i,j)));assert(self.frames.graph(code@).edges.contains_key((i,j)));
                 assert(self.frames.active@[t]);
             }
         }
         proof_decl! {self.admission(d);let ghost solved=self.rows;}
-        let image = self.rows.plan(&d, render, roots, tables.store.source)?;
         proof_decl! {
-            self.admission(d);
-            if image is Some {
-                let b=image.unwrap();
-                assert(reached.selected(raw,sites,b.origins@));
-                assert(solved.handoff::<I>(&d,b,roots));
+            if complete {
+                assert forall |i:u32,j:usize| self.frames.valid_site(code@,i as int,j as int) implies #[trigger] d.assigned(i,j) by {
+                    assert(self.frames.graph(code@).site((i,j)));
+                    assert(self.frames.graph(code@).edges.contains_key((i,j)));
+                }
+            } else {
+                let s=choose |s:Site|self.frames.graph(code@).site(s) && self.frames.active@[s.0 as int] && !self.frames.edges@.contains_key(s);
+                assert(!d.assigned(s.0,s.1));
             }
+            assert(complete==d.resolved());
         }
-        Ok(image)
+        if !complete {
+            return Ok(None);
+        }
+        let image = self.rows.plan(&d, render, roots, tables.store.source)?;
+        proof_decl! { self.admission(d); assert(solved.handoff::<I>(&d,image,roots));
+        assert(basis.selected(raw,Tables::bound_sites(raw,ISet::new(|s:Site|raw.graph(code@).site(s) && active@[s.0 as int])),image.origins@)); }
+        Ok(Some(image))
     }
 }
 
@@ -393,7 +391,6 @@ impl Kernel {
         proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
         let b = code.get(template.index())?;
         let call = Invocation {
-            adapter: body.adapter,
             caller: owner,
             site,
             template,
@@ -601,45 +598,105 @@ impl Tables {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Tables {
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires
-        f.wired(code@),active@.len()==f.items@.len(),old(self).partition(),old(self).bound(*f),
-        ensures old(self).selected(*f,old(self).sites(*f,code@,active@,active@.len() as int,0),final(self).store.source@),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires
+        f.wired(code@),roots<=f.items@.len(),old(self).partition(),old(self).bound(*f),
+        ensures f.graph(code@).reachable(roots,out.0@),out.1==f.graph(code@).complete(out.0@),
+            old(self).selected(*f,Self::bound_sites(*f,ISet::new(|s:Site|f.graph(code@).site(s) && out.0@[s.0 as int])),final(self).store.source@),
             final(self).module==old(self).module))]
-    fn activate(&mut self, f: &Frames, code: &[Summary], active: &[bool]) {
-        proof_decl! {reveal(Tables::ranges);}
-        proof_decl! {assert(self.selected(*f,self.sites(*f,code@,active@,0,0),self.store.source@)) by {reveal(Tables::selected);}}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.store.source@.len()==old(self).store.source@.len(),
-            old(self).selected(*f,old(self).sites(*f,code@,active@,i as int,0),self.store.source@)))]
-        for i in 0..active.len() {
-            if !active[i] {
-                proof_decl! {assert(old(self).sites(*f,code@,active@,i as int,0)=~=old(self).sites(*f,code@,active@,i+1,0));}
-                continue;
-            }
-            let n = code[f.items[i].index()].calls.len();
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.store.source@.len()==old(self).store.source@.len(),
-                old(self).selected(*f,old(self).sites(*f,code@,active@,i as int,j as int),self.store.source@)))]
+    fn activate(&mut self, f: &Frames, code: &[Summary], roots: usize) -> (Vec<bool>, bool) {
+        proof_decl! {reveal(Tables::ranges);broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_len};}
+        let mut active = vec![false; f.items.len()];
+        let mut queue = Vec::with_capacity(f.items.len());
+        let mut complete = true;
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant active@.len()==f.items@.len(),queue@.len()==i,queue@.no_duplicates(),
+            forall |k:int|0<=k<i ==> #[trigger] queue@[k]==k,
+            forall |k:int|0<=k<active@.len() ==> #[trigger] active@[k]==(k<i),
+            forall |k:u32| #[trigger] queue@.contains(k)==(k<i)))]
+        for i in 0..roots {
+            active[i] = true;
+            queue.push(i as u32);
+        }
+        let mut cursor = 0;
+        proof_decl! {assert(queue@.take(0) =~= seq![]);
+        assert(Self::scanned(*f,code@,seq![],0,0) =~= ISet::<Site>::empty());
+        assert forall |i:u32| i<roots implies #[trigger] f.graph(code@).necessary(roots,i) by {}
+        assert(Self::bound_sites(*f,Self::scanned(*f,code@,seq![],0,0)) =~= ISet::<Site>::empty());
+        assert(self.selected(*f,ISet::empty(),self.store.source@)) by {reveal(Tables::selected);}}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant cursor<=queue@.len(),
+            old(self).frontier(*f,code@,roots,active@,queue@,Self::scanned(*f,code@,queue@.take(cursor as int),0,0),complete,self.store.source@),
+            decreases usize::MAX-cursor))]
+        while cursor < queue.len() {
+            let from = queue[cursor];
+            let n = code[f.items[from as usize].index()].calls.len();
+            proof_decl! {let ghost done=queue@.take(cursor as int);
+            assert(Self::scanned(*f,code@,done,from,0) =~= Self::scanned(*f,code@,done,0,0));
+            assert(queue@.contains(from));}
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant cursor<queue@.len(),queue@[cursor as int]==from,queue@.take(cursor as int)==done,
+                old(self).frontier(*f,code@,roots,active@,queue@,Self::scanned(*f,code@,done,from,j as int),complete,self.store.source@)))]
             for j in 0..n {
-                proof_decl! {let ghost key=(i as u32,j);
-                    let ghost m=old(self).sites(*f,code@,active@,i as int,j as int);
-                    let ghost b=old(self).sites(*f,code@,active@,i as int,j+1);
+                proof_decl! {
+                    let ghost key=(from,j);
+                    let ghost seen=Self::scanned(*f,code@,done,from,j as int);
+                    let ghost m=Self::bound_sites(*f,seen);
+                    let ghost after=Self::scanned(*f,code@,done,from,j+1);
+                    assert(after =~= seen.insert(key));
                     let ghost u=self.store.source@;
+                    let ghost prior=queue@;
                 }
-                if let Some(edge) = f.edges.at(InstanceId(i as u32), j) {
-                    let xs = &edge.inputs;
-                    if !xs.is_empty() {
-                        let end = self.cells[edge.target.index()].limit;
-                        let start = end - xs.len();
-                        self.store.source.as_mut_slice()[start..end].copy_from_slice(xs.as_slice());
-                        proof_decl! {
-                            assert(b =~= m.insert(key));
-                            old(self).install(*f,m,key,u,self.store.source@);
+                if let Some(edge) = f.edges.at(InstanceId(from), j) {
+                    let target = edge.target.index();
+                    proof_decl! {
+                        assert(queue@.contains(from));
+                        assert(f.graph(code@).necessary(roots,from));
+                        assert forall |m:spec_fn(u32)->bool| #[trigger] f.graph(code@).covers(roots,m) implies m(edge.target.0) by {
+                            assert(m(from)); assert(f.graph(code@).edges.contains_key(key));assert(f.graph(code@).site(key));
                         }
                     }
+                    if !active[target] {
+                        active[target] = true;
+                        queue.push(edge.target.0);
+                        proof_decl! { assert(queue@.take(cursor as int) =~= prior.take(cursor as int)); }
+                    }
+                    let xs = &edge.inputs;
+                    if !xs.is_empty() {
+                        let end = self.cells[target].limit;
+                        let start = end - xs.len();
+                        self.store.source.as_mut_slice()[start..end].copy_from_slice(xs.as_slice());
+                        proof_decl! {assert(Self::bound_sites(*f,after) =~= m.insert(key));
+                        old(self).install(*f,m,key,u,self.store.source@);}
+                    }
+                } else {
+                    complete = false;
                 }
-                proof_decl! {if !b.contains(key) {assert(b =~= m);}}
+                proof_decl! {
+                    if !Self::bound_sites(*f,after).contains(key){assert(Self::bound_sites(*f,after) =~= m);}
+                    assert(after.subset_of(f.edges@.dom())==(seen.subset_of(f.edges@.dom()) && f.edges@.contains_key(key)));
+                    assert forall |s:Site| #[trigger] after.contains(s) && f.edges@.contains_key(s)
+                        implies active@[f.edges@[s].target.0 as int] by {if s!=key {assert(seen.contains(s));}}
+                    assert forall |i:u32| i<active@.len() && #[trigger] active@[i as int] implies f.graph(code@).necessary(roots,i) by {}
+                    assert(old(self).frontier(*f,code@,roots,active@,queue@,after,complete,self.store.source@));
+                }
             }
-            proof_decl! {assert(old(self).sites(*f,code@,active@,i as int,n as int)=~=old(self).sites(*f,code@,active@,i+1,0));}
+            proof_decl! {assert(queue@.take(cursor+1) =~= done.push(from));
+            assert(Self::scanned(*f,code@,queue@.take(cursor+1),0,0) =~= Self::scanned(*f,code@,done,from,n as int));}
+            cursor += 1;
         }
+        proof_decl! {
+            assert(queue@.take(cursor as int) =~= queue@);
+            let ghost all=Self::scanned(*f,code@,queue@,0,0);
+            let ghost live=|i:u32| active@[i as int];
+            assert forall |s:Site| f.graph(code@).site(s) && live(s.0) && #[trigger] f.edges@.contains_key(s)
+                implies live(f.edges@[s].target.0) by {assert(all.contains(s));}
+            if complete {
+                assert forall |s:Site| f.graph(code@).site(s) && active@[s.0 as int] implies #[trigger] f.edges@.contains_key(s) by {assert(all.contains(s));}
+            } else {
+                let s=choose |s:Site| all.contains(s) && !f.edges@.contains_key(s);
+                assert(!f.graph(code@).edges.contains_key(s));assert(f.graph(code@).site(s));
+                assert(!f.graph(code@).complete(active@));
+            }
+            assert(Self::scanned(*f,code@,queue@,0,0) =~= ISet::new(|s:Site| f.graph(code@).site(s) && active@[s.0 as int]));
+        }
+        (active, complete)
     }
 }
 

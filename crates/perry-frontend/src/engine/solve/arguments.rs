@@ -13,7 +13,7 @@ use crate::engine::{
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires body.defined(),old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
-        ensures ok ==> final(self).contract==contract && final(self).adapter && final(self).asynchronous==body.asynchronous,final(self).adapter(t,callee,params(contract,t,body),ok)))]
+        ensures ok ==> final(self).contract==contract && final(self).asynchronous==body.asynchronous,final(self).adapter(t,callee,params(contract,t,body),body.asynchronous,ok)))]
     pub(super) fn adapt(
         &mut self,
         t: &TypeTable,
@@ -120,13 +120,17 @@ impl Summary {
             proof_decl! {assert(arguments@ =~= positions(params.len(),(i+1) as nat));}
             i += 1;
         }
-        if i >= LOCAL_LIMIT as usize {
+        if i >= LOCAL_LIMIT as usize - (body.asynchronous as usize) {
             return false;
         }
         self.requests = inputs;
         let result = self.call(super::body::Callee::Direct(callee), arguments, None, None);
+        let result = if body.asynchronous {
+            self.resume(result, super::body::Suspension::Forward)
+        } else {
+            result
+        };
         self.effects.push(Effect::Copy(result, Place::Result));
-        self.adapter = true;
         self.asynchronous = body.asynchronous;
         self.contract = contract;
         true

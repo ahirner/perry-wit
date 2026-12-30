@@ -46,7 +46,7 @@ impl TyKind {
                     }
                     Literal(_) => Class::Scalar(Primitive::String),
                     Fixed(Aggregate::Record(_)) | Indexed { .. } => Class::Record,
-                    Promise(..) => Class::Promise,
+                    PromiseView | Promise(..) => Class::Promise,
                     Fixed(Aggregate::Array(_) | Aggregate::Tuple(_)) => Class::List,
                     Signature { .. } | Func(_) | ClassConstructor(_) => Class::Callable,
                     _ => Class::Other,

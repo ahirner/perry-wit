@@ -34,6 +34,7 @@ impl Child {
 
 pub(crate) enum Body {
     List(super::Cell),
+    Promise(super::Cell),
     Values(Vec<Primitive>, Record),
     Cases(Vec<Branch>),
 }

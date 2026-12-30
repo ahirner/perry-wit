@@ -10,7 +10,7 @@ impl Fact {
         match self {
             Self::Publish(i,_)|Self::Declare(i,..)=>i,
             Self::Site(a)=>a.at(),
-            Self::Consume(_,Use::Copy(j)|Use::Callable(j)|Use::Builtin(_,j)|Use::Unary(_,j)|Use::Binary(_,_,j))=>j,
+            Self::Consume(_,Use::Copy(j)|Use::Resume(_,j)|Use::Resolve(_,j)|Use::Callable(j)|Use::Builtin(_,j)|Use::Unary(_,j)|Use::Binary(_,_,j))=>j,
             Self::Consume(_,Use::Select(_,_,p)|Use::Name(_,_,p))=>p.slot(),
         }
     }
@@ -24,6 +24,8 @@ impl Fact {
             Self::Site(a)=>Self::Site(crate::member::Access{port:port(a.port),..a}),
             Self::Consume(i,u)=>Self::Consume(q(i),match u {
                 Use::Copy(j)=>Use::Copy(q(j)),
+                Use::Resume(p,j)=>Use::Resume(p,q(j)),
+                Use::Resolve(o,j)=>Use::Resolve(o,q(j)),
                 Use::Callable(j)=>Use::Callable(q(j)),
                 Use::Builtin(p,j)=>Use::Builtin(p,q(j)),
                 Use::Binary(op,r,j)=>Use::Binary(op,q(r),q(j)),

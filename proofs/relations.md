@@ -20,6 +20,18 @@ For the collecting semantics, a query asks whether a consequence holds in every 
 
 For the execution semantics, a source step and its typed implementation must have the same visible result or exception and leave related states. The empty prefix preserves the initial state. If each step preserves the relation, replacing any traversed prefix preserves every allowed continuation. This includes a jump back to an earlier instruction. The statement concerns every finite prefix, so it requires no bound on recursion or the number of loop visits. A silent implementation step can change temporary values only while preserving the relation. Progress must be justified separately to rule out unbounded silent execution.
 
+## Reachable calls
+
+Observe each root after any finite sequence of call positions. An observation can reach a body, encounter a missing target at an actual call, or ask for a position that does not exist. Only the second prevents emission. The live bodies are the intersection of all sets containing the roots and closed under existing call edges. Thus an unresolved call in a discarded application cannot reject the program. A new copy of an edge cannot change the intersection.
+
+A placement covers this intersection when it represents the roots and maps every outgoing call to a placement of the corresponding target. This statement also applies to a recursive component. It does not depend on the order in which the graph is visited. Each visited application supplies one complete argument binding, with no mixing between two incoming edges.
+
+## Calls and suspension
+
+Observe a call by its target, payload layout, normal or exceptional outcome and the point at which the caller can see it. An ordinary call exposes a synchronous result immediately and an async result as a promise. An explicit await resumes in a reaction job, even for an already fulfilled value. A synchronous exception while evaluating its operand precedes suspension. Forwarding at an async export passes the settled outcome to the host without an extra job. In every case the object carried by a successful outcome keeps its identity. The surrounding handler receives a rejection at the await, never at the creation of a pending promise.
+
+A call produces a value. A synchronous function can return someone else's promise. Await and async return therefore observe the value at their input, including a promise passed through an alias or an ordinary helper. Each promise owns separate fulfillment and rejection channels. A reader sees the corresponding payload in every closed extension of the facts. The request names the promise layout. The producer selects storage for its payload from the fulfillment slot projected through the caller’s aliases. A write through an awaited reference can therefore affect the original allocation even when an intermediate function returns a container holding the promise.
+
 ## Abrupt completion
 
 An observation of a computation includes its completed writes and one completion. Returning and throwing the same value are distinguishable. Composing with an ordinary continuation passes it the normal value only. Composing with a handler passes it the exceptional value only. Either composition preserves writes made before the transfer, in order. A handler cannot handle its own failure. A suspended result belongs to its promise until resumed.

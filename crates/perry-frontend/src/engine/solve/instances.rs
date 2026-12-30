@@ -1,4 +1,4 @@
-use super::{Idx, InstanceId, TemplateId, body::Summary, dependencies::Dependencies};
+use super::{Idx, InstanceId, TemplateId};
 #[derive(Default)]
 pub(super) struct Frames {
     pub(super) items: Vec<TemplateId>,
@@ -59,34 +59,6 @@ impl Calls {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Frames {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.wired(code@),roots<=self.items@.len(),ensures self.reachable(code@,roots,out@)))]
-    pub(super) fn live(&self, code: &[Summary], roots: usize) -> Vec<bool> {
-        let n = self.items.len();
-        let mut d = Dependencies::new(n);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,i,0,0,d)))]
-        for i in 0..roots {
-            d.constrain(i, false);
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,roots,i as int,0,d)))]
-        for i in 0..n {
-            let b = &code[self.items[i].index()];
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,roots,i as int,j as int,d)))]
-            for j in 0..b.calls.len() {
-                if let Some(edge) = self.edges.at(InstanceId(i as u32), j) {
-                    d.require(edge.target.index(), i);
-                }
-            }
-        }
-        let mut live = d.greatest();
-        proof_decl! { let ghost dead=live@; }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant live@.len()==n,
-            forall |k:int| 0<=k<n ==> #[trigger] live@[k]==(dead[k]!=(k<i))))]
-        for i in 0..n {
-            live[i] = !live[i];
-        }
-        proof_decl! {assert(live@.map_values(|v:bool| !v) =~= dead);}
-        live
-    }
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).items@.len()<=u32::MAX,ensures
         out.index()==old(self).items@.len(),
         *final(self)==(Self{items:final(self).items,..*old(self)}),final(self).items@==old(self).items@.push(template)

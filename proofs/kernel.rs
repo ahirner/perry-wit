@@ -408,12 +408,22 @@ impl Tables {
             e.target.0<self.cells@.len() && (e.inputs@.len()>0 ==> e.inputs@.len()==self.cells@[e.target.0 as int].width())
         }
     }
-    spec fn sites(self,f:Frames,code:Code,a:Seq<bool>,i:int,j:int)->ISet<Site> {
-        ISet::new(|s:Site| {
-            let u=s.0 as int;
-            (u<i || (u==i && s.1<j)) && u<a.len() && a[u] && s.1<code[f.items@[u].0 as int].calls@.len()
-                && f.edges@.contains_key(s) && f.edges@[s].inputs@.len()>0
-        })
+    spec fn scanned(f:Frames,c:Code,x:Seq<u32>,i:u32,n:int)->ISet<Site>{
+        ISet::new(|s:Site|f.graph(c).site(s) && (x.contains(s.0) || (s.0==i && s.1<n)))
+    }
+    spec fn bound_sites(f:Frames,sites:ISet<Site>)->ISet<Site> {
+        ISet::new(|s:Site|sites.contains(s) && f.edges@.contains_key(s) && f.edges@[s].inputs@.len()>0)
+    }
+    spec fn frontier(self,f:Frames,c:Code,r:usize,x:Seq<bool>,q:Seq<u32>,scanned:ISet<Site>,ok:bool,v:Seq<OriginId>)->bool {
+        &&& x.len()==f.items@.len() && v.len()==self.store.source@.len() && q.no_duplicates()
+        &&& forall |j:int| 0<=j<q.len() ==> #[trigger] q[j]<x.len()
+        &&& forall |i:u32| i<x.len() ==> (#[trigger] q.contains(i) == x[i as int])
+        &&& forall |i:u32| i<r ==> #[trigger] x[i as int]
+        &&& forall |i:u32| i<x.len() && #[trigger] x[i as int] ==> f.graph(c).necessary(r,i)
+        &&& forall |s:Site| #[trigger] scanned.contains(s) && f.edges@.contains_key(s)
+            ==> x[f.edges@[s].target.0 as int]
+        &&& ok == scanned.subset_of(f.edges@.dom())
+        &&& self.selected(f,Self::bound_sites(f,scanned),v)
     }
     spec fn row(self,f:Frames,s:Site)->Application { self.cells@[f.edges@[s].target.0 as int] }
     spec fn exposed(self,f:Frames,sites:ISet<Site>,k:int)->bool {
@@ -500,7 +510,7 @@ impl Kernel {
     spec fn binding(self,c:Code,r:Reader,id:InstanceId)->Invocation<'static> {
         let b=c[candidate(self.frames.items@,r.0)];
         let k=self.frames.items@[id.0 as int];
-        Invocation{caller:r.0,site:&b.calls@[r.1 as int],adapter:b.adapter,template:k,body:&c[k.0 as int]}
+        Invocation{caller:r.0,site:&b.calls@[r.1 as int],template:k,body:&c[k.0 as int]}
     }
     #[verifier::opaque]
     spec fn exchange(rows:Transfer,y:Facts,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,q:Facts,edge:Edge)->bool {

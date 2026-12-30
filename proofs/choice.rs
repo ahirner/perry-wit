@@ -50,7 +50,7 @@ impl TypeTable {
     spec fn combination(&self,k:Class,s:Seq<Ty>,body:Body)->bool {
         exists |r:Seq<PropertiesId>,c:Seq<Primitive>|
             #[trigger] self.collected(k,s,r,c) && match body {
-                Body::List(_)=>false,
+                Body::List(_)|Body::Promise(_)=>false,
                 Body::Values(a,v)=>c==a@ && self.product(r,v) &&
                     (k is Tagged || (k is Record && !self.distinct_tags(r))),
                 Body::Cases(a)=> k is Record &&

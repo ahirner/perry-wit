@@ -519,7 +519,6 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             Vec::new(),
         )
         .unwrap()
-        .unwrap()
         .plans;
     assert!(matches!(
         updated[envelope.index()].boundary,
@@ -753,7 +752,6 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     let updated = graph
         .rows
         .plan(&dispatch, layouts, 1, Vec::new())
-        .unwrap()
         .unwrap()
         .plans;
     for (i, (a, b)) in frames.iter().zip(&updated).enumerate() {
