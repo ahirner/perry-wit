@@ -145,11 +145,16 @@ pub(super) struct MemberInstruction {
     pub(super) command: Instruction<Ty, super::member::Reference>,
 }
 
+pub(super) enum Probe {
+    Indexed,
+    Iterator,
+}
+
 pub(super) struct Traversal<'a> {
     pub member: &'a MemberInstruction,
     pub destination: Slot,
     pub extent: Extent,
-    pub length: &'static str,
+    pub probe: Probe,
     pub first: u32,
     pub guard: CompareOp,
     pub step: UpdateOp,
@@ -166,7 +171,11 @@ impl MemberInstruction {
             member: self,
             destination,
             extent,
-            length: "length",
+            probe: if matches!(self.command.route, perry_mir::site::Route::General) {
+                Probe::Iterator
+            } else {
+                Probe::Indexed
+            },
             first: 0,
             guard: CompareOp::Lt,
             step: UpdateOp::Increment,

@@ -94,47 +94,15 @@ pub(super) fn each(
     regs: &mut Registers,
     walk: Traversal<'_>,
 ) -> Result<()> {
-    use mir::Intrinsic as I;
-    let general = matches!(walk.member.command.route, Route::General);
-    let at = flow.each(
-        ctx,
-        types,
-        &walk,
-        |b, c, m| {
-            let v = acquire(b, c, regs, m)?;
-            Ok(if general {
-                Code { block: b, types }.json(c, v)
-            } else {
-                v
-            })
-        },
-        |code, ctx, source, length| {
-            if general {
-                let key = code.text(ctx, length);
-                let name = code.json(ctx, key);
-                let value = code.lookup(ctx, source, name);
-                code.number(ctx, value)
-            } else {
-                let n = put(code.block, mir::ArrayLenOp::new(ctx, source), ctx);
-                code.cast(ctx, n, types.number)
-            }
-        },
-    )?;
-    if let Some((source, i)) = at {
+    if let Some((source, i)) = flow.each(ctx, types, &walk, |b, c, m| acquire(b, c, regs, m))? {
         let code = flow
             .code(types)
             .ok_or_else(|| Diagnostic::internal("missing loop body"))?;
-        let out = if general {
-            let k = code.json(ctx, i);
-            let key = code.service(ctx, I::JsonPropertyKey, vec![k]);
-            code.lookup(ctx, source, key)
-        } else {
-            put(
-                code.block,
-                mir::ArrayGetOp::new(ctx, source, i).to_diag(ctx)?,
-                ctx,
-            )
-        };
+        let out = put(
+            code.block,
+            mir::ArrayGetOp::new(ctx, source, i).to_diag(ctx)?,
+            ctx,
+        );
         store(code, ctx, plan, regs, walk.destination.0.1, out)?;
     }
     Ok(())

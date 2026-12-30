@@ -1,7 +1,7 @@
 use super::{scalar::Code, value::Block};
 use crate::engine::solve::{
     issue::Domain,
-    root::{MemberInstruction, Traversal},
+    root::{MemberInstruction, Probe, Traversal},
 };
 use crate::engine::{relation::Register, solve::body::Branch, types::NameId};
 use perry_hir::ir::UpdateOp;
@@ -225,7 +225,6 @@ impl Flow {
         types: &RegisterTypes,
         walk: &Traversal<'_>,
         acquire: impl FnOnce(Block, &mut Context, &MemberInstruction) -> Result<Value>,
-        length: impl FnOnce(Code<'_>, &mut Context, Value, &str) -> Value,
     ) -> Result<Option<(Value, Value)>> {
         let Some(block) = self.current else {
             self.stack.push(Scope::Unreachable);
@@ -234,21 +233,38 @@ impl Flow {
         let source = acquire(block, ctx, walk.member)?;
         let repeat = BasicBlock::new(ctx, None, vec![types.number]);
         repeat.insert_at_back(self.region, ctx);
-        let at = match walk.extent {
-            Extent::Snapshot => block,
-            Extent::Live => repeat,
+        use super::value::put;
+        use perry_mir::{ArrayLenOp, ArrayNewOp, Intrinsic as I};
+        let init = Code { block, types };
+        let head = Code {
+            block: repeat,
+            types,
         };
-        let limit = length(Code { block: at, types }, ctx, source, walk.length);
-        let first = Code { block, types }.literal(ctx, f64::from(walk.first));
+        let first = init.literal(ctx, f64::from(walk.first));
+        let at = repeat.deref(ctx).get_argument(0);
+        let (items, key, position, limit) = match walk.probe {
+            Probe::Indexed => {
+                let bound = match walk.extent {
+                    Extent::Snapshot => init,
+                    Extent::Live => head,
+                };
+                let n = put(bound.block, ArrayLenOp::new(ctx, source), ctx);
+                (source, at, at, bound.cast(ctx, n, types.number))
+            }
+            Probe::Iterator => {
+                let input = init.json(ctx, source);
+                let fixed = init.flag(ctx, matches!(walk.extent, Extent::Snapshot));
+                let bound = init.service(ctx, I::JsonIterationBound, vec![input, fixed]);
+                let empty = init.service(ctx, I::JsonUndefined, vec![]);
+                let slot = put(block, ArrayNewOp::new(ctx, types.dynamic, vec![empty]), ctx);
+                let pos = head.service(ctx, I::JsonIteratorNext, vec![input, at, slot, bound]);
+                (slot, first, pos, init.literal(ctx, f64::INFINITY))
+            }
+        };
         perry_mir::BrOp::new(ctx, repeat, vec![first])
             .get_operation()
             .insert_at_back(block, ctx);
-        let position = repeat.deref(ctx).get_argument(0);
-        let test = Code {
-            block: repeat,
-            types,
-        }
-        .compare(ctx, walk.guard, Domain::Number, position, limit);
+        let test = head.compare(ctx, walk.guard, Domain::Number, position, limit);
         let body = fresh(ctx, self.region);
         let exit = fresh(ctx, self.region);
         split(ctx, repeat, test, body, exit);
@@ -259,7 +275,7 @@ impl Flow {
             cursor: Some((position, walk.step)),
         });
         self.current = Some(body);
-        Ok(Some((source, position)))
+        Ok(Some((items, key)))
     }
 
     pub(super) fn transfer(

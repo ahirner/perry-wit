@@ -121,7 +121,7 @@ pub(in crate::json) fn next(
                 let item = view.project([0, 1]).materialize(read, |[key, value]| {
                     let first = read(key);
                     let second = if key == value { first } else { read(value) };
-                    snapshot(ARRAY, [first, second].into_iter().map(|v| (v, null_mut())))
+                    pair(first, second)
                 });
                 (index, seq(entry), item)
             })

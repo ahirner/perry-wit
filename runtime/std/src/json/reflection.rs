@@ -328,33 +328,70 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
     method.position(f64::from(index))
 }
 
-/// Advance a built-in Map or Set iterator.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
+pub(super) fn iterator_kind(value: Json) -> Option<IteratorView> {
+    boxed_iterator(value).or_else(|| view::iterator_kind(value))
+}
+
+fn collection_item(iter: Json) -> Option<Json> {
     if let Some(item) = view::collections::advance_cursor(iter) {
-        return iter_result(item.unwrap_or(null_mut()), item.is_none(), done_key);
+        return item;
     }
-    let Some(IteratorView::Collection(view)) = boxed_iterator(iter) else {
+    let Some(IteratorView::Collection(projection)) = boxed_iterator(iter) else {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
-        return null_mut();
+        return None;
     };
     let source = unsafe { pointer(iter, 8) };
-    let index = unsafe { word(iter, 12) };
-    let (value, done) = if source.is_null() {
-        (null_mut(), true)
-    } else {
-        match view::collections::next(source, f64::from(index), Some(view)) {
-            Some((_, seq, item)) => {
-                unsafe { set_word(iter, 12, seq as u32 + 1) };
-                (item, false)
+    if source.is_null() {
+        return None;
+    }
+    let from = unsafe { word(iter, 12) };
+    match view::collections::next(source, f64::from(from), Some(projection)) {
+        Some((_, seq, item)) => {
+            unsafe {
+                set_word(iter, 12, seq as u32 + 1);
             }
-            None => {
-                unsafe { set_word(iter, 8, 0) };
-                (null_mut(), true)
-            }
+            Some(item)
         }
+        None => {
+            unsafe {
+                set_word(iter, 8, 0);
+            }
+            None
+        }
+    }
+}
+
+pub(super) fn yielded(iter: Json, kind: IteratorView) -> Option<Json> {
+    use perry_rt_sys::collections::IteratorMethod;
+    let IteratorView::Array(method) = kind else {
+        return collection_item(iter);
     };
-    iter_result(value, done, done_key)
+    let source = std_json_iter_begin(iter);
+    if source.is_null() {
+        return None;
+    }
+    let length = match view::indexed_length(source) {
+        Some(n) => f64::from(n),
+        None => view::to_length(source, true)? as f64,
+    };
+    let position = std_json_iter_advance(iter, length);
+    if position < 0. {
+        return None;
+    }
+    let index = (position - f64::from(method as u8)) / 4.;
+    Some(match method {
+        IteratorMethod::Keys => std_json_from_number(index),
+        IteratorMethod::Values => json_index(source, index, true),
+        IteratorMethod::Entries => {
+            view::pair(std_json_from_number(index), json_index(source, index, true))
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
+    let value = collection_item(iter);
+    iter_result(value.unwrap_or(null_mut()), value.is_none(), done_key)
 }
 
 /// Static metadata table `[length: u32, name_string_addr: u32]` indexed by `function::INDEX`,

@@ -784,8 +784,11 @@ pub(super) fn indexed_length(value: Json) -> Option<u32> {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool) -> f64 {
-    if indexed_length(value).is_some()
-        || native_schema(value, &[d::JSON_MAP, d::JSON_SET]).is_some()
+    if let Some(n) = indexed_length(value) {
+        return if array_like { f64::from(n) } else { -1.0 };
+    }
+    if native_schema(value, &[d::JSON_MAP, d::JSON_SET]).is_some()
+        || reflection::iterator_kind(value).is_some()
     {
         return -1.0;
     }
@@ -799,6 +802,14 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
 }
 
 use perry_rt_sys::collections::{IteratorMethod, IteratorView};
+
+pub(super) fn iterator_kind(value: Json) -> Option<IteratorView> {
+    native_iterator(value).map(|(kind, _)| kind)
+}
+
+pub(super) fn pair(first: Json, second: Json) -> Json {
+    snapshot(ARRAY, [first, second].into_iter().map(|v| (v, null_mut())))
+}
 
 fn native_iterator(value: Json) -> Option<(IteratorView, *mut u8)> {
     if tag(value) != VIEW {
@@ -864,6 +875,8 @@ fn json_iterator_next(value: Json, from: f64, output: *mut u8, bound: f64, inher
             .or_else(|| indexed_length(value).map(f64::from));
         let item = if let Some(length) = length {
             (from < length).then(|| (from, json_index(value, from, inherited)))
+        } else if let Some(kind) = reflection::iterator_kind(value) {
+            reflection::yielded(value, kind).map(|v| (from, v))
         } else {
             collections::next(value, from, None).map(|(_, seq, item)| (seq, item))
         };

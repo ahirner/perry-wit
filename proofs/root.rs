@@ -107,12 +107,21 @@ impl Traversal<'_> {
         let source=self.member.command.value.storage();
         let delta=match self.step {UpdateOp::Increment=>1, UpdateOp::Decrement=>-1};
         let i=self.first+j*delta;
-        let n=(if self.extent is Live {live}else{entry})(source,self.length@);
-        let take=match self.guard {
-            CompareOp::Lt=>i<n, CompareOp::Le=>i<=n, CompareOp::Gt=>i>n, CompareOp::Ge=>i>=n,
-            CompareOp::Eq|CompareOp::LooseEq=>i==n, CompareOp::Ne|CompareOp::LooseNe=>i!=n,
+        let probe=seek(source,self.extent,i as nat);
+        // Only order matters. Exhaustion compares equal to the +infinity sentinel.
+        let (position,limit)=match self.probe {
+            Probe::Indexed=>(i,(if self.extent is Live {live}else{entry})(source,"length"@) as int),
+            Probe::Iterator=>match probe {
+                Some(pos)=>(pos as int,pos as int+1),
+                None=>(0,0),
+            }
         };
-        if take {Some((source,self.destination,i,i+delta))}else{None}
+        let take=match self.guard {
+            CompareOp::Lt=>position<limit, CompareOp::Le=>position<=limit,
+            CompareOp::Gt=>position>limit, CompareOp::Ge=>position>=limit,
+            CompareOp::Eq|CompareOp::LooseEq=>position==limit, CompareOp::Ne|CompareOp::LooseNe=>position!=limit,
+        };
+        if take {Some((source,self.destination,position,position+delta))}else{None}
     }
 
     /// Indexed receivers yield all positions up to length. An opaque iterable
