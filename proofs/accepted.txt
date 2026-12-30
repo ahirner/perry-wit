@@ -117,15 +117,6 @@ crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::unnamed -> b
 crates/perry-frontend/src/engine/types/idx/form.rs: replace match guard form.is_array() with false in TyKind::known_class #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace match guard form.is_array() with true in TyKind::known_class #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace scalar_equality -> Option<ScalarEquality> with None #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Array(a), Layout::Array(b)) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Array(items), Layout::Tuple(slots)) |(Layout::Tuple(slots), Layout::Array(items)) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Collection{class, slots}, Layout::Collection{slots:others, ..}) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Dictionary(a), Layout::Dictionary(b)) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Instance{class, fields}, Layout::Instance{fields:others, ..}) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Promise(value, reason), Layout::Promise(other, cause)) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Record(fields), Layout::Dictionary(item)) |(Layout::Dictionary(item), Layout::Record(fields)) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Record(fields), Layout::Record(others)) in TypeTable::join_layouts #1
-crates/perry-frontend/src/engine/types/joins.rs: delete match arm (Layout::Tuple(a), Layout::Tuple(b)) in TypeTable::join_layouts #1
 crates/perry-frontend/src/engine/types/joins.rs: replace && with || in TypeTable::outgrow #1
 crates/perry-frontend/src/engine/types/joins.rs: replace == with != in boxed_reason #1
 crates/perry-frontend/src/engine/types/joins.rs: replace match guard self.ty_slice(a).len() == self.ty_slice(b).len() with false in TypeTable::join_layouts #1

@@ -109,6 +109,13 @@ def apply(copy, batch):
     return placed
 
 
+def written(span):
+    """Follows a span inside a macro to the call in the source."""
+    while span["expansion"]:
+        span = span["expansion"]["span"] | {"label": span["label"]}
+    return span
+
+
 def judge(copy, batch, everywhere=False):
     placed = apply(copy, batch)
     modules = {MODULES.get(file[:-3].split("/", file.count("/") - 1)[-1], pathlib.Path(file).stem) for file in {m.file for m in batch}}
@@ -118,7 +125,7 @@ def judge(copy, batch, everywhere=False):
         shutil.copyfile(ROOT / file, copy / file)
     output = run.stdout + run.stderr
     reports = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-    errors = [report for report in reports if report["level"] == "error" and report["spans"]]
+    errors = [report | {"spans": list(map(written, report["spans"]))} for report in reports if report["level"] == "error" and report["spans"]]
     verdicts = {}
     for mutant in batch:
         function, line = placed[mutant]
