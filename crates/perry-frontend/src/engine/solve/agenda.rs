@@ -293,7 +293,10 @@ impl Agenda {
 impl Link {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,returns self.location(owner)))]
     pub(super) fn cell(self, owner: InstanceId) -> Slot {
-        owner.binding(self.local)
+        match self.address {
+            Address::Module(id) => Slot::module_storage(id),
+            _ => owner.binding(self.local),
+        }
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,
         ensures generated(old(q)@,final(q)@,|z:Facts|self.path(owner,group,z)),
@@ -306,7 +309,7 @@ impl Link {
                     group: 0,
                     object: super::member::Object::Local(OriginId::module(0)),
                     property: super::property::Selector::Capture(super::LocalIdx(id)),
-                    port: Port::Read(Slot::module_storage(id)),
+                    port: Port::Read(cell),
                 }));
                 return;
             }
@@ -335,7 +338,7 @@ impl Link {
             Port::Write(reg)
         };
         match self.address {
-            Address::Module(id) if read => Fact::Consume(Slot::module_storage(id), Use::Copy(reg)),
+            Address::Module(_) if read => Fact::Consume(self.cell(owner), Use::Copy(reg)),
             Address::Module(id) => Fact::Site(super::member::Access {
                 group: 0,
                 object: super::member::Object::Local(world),

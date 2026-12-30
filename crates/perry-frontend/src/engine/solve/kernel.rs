@@ -149,7 +149,7 @@ impl Kernel {
             for ji in 0..b.links.len() {
                 let link = b.links[ji];
                 let home = match link.address {
-                    super::body::Address::Module(id) => Slot::module_storage(id),
+                    super::body::Address::Module(_) => link.cell(owner),
                     _ => {
                         let super::index::Evidence::One(Value {
                             origin: super::Provenance::Object(o),

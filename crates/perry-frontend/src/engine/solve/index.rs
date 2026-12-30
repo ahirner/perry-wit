@@ -703,8 +703,8 @@ impl Index {
         c: &super::body::Callee,
     ) -> Option<super::TemplateId> {
         let offsets = postings(&self.positions, Node::Slot(slot));
-        let mut pending = true;
-        let mut answer = None;
+        use Targets::*;
+        let mut targets = Pending;
         proof_decl! {
             reveal(dispatch);
             let ghost xs=published(self@,slot);
@@ -712,35 +712,61 @@ impl Index {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self.valid(t),old(self).same(*self),
-            pending==(xs.take(j as int).filter(consider).len()==0),
-            answer==if pending {None} else {dispatch(xs.take(j as int),t,*c)},
+            targets==classify(xs.take(j as int).filter(consider),t,*c),
             self.reads().len()==old(self).reads().len()+j
         ))]
         for j in 0..offsets.len() {
             let item = self.entries.read(offsets[j]);
             if item.offers(t, c) {
-                let offer = item.template(t, c);
-                if pending {
-                    pending = false;
-                    answer = offer;
-                } else if answer != offer {
-                    answer = None;
-                }
+                targets = match (targets, item.template(t, c)) {
+                    (_, None) => Unknown,
+                    (Pending, Some(x)) => Single(x),
+                    (Single(x), Some(y)) if x != y => Conflict(x, y),
+                    _ => targets,
+                };
             }
             proof_decl! {
                 let ghost row=xs.take(j as int).filter(consider);
                 let ghost f=|v:Fact|v.callable(t,*c);
-                crate::law::extend(row,item,|v:Fact|f(v)==f(row.push(item)[0]));
+                crate::law::extend(row,item,|v:Fact|f(v).is_some());
+                row.lemma_filter_push(item,|v|f(v)!=f(row.push(item)[0]));
             }
         }
-        if pending && !offsets.is_empty() {
-            match c {
+        match targets {
+            Single(t) => Some(t),
+            Conflict(a, b) => Self::refine(c, a, b),
+            Pending if !offsets.is_empty() => match c {
                 super::body::Callee::Override { inherited, .. } => Some(*inherited),
                 _ => None,
-            }
-        } else {
-            answer
+            },
+            _ => None,
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==refine(*c,a,b),
+        out matches Some(k) ==> separates(*c,a,b,k)))]
+    fn refine(
+        c: &super::body::Callee,
+        a: super::TemplateId,
+        b: super::TemplateId,
+    ) -> Option<super::TemplateId> {
+        let super::body::Callee::Callback(_, Some((base, n))) = c else {
+            return None;
+        };
+        let bit = (a.0 ^ b.0).trailing_zeros();
+        if bit >= *n || bit >= 32 {
+            return None;
+        }
+        let at = base.0.checked_add(bit)?;
+        proof_decl! {
+            vstd::std_specs::bits::axiom_u32_trailing_zeros(a.0^b.0);
+            let ghost x=a.0;
+            let ghost y=b.0;
+            assert(((x^y)>>bit)&1u32==1u32);
+            assert((x & (1u32<<bit)!=0)!=(y & (1u32<<bit)!=0)) by(bit_vector)
+                requires bit<32,((x^y)>>bit)&1u32==1u32;
+        }
+        Some(super::TemplateId(at))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),

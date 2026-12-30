@@ -191,6 +191,8 @@ Write x R y when keeping x requires keeping y. The greatest permitted set is the
 
 A template requires every callee. Allocation excludes that template from reuse. A slot requires its published objects. Each object requires the source of every write to it. An incompatible write excludes the object. For example, a returned envelope requires its allocation, the slot that writes its inner field and that slot’s object. A conflicting write on this last object rules out the envelope’s fixed storage. An unrelated envelope survives. Witness paths exist in the proof and need no runtime storage.
 
+A callback can have several implementations. For two distinct function identifiers, a differing bit partitions the full set of possible targets into two disjoint nonempty subsets. Each subset is smaller. A branch observes that bit on the same function value and retains its environment. Recursion over this partition can test each identifier bit at most once along a path. This argument bounds discrimination depth. It does not bound the number of layouts a function can have.
+
 During closure the only provisional decisions are indirect call targets. Each one subscribes to the slot that justifies it. A later observation schedules that reader again. Every target must still agree with the final evidence.
 
 Storage and lifetime decisions use the entire closed log. A write to an exposed object can extend a closure’s lifetime without publishing a new value in its slot. Deriving these decisions after the last update includes such writes. Sealing consumes the graph and returns the dispatch and its plans together.

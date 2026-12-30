@@ -393,7 +393,9 @@ impl InstanceId {
     }
 }
 impl Link {
-    pub(super) open spec fn location(self,b:InstanceId)->Slot {b.at((LOCAL_LIMIT+self.local) as u32)}
+    pub(super) open spec fn location(self,b:InstanceId)->Slot {
+        match self.address {Address::Module(id)=>Slot::module_storage(id),_=>b.at((LOCAL_LIMIT+self.local) as u32)}
+    }
     pub(super) open spec fn path(self,b:InstanceId,group:u32,z:Facts)->bool {
         let c=self.location(b);
         let edge=|k,id,p| z.contains(Fact::Consume(b.at(k),Use::Select(group,Key::Capture(id),Part::Data,p)));
