@@ -147,7 +147,7 @@ impl Code<'_> {
             Domain::Dynamic => self.json(ctx, x),
         }
     }
-    fn compare(
+    pub(super) fn compare(
         self,
         ctx: &mut Context,
         op: CompareOp,
@@ -302,7 +302,7 @@ impl Code<'_> {
                 let yes = self.truth(ctx, x);
                 self.invert(ctx, yes)
             }
-            Numeric(r) | Unary(_, r) => {
+            Update(_, r, _) | Unary(_, r) => {
                 let x = read(ctx, r)?;
                 let x = self.operand(ctx, x, d);
                 match calc.expression {

@@ -5,9 +5,6 @@ impl View for Agenda {
     type V=Facts;
     closed spec fn view(&self)->Facts { ISet::new(|x:Fact| self.pending@.contains(x)) }
 }
-pub(super) open spec fn scheduled(f:Fact,b:InstanceId,m:Member)->bool {
-    exists |r:crate::member::Reference| #[trigger] m.resolves(b,r) && f==select(r)
-}
 impl Agenda {
     pub(super) open spec fn size(self)->nat { self.pending@.len() }
 }
@@ -48,14 +45,14 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
         Binary(BinaryOp::Add,..) if text(x) || text(y)=>Datum::Value(Value::scalar(Ty::STRING)),
         Binary(_,_,_) if converted(x)!=converted(y)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
         Binary(BinaryOp::Add|BinaryOp::Mul|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Sub|BinaryOp::Pow,..)|
-        Numeric(..)|Unary(UnaryOp::Neg,_)=>a,
+        Update(..)|Unary(UnaryOp::Neg,_)=>a,
         _=>if converted(x)==Some(Primitive::Number) {signed} else {a},
     }
 }
 spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
     match e {
-        Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Numeric(r)|Expression::Narrow(_,r)=>v(r,x),
+        Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
         Expression::Run(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
@@ -127,13 +124,13 @@ impl Effect {
             Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::CheckBinding(r)=>r<n,
             Effect::Compute(e,r)=>r<n && match e {
-                Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Numeric(x)|Expression::Narrow(_,x)=>x<n,
-                Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
+                Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
+                Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
                 Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Magnitude(_)=>true,
             },
-            Effect::Callable(x,y)|Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>x<n && y<n,
+            Effect::Callable(x,y)|Effect::Gather(_,x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
@@ -142,24 +139,47 @@ impl Effect {
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        self.primary(b,i,f) || self.growth(b)==Some(f) || match f {
-            Fact::Publish(_,_)=> self matches Effect::Access(m) && (m.edit.status() matches Some(r)
-                && f==Fact::Publish(b.at(r),Datum::Value(Value::scalar(Ty::BOOLEAN)))),
-            _=>self.response(b)==Some(f),
-        }
+    pub(super) open spec fn additional(self,b:InstanceId)->(Option<Fact>,Option<Fact>) {
+        use crate::site::Sequence;
+        if let Effect::Compute(Expression::Update(_,src,before),_)=self {
+            (Some(Fact::Consume(b.at(src),Use::Unary(Apply::Numeric,b.at(before)))),None)
+        } else if let Effect::Access(m)=self {
+            let r=m.bind(b);
+            let result=match r.edit.status() { Some(x)=>Some(Fact::Publish(x,Datum::Value(Value::scalar(Ty::BOOLEAN)))),None=>None };
+            let implicit=match (r.edit.port(),r.edit.sequence(),r.key) {
+                (Port::Read(x),Some(Sequence::Each(_)),_)=>Some(Use::Builtin(Property::Index,x)),
+                (Port::Read(x),None,Key::Fixed(k)) if r.edit.part()==Part::Data && (k is Field || k is Item)=>Some(Use::Builtin(k,x)),
+                (Port::Read(x),None,Key::Computed(_)) if r.edit.part()==Part::Data=>Some(Use::Builtin(Property::Index,x)),
+                (Port::Write(_),None,Key::Computed(_)) if r.edit.part()==Part::Data=>Some(Use::Select(r.key,Part::Gap,Port::Write(UNDEFINED))),
+                _=>None,
+            };
+            (result,match implicit{Some(u)=>Some(Fact::Consume(r.owner(),u)),_=>None})
+        } else {(None,None)}
     }
-    pub(super) open spec fn primary(self,b:InstanceId,i:int,f:Fact)->bool {
+    spec fn weight(self)->nat {
+        let (x,y)=self.additional(InstanceId(0));
+        (!(self is Control || self is Invoke || self is CheckBinding)) as nat+x.is_some() as nat+y.is_some() as nat
+    }
+    pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
+        let (x,y)=self.additional(b);
+        self.primary(b,i)==Some(f) || x==Some(f) || y==Some(f)
+    }
+    spec fn requires_at(self,b:InstanceId,i:int,z:Facts)->bool {
+        let (x,y)=self.additional(b);
+        let holds=|o:Option<Fact>| o matches Some(f) ==> z.contains(f);
+        holds(self.primary(b,i)) && holds(x) && holds(y)
+    }
+    pub(super) open spec fn primary(self,b:InstanceId,i:int)->Option<Fact> {
         match self {
-            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>false,
-            Effect::Callable(x,y)=>f==Fact::Consume(b.at(x),Use::Callable(b.at(y))),
-            Effect::Compute(e,r)=>f==Fact::calculate(b,e,r),
-            Effect::Gather(_,x,y)|Effect::Advance(_,x,y)=>f==Fact::Consume(b.at(x),Use::Copy(b.at(y))),
-            Effect::Counter(_,k,r)=>f==Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r))),
-            Effect::Copy(x,y)=>f==Fact::Consume(b.at(x),Use::Copy((b.env())(y))),
-            Effect::Access(m)=>scheduled(f,b,m),
-            Effect::Literal(r,x)=>f==Fact::Publish(b.at(r),Datum::Value(x)),
-            Effect::Allocate(r,ty)=>f==Fact::Publish(b.at(r),Datum::Value(Value{ty,origin:Provenance::Object(OriginId((b.0,i as u32)))})),
+            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>None,
+            Effect::Callable(x,y)=>Some(Fact::Consume(b.at(x),Use::Callable(b.at(y)))),
+            Effect::Compute(e,r)=>Some(Fact::calculate(b,e,r)),
+            Effect::Gather(_,x,y)=>Some(Fact::Consume(b.at(x),Use::Copy(b.at(y)))),
+            Effect::Counter(_,k,r)=>Some(Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r)))),
+            Effect::Copy(x,y)=>Some(Fact::Consume(b.at(x),Use::Copy((b.env())(y)))),
+            Effect::Access(m)=>Some(select(m.bind(b))),
+            Effect::Literal(r,x)=>Some(Fact::Publish(b.at(r),Datum::Value(x))),
+            Effect::Allocate(r,ty)=>Some(Fact::Publish(b.at(r),Datum::Value(Value{ty,origin:Provenance::Object(OriginId((b.0,i as u32)))}))),
         }
     }
 }
@@ -250,27 +270,6 @@ impl Link {
         }
     }
 }
-/// An indexed assignment can extend a list past its previous end. Every
-/// iterator on that identity must then admit undefined at a skipped position.
-spec fn gaps(m:Member,b:InstanceId,z:Facts,t:&TypeTable)->bool {
-    use crate::{member::{Access,identity,property},property::Selector};
-    let undef=Datum::Value(Value::scalar(Ty::VOID));
-    if let Key::Computed(key)=m.key {
-        (m.edit.port() is Write && m.edit.part()==Part::Data &&
-            z.contains(Fact::Publish(UNDEFINED,undef))) ==> forall |v:Value,k:Value,r:Slot| {
-            let o=identity(v);
-            &&& (t.form(v.ty) is ListLiteral || (t.form(v.ty) matches TyKind::Fixed(Aggregate::Array(_))))
-            &&& o is Some
-            &&& #[trigger] z.contains(Fact::Publish(b.at(m.receiver),Datum::Value(v)))
-            &&& #[trigger] z.contains(Fact::Publish(b.at(key),Datum::Value(k)))
-            &&& #[trigger] z.contains(Fact::Site(Access{object:identity(v).unwrap(),property:Selector::Member(Part::Data,Property::Element),port:Port::Read(r)}))
-            &&& match property(k) {
-                Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
-                p=>p.positions() && p!=Property::Item(0),
-            }
-        } ==> z.contains(Fact::Publish(r,undef))
-    } else {true}
-}
 impl Summary {
     pub(super) closed spec fn linked(self,b:InstanceId,world:OriginId,n:nat,z:Facts)->bool {
         forall |i:int| 0<=i<n ==> {
@@ -285,72 +284,11 @@ impl Summary {
         xs.filter(|p:Link|p.read).len()+xs.filter(|p:Link|p.write).len()+xs.filter(|p:Link|!(p.address is Module)).len()+xs.filter(|p:Link|p.address matches Address::Enclose(_,_,false)).len()
     }
 
-    /// Initial absence and built-in lengths are observable without any matching store.
-    /// The receiver may arrive through any alias, including after the read.
-    pub(super) closed spec fn observes(self,b:InstanceId,n:nat,z:Facts,t:&TypeTable)->bool {
-        &&& forall |i:int| 0<=i<n ==> (#[trigger] self.effects@[i] matches Effect::Access(m) ==> gaps(m,b,z,t))
-        &&& forall |i:int,m:Member,v:Value| 0<=i<n && #[trigger] self.effects@[i]==Effect::Access(m) &&
-            (m.edit is Data || m.edit is ReflectGet) &&
-            #[trigger] z.contains(Fact::Publish(b.at(m.base),Datum::Value(v))) ==> (m.edit.port() matches Port::Read(r) ==> {
-            let k=t.form(v.ty);
-            let indexed=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
-            let out=|ty|z.contains(Fact::Publish(b.at(r),Datum::Value(Value::scalar(ty))));
-            let row=match k {
-                TyKind::RecordLiteral(p)|TyKind::Fixed(Aggregate::Record(p))=>Some(p),
-                _=>None,
-            };
-            &&& (row matches Some(p) && (m.key matches Key::Fixed(Property::Field(a))
-                && !t.data.props(p).any(|f:crate::ObjectProp|f.name==a && !f.optional))) ==> out(Ty::VOID)
-            &&& indexed && (m.key is Computed || m.key matches Key::Fixed(Property::Item(_))) ==> out(Ty::VOID)
-            &&& (indexed || text(k)) && (m.key matches Key::Fixed(Property::Field(a)) && t.spelling(a)==b"length"@) ==> out(Ty::NUMBER)
-        })
-    }
-
-    proof fn readings(self,b:InstanceId,z:Facts,t:&TypeTable)
-        requires self.instantiated(b,self.effects@.len(),z),closed(t,z)
-        ensures self.observes(b,self.effects@.len(),z,t)
-    {
-        use crate::member::{Access,identity};
-        use crate::property::Selector;
-        let undef=Datum::Value(Value::scalar(Ty::VOID));
-        assert forall |i:int| 0<=i<self.effects@.len() implies
-            (#[trigger] self.effects@[i] matches Effect::Access(m) ==> gaps(m,b,z,t)) by {
-            if let Some(a)=self.effects@[i].growth(b) {
-                assert(self.effects@[i].produces(b,i,a));
-                if let Fact::Consume(owner,Use::Select(Key::Computed(key),_,p))=a {
-                    let step=|x:Fact,y:Fact,f:Fact| (z.contains(x) && z.contains(y) && interaction(t,x,y,f)) ==> z.contains(f);
-                    assert forall |v:Value,k:Value,r:Slot| #![trigger z.contains(Fact::Publish(owner,Datum::Value(v))),z.contains(Fact::Publish(key,Datum::Value(k))),z.contains(Fact::Publish(r,undef))] {
-                        let o=identity(v).unwrap();
-                        let g=Fact::Consume(key,Use::Name(o,Part::Gap,p));
-                        let w=Fact::Site(Access{object:o,property:Selector::Absent(Property::Element),port:p});
-                        let u=Fact::Site(Access{object:o,property:Selector::Member(Part::Data,Property::Element),port:Port::Read(r)});
-                        let edge=Fact::Consume(UNDEFINED,Use::Copy(r));
-                        &&& step(Fact::Publish(owner,Datum::Value(v)),a,g)
-                        &&& step(Fact::Publish(key,Datum::Value(k)),g,w)
-                        &&& step(w,u,edge)
-                        &&& step(Fact::Publish(UNDEFINED,undef),edge,Fact::Publish(r,undef))
-                    } by {}
-                }
-            }
-        }
-        reveal(crate::fact::builtin);
-        assert forall |i:int,m:Member,v:Value| 0<=i<self.effects@.len() && #[trigger] self.effects@[i]==Effect::Access(m) &&
-            #[trigger] z.contains(Fact::Publish(b.at(m.base),Datum::Value(v))) implies
-            (self.effects@[i].response(b) matches Some(f) ==> forall |h:Fact|
-                interaction(t,Fact::Publish(b.at(m.base),Datum::Value(v)),f,h) ==> #[trigger] z.contains(h)) by {
-            if let Some(f)=self.effects@[i].response(b) {
-                assert(self.effects@[i].produces(b,i,f));
-            }
-        }
-    }
-
     pub(super) closed spec fn seeds(self,n:nat)->nat {
-        let xs=self.effects@.take(n as int);
-        xs.filter(|e:Effect| !(e is Control || e is Invoke || e is CheckBinding)).len()+xs.filter(|e:Effect|e.response(InstanceId(0)) is Some).len()+
-            xs.filter(|e:Effect|e.growth(InstanceId(0)) is Some).len()
+        crate::law::total(self.effects@.take(n as int),|e:Effect|e.weight())
     }
-    pub(super) open spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
-        forall |i:int,f:Fact| 0<=i<n && #[trigger] self.effects@[i].produces(owner,i,f) ==> z.contains(f)
+    pub(super) closed spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
+        forall |i:int| 0<=i<n ==> (#[trigger] self.effects@[i]).requires_at(owner,i,z)
     }
     pub(super) open spec fn ordered(self)->bool {
         let sites=self.effects@.filter(|e:Effect| e is Invoke);
@@ -375,23 +313,22 @@ impl<'a> Dispatch<'a> {
     }
 
     pub(super) open spec fn assigned(self,i:u32,j:usize)->bool {
-        let map=self.frames.targets@;
-        map.contains_key((i,j)) && map[(i,j)].0<self.frames.items@.len() && self.frames.active@[map[(i,j)].0 as int]
+        let map=self.frames.edges@;
+        map.contains_key((i,j)) && map[(i,j)].target.0<self.frames.items@.len() && self.frames.active@[map[(i,j)].target.0 as int]
     }
     pub(super) open spec fn resolved(self)->bool {
-        forall |i:u32,j:usize| #![trigger self.assigned(i,j)] #![trigger self.frames.targets@.contains_key((i,j))]
+        forall |i:u32,j:usize| #![trigger self.assigned(i,j)] #![trigger self.frames.edges@.contains_key((i,j))]
             self.frames.valid_site(self.code@,i as int,j as int) ==> self.assigned(i,j)
     }
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
-        let target=self.frames.targets@[(i as u32,j as usize)];
+        let target=self.frames.edges@[(i as u32,j as usize)].target;
         let k=target.0 as int;
         Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.frames.items@[k],body:&self.summary(k)}
     }
     pub(super) open spec fn ready(self)->bool {
         &&& self.frames.items@.len()<=u32::MAX && self.frames.active@.len()==self.frames.items@.len()
         &&& self.frames.known(self.code@)
-        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.links)
-        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.targets) && vstd::std_specs::hash::hash_map_inv(&self.frames.homes)
+        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.homes)
         &&& forall |i:int| 0<=i<self.code@.len() ==> (#[trigger] self.code@[i]).defined()
     }
 }

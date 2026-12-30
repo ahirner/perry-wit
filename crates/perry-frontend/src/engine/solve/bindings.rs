@@ -1,10 +1,5 @@
-use super::{
-    InstanceId, TypeTable,
-    index::{Index, Lifetimes},
-    member::Object,
-};
-use crate::engine::relation::{OriginId, Register};
-use perry_mir::capture::{Capture, Edge, Mode, Reservation, Scope};
+use crate::engine::relation::Register;
+use perry_mir::capture::{Edge, Reservation, Scope};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Uses {
@@ -43,7 +38,7 @@ pub(super) enum Event {
 impl Binding {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.slot==slot,out.records(Seq::empty())))]
     pub(super) fn new(slot: Register) -> Self {
-        proof_decl! {reveal(Seq::filter);}
+        proof_decl! {reveal(Seq::filter);reveal(Binding::records);}
         Self {
             slot,
             scope: Scope::Activation,
@@ -95,6 +90,7 @@ impl Binding {
             }
         }
         proof_decl! {
+            reveal(Binding::records);
             broadcast use {Seq::<_>::lemma_filter_push,crate::law::after,crate::law::extend};
             assert forall |h:Seq<Event>| #[trigger] old(self).records(h) implies self.records(h.push(event)) by {
                 assert(later(h.push(event)) ==> self.uses.writes);
@@ -102,62 +98,5 @@ impl Binding {
             }
         }
         self.slot
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires index.valid(t),checks.valid(*index,t),
-        ensures self.selects(index@,t,frame,out)))]
-    pub(super) fn select(
-        &self,
-        frame: InstanceId,
-        index: &Index,
-        checks: &Lifetimes,
-        t: &TypeTable,
-    ) -> Capture {
-        let mut local = true;
-        let mut deferred = true;
-        let mut stable = self.initialized && !self.uses.writes;
-        let mut inline = !self.repeated;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            local==self.confined(index@,t,frame,i as int,true),
-            deferred==self.confined(index@,t,frame,i as int,false),
-            stable==self.constant(i as int),inline==self.owns(i as int)
-        ))]
-        for i in 0..self.observers.len() {
-            let observer = self.observers[i];
-            let object = Object::Local(OriginId((frame.0, observer.allocation)));
-            let (confined, until_return) = index.lifetime(object, checks, t);
-            local &= confined;
-            deferred &= until_return;
-            stable &= !observer.uses.writes;
-            inline &= !observer.uses.passes;
-        }
-        let mode = if self.observers.is_empty() {
-            Mode::Shared
-        } else if stable {
-            Mode::Snapshot
-        } else if local {
-            Mode::Frame
-        } else if inline && self.observers.len() == 1 {
-            Mode::Owner(self.observers[0].allocation)
-        } else if inline && deferred {
-            Mode::OnEscape
-        } else {
-            Mode::Shared
-        };
-        let capture = Capture {
-            slot: self.slot,
-            scope: self.scope,
-            mode,
-            reservation: if self.initialized {
-                None
-            } else {
-                Some(self.window)
-            },
-        };
-        proof_decl! {
-            capture.simulation();
-            assert(capture.mode is OnEscape ==> self.delay(index@,t,frame,self.observers@.len() as int));
-        }
-        capture
     }
 }

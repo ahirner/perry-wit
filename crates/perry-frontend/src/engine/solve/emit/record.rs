@@ -3,12 +3,13 @@ use super::{
     scalar::Code,
     value::{absent, put},
 };
+use crate::engine::solve::member::{Edit, Port, Reference};
 use crate::engine::{
     relation::Slot,
     solve::{body::Effect, issue::Instructions, member::Key, property::Property},
     types::{ObjectProp, TypeTable},
 };
-use perry_mir::{self as mir, Intrinsic as I, PlironResultExt, site::Operation};
+use perry_mir::{self as mir, Intrinsic as I, PlironResultExt};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, op::Op, r#type::TypeHandle, value::Value};
 
@@ -33,7 +34,12 @@ impl Literal<'_> {
             let Some((_, Effect::Access(m))) = steps.next(ctx) else {
                 return Err(mismatch());
             };
-            let Operation::FieldSet(at, Key::Fixed(Property::Field(name)), v) = m.command.operation
+            let Reference {
+                receiver: at,
+                key: Key::Fixed(Property::Field(name)),
+                edit: Edit::Data(Port::Write(v)),
+                ..
+            } = m.command.value
             else {
                 return Err(mismatch());
             };

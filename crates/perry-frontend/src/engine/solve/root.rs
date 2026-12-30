@@ -4,10 +4,12 @@ use super::{
     property::Property,
 };
 use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
+use perry_hir::ir::{CompareOp, UpdateOp};
+use perry_mir::site::{Extent, Sequence};
 use perry_mir::{
     Carrier,
     movement::Projection,
-    site::{Action, Crossing, Instruction, Operation, Wire},
+    site::{Crossing, Instruction, Wire},
 };
 use std::rc::Rc;
 
@@ -60,7 +62,10 @@ impl Addressing {
         ))]
         for i in 0..props.len() {
             let k = props[i].name.index() as u32;
-            *names.entry(k).or_insert(false) |= !props[i].optional;
+            let required = !props[i].optional;
+            if required || !names.contains_key(&k) {
+                names.insert(k, required);
+            }
         }
         let set = Rc::new(names);
         dirs.insert(key, set.clone());
@@ -137,8 +142,38 @@ pub(super) enum Address {
 pub(super) struct MemberInstruction {
     pub(super) address: Address,
     pub(super) require_present: bool,
-    pub(super) reference: super::member::Reference,
-    pub(super) command: Instruction<Ty, Slot, Key<Slot>>,
+    pub(super) command: Instruction<Ty, super::member::Reference>,
+}
+
+pub(super) struct Traversal<'a> {
+    pub member: &'a MemberInstruction,
+    pub destination: Slot,
+    pub extent: Extent,
+    pub length: &'static str,
+    pub first: u32,
+    pub guard: CompareOp,
+    pub step: UpdateOp,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl MemberInstruction {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures self.iterates(out)))]
+    pub(super) fn traversal(&self) -> Option<Traversal<'_>> {
+        let Edit::Sequence(Sequence::Each(extent), destination) = self.command.value.edit else {
+            return None;
+        };
+        let cursor = Traversal {
+            member: self,
+            destination,
+            extent,
+            length: "length",
+            first: 0,
+            guard: CompareOp::Lt,
+            step: UpdateOp::Increment,
+        };
+        proof_decl! {if extent is Snapshot {cursor.spread(self.command.value.base,destination);}}
+        Some(cursor)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -153,11 +188,13 @@ pub(super) enum Conversion {
 }
 
 pub(super) struct FramePlan {
+    pub(super) template: super::TemplateId,
+    pub(super) calls: Vec<usize>,
     pub(super) receiver: Option<crate::engine::relation::OriginId>,
     pub(super) owner: InstanceId,
     pub(super) registers: Rc<Vec<RegisterPlan>>,
     pub(super) captures: Vec<perry_mir::capture::Capture>,
-    pub(super) result: Instruction<Ty, Slot, ()>,
+    pub(super) result: Instruction<Ty, Slot>,
     pub(super) boundary: Option<(crate::engine::construction::Signature, Conversion)>,
 }
 
@@ -208,7 +245,7 @@ impl FramePlan {
                     let slot = self.owner.local(i as u32);
                     self.registers[i]
                         .site
-                        .command(slot, Action::Cast, true)
+                        .command(slot, true)
                         .cross(port, s.params[i])
                 }
                 Wire::Result => self.result.cross(port, s.result),
@@ -260,30 +297,15 @@ impl FramePlan {
             access => access,
         };
         let local = Site::at(receiver.site.storage, access);
-        let action = match r.edit {
-            Edit::Sequence(step, v) => {
-                return MemberInstruction {
-                    require_present: receiver.optional,
-                    address,
-                    reference: r,
-                    command: local.issue(
-                        Operation::Sequence(at, step, v),
-                        matches!(receiver.addressing, Addressing::Array),
-                    ),
-                };
-            }
-            Edit::Has(_) => Action::Has(r.key),
-            Edit::Data(Port::Read(_)) => Action::Get(r.key),
-            Edit::Data(Port::Write(v)) => Action::Set(r.key, v),
-            Edit::Delete(..) => Action::Delete(r.key),
-            Edit::ReflectSet(v, _) => Action::ReflectSet(r.base, r.key, v),
-            Edit::ReflectGet(_) => Action::ReflectGet(r.receiver, r.key),
+        let native = if r.edit.sequence().is_some() {
+            list
+        } else {
+            direct
         };
         MemberInstruction {
             require_present: receiver.optional,
             address,
-            reference: r,
-            command: local.command(at, action, direct),
+            command: local.command(r, native),
         }
     }
 }

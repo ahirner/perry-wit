@@ -23,7 +23,7 @@ impl Fact {
         use perry_hir::ir::{BinaryOp, UnaryOp};
         let out = b.local(dst);
         match e {
-            Numeric(r) | Unary(UnaryOp::Neg, r) => {
+            Update(_, r, _) | Unary(UnaryOp::Neg, r) => {
                 Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
             }
             Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
@@ -61,87 +61,73 @@ impl Fact {
 }
 
 impl Effect {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.growth(b)))]
-    pub(super) fn growth(self, b: InstanceId) -> Option<Fact> {
-        match self {
-            Self::Access(super::member::Member {
-                receiver,
-                key: Key::Computed(key),
-                edit,
-                ..
-            }) if matches!(edit.port(), Port::Write(_)) && edit.part() == Part::Data => {
-                Some(Fact::Consume(
-                    b.local(receiver),
-                    Use::Select(
-                        Key::Computed(b.local(key)),
-                        Part::Gap,
-                        Port::Write(UNDEFINED),
-                    ),
-                ))
-            }
-            _ => None,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.response(b)))]
-    pub(super) fn response(self, b: InstanceId) -> Option<Fact> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires i<u32::MAX,ensures
+        generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,z)),
+        self matches Effect::Compute(e,r) ==> evaluates(self.primary(b,i as int).unwrap(),b,e,r),
+        self matches Effect::Counter(_,limit,r) ==> bounded(self.primary(b,i as int).unwrap(),b,limit,r),
+        final(q).size()==old(q).size()+self.weight()))]
+    fn instantiate(self, b: InstanceId, i: usize, q: &mut Agenda) {
         use super::member::Edit;
-        match self {
-            Self::Access(m) => match m.edit {
-                Edit::Delete(_, r) | Edit::ReflectSet(_, r) => Some(Fact::Publish(
-                    b.local(r),
-                    Datum::Value(Value::scalar(Ty::BOOLEAN)),
-                )),
-                Edit::Data(Port::Read(r)) | Edit::ReflectGet(r) => match m.key {
-                    Key::Fixed(k) if matches!(k, Property::Field(_) | Property::Item(_)) => {
-                        Some(Fact::Consume(b.local(m.base), Use::Builtin(k, b.local(r))))
-                    }
-                    Key::Computed(_) => Some(Fact::Consume(
-                        b.local(m.base),
-                        Use::Builtin(Property::Index, b.local(r)),
-                    )),
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires i<u32::MAX,ensures
-        forall |f:Fact| #[trigger] self.primary(b,i as int,f) <==> out==Some(f),
-        out is None <==> self is Control || self is Invoke || self is CheckBinding,
-        self matches Effect::Compute(e,r) ==> evaluates(out.unwrap(),b,e,r),
-        self matches Effect::Counter(_,limit,r) ==> bounded(out.unwrap(),b,limit,r)
-    ))]
-    fn instantiate(self, b: InstanceId, i: usize) -> Option<Fact> {
-        Some(match self {
-            Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => {
-                return None;
-            }
+        let fact = match self {
+            Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => return,
             Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
-            Self::Compute(e, out) => {
-                proof_decl! {evaluate(b,e,out);}
-                Fact::calculate(b, e, out)
+            Self::Compute(e, r) => {
+                if let Expression::Update(_, src, before) = e {
+                    q.push(Fact::Consume(
+                        b.local(src),
+                        Use::Unary(Apply::Numeric, b.local(before)),
+                    ));
+                }
+                proof_decl! {evaluate(b,e,r);}
+                Fact::calculate(b, e, r)
             }
-            Self::Advance(_, x, y) | Self::Gather(_, x, y) => {
-                Fact::Consume(b.local(x), Use::Copy(b.local(y)))
-            }
+            Self::Gather(_, x, y) => Fact::Consume(b.local(x), Use::Copy(b.local(y))),
             Self::Counter(_, k, r) => {
                 proof_decl! {propagate_index(b,k,r);}
                 Fact::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), b.local(r)))
             }
-            Self::Copy(source, target) => {
-                let edge = b.compose(Place::Local(source), b, target);
+            Self::Copy(x, y) => {
+                let edge = b.compose(Place::Local(x), b, y);
                 Fact::Consume(edge.source, Use::Copy(edge.target))
             }
-            Self::Access(m) => Fact::member(m.bind(b)),
+            Self::Access(m) => {
+                let r = m.bind(b);
+                if let Some(dst) = r.edit.status() {
+                    q.push(Fact::Publish(dst, Datum::Value(Value::scalar(Ty::BOOLEAN))));
+                }
+                match r.edit {
+                    Edit::Sequence(perry_mir::site::Sequence::Each(_), dst) => {
+                        q.push(Fact::Consume(r.base, Use::Builtin(Property::Index, dst)))
+                    }
+                    Edit::ReflectGet(dst) | Edit::Data(Port::Read(dst)) => {
+                        let key = match r.key {
+                            Key::Fixed(k @ (Property::Field(_) | Property::Item(_))) => Some(k),
+                            Key::Computed(_) => Some(Property::Index),
+                            _ => None,
+                        };
+                        if let Some(k) = key {
+                            q.push(Fact::Consume(r.base, Use::Builtin(k, dst)));
+                        }
+                    }
+                    Edit::ReflectSet(..) | Edit::Data(Port::Write(_)) => {
+                        if matches!(r.key, Key::Computed(_)) {
+                            q.push(Fact::Consume(
+                                r.receiver,
+                                Use::Select(r.key, Part::Gap, Port::Write(UNDEFINED)),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+                Fact::member(r)
+            }
             Self::Allocate(r, ty) => {
                 let origin = Provenance::Object(OriginId((b.0, i as u32)));
                 Fact::Publish(b.local(r), Datum::Value(Value { ty, origin }))
             }
             Self::Literal(r, x) => Fact::Publish(b.local(r), Datum::Value(x)),
-        })
+        };
+        q.push(fact);
     }
 }
 
@@ -241,28 +227,18 @@ impl Link {
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
         final(q).size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(self.links@.len()),
-        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,world,self.links@.len(),z)),
-        forall |t:&TypeTable,z:Facts| final(q)@<=z && #[trigger] closed(t,z) ==> self.observes(owner,self.effects@.len(),z,t)
+        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,world,self.links@.len(),z))
     ))]
     pub(super) fn instantiate(&self, owner: InstanceId, world: OriginId, q: &mut Agenda) {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             q.size()==old(q).size()+self.seeds(i as nat),generated(old(q)@,q@,|z:Facts|self.instantiated(owner,i as nat,z))
         ))]
         for i in 0..self.effects.len() {
-            let seed = self.effects[i].instantiate(owner, i);
-            proof_decl! { broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push}; }
-            if let Some(fact) = seed {
-                proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,fact)); }
-                q.push(fact);
+            proof_decl! {
+                self.effects@.lemma_take_succ_push(i as int);
+                crate::law::charge(self.effects@.take(i as int),self.effects@[i as int],|e:Effect|e.weight());
             }
-            if let Some(response) = self.effects[i].response(owner) {
-                proof_decl! { assert(self.effects@[i as int].produces(owner,i as int,response)); }
-                q.push(response);
-            }
-            if let Some(growth) = self.effects[i].growth(owner) {
-                proof_decl! {assert(self.effects@[i as int].produces(owner,i as int,growth));}
-                q.push(growth);
-            }
+            self.effects[i].instantiate(owner, i, q);
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             q.size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(i as nat),
@@ -278,10 +254,6 @@ impl Summary {
             if link.write {
                 q.push(link.bind(owner, world, false));
             }
-        }
-        proof_decl! {
-            assert forall |t:&TypeTable,z:Facts| q@<=z && #[trigger] closed(t,z) implies self.observes(owner,self.effects@.len(),z,t)
-                by { self.readings(owner,z,t); }
         }
     }
 }
@@ -389,13 +361,14 @@ pub(super) struct Dispatch<'a> {
 
 impl<'a> Dispatch<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(),self.resolved(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
-        ensures out.1==self.at(owner.0 as int,j as int),out.0==self.frames.targets@[(owner.0,j)],out.0.0<self.frames.items@.len(),self.frames.active@[out.0.0 as int]))]
+        ensures out.1==self.at(owner.0 as int,j as int),out.0==self.frames.edges@[(owner.0,j)].target,out.0.0<self.frames.items@.len(),self.frames.active@[out.0.0 as int]))]
     pub(super) fn invoke(&self, owner: InstanceId, j: usize) -> (InstanceId, Invocation<'a>) {
-        let target = *self
+        let target = self
             .frames
-            .targets
-            .get(&(owner.0, j))
-            .expect("resolved call");
+            .edges
+            .at(owner, j)
+            .expect("resolved call")
+            .target;
         let body = &self.code[self.frames.items[owner.index()].index()];
         let template = self.frames.items[target.index()];
         (

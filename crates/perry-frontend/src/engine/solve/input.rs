@@ -2,7 +2,7 @@ use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
     bindings::Event,
     body::{Branch, Summary},
-    lexical::{Local, enclose, project_local},
+    lexical::{Local, begin_loop, enclose, project_local},
     member::{Key, Port},
     property::{Property, Provenance},
 };
@@ -360,12 +360,12 @@ impl<'a, 'h> Input<'a, 'h> {
     ) -> Result<()> {
         self.loops += 1;
         let head = header.map(|(slot, _)| slot);
-        let index = self.body.begin_loop(
+        begin_loop(
+            &mut self.body,
             self.index.source.declarations(),
             init,
             &mut self.locals,
             head,
-            self.types,
         );
         let mut counter = None;
         if !post && let Some(e) = condition {
@@ -385,7 +385,7 @@ impl<'a, 'h> Input<'a, 'h> {
             }
         }
         self.block(body)?;
-        self.body.resume(head, index);
+        self.body.boundary(Branch::Advance(head));
         if let Some(e) = update {
             self.expecting(e, Ty::OPEN, head)?;
         }
@@ -467,14 +467,18 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn argument(&mut self, e: &'h Expr, spread: bool) -> Result<Register> {
         let v = self.expr(e)?;
-        Ok(if spread { self.body.iterate(v) } else { v })
+        Ok(if spread {
+            self.body.iterate(v, perry_mir::site::Sequence::Iterate)
+        } else {
+            v
+        })
     }
 
     fn append(&mut self, list: Register, args: &[(Register, bool)]) -> Register {
         use perry_mir::site::Sequence;
         for &(value, spread) in args {
             if spread {
-                self.body.spread(self.types, list, value);
+                self.body.spread(list, value);
             } else {
                 self.body
                     .sequence(list, Property::Element, Sequence::Append, value);
@@ -546,7 +550,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     let mut r = self.expr(e)?;
                     if multiple && spread {
                         let snapshot = self.body.fresh(self.types.list_literal());
-                        self.body.spread(self.types, snapshot, r);
+                        self.body.spread(snapshot, r);
                         r = snapshot;
                     }
                     values.push((r, spread));
@@ -702,7 +706,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     } else {
                         Property::Element
                     };
-                    self.body.element(self.types, list, key, item, value);
+                    self.body.element(list, key, item, value);
                 }
                 return Ok(list);
             }

@@ -7,17 +7,16 @@ mod literals;
 mod records;
 pub(crate) use records::{Cell, Child, Columns, Record};
 mod representation;
-pub(crate) use choice::{
-    Access, Body, Checked, Decision, Need, Projection, Recipes, Site, Storage,
-};
+pub(crate) use choice::{Body, Checked, Need, Projection, Recipes, Site, Storage};
 pub(crate) use representation::Label;
 mod unions;
 mod values;
 use perry_mir::join::Monotone;
 mod wit;
 use crate::{Absence, TypeName};
+#[cfg(any(test, verus_keep_ghost))]
+pub(crate) use choice::{Access, Decision};
 pub(crate) use idx::*;
-pub(crate) use literals::comparison;
 use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::collections::HashMap;
@@ -95,7 +94,7 @@ impl TypeTable {
         self.names.intern(name)
     }
 
-    pub(in crate::engine) fn intern_kind(&mut self, kind: TyKind) -> Ty {
+    fn intern_kind(&mut self, kind: TyKind) -> Ty {
         self.entries.insert(kind)
     }
 

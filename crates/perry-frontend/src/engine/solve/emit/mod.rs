@@ -83,7 +83,6 @@ fn declare(
 pub(super) fn module<'r>(
     ctx: &mut Context,
     d: Emission<'_>,
-    plans: &super::transfer::Bodies,
     index: &ModuleIndex<'_>,
     roots: Witnesses<'r, Target<InstanceId>>,
 ) -> Result<LoweredProgram<'r>> {
@@ -98,11 +97,11 @@ pub(super) fn module<'r>(
         .peekable();
     let exported = entries.peek().is_some();
     let first = usize::from(exported && index.view(super::TemplateId::INIT).body.is_empty());
-    let emitted = &plans.plans[first..];
+    let emitted = &d.frames.plans[first..];
     let mut functions = Vec::with_capacity(emitted.len());
     for plan in emitted {
         let i = plan.owner.index();
-        let k = d.frames.items[i].template.index();
+        let k = plan.template.index();
         let body = &d.code[k];
         let f = if i == 0 {
             if exported {
@@ -179,12 +178,12 @@ pub(super) fn module<'r>(
         functions.push(f);
     }
     let functions = Symbols {
-        positions: &plans.positions,
+        positions: &d.frames.positions,
         first,
         entries: functions,
     };
     for plan in emitted {
-        execute::body(ctx, d, plans, plan, &functions)?;
+        execute::body(ctx, d, plan, &functions)?;
     }
     let mut exports = Vec::with_capacity(roots.len());
     for root in roots {

@@ -53,7 +53,7 @@ impl FramePlan {
     pub(super) open spec fn at_wire(self, port:Wire)->Option<Crossing<Ty,Slot>> {
         match (self.boundary,port) {
             (Some((s,_)),Wire::Parameter(i)) if i<s.params@.len() && i<self.registers@.len() =>
-                self.registers@[i as int].site.command(self.owner.at(i as u32),Action::Cast,true).cross(port,s.params@[i as int]),
+                self.registers@[i as int].site.command(self.owner.at(i as u32),true).cross(port,s.params@[i as int]),
             (Some((s,_)),Wire::Result)=>self.result.cross(port,s.result),
             _=>None,
         }
@@ -70,21 +70,71 @@ impl FramePlan {
             (m.key matches Key::Fixed(Property::Field(n)) && t.spelling(n)==b"length"@) &&
             (m.edit is Data || m.edit is ReflectGet) && m.edit.port() is Read;
         let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (size || offset || (m.key matches Key::Fixed(k) && reg.addressing.permits(k)));
-        let r=q.reference;
-        q.require_present==reg.optional && (q.address is Length)==size && (q.address is Index)==offset && m.resolves(self.owner,r) && {
-            let action=match r.edit.port() {
-                Port::Read(_) if r.edit.part().selector(Property::Any) is Has=>Action::Has(r.key),
-                Port::Read(_) if r.edit is ReflectGet=>Action::ReflectGet(r.receiver,r.key),
-                Port::Read(_)=>Action::Get(r.key),
-                Port::Write(_) if r.edit.part().selector(Property::Any) is Absent=>Action::Delete(r.key),
-                Port::Write(v) if r.edit.status() is Some=>Action::ReflectSet(r.base,r.key,v),
-                Port::Write(v)=>Action::Set(r.key,v)
-            };
+        let r=q.command.value;
+        q.require_present==reg.optional && (q.address is Length)==size && (q.address is Index)==offset && m.faithful(self.owner,r) && {
             let site=if reg.site.access is Validate {Site{storage:reg.site.storage,access:crate::site::Access::Direct}} else {reg.site};
-            site.simulates() && q.command==match m.edit.sequence() {
-                Some(step)=>site.issue(Operation::Sequence(self.owner.at(a),step,r.edit.port().slot()),reg.addressing is Array),
-                None=>site.command(self.owner.at(a),action,direct),
-            }
+            site.simulates() && q.command==site.command(r,if m.edit is Sequence {reg.addressing is Array}else{direct})
+        }
+    }
+}
+}
+
+verus! {
+impl Traversal<'_> {
+    /// Decode the typed cursor at any finite prefix. The observation is either
+    /// exhaustion or a read on one receiver and the next position.
+    spec fn visit(self, j:nat, initial:spec_fn(Slot,Seq<char>)->nat, current:spec_fn(Slot,Seq<char>)->nat)
+        ->Option<(Slot,Slot,int,int)> {
+        let source=self.member.command.value.storage();
+        let delta=match self.step {UpdateOp::Increment=>1, UpdateOp::Decrement=>-1};
+        let i=self.first+j*delta;
+        let n=(if self.extent is Live { current }else{initial})(source,self.length@);
+        let take=match self.guard {
+            CompareOp::Lt=>i<n, CompareOp::Le=>i<=n, CompareOp::Gt=>i>n, CompareOp::Ge=>i>=n,
+            CompareOp::Eq|CompareOp::LooseEq=>i==n, CompareOp::Ne|CompareOp::LooseNe=>i!=n,
+        };
+        if take {Some((source,self.destination,i,i+delta))}else{None}
+    }
+
+}
+type Elements=Seq<Option<int>>;
+spec fn prefix(p:Elements,a:Elements,u:int,n:int)->Elements {
+    p+a.take(n).map_values(|v:Option<int>|Some(v.unwrap_or(u)))
+}
+impl Traversal<'_> {
+    spec fn visits(self,base:Slot,dst:Slot,mode:Extent)->bool {
+        forall |j:nat,initial:spec_fn(Slot,Seq<char>)->nat,current:spec_fn(Slot,Seq<char>)->nat|
+            #[trigger] self.visit(j,initial,current)==
+                if j<(if mode is Live {current(base,"length"@)}else{initial(base,"length"@)}) {
+                    Some((base,dst,j as int,j as int+1))
+                }else{None}
+    }
+    spec fn extends(self,p:Elements,a:Elements,u:int,j:nat)->bool {
+        let v=self.visit(j,|_,_|a.len(),|_,_|p.len()+j);
+        &&& prefix(p,a,u,0)==p
+        &&& if j==a.len() { v is None } else {
+            v matches Some((_,_,i,k)) && 0<=i<a.len() && k==j+1 &&
+                prefix(p,a,u,k)==prefix(p,a,u,j as int).push(Some(a[i].unwrap_or(u)))
+        }
+    }
+    proof fn spread(self,base:Slot,dst:Slot)
+        requires self.visits(base,dst,Extent::Snapshot)
+        ensures forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] self.extends(p,a,u,j)
+    {
+        broadcast use {Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
+        assert forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() implies #[trigger] self.extends(p,a,u,j) by {
+            assert(prefix(p,a,u,0) =~= p);
+            if j<a.len() {a.lemma_take_succ_push(j as int);}
+        }
+    }
+}
+impl MemberInstruction {
+    pub(super) closed spec fn iterates(self,x:Option<Traversal>)->bool {
+        match self.command.value.edit {
+            Edit::Sequence(Sequence::Each(mode),dst) => x matches Some(t) && *t.member==self &&
+                t.visits(self.command.value.base,dst,mode) &&
+                (mode is Snapshot ==> forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] t.extends(p,a,u,j)),
+            _=>x is None,
         }
     }
 }

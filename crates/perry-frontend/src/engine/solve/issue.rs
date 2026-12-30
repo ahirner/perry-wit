@@ -238,7 +238,6 @@ pub(super) struct Captured {
 
 pub(super) struct Instructions<'a> {
     dispatch: Emission<'a>,
-    plans: &'a super::transfer::Bodies,
     plan: &'a FramePlan,
     source: &'a Summary,
     pc: usize,
@@ -246,19 +245,14 @@ pub(super) struct Instructions<'a> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Instructions<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(),dispatch.planned(*plans), owner.0<dispatch.frames.items@.len(),
-        ensures out.starts(&dispatch,plans,owner),out.valid()))]
-    pub(super) fn new(
-        dispatch: Emission<'a>,
-        plans: &'a super::transfer::Bodies,
-        owner: InstanceId,
-    ) -> Self {
-        let plan = plans.body(owner);
-        let template = dispatch.frames.items[plan.owner.index()].template;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(), owner.0<dispatch.frames.positions@.len(),
+        ensures out.starts(&dispatch,owner),out.valid()))]
+    pub(super) fn new(dispatch: Emission<'a>, owner: InstanceId) -> Self {
+        let plan = dispatch.frames.body(owner);
+        let template = plan.template;
         let source = &dispatch.code[template.index()];
         Self {
             dispatch,
-            plans,
             plan,
             source,
             pc: 0,
@@ -270,12 +264,9 @@ impl<'a> Instructions<'a> {
         let f = self.dispatch.frames;
         let (owner, pc) = self.plan.receiver?.original(&f.origins)?.0;
         let actor = f.groups.get(&owner)?.first()?;
-        let i = *self.plans.positions.get(actor.index())?;
-        let body = self.plans.plans.get(i)?;
-        Some((
-            OriginId((body.owner.0, pc)),
-            f.items[self.plan.owner.index()].template,
-        ))
+        let i = *f.positions.get(actor.index())?;
+        let body = f.plans.get(i)?;
+        Some((OriginId((body.owner.0, pc)), self.plan.template))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
@@ -287,7 +278,7 @@ impl<'a> Instructions<'a> {
         }
         let (origin, template) = self.receiver()?;
         let (i, pc) = origin.0;
-        let body = &self.dispatch.code[self.dispatch.frames.items[i as usize].template.index()];
+        let body = &self.dispatch.code[self.dispatch.frames.body(InstanceId(i)).template.index()];
         let Effect::Allocate(_, ty) = *body.effects.get(pc as usize)? else {
             return None;
         };
@@ -297,11 +288,7 @@ impl<'a> Instructions<'a> {
         if t.0 != template.0 {
             return None;
         }
-        Some((
-            origin,
-            template,
-            Self::new(self.dispatch, self.plans, InstanceId(i)),
-        ))
+        Some((origin, template, Self::new(self.dispatch, InstanceId(i))))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
@@ -316,11 +303,7 @@ impl<'a> Instructions<'a> {
             if binding.inner == r {
                 let (_origin, template, parent) = self.environment()?;
                 proof_decl! {assert(self.emits(_origin,template,parent));}
-                if self.dispatch.frames.items[parent.plan.owner.index()]
-                    .template
-                    .0
-                    >= template.0
-                {
+                if parent.plan.template.0 >= template.0 {
                     return None;
                 }
                 return parent.captured(binding.outer);
@@ -357,9 +340,9 @@ impl<'a> Instructions<'a> {
             Effect::Callable(x, y) => Effect::Callable(x, y),
             Effect::Invoke(j) => {
                 let caller = self.plan.owner;
-                let table = &self.dispatch.frames.items;
-                let id = InstanceId(table[caller.index()].calls[j] as u32);
-                let template = table[id.index()].template;
+                let id = InstanceId(self.plan.calls[j] as u32);
+                let callee = self.dispatch.frames.body(id);
+                let template = callee.template;
                 let call = Invocation {
                     adapter: self.source.adapter,
                     caller,
@@ -367,7 +350,6 @@ impl<'a> Instructions<'a> {
                     template,
                     body: &self.dispatch.code[template.index()],
                 };
-                let callee = self.plans.body(id);
                 Effect::Invoke(Applied {
                     call,
                     caller: self.plan,
@@ -423,7 +405,6 @@ impl<'a> Instructions<'a> {
                 self.plan.calculation(self.dispatch.types.registers(), e, r),
                 r,
             ),
-            Effect::Advance(op, x, y) => Effect::Advance(op, x, y),
             Effect::Literal(r, v) => Effect::Literal(r, v),
             Effect::Allocate(r, t) => Effect::Allocate(
                 r,

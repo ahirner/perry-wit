@@ -1,5 +1,11 @@
 use super::{scalar::Code, value::Block};
+use crate::engine::solve::{
+    issue::Domain,
+    root::{MemberInstruction, Traversal},
+};
 use crate::engine::{relation::Register, solve::body::Branch, types::NameId};
+use perry_hir::ir::UpdateOp;
+use perry_mir::{RegisterTypes, site::Extent};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
     basic_block::BasicBlock,
@@ -17,6 +23,7 @@ enum Scope {
     },
     Loop {
         repeat: Block,
+        cursor: Option<(Value, UpdateOp)>,
         step: Option<Block>,
         exit: Option<Block>,
     },
@@ -106,6 +113,49 @@ impl Flow {
         Ok(())
     }
 
+    pub(super) fn each(
+        &mut self,
+        ctx: &mut Context,
+        types: &RegisterTypes,
+        walk: &Traversal<'_>,
+        acquire: impl FnOnce(Block, &mut Context, &MemberInstruction) -> Result<Value>,
+        length: impl FnOnce(Code<'_>, &mut Context, Value, &str) -> Value,
+    ) -> Result<Option<(Value, Value)>> {
+        let Some(block) = self.current else {
+            self.stack.push(Scope::Unreachable);
+            return Ok(None);
+        };
+        let source = acquire(block, ctx, walk.member)?;
+        let repeat = BasicBlock::new(ctx, None, vec![types.number]);
+        repeat.insert_at_back(self.region, ctx);
+        let at = match walk.extent {
+            Extent::Snapshot => block,
+            Extent::Live => repeat,
+        };
+        let limit = length(Code { block: at, types }, ctx, source, walk.length);
+        let first = Code { block, types }.literal(ctx, f64::from(walk.first));
+        perry_mir::BrOp::new(ctx, repeat, vec![first])
+            .get_operation()
+            .insert_at_back(block, ctx);
+        let position = repeat.deref(ctx).get_argument(0);
+        let test = Code {
+            block: repeat,
+            types,
+        }
+        .compare(ctx, walk.guard, Domain::Number, position, limit);
+        let body = fresh(ctx, self.region);
+        let exit = fresh(ctx, self.region);
+        split(ctx, repeat, test, body, exit);
+        self.stack.push(Scope::Loop {
+            repeat,
+            step: None,
+            exit: Some(exit),
+            cursor: Some((position, walk.step)),
+        });
+        self.current = Some(body);
+        Ok(Some((source, position)))
+    }
+
     pub(super) fn transfer(
         &mut self,
         ctx: &mut Context,
@@ -117,9 +167,21 @@ impl Flow {
         match branch {
             End => match self.stack.pop().ok_or_else(invalid)? {
                 Scope::Conditional { alternate, exit } => self.join(ctx, alternate.or(exit)),
-                Scope::Loop { repeat, exit, .. } => {
+                Scope::Loop {
+                    repeat,
+                    exit,
+                    cursor,
+                    ..
+                } => {
                     if let Some(b) = self.current.take() {
-                        jump(ctx, b, repeat);
+                        if let Some((position, step)) = cursor {
+                            let next = Code { block: b, types }.advance(ctx, step, position);
+                            perry_mir::BrOp::new(ctx, repeat, vec![next])
+                                .get_operation()
+                                .insert_at_back(b, ctx);
+                        } else {
+                            jump(ctx, b, repeat);
+                        }
                     }
                     self.current = exit;
                 }
@@ -160,6 +222,7 @@ impl Flow {
                         self.current = Some(repeat);
                         self.stack.push(Scope::Loop {
                             repeat,
+                            cursor: None,
                             step: None,
                             exit: None,
                         });

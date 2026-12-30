@@ -2,6 +2,7 @@ use super::{
     scalar::Code,
     value::{Block, Builder, checked, put},
 };
+use crate::engine::solve::member::{Edit, Port as AccessPort, Reference};
 use crate::engine::{
     relation::{Place, Register},
     solve::{body::Effect, issue::Instruction, member::Key, property::Property},
@@ -10,7 +11,7 @@ use crate::engine::{
 use perry_mir::{
     self as mir, Intrinsic as I,
     movement::{Decoder, Machine, Projection},
-    site::{Operation, Wire},
+    site::Wire,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -124,7 +125,13 @@ impl<'a> Boundary<'a> {
         }
         match op {
             Effect::Access(m) => {
-                if let Operation::FieldSet(parent, Key::Fixed(key), child) = m.command.operation {
+                if let Reference {
+                    receiver: parent,
+                    key: Key::Fixed(key),
+                    edit: Edit::Data(AccessPort::Write(child)),
+                    ..
+                } = m.command.value
+                {
                     self.parents[child.0.1 as usize] = Some((parent.0.1, key));
                 }
             }

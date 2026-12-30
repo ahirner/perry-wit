@@ -100,12 +100,11 @@ fn invoke(
 pub(super) fn body(
     ctx: &mut Context,
     dispatch: Emission<'_>,
-    plans: &super::super::transfer::Bodies,
     plan: &FramePlan,
     functions: &Symbols,
 ) -> Result<()> {
     let function = &functions[plan.owner];
-    let summary = &dispatch.code[dispatch.frames.items[plan.owner.index()].template.index()];
+    let summary = &dispatch.code[plan.template.index()];
     let block = function.op.get_entry_block(ctx);
     let mut flow = super::flow::Flow::new(ctx, &function.op);
     let mut regs = Registers::new(ctx, block, plan, summary)?;
@@ -133,7 +132,7 @@ pub(super) fn body(
             checked(ctx, param, plan.registers[r as usize].site.storage)?,
         );
     }
-    let mut steps = Instructions::new(dispatch, plans, plan.owner);
+    let mut steps = Instructions::new(dispatch, plan.owner);
     super::closures::open(block, ctx, &mut regs, plan, summary, &steps)?;
     let mut executing = !adapter;
     while let Some((pc, instruction)) = steps.next(ctx) {
@@ -157,6 +156,19 @@ pub(super) fn body(
             {
                 regs.carry(code.block, ctx, plan, branch)?;
             }
+            continue;
+        }
+        if let Effect::Access(ref m) = instruction
+            && let Some(walk) = m.traversal()
+        {
+            super::access::each(
+                &mut flow,
+                ctx,
+                dispatch.types.registers(),
+                plan,
+                &mut regs,
+                walk,
+            )?;
             continue;
         }
         let Some(code) = flow.code(dispatch.types.registers()) else {
@@ -245,17 +257,23 @@ pub(super) fn body(
             }
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Control(..) => unreachable!(),
-            Effect::Advance(op, r, dst) => {
-                let v = regs.read(block, ctx, r)?;
-                let v = code.advance(ctx, op, v);
-                regs.store(
-                    dst,
-                    checked(ctx, v, plan.registers[dst as usize].site.storage)?,
-                );
-            }
             Effect::Compute(calc, r) => {
+                let expression = calc.expression;
                 let v = code.compute(ctx, calc, |ctx, k| regs.read(block, ctx, k))?;
-                regs.store(r, v);
+                if let crate::engine::solve::arithmetic::Expression::Update(op, _, old) = expression
+                {
+                    regs.store(
+                        old,
+                        checked(ctx, v, plan.registers[old as usize].site.storage)?,
+                    );
+                    let next = code.advance(ctx, op, v);
+                    regs.store(
+                        r,
+                        checked(ctx, next, plan.registers[r as usize].site.storage)?,
+                    );
+                } else {
+                    regs.store(r, v);
+                }
             }
             Effect::Allocate(r, init) => {
                 let t = plan.registers[r as usize].site.storage;

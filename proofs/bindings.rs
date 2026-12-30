@@ -1,14 +1,16 @@
 verus! {
 use crate::law::arrivals;
+use crate::{InstanceId,TypeTable,OriginId,member::Object,capture::{Capture,Mode}};
 type Arrival=(Seq<Event>,Event);
-spec fn observers(h:Seq<Event>)->Seq<Observer> {
+pub(super) open spec fn observers(h:Seq<Event>)->Seq<Observer> {
     h.filter(|e:Event|e is Observe).map_values(|e:Event|match e {Event::Observe(o,_)=>o,_=>arbitrary()})
 }
-spec fn later(h:Seq<Event>)->bool {
+pub(super) open spec fn later(h:Seq<Event>)->bool {
     arrivals(h).any(|a:Arrival| observers(a.0).len()>0 && a.1 matches Event::Declare { value:true,.. })
 }
 impl Binding {
-    pub(super) closed spec fn records(self,h:Seq<Event>)->bool {
+    #[verifier::opaque]
+    pub(super) open spec fn records(self,h:Seq<Event>)->bool {
         &&& self.initialized == arrivals(h).any(|a:Arrival| a.1 is Declare && observers(a.0).len()==0)
         &&& self.uses.reads == h.any(|e:Event|e is Read || e is Update)
         &&& self.uses.passes == h.any(|e:Event|e is Forward)
@@ -18,19 +20,20 @@ impl Binding {
         &&& self.observers@ =~= observers(h)
         &&& self.repeated == h.any(|e:Event|e matches Event::Observe(_,true))
     }
-    spec fn confined(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int,returns:bool)->bool {
+    pub(super) open spec fn confined(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int,returns:bool)->bool {
         forall |i:int| 0<=i<n ==> crate::index::local(p,Object::Local(OriginId((f.0,#[trigger] self.observers@[i].allocation))),t,returns)
     }
-    spec fn delay(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int)->bool {
+    pub(super) open spec fn delay(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,n:int)->bool {
         self.owns(n) && self.confined(p,t,f,n,false)
     }
-    spec fn constant(self,n:int)->bool {
+    pub(super) open spec fn constant(self,n:int)->bool {
         self.initialized && !self.uses.writes && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.writes
     }
-    spec fn owns(self,n:int)->bool {
+    pub(super) open spec fn owns(self,n:int)->bool {
         !self.repeated && forall |i:int| 0<=i<n ==> !(#[trigger] self.observers@[i]).uses.passes
     }
-    pub(super) closed spec fn selects(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,c:Capture)->bool {
+    #[verifier::opaque]
+    pub(super) open spec fn selects(self,p:Seq<crate::fact::Fact>,t:&TypeTable,f:InstanceId,c:Capture)->bool {
         let n=self.observers@.len() as int;
         let stable=self.constant(n);
         let local=self.confined(p,t,f,n,true);

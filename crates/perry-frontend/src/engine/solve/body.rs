@@ -1,4 +1,4 @@
-use super::{HashMap, LocalId, TemplateId, Ty, Value, member::Member};
+use super::{LocalId, TemplateId, Ty, Value, member::Member};
 use crate::engine::relation::{Place, Register};
 
 pub(super) struct Call {
@@ -23,7 +23,6 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Counter(Register, Limit, Register),
     Gather(ArgumentPart, Register, Register),
     Compute(E, Register),
-    Advance(perry_hir::ir::UpdateOp, Register, Register),
     Access(M),
     Literal(Register, Value),
     Allocate(Register, A),
@@ -93,7 +92,7 @@ pub(super) struct Summary {
     pub(super) arity: u32,
     pub(super) rest: Option<Register>,
     #[cfg(test)]
-    pub(super) locals: HashMap<LocalId, Register>,
+    pub(super) locals: super::HashMap<LocalId, Register>,
     pub(super) effects: Vec<Effect>,
     pub(super) calls: Vec<Call>,
 }

@@ -8,7 +8,7 @@ use super::{arithmetic::Expression, body::Effect};
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
 use perry_hir::ir::{ArrayElement, BinaryOp, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
-use perry_mir::site::Sequence;
+use perry_mir::site::{Extent, Sequence};
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires fields@.len()==values@.len(),old(self).requests@.len()<LOCAL_LIMIT,
@@ -77,36 +77,36 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
+        step is Iterate || step is Each,
         ensures r==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
-            final(self).effects@.len()==old(self).effects@.len()+1,
-            final(self).effects@.last() matches Effect::Access(m) && m.edit.sequence()==Some(Sequence::Iterate) &&
-                forall |b:crate::InstanceId| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,
-                    Fact::Consume(b.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
+            final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:list,receiver:list,
+                key:Key::Fixed(Property::Element),edit:Edit::Sequence(step,r)})),
+            forall |b:crate::InstanceId| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,
+                Fact::Consume(b.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
     ))]
-    pub(super) fn iterate(&mut self, list: Register) -> Register {
+    pub(super) fn iterate(&mut self, list: Register, step: Sequence) -> Register {
         let r = self.register();
-        self.sequence(list, Property::Element, Sequence::Iterate, r);
-        proof_decl! {
-            let ghost m=Member{base:list,receiver:list,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Iterate,r)};
-            assert forall |b:crate::InstanceId| #[trigger] self.effects@.last().produces(b,old(self).effects@.len() as int,
-                Fact::Consume(b.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r))))) by {
-                assert(m.resolves(b,crate::member::Reference{base:b.at(list),receiver:b.at(list),
-                    key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Iterate,b.at(r))}));
-            }
-        }
+        self.sequence(list, Property::Element, step, r);
         r
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures old(self).spreads(*final(self),src,dst)))]
+    pub(super) fn spread(&mut self, dst: Register, src: Register) {
+        let item = self.iterate(src, Sequence::Each(Extent::Snapshot));
+        self.sequence(dst, Property::Element, Sequence::Append, item);
+        self.boundary(Branch::End);
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).requests@.len()<=LOCAL_LIMIT-7,!(item is Hole) ==> input is Some,
+        requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
         ensures match item {
-            ArrayElement::Spread(_)=>old(self).spreads(*final(self),input.unwrap(),list,final(types)) && all_prefixes(item,input),
-            _=>old(self).element_at(*final(self),list,key,item,input) && final(self).contribution(list,item,input),
+            ArrayElement::Spread(_)=>old(self).spreads(*final(self),input.unwrap(),list),
+            _=>old(self).element_at(*final(self),list,key,item,input),
         }
     ))]
     pub(super) fn element(
         &mut self,
-        types: &mut TypeTable,
         list: Register,
         key: Property,
         item: &ArrayElement,
@@ -116,8 +116,7 @@ impl Summary {
             ArrayElement::Hole => (Sequence::Hole, self.constant(Ty::VOID, Provenance::Missing)),
             ArrayElement::Expr(_) => (Sequence::Append, input.expect("array operand")),
             ArrayElement::Spread(_) => {
-                self.spread(types, list, input.expect("iteration source"));
-                proof_decl! { spread_steps(item,input); }
+                self.spread(list, input.expect("iteration source"));
                 return;
             }
         };
@@ -145,18 +144,16 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
         ensures old(self).advances(*final(self),src,op,pair,false)))]
     fn advance(&mut self, src: Register, op: UpdateOp) -> (Register, Register) {
-        let before = self.compute(Expression::Numeric(src));
-        let after = self.register();
-        self.effects.push(Effect::Advance(op, before, after));
+        let before = self.register();
+        let after = self.compute(Expression::Update(op, src, before));
         (before, after)
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
-        ensures old(self).increments(*final(self),dst,op,pair)))]
+        ensures old(self).advances(*final(self),dst,op,pair,true)))]
     pub(super) fn update(&mut self, dst: Register, op: UpdateOp) -> (Register, Register) {
         let (before, after) = self.advance(dst, op);
         self.effects.push(Effect::Copy(after, Place::Local(dst)));
-        proof_decl! {self.numeric_readback(old(self).effects@.len() as int,dst,op,before,after);}
         (before, after)
     }
 
@@ -259,7 +256,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<=LOCAL_LIMIT-3,
-        ensures old(self).projects(*final(self),r,final(types),out),old(self).responds(*final(self),r,out)))]
+        ensures old(self).projects(*final(self),r,final(types),out)))]
     pub(super) fn project(
         &mut self,
         r: Reference<'_, Register>,

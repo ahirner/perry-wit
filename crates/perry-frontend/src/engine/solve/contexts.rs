@@ -191,7 +191,8 @@ impl Contexts {
         group.push(id);
         let owner = self.nodes[i].actor;
         let result = index.crossing(d, &request, c.body.arity);
-        if let (Some(_), Some(links)) = (result, d.frames.links.get(&(owner.0, j))) {
+        if let (Some(_), Some(edge)) = (result, d.frames.edges.at(owner, j)) {
+            let links = &edge.fields;
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 hash_map_inv(&request.aliases),old(index).same(*index),
                 request.aliases@==w[i as int].children(p,d,links@.take(k as int))

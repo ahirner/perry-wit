@@ -3,69 +3,21 @@ verus! {
 
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_take_len,Seq::<_>::lemma_index_contains,
     Seq::<_>::lemma_filter_push,Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
-use crate::member::{Member,Edit};
-impl Summary {
-    pub(super) open spec fn traverses(self,z:Self,a:Register,p:(Register,Register),live:bool,t:&TypeTable)->bool {
-        let i=p.0;
-        let e=p.1;
-        let s=z.effects@;
-        let k=self.effects@.len() as int;
-        let n=self.requests@.len() as u32;
-        &&& self.effects@.is_prefix_of(s) && s.len()==k+7 && z.block==k+6
-        &&& i==n+1 && e==n+4 && z.requests@.len()==n+5
-        &&& s[k] matches Effect::Literal(x,v) && x==n && v.origin==Provenance::Key(Property::Item(0))
-        &&& s[k+1]==Effect::Copy(n,Place::Local(i))
-        &&& s[if live {k+2}else{k+3}]==Effect::Control(Branch::Loop(None))
-        &&& s[if live {k+3}else{k+2}] matches Effect::Access(Member{base,receiver,key:Key::Fixed(Property::Field(name)),edit:Edit::Data(Port::Read(len))}) &&
-            base==a && receiver==a && len==n+2 && t.spelling(name)==vstd::utf8::encode_utf8("length"@)
-        &&& s[k+4]==Effect::Compute(Expression::Compare(CompareOp::Lt,i,(n+2) as u32),(n+3) as u32)
-        &&& s[k+5]==Effect::Control(Branch::Test((n+3) as u32))
-        &&& s[k+6]==Effect::Access(Member{base:a,receiver:a,key:Key::Computed(i),edit:Edit::Data(Port::Read(e))})
-    }
-    spec fn suffix(self,z:Self,a:Register,b:Register,t:&TypeTable,u:Self,v:Self,w:Self,p:(Register,Register))->bool {
-        &&& self.traverses(u,a,p,false,t)
-        &&& v.effects@==u.effects@.push(Effect::Access(Member{base:b,receiver:b,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Append,p.1)}))
-        &&& v.requests@==u.requests@
-        &&& v.resumes(w,None,Some(p.0))
-        &&& z.effects@==w.effects@.push(Effect::Control(Branch::End))
-    }
-    pub(super) closed spec fn spreads(self,z:Self,a:Register,b:Register,t:&TypeTable)->bool {
-        exists |u:Self,v:Self,w:Self,p:(Register,Register)| #[trigger] self.suffix(z,a,b,t,u,v,w,p)
-    }
-    pub(super) closed spec fn resumes(self,z:Self,h:Option<Register>,index:Option<Register>)->bool{
-        let start=self.effects@.push(Effect::Control(Branch::Advance(h)));
-        match index {
-            Some(i)=>{
-                let n=self.requests@.len() as u32;
-                &&& z.effects@==start.push(Effect::Compute(Expression::Numeric(i),n)).push(Effect::Advance(UpdateOp::Increment,n,(n+1) as u32)).push(Effect::Copy((n+1) as u32,Place::Local(i)))
-                &&& z.updates(i,(n+1) as u32)
-            },
-            _=>z.effects@==start,
-        }
-    }
-}
+use crate::{arithmetic::Expression,projection::visit};
 
 impl Summary {
-    /// An element initializer denotes an iteration source. The projection must
-    /// test before binding and read from that source at the tested position.
-    pub(super) closed spec fn enters(self,z:Self,src:Seq<Option<LocalDeclaration>>,init:Option<&Stmt>,v:Map<LocalId,Local>,w:Map<LocalId,Local>,head:Option<Register>,index:Option<Register>,t:&TypeTable)->bool {
-        let start=self.effects@.len() as int;
-        let s=z.effects@;
-        &&& self.effects@.is_prefix_of(s)
-        &&& match init {
+    pub(super) closed spec fn enters(self,z:Self,src:Seq<Option<LocalDeclaration>>,init:Option<&Stmt>,v:Map<LocalId,Local>,w:Map<LocalId,Local>,head:Option<Register>)->bool {
+        match init {
             Some(Stmt::Let{id,init:Some(_),..}) if *id<src.len() && src[*id as int] is Some &&
                 src[*id as int].unwrap().kind==Some(Kind::Element) && v.contains_key(*id)=>{
                 let a=v[*id].binding.slot;
-                &&& w.contains_key(*id)
-                &&& index matches Some(i) && self.traverses(z,a,(i,w[*id].binding.slot),true,t)
+                &&& w.contains_key(*id) && w[*id].version is None
+                &&& w[*id].binding.slot==self.requests@.len() && a!=w[*id].binding.slot
+                &&& z.effects@==self.effects@.push(visit(a,Extent::Live,w[*id].binding.slot))
+                &&& z.block==z.effects@.len()
                 &&& forall |j:LocalId| j!=*id && v.contains_key(j) ==> w.contains_key(j) && #[trigger] w[j]==v[j]
-                &&& exists |test:int,read:int| start<=test<read<s.len() &&
-                    (#[trigger] s[test] matches Effect::Control(Branch::Test(r)) &&
-                    (#[trigger] s[read] matches Effect::Access(Member{base,receiver,key:Key::Computed(i),edit:Edit::Data(Port::Read(item))}) &&
-                    base==a && receiver==a && item==w[*id].binding.slot && item!=a &&
-                    exists |k:int| start<=k<test && (#[trigger] s[k] matches Effect::Compute(Expression::Compare(crate::ir::CompareOp::Lt,x,_),y) && x==i && y==r)))
             },
-            _=>index is None && s==self.effects@.push(Effect::Control(Branch::Loop(head))) && v==w,
+            _=>z.effects@==self.effects@.push(Effect::Control(Branch::Loop(head))) && v==w,
         }
     }
 }
@@ -155,9 +107,8 @@ spec fn access(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>
             let x=(a.requests@.len()+(!l.contains_key(*id)) as int) as Register;
             let y=(x+1) as Register;
             &&& recorded(l,m,a,*id,Event::Update(head)) && out==Some(if *prefix {y} else {x})
-            &&& b.updates(slot,y) && x<y && m[*id].version==Some((b.block,b.calls@.len() as usize,y))
-            &&& b.effects@==a.effects@.push(Effect::Compute(Expression::Numeric(slot),x))
-                .push(Effect::Advance(*op,x,y)).push(Effect::Copy(y,Place::Local(slot)))
+            &&& x<y && m[*id].version==Some((b.block,b.calls@.len() as usize,y))
+            &&& b.effects@==a.effects@.push(Effect::Compute(Expression::Update(*op,slot,x),y)).push(Effect::Copy(y,Place::Local(slot)))
         }
         _=>out is None && l==m && a==b,
     }

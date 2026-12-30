@@ -2,15 +2,16 @@ use super::{
     HashMap, Idx, Slot,
     agenda::{Agenda, Dispatch},
     contexts::{Context, Contexts},
-    fact::{Datum, Fact},
     index::{Bucket, Evidence, Index, Node, Query},
-    instances::{Image, Layout},
+    instances::Candidates,
     property::{Provenance, Value},
     root::{Conversion, FramePlan},
 };
 use crate::engine::types::Aggregate;
 
 use super::InstanceId;
+#[cfg(any(test, verus_keep_ghost))]
+use super::fact::{Datum, Fact};
 use crate::engine::construction::Interner;
 use crate::engine::relation::Place;
 use crate::engine::types::{Need, Ty, TyKind, TypeTable};
@@ -42,12 +43,14 @@ impl Reader {
 
 #[derive(Clone, Copy)]
 pub(super) struct Emission<'a> {
-    pub(super) frames: &'a Image,
+    pub(super) frames: &'a Bodies,
     pub(super) code: &'a [super::body::Summary],
     pub(super) types: &'a TypeTable,
 }
 
 pub(super) struct Bodies {
+    pub(super) origins: Vec<crate::engine::relation::OriginId>,
+    pub(super) groups: HashMap<u32, Vec<InstanceId>>,
     pub(super) plans: Vec<FramePlan>,
     pub(super) positions: Vec<usize>,
 }
@@ -154,7 +157,7 @@ impl Transfer {
         old(self).valid(d.types),old(checks).current(old(self).index,d.types),old(render).sealed(d.types,old(checks).book()),
         *old(lifetimes) matches Some(l) ==> l.valid(old(self).index,d.types),
         ensures out matches Ok(p) ==> {
-            &&& p.owner==id && old(self).observed().delivered::<I>(d,*node,p)
+            &&& p.owner==id && p.template==d.frames.items@[node.actor.0 as int] && p.calls@.len()==0 && old(self).observed().delivered::<I>(d,*node,p)
             &&& old(self).observed().meets(d,*node,p)
             &&& old(self).history()==final(self).history() && final(self).valid(d.types)
             &&& old(self).readers==final(self).readers && old(self).ready==final(self).ready
@@ -274,19 +277,18 @@ impl Transfer {
             ))]
         for j in 0..summary.bindings.len() {
             let plan =
-                summary.bindings[j].select(owner, &self.index, lifetimes.as_ref().unwrap(), t);
+                self.index
+                    .capture(&summary.bindings[j], owner, lifetimes.as_ref().unwrap(), t);
             captures.push(plan);
         }
         let plan = FramePlan {
+            template: d.frames.items[owner.index()],
+            calls: Vec::with_capacity(summary.calls.len()),
             receiver,
             owner: id,
             captures,
             registers: std::rc::Rc::new(registers),
-            result: result.command(
-                id.resolve(Place::Result),
-                perry_mir::site::Action::Cast,
-                true,
-            ),
+            result: result.command(id.resolve(Place::Result), true),
             boundary,
         };
         proof_decl! {
@@ -303,37 +305,39 @@ impl Transfer {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires d.ready(),d.resolved(),old(self).valid(d.types),
         old(work).valid(),derived(old(self).index@,d,old(work).nodes@),i<old(work).nodes@.len(),
-        plan.registers@.len()==d.summary(old(work).nodes@[i as int].actor.0 as int).requests@.len(),
+        plan.calls@.len()==0,plan.registers@.len()==d.summary(old(work).nodes@[i as int].actor.0 as int).requests@.len(),
         ensures out matches Ok(x) ==> {
             let o=old(work).nodes@[i as int].actor;
             &&& old(self).index.same(final(self).index) && final(self).readers==old(self).readers && final(self).ready==old(self).ready
             &&& final(work).valid() && old(work).nodes@.is_prefix_of(final(work).nodes@) && derived(old(self).index@,d,final(work).nodes@)
-            &&& old(self).observed().routes(d,final(work).nodes@,o,*plan,x.calls@)
+            &&& old(self).observed().routes(d,final(work).nodes@,o,plan,x.calls@)
             &&& forall |h:int| old(work).nodes@.len()<=h<final(work).nodes@.len() ==> ((#[trigger] final(work).nodes@[h]).via matches Some((_,_,v)) && v==plan.registers)
-            &&& x.template==d.frames.items@[o.0 as int] && x.calls@.len()==d.summary(o.0 as int).calls@.len()
+            &&& x==(FramePlan{calls:x.calls,..plan}) && x.calls@.len()==d.summary(o.0 as int).calls@.len()
         }
     ))]
-    fn shape<I: Interner>(
+    fn connect<I: Interner>(
         &mut self,
         d: &Dispatch<'_>,
         work: &mut Contexts,
         i: usize,
-        plan: &FramePlan,
-    ) -> Result<Layout, I::Error> {
+        plan: FramePlan,
+    ) -> Result<FramePlan, I::Error> {
+        let mut next = plan;
         let owner = work.nodes[i].actor;
         let summary = &d.code[d.frames.items[owner.index()].index()];
-        let mut codes = Vec::with_capacity(summary.calls.len());
+
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             work.valid(),derived(old(self).index@,d,work.nodes@),
             forall |h:int| old(work).nodes@.len()<=h<work.nodes@.len() ==> ((#[trigger] work.nodes@[h]).via matches Some((_,_,v)) && v==plan.registers),
-            old(work).nodes@.is_prefix_of(work.nodes@),codes@.len()==j,
+            old(work).nodes@.is_prefix_of(work.nodes@),next.calls@.len()==j,
+            next==(FramePlan{calls:next.calls,..plan}),
             old(self).index.same(self.index),self.readers==old(self).readers,self.ready==old(self).ready,
-            old(self).observed().routes(d,work.nodes@,owner,*plan,codes@)
+            old(self).observed().routes(d,work.nodes@,owner,plan,next.calls@)
         ))]
         for j in 0..summary.calls.len() {
             proof_decl! {let ghost prior=work.nodes@;}
             let out = work
-                .require(d, &mut self.index, plan, i, j)
+                .require(d, &mut self.index, &next, i, j)
                 .ok_or_else(I::invalid)?;
             proof_decl! {
                 assert forall |h:int| old(work).nodes@.len()<=h<work.nodes@.len() implies
@@ -341,24 +345,19 @@ impl Transfer {
                     if h<prior.len() {assert(work.nodes@[h]==prior[h]);}
                 }
             }
-            codes.push(out.index());
+            next.calls.push(out.index());
         }
-        let shape = Layout {
-            template: d.frames.items[owner.index()],
-            calls: codes,
-        };
-        Ok(shape)
+        Ok(next)
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),old(self).certified(d),
         roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.reachable(d.code@,roots,d.frames.active@),
         ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
-        out matches Ok(None) ==> !d.resolved() && final(image).origins==old(image).origins,
+        out matches Ok(None) ==> !d.resolved(),
         out matches Ok(Some(v)) ==> {
-            let e=Emission{frames:final(image),code:d.code,types:d.types};
-            &&& final(image).origins==old(image).origins && d.resolved() && e.ready()
-            &&& e.planned(v) && e.compact(v)
-            &&& final(self).valid(d.types) && old(self).handoff::<I>(d,&e,v,roots)
+            &&& v.origins==origins && d.resolved() && v.compact()
+            &&& (Emission{frames:&v,code:d.code,types:d.types}).ready()
+            &&& final(self).valid(d.types) && old(self).handoff::<I>(d,v,roots)
         }
     ))]
     pub(super) fn plan<I: Interner>(
@@ -366,7 +365,7 @@ impl Transfer {
         d: &Dispatch<'_>,
         native: I,
         roots: usize,
-        image: &mut Image,
+        origins: Vec<crate::engine::relation::OriginId>,
     ) -> Result<Option<Bodies>, I::Error> {
         let t = d.types;
         let mut checks = self.index.check(t, Query::Layout);
@@ -377,7 +376,7 @@ impl Transfer {
             return Ok(None);
         }
         let mut plans = Vec::with_capacity(n);
-        let mut shapes = Vec::with_capacity(n);
+
         let mut work = Contexts::new(roots);
         let mut i = 0;
         proof_decl! {
@@ -389,7 +388,7 @@ impl Transfer {
             self.valid(t),self.index@==old(self).index@,self.readers==old(self).readers,self.ready==old(self).ready,
             checks.current(self.index,t),render.sealed(t,checks.book()),lifetimes matches Some(l) ==> l.valid(self.index,t),
             forall |h:int| 0<=h<work.nodes@.len() ==> old(self).observed().supports::<I>(t,#[trigger] work.nodes@[h]),
-            work.valid(),derived(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),shapes@.len()==i,old(self).staged::<I>(d,work.nodes@,shapes@,plans@),
+            work.valid(),derived(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@),
             decreases u32::MAX-i))]
         while i < work.nodes.len() {
             let id = InstanceId(i as u32);
@@ -401,12 +400,16 @@ impl Transfer {
                 &mut lifetimes,
                 &mut render,
             )?;
-            proof_decl! {let ghost before=work.nodes@;}
-            let shape = self.shape::<I>(d, &mut work, i, &plan)?;
+            proof_decl! {let ghost before=work.nodes@;let ghost offered=plan;}
+            let plan = self.connect::<I>(d, &mut work, i, plan)?;
             plans.push(plan);
             proof_decl! {
                 assert(work.nodes@[i as int]==before[i as int]);
-                assert(old(self).observed().delivered::<I>(d,work.nodes@[i as int],plan));
+                let ghost obs=old(self).observed();
+                let ghost node=work.nodes@[i as int];
+                let ghost (k,v)=choose |k:bool,v:RegisterPlan| obs.result_at::<I>(d,node,offered,v,k);
+                assert(obs.result_at::<I>(d,node,plan,v,k));
+                assert(obs.delivered::<I>(d,node,plan));
                 assert forall |a:RegisterPlan| #[trigger] plan.registers@.contains(a) implies a.authorized::<I>(old(self).index@,t) by {
                     let k=choose |k:int| 0<=k<plan.registers@.len() && plan.registers@[k]==a;
                     let s=d.summary(before[i as int].actor.0 as int);
@@ -421,32 +424,17 @@ impl Transfer {
                 }
 
             }
-            shapes.push(shape);
+
             i += 1;
         }
-        proof_decl! {let ghost staged=work;let ghost ps=plans@;}
-        image.items = shapes;
-        image.groups = work.groups;
-        let e = &Emission {
-            frames: image,
-            code: d.code,
-            types: t,
-        };
-        proof_decl! {old(self).rebase::<I>(d,e,staged,ps);}
-        let out = e.pack(plans);
         proof_decl! {
-            let ghost c=choose |c:Seq<usize>| e.frames.quotient(ps,c) && #[trigger] e.picks(ps,c,out.positions@,out.plans@);
-            old(self).project(e,ps,c,out);
-            old(self).agree::<I>(d,e,staged,ps,out);
-            old(self).cover(d,e,staged.nodes@,out,roots);
-            assert forall |i:int| 0<=i<out.plans@.len() implies {
-                let p=#[trigger] out.plans@[i];
-                old(self).observed().delivered::<I>(d,work.nodes@[p.owner.0 as int],p)
-            } by {
-                assert(ps[out.plans@[i].owner.0 as int]==out.plans@[i]);
-            }
-            assert(old(self).handoff::<I>(d,e,out,roots));
+            let ghost w=work;
+            let ghost ps=plans@;
+            old(self).reached::<I>(d,w,ps,roots);
         }
+        let candidates = Candidates { items: plans };
+        let out = candidates.pack(origins, work.groups);
+        proof_decl! {old(self).realize::<I>(d,w,ps,out,roots);}
         Ok(Some(out))
     }
 
@@ -521,10 +509,11 @@ impl Dispatch<'_> {
                     forall |v:usize| v<j ==> #[trigger] self.assigned(owner,v)
                 ))]
                 for j in 0..self.code[self.frames.items[i].index()].calls.len() {
-                    let Some(&next) = self.frames.targets.get(&(owner, j)) else {
+                    let Some(edge) = self.frames.edges.at(InstanceId(owner), j) else {
                         proof_decl! {assert(!self.assigned(owner,j));}
                         return false;
                     };
+                    let next = edge.target;
                     if next.index() >= self.frames.items.len() || !self.frames.active[next.index()]
                     {
                         proof_decl! {assert(!self.assigned(owner,j));}
@@ -537,19 +526,22 @@ impl Dispatch<'_> {
     }
 }
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Emission<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.frames.graph(),plans@.len()==self.frames.items@.len(),
-        forall |i:int| live(plans@,i) ==> (#[trigger] plans@[i]).owner.0==i,
-        ensures out.positions@.len()==plans@.len(),exists |c:Seq<usize>| self.frames.quotient(plans@,c)
-            && #[trigger] self.picks(plans@,c,out.positions@,out.plans@)
-    ))]
-    fn pack(&self, plans: Vec<FramePlan>) -> Bodies {
-        let leaders = self.frames.partition(&plans);
+impl Candidates {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.graph(),self.items@.len()<=u32::MAX,
+        forall |i:int| live(self.items@,i) ==> (#[trigger] self.items@[i]).owner.0==i,
+        ensures out.origins==origins, out.groups==groups,out.represents(self.items@),out.compact()))]
+    fn pack(
+        self,
+        origins: Vec<crate::engine::relation::OriginId>,
+        groups: HashMap<u32, Vec<InstanceId>>,
+    ) -> Bodies {
+        let leaders = self.partition();
+        let plans = self.items;
         let mut positions = Vec::with_capacity(plans.len());
         let mut unique = Vec::new();
         #[cfg_attr(verus_keep_ghost,verus_spec(it=>invariant
             it.iter.obeys_prophetic_iter_laws(),it.seq()==plans@,positions@.len()==it.index@,
-            self.picks(plans@,leaders@,positions@,unique@)
+            picks(plans@,leaders@,positions@,unique@)
         ))]
         for candidate in plans {
             let i = positions.len();
@@ -561,10 +553,12 @@ impl Emission<'_> {
             }
         }
         let out = Bodies {
+            origins,
+            groups,
             plans: unique,
             positions,
         };
-        proof_decl! {assert(self.picks(plans@,leaders@,out.positions@,out.plans@));}
+        proof_decl! { self.project(leaders@,out); }
         out
     }
 }

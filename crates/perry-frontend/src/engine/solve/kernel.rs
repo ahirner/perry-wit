@@ -1,3 +1,4 @@
+use super::instances::Edge;
 use super::{
     Idx, InstanceId, Reader, TemplateId, TypeTable,
     agenda::{Agenda, Dispatch},
@@ -13,7 +14,6 @@ pub(super) struct Kernel {
     #[cfg(test)]
     pub(super) fixture: u32,
     pub(super) frames: Frames,
-    pub(super) issued: super::instances::Image,
     pub(super) agenda: Agenda,
     pub(super) rows: Transfer,
 }
@@ -40,7 +40,6 @@ impl Kernel {
                 source: HashMap::default(),
             },
             created: HashMap::default(),
-            inputs: HashMap::default(),
             cells: Vec::with_capacity(roots),
             memo: HashMap::default(),
             members: HashMap::default(),
@@ -98,14 +97,14 @@ impl Kernel {
         }
         tables.activate(&self.frames, code, &active);
         proof_decl! {let ghost raw=self.frames;}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.frames.items==raw.items,self.frames.targets==raw.targets,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.frames.items==raw.items,self.frames.edges==raw.edges,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
         for i in 0..n {
             if !active[i] {
                 continue;
             }
             let owner = InstanceId(i as u32);
             let b = &code[self.frames.items[i].index()];
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.items==raw.items,self.frames.targets==raw.targets,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.items==raw.items,self.frames.edges==raw.edges,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
             for ji in 0..b.links.len() {
                 let link = b.links[ji];
                 let home = match link.address {
@@ -162,7 +161,7 @@ impl Kernel {
             assert forall |z:Seq<bool>| #[trigger] self.frames.free(code@,roots,n as int,0,z)
                 implies crate::dependencies::subset(z,mask) by {
                 assert(self.frames.free(code@,roots,n as int,0,z));
-                assert(self.frames.items@==raw.items@ && self.frames.targets@==raw.targets@);
+                assert(self.frames.items@==raw.items@ && self.frames.edges@==raw.edges@);
                 assert(raw.free(code@,roots,n as int,0,z));
             }
             assert(self.frames.reachable(code@,roots,self.frames.active@));
@@ -175,21 +174,19 @@ impl Kernel {
         };
         proof_decl! {
             assert forall |i:u32,j:usize| self.frames.valid_site(code@,i as int,j as int) &&
-                self.frames.targets@.contains_key((i,j)) implies #[trigger] d.assigned(i,j) by {
-                let t=self.frames.targets@[(i,j)].0 as int;
+                self.frames.edges@.contains_key((i,j)) implies #[trigger] d.assigned(i,j) by {
+                let t=self.frames.edges@[(i,j)].target.0 as int;
                 assert(self.frames.active@[t]);
             }
         }
         proof_decl! {self.admission(d);let ghost solved=self.rows;}
-        self.issued.origins = tables.store.source;
-        let image = self.rows.plan(&d, render, roots, &mut self.issued)?;
+        let image = self.rows.plan(&d, render, roots, tables.store.source)?;
         proof_decl! {
             self.admission(d);
-            assert(reached.selected(sites,self.issued.origins@));
-            assert(image.is_some()==d.resolved());
-            if image is Some {let ghost b=image.unwrap();
-                let e=crate::engine::solve::transfer::Emission{frames:&self.issued,code,types};
-                assert(solved.handoff::<I>(&d,&e,b,roots));
+            if image is Some {
+                let b=image.unwrap();
+                assert(reached.selected(raw,sites,b.origins@));
+                assert(solved.handoff::<I>(&d,b,roots));
             }
         }
         Ok(image)
@@ -219,7 +216,6 @@ struct Tables {
     store: Store,
     module: Module,
     created: HashMap<(u32, usize, usize), OriginId>,
-    inputs: HashMap<(u32, usize), (InstanceId, Vec<OriginId>)>,
     cells: Vec<Application>,
     memo: HashMap<(u32, usize, usize), Vec<(Interface, InstanceId)>>,
     members: HashMap<(usize, u32), InstanceId>,
@@ -289,9 +285,9 @@ impl Kernel {
         ensures out matches Some(id) ==> {
             let z=*final(self); let b=*final(tables);
             &&& z.run(code@,types,b) && b.cells@.len()==z.frames.items@.len()
-            &&& old(self).grows(z,code@) && z.frames.targets==old(self).frames.targets && z.frames.links==old(self).frames.links && z.rows.readers==old(self).rows.readers
+            &&& old(self).grows(z,code@) && z.frames.edges==old(self).frames.edges && z.rows.readers==old(self).rows.readers
             &&& id.0<b.cells@.len() && z.frames.items@[id.0 as int]==template && b.cells@[id.0 as int].formals==x@.len()+1
-            &&& b.module==old(tables).module && b.inputs==old(tables).inputs && old(tables).cells@.is_prefix_of(b.cells@)
+            &&& b.module==old(tables).module && old(tables).cells@.is_prefix_of(b.cells@)
             &&& b.args==old(tables).args && b.uses(template,x@.len(),key,id)
             &&& entered(*old(tables),b,id,types,code@[template.0 as int],key,x@,old(self).agenda@,z.agenda@)
             &&& id.0==old(tables).cells@.len() ==> !old(tables).has(template,x@.len(),key)
@@ -387,7 +383,7 @@ impl Kernel {
                     assert(self.rows.listens(super::index::Node::Slot(slot),job));
                 }
                 let Some(t) = self.rows.lookup(slot, types).template(types) else {
-                    self.frames.targets.remove(&(owner.0, j));
+                    self.frames.edges.link(owner, j, body.calls.len(), None);
                     proof_decl! {assert(self.issued(job) is None);assert(self.decided(code@,types,job));}
                     return Some(());
                 };
@@ -405,7 +401,7 @@ impl Kernel {
         };
         let exits = call.bind(&mut tables.args, &mut self.agenda);
         let group = tables.cells[owner.index()].group;
-        let id = if groups[template.index()] == groups[here.index()] {
+        let edge = if groups[template.index()] == groups[here.index()] {
             let id = match tables.members.get(&(group, template.0)) {
                 Some(&i) => i,
                 None => {
@@ -423,7 +419,11 @@ impl Kernel {
                 assert(tables.args@==call.inputs(call.length()) && call.exits()==exits@);
                 assert(self.recurrence(*old(tables),job,id,call,types,call.promise(old(self).agenda@)));
             }
-            id
+            Edge {
+                target: id,
+                inputs: Vec::new(),
+                fields: Vec::new(),
+            }
         } else {
             let (key, actuals) = request(&mut self.rows, &tables.args, job, types);
             proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
@@ -451,40 +451,44 @@ impl Kernel {
                 &mut tables.store,
                 &mut self.agenda,
             )?;
-            if fields.is_empty() {
-                self.frames.links.remove(&(owner.0, j));
-            } else {
-                self.frames.links.insert((owner.0, j), fields);
-            }
             proof_decl! {let ghost supplied=objects@;}
-            if arity == 0 {
-                tables.inputs.remove(&(owner.0, j));
+            let inputs = if arity == 0 {
+                Vec::new()
             } else {
                 objects.truncate(arity);
-                proof_decl! {assert(objects@ =~= names.objects@);}
-                tables.inputs.insert((owner.0, j), (id, objects));
-            }
+                objects
+            };
+            let edge = Edge {
+                target: id,
+                inputs,
+                fields,
+            };
             proof_decl! {
+                assert(edge.inputs@ =~= names.objects@);
                 key.still(captured,self.rows,names,call.inputs(call.length()),0,job);
                 assert(entered(Tables{args:opened.args,..*old(tables)},opened,id,types,*call.body,key,names.objects@,call.promise(old(self).agenda@),start));
                 let ghost e=ApplicationStep{key,names,entered:opened,q:start,reply:answer,exits,actual:supplied};
-                let ghost rel=self.frames.fields((owner.0,j));
-                opened.revision(*tables,id.0 as int,(owner.0,j));
-                assert(tables.incoming((owner.0,j),id)==names.objects@);
-                assert(rel==answer.links(tables.cells@[id.0 as int].names.objects@,supplied,tables.store));
+                let ghost rel=edge;
+                opened.revision(*tables,id.0 as int);
+
+                assert(rel.fields@==answer.links(tables.cells@[id.0 as int].names.objects@,supplied,tables.store));
                 assert(Self::exchange(self.rows,self.agenda@,*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),rel)) by {
                     reveal(Kernel::exchange);
                     assert(e.sends(*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),self.rows,self.agenda@,rel));
                 }
             }
-            id
+            edge
         };
         proof_decl! {
+            let ghost id=edge.target;
             assert(id.0<self.frames.items@.len());
             assert(self.frames.items@[id.0 as int]==template);
             assert(tables.valid(code@,self.frames.items@));
         }
-        self.frames.targets.insert((owner.0, j), id);
+        self.frames
+            .edges
+            .link(owner, j, body.calls.len(), Some(edge));
+        proof_decl! {let ghost id=edge.target;}
         proof_decl! {
             assert(crate::packet::owned(old(self).rows,self.rows,job));
             let ghost ids=self.frames.items@;
@@ -501,9 +505,6 @@ impl Kernel {
             assert(self.rows.start(types));
             assert(tables.cells@.len()==ids.len());
             assert(old(self).grows(*self,code@));
-            assert forall |s:Site| s!=(owner.0,j) implies #[trigger] self.frames.fields(s)==old(self).frames.fields(s) by {
-                assert(self.frames.links@.get(s)==old(self).frames.links@.get(s));
-            }
             assert forall |r:Reader,n:crate::index::Node| #[trigger] crate::transfer::listeners(self.rows.readers@).contains((n,r)) implies task(r,code@,ids) by {
                 if r!=job {assert(crate::transfer::listeners(old(self).rows.readers@).contains((n,r)));}
             }
@@ -523,7 +524,7 @@ impl Tables {
             let z=*final(self); let c=z.cells@[id.0 as int];
             &&& z.store.valid() && z.module.valid(z.store.source@.len()) && z.separate()
             &&& old(self).store.source@.len()<=z.store.source@.len()
-            &&& z.cells==old(self).cells && z.inputs==old(self).inputs && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
+            &&& z.cells==old(self).cells && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
             &&& y@.len()==c.names.objects@.len()
             &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,z.store,z.cells@,y@)
         }
@@ -601,18 +602,14 @@ impl Tables {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Tables {
     #[cfg_attr(verus_keep_ghost,verus_spec(requires
-        f.wired(code@),active@.len()==f.items@.len(),old(self).partition(),hash_map_inv(&old(self).inputs),
-        ensures old(self).selected(old(self).sites(*f,code@,active@,active@.len() as int,0),final(self).store.source@),
+        f.wired(code@),active@.len()==f.items@.len(),old(self).partition(),old(self).bound(*f),
+        ensures old(self).selected(*f,old(self).sites(*f,code@,active@,active@.len() as int,0),final(self).store.source@),
             final(self).module==old(self).module))]
     fn activate(&mut self, f: &Frames, code: &[Summary], active: &[bool]) {
         proof_decl! {reveal(Tables::ranges);}
-        if self.inputs.is_empty() {
-            proof_decl! {reveal(Tables::selected);}
-            return;
-        }
-        proof_decl! {assert(self.selected(self.sites(*f,code@,active@,0,0),self.store.source@)) by {reveal(Tables::selected);}}
+        proof_decl! {assert(self.selected(*f,self.sites(*f,code@,active@,0,0),self.store.source@)) by {reveal(Tables::selected);}}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.store.source@.len()==old(self).store.source@.len(),
-            old(self).selected(old(self).sites(*f,code@,active@,i as int,0),self.store.source@)))]
+            old(self).selected(*f,old(self).sites(*f,code@,active@,i as int,0),self.store.source@)))]
         for i in 0..active.len() {
             if !active[i] {
                 proof_decl! {assert(old(self).sites(*f,code@,active@,i as int,0)=~=old(self).sites(*f,code@,active@,i+1,0));}
@@ -620,22 +617,22 @@ impl Tables {
             }
             let n = code[f.items[i].index()].calls.len();
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.store.source@.len()==old(self).store.source@.len(),
-                old(self).selected(old(self).sites(*f,code@,active@,i as int,j as int),self.store.source@)))]
+                old(self).selected(*f,old(self).sites(*f,code@,active@,i as int,j as int),self.store.source@)))]
             for j in 0..n {
-                let key = (i as u32, j);
-                proof_decl! {
+                proof_decl! {let ghost key=(i as u32,j);
                     let ghost m=old(self).sites(*f,code@,active@,i as int,j as int);
                     let ghost b=old(self).sites(*f,code@,active@,i as int,j+1);
                     let ghost u=self.store.source@;
                 }
-                if let Some((id, xs)) = self.inputs.get(&key) {
-                    if f.targets.get(&key) == Some(id) {
-                        let end = self.cells[id.index()].limit;
+                if let Some(edge) = f.edges.at(InstanceId(i as u32), j) {
+                    let xs = &edge.inputs;
+                    if !xs.is_empty() {
+                        let end = self.cells[edge.target.index()].limit;
                         let start = end - xs.len();
                         self.store.source.as_mut_slice()[start..end].copy_from_slice(xs.as_slice());
                         proof_decl! {
                             assert(b =~= m.insert(key));
-                            old(self).install(m,key,u,self.store.source@);
+                            old(self).install(*f,m,key,u,self.store.source@);
                         }
                     }
                 }

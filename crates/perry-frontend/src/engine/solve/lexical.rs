@@ -4,115 +4,51 @@ use super::{
     bindings::{Binding, Event, Observer},
     body::{Address, Link, Summary},
 };
+#[cfg(verus_keep_ghost)]
+use crate::engine::relation::LOCAL_LIMIT;
 use crate::engine::relation::Place;
-use crate::engine::relation::{LOCAL_LIMIT, Register};
+use crate::engine::relation::Register;
 use perry_hir::ir::{Expr, Stmt};
 use perry_input::{Binding as Kind, LocalDeclaration};
-use perry_mir::{capture::Scope, site::Sequence};
+use perry_mir::{
+    capture::Scope,
+    site::{Extent, Sequence},
+};
 use std::collections::hash_map::Entry;
 
-use super::{
-    TypeTable,
-    arithmetic::Expression,
-    member::{Key, Port},
-    property::{Property, Provenance},
-};
-use perry_hir::ir::{CompareOp, UpdateOp};
-
-impl Summary {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<=LOCAL_LIMIT-5,
-        ensures old(self).traverses(*final(self),list,out,live,final(types))))]
-    pub(super) fn traversal(
-        &mut self,
-        types: &mut TypeTable,
-        list: Register,
-        live: bool,
-    ) -> (Register, Register) {
-        let zero = types.intern_kind(crate::engine::types::TyKind::NumberLiteral(0));
-        let z = self.constant(zero, Provenance::Key(Property::Item(0)));
-        let index = self.register();
-        self.effects.push(Effect::Copy(z, Place::Local(index)));
-        if live {
-            self.boundary(Branch::Loop(None));
-        }
-        let name = types.intern_name("length");
-        let length = self.register();
-        self.member(list, Key::Fixed(Property::Field(name)), Port::Read(length));
-        if !live {
-            self.boundary(Branch::Loop(None));
-        }
-        let test = self.compute(Expression::Compare(CompareOp::Lt, index, length));
-        self.boundary(Branch::Test(test));
-        let item = self.register();
-        self.member(list, Key::Computed(index), Port::Read(item));
-        (index, item)
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<=LOCAL_LIMIT-7,
-        ensures old(self).spreads(*final(self),src,dst,final(types))))]
-    pub(super) fn spread(&mut self, types: &mut TypeTable, dst: Register, src: Register) {
-        let (index, item) = self.traversal(types, src, false);
-        proof_decl! { let ghost opened=*self; }
-        self.sequence(dst, Property::Element, Sequence::Append, item);
-        proof_decl! { let ghost copied=*self; }
-        self.resume(None, Some(index));
-        proof_decl! { let ghost advanced=*self; }
-        self.boundary(Branch::End);
-        proof_decl! { assert(old(self).suffix(*self,src,dst,types,opened,copied,advanced,(index,item))); }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(old(vars)),
-        old(self).requests@.len()<=LOCAL_LIMIT-5,forall |i:LocalId| old(vars)@.contains_key(i) ==> (#[trigger] old(vars)@[i]).binding.slot<old(self).requests@.len(),
-        ensures old(self).enters(*final(self),src@,init,old(vars)@,final(vars)@,head,out,final(types))))]
-    pub(super) fn begin_loop(
-        &mut self,
-        src: &[Option<LocalDeclaration>],
-        init: Option<&Stmt>,
-        vars: &mut HashMap<LocalId, Local>,
-        head: Option<Register>,
-        types: &mut TypeTable,
-    ) -> Option<Register> {
-        if let Some(Stmt::Let {
-            id, init: Some(_), ..
-        }) = init
-        {
-            if let Some(Some(decl)) = src.get(*id as usize) {
-                if matches!(decl.kind, Some(Kind::Element)) {
-                    if let Entry::Occupied(slot) = vars.entry(*id) {
-                        let local = slot.into_mut();
-                        let list = local.binding.slot;
-                        let (index, item) = self.traversal(types, list, true);
-                        local.binding.slot = item;
-                        local.version = None;
-                        proof_decl! {
-                            let ghost s=self.effects@;
-                            let ghost p=old(self).effects@.len() as int;
-                            assert(s[p+5] is Control && s[p+6] is Access && s[p+4] is Compute);
-                            assert(old(vars)@[*id].binding.slot<old(self).requests@.len());
-                            assert(old(self).enters(*self,src@,init,old(vars)@,vars@,head,Some(index),types));
-                        }
-                        return Some(index);
+#[cfg_attr(verus_keep_ghost,verus_spec(requires hash_map_inv(old(vars)),
+        old(body).requests@.len()<LOCAL_LIMIT,forall |i:LocalId| old(vars)@.contains_key(i) ==> (#[trigger] old(vars)@[i]).binding.slot<old(body).requests@.len(),
+        ensures old(body).enters(*final(body),src@,init,old(vars)@,final(vars)@,head)))]
+pub(super) fn begin_loop(
+    body: &mut Summary,
+    src: &[Option<LocalDeclaration>],
+    init: Option<&Stmt>,
+    vars: &mut HashMap<LocalId, Local>,
+    head: Option<Register>,
+) {
+    if let Some(Stmt::Let {
+        id, init: Some(_), ..
+    }) = init
+    {
+        if let Some(Some(decl)) = src.get(*id as usize) {
+            if matches!(decl.kind, Some(Kind::Element)) {
+                if let Entry::Occupied(slot) = vars.entry(*id) {
+                    let local = slot.into_mut();
+                    local.binding.slot =
+                        body.iterate(local.binding.slot, Sequence::Each(Extent::Live));
+                    body.block = body.effects.len();
+                    local.version = None;
+                    proof_decl! {
+                        assert(old(vars)@[*id].binding.slot<old(body).requests@.len());
+                        assert(old(body).enters(*body,src@,init,old(vars)@,vars@,head));
                     }
+                    return;
                 }
             }
         }
-        self.boundary(Branch::Loop(head));
-        proof_decl! {
-            assert(vars@==old(vars)@);
-            assert(old(self).effects@.is_prefix_of(self.effects@));
-            assert(old(self).enters(*self,src@,init,old(vars)@,vars@,head,None,types));
-        }
-        None
     }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<=LOCAL_LIMIT-2,
-        ensures old(self).resumes(*final(self),head,index)))]
-    pub(super) fn resume(&mut self, head: Option<Register>, index: Option<Register>) {
-        self.boundary(Branch::Advance(head));
-        if let Some(i) = index {
-            self.update(i, UpdateOp::Increment);
-        }
-    }
+    body.boundary(Branch::Loop(head));
+    proof_decl! { assert(vars@==old(vars)@); }
 }
 
 pub(super) struct Local {

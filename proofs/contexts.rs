@@ -14,7 +14,7 @@ pub(super) open spec fn heap(p:History,s:Slot,t:&TypeTable)->Option<OriginId> {
 }
 impl crate::instances::Frames {
     pub(super) open spec fn fields(self,k:(u32,usize))->Seq<(OriginId,Slot)>{
-        match self.links@.get(k) {Some(xs)=>xs@,None=>seq![]}
+        match self.edges@.get(k) {Some(e)=>e.fields@,None=>seq![]}
     }
 }
 impl Context {
@@ -35,7 +35,7 @@ impl Context {
         let i=self.actor.0 as int;
         &&& i<d.frames.items@.len() && d.frames.active@[i] && hash_map_inv(&self.aliases)
         &&& self.via matches Some((x,j,v)) ==> {
-            &&& d.frames.valid_site(d.code@,x.0 as int,j as int) && d.frames.targets@[(x.0,j)]==self.actor
+            &&& d.frames.valid_site(d.code@,x.0 as int,j as int) && d.frames.edges@[(x.0,j)].target==self.actor
             &&& v@.len()==d.summary(x.0 as int).requests@.len()
         }
     }
@@ -47,7 +47,7 @@ impl Dispatch<'_> {
     pub(super) open spec fn width(self,x:InstanceId)->nat {self.summary(x.0 as int).arity as nat+1}
     pub(super) open spec fn pair(self,p:History,x:InstanceId,j:usize,k:int)->Option<(OriginId,u32)> {
         let c=self.at(x.0 as int,j as int);
-        let y=self.frames.targets@[(x.0,j)];
+        let y=self.frames.edges@[(x.0,j)].target;
         let output=k==c.body.arity;
         let local=if output {(y.env())(Place::Result)}else{y.at(k as u32)};
         let r=if output {c.site.result}else{c.site.arguments@[k]};
@@ -55,7 +55,7 @@ impl Dispatch<'_> {
         {match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None}}else{None}
     }
     pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<RegisterPlan>)->Key {
-        let y=self.frames.targets@[(x.0,j)];
+        let y=self.frames.edges@[(x.0,j)].target;
         (y.0,Seq::new(self.width(y),|k:int|match self.pair(p,x,j,k){Some((_,r))=>Some(v[r as int].site.storage),None=>None}))
     }
 }

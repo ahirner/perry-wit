@@ -1,5 +1,3 @@
-#[cfg(verus_keep_ghost)]
-use super::InstanceId;
 use super::dependencies::Dependencies;
 use super::fact::Datum;
 use super::property::Part;
@@ -12,14 +10,17 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Provenance, Selector, Value},
 };
+use super::{InstanceId, bindings::Binding};
 use crate::engine::construction::Interner;
 use crate::engine::postings::Offsets;
+use crate::engine::relation::OriginId;
 use crate::engine::types::{
     Aggregate, Body, Cell, Checked, Child, Columns, Fields, Filter, Need, Projection, Recipes,
     Site, Storage, Ty, TyKind, TypeTable, extend_types,
 };
 #[cfg(verus_keep_ghost)]
 use perry_mir::Carrier;
+use perry_mir::capture::{Capture, Mode};
 use std::rc::Rc;
 
 pub(super) type Bucket = ((u32, u32), u64);
@@ -455,9 +456,67 @@ impl Index {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(t),checks.valid(*self,t),
+        ensures binding.selects(self@,t,frame,out)))]
+    pub(super) fn capture(
+        &self,
+        binding: &Binding,
+        frame: InstanceId,
+        checks: &Lifetimes,
+        t: &TypeTable,
+    ) -> Capture {
+        let mut local = true;
+        let mut deferred = true;
+        let mut stable = binding.initialized && !binding.uses.writes;
+        let mut inline = !binding.repeated;
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            local==binding.confined(self@,t,frame,i as int,true),
+            deferred==binding.confined(self@,t,frame,i as int,false),
+            stable==binding.constant(i as int),inline==binding.owns(i as int)
+        ))]
+        for i in 0..binding.observers.len() {
+            let observer = binding.observers[i];
+            let object = Object::Local(OriginId((frame.0, observer.allocation)));
+            let (confined, until_return) = self.lifetime(object, checks, t);
+            local &= confined;
+            deferred &= until_return;
+            stable &= !observer.uses.writes;
+            inline &= !observer.uses.passes;
+        }
+        let mode = if binding.observers.is_empty() {
+            Mode::Shared
+        } else if stable {
+            Mode::Snapshot
+        } else if local {
+            Mode::Frame
+        } else if inline && binding.observers.len() == 1 {
+            Mode::Owner(binding.observers[0].allocation)
+        } else if inline && deferred {
+            Mode::OnEscape
+        } else {
+            Mode::Shared
+        };
+        let capture = Capture {
+            slot: binding.slot,
+            scope: binding.scope,
+            mode,
+            reservation: if binding.initialized {
+                None
+            } else {
+                Some(binding.window)
+            },
+        };
+        proof_decl! {
+            reveal(Binding::records);reveal(Binding::selects);
+            capture.simulation();
+            assert(capture.mode is OnEscape ==> binding.delay(self@,t,frame,binding.observers@.len() as int));
+        }
+        capture
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(_t),checks.valid(*self,_t),
         ensures out==lifetime(self@,o,_t)))]
-    pub(super) fn lifetime(&self, o: Object, checks: &Lifetimes, _t: &TypeTable) -> (bool, bool) {
+    fn lifetime(&self, o: Object, checks: &Lifetimes, _t: &TypeTable) -> (bool, bool) {
         proof_decl! {
             let ghost x=Node::Object(o);
             reflects(self@,_t,self.positions@,checks.confined@,Query::Escape(true),x);

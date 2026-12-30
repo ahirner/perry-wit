@@ -4,9 +4,57 @@ pub(super) struct Frames {
     pub(super) items: Vec<TemplateId>,
     pub(super) active: Vec<bool>,
     pub(super) homes: super::HashMap<(u32, u32), super::Slot>,
-    pub(super) links:
-        super::HashMap<(u32, usize), Vec<(crate::engine::relation::OriginId, super::Slot)>>,
-    pub(super) targets: super::HashMap<(u32, usize), InstanceId>,
+    pub(super) edges: Calls,
+}
+
+pub(super) struct Edge {
+    pub(super) target: InstanceId,
+    pub(super) inputs: Vec<crate::engine::relation::OriginId>,
+    pub(super) fields: Vec<(crate::engine::relation::OriginId, super::Slot)>,
+}
+
+#[derive(Default)]
+pub(super) struct Calls(Vec<Vec<Option<Edge>>>);
+
+impl Calls {
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires site<width,
+        ensures final(self)@==match edge{Some(x)=>old(self)@.insert((owner.0,site),x),None=>old(self)@.remove((owner.0,site))}))]
+    pub(super) fn link(
+        &mut self,
+        owner: InstanceId,
+        site: usize,
+        width: usize,
+        edge: Option<Edge>,
+    ) {
+        let i = owner.index();
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self@==old(self)@,decreases i+1-self.0@.len()))]
+        while self.0.len() <= i {
+            self.0.push(Vec::new());
+            proof_decl! {assert(self@ =~= old(self)@);}
+        }
+        let row = &mut self.0[i];
+        if row.is_empty() {
+            row.reserve(width);
+        }
+        proof_decl! {let ghost before=row@;}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant before.is_prefix_of(row@),
+           forall |j:int| before.len()<=j<row@.len() ==> (#[trigger] row@[j]) is None,
+           decreases site+1-row@.len()))]
+        while row.len() <= site {
+            row.push(None);
+        }
+        row[site] = edge;
+        proof_decl! {assert(self@ =~= match edge{Some(x)=>old(self)@.insert((owner.0,site),x),None=>old(self)@.remove((owner.0,site))});}
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self@.get((owner.0,site))==match out {Some(e)=>Some(*e),None=>None}))]
+    pub(super) fn at(&self, owner: InstanceId, site: usize) -> Option<&Edge> {
+        self.0.get(owner.index())?.get(site)?.as_ref()
+    }
+    #[cfg(test)]
+    pub(super) fn count(&self) -> usize {
+        self.0.iter().flatten().filter(|e| e.is_some()).count()
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -24,8 +72,8 @@ impl Frames {
             let b = &code[self.items[i].index()];
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.state(code@,roots,i as int,j as int,d)))]
             for j in 0..b.calls.len() {
-                if let Some(target) = self.targets.get(&(i as u32, j)) {
-                    d.require(target.index(), i);
+                if let Some(edge) = self.edges.at(InstanceId(i as u32), j) {
+                    d.require(edge.target.index(), i);
                 }
             }
         }
@@ -50,11 +98,8 @@ impl Frames {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Image {
-    pub(super) items: Vec<Layout>,
-    pub(super) origins: Vec<crate::engine::relation::OriginId>,
-    pub(super) groups: super::HashMap<u32, Vec<InstanceId>>,
+pub(super) struct Candidates {
+    pub(super) items: Vec<FramePlan>,
 }
 
 use super::root::FramePlan;
@@ -85,13 +130,8 @@ impl FramePlan {
     }
 }
 
-pub(super) struct Layout {
-    pub(super) template: TemplateId,
-
-    pub(super) calls: Vec<usize>,
-}
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Layout {
+impl FramePlan {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.safe(classes@.len()),other.safe(classes@.len()),
         ensures out==(self.observation(classes@)==other.observation(classes@))))]
     fn same(&self, other: &Self, classes: &[usize]) -> bool {
@@ -116,15 +156,15 @@ impl Layout {
     }
 }
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Image {
-    #[cfg_attr(verus_keep_ghost,verus_spec(next=>requires self.graph() && candidates@.len()==self.items@.len(),prev@.len()==candidates@.len(),
-        ensures self.refines(candidates@,prev@,next@,candidates@.len())))]
-    fn refine(&self, candidates: &[FramePlan], prev: &[usize]) -> Vec<usize> {
+impl Candidates {
+    #[cfg_attr(verus_keep_ghost,verus_spec(next=>requires self.graph(),prev@.len()==self.items@.len(),
+        ensures self.refines(prev@,next@,self.items@.len())))]
+    fn refine(&self, prev: &[usize]) -> Vec<usize> {
         let mut next = Vec::with_capacity(self.items.len());
         let mut buckets: super::HashMap<(u32, usize), Vec<usize>> = super::HashMap::default();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             vstd::std_specs::hash::hash_map_inv(&buckets),
-            self.refines(candidates@,prev@,next@,i as nat),self.catalog(prev@,next@,buckets@)
+            self.refines(prev@,next@,i as nat),self.catalog(prev@,next@,buckets@)
         ))]
         for i in 0..self.items.len() {
             let layout = &self.items[i];
@@ -132,8 +172,8 @@ impl Image {
             proof_decl! {let ghost m=buckets@; let ghost d=next@;}
             let group = buckets.entry(key).or_insert(Vec::new());
             proof_decl! {
-                let ghost a=candidates@;let ghost c=prev@;let ghost index=i as int;
-                let ghost choice=self.key(a,c,index); let ghost before=group@;
+                let ghost a=self.items@;let ghost c=prev@;let ghost index=i as int;
+                let ghost choice=self.key(c,index); let ghost before=group@;
                 assert forall |k:usize| group@.contains(k) <==>
                     k<i && d[k as int]==k && self.group(c,k as int)==key by {
                     assert(m.contains_key(key) && m[key]@.contains(k) <==>
@@ -142,29 +182,29 @@ impl Image {
             }
             let mut r = i;
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                r==i,forall |h:int| 0<=h<j ==> self.key(a,c,#[trigger] group@[h] as int)!=choice
+                r==i,forall |h:int| 0<=h<j ==> self.key(c,#[trigger] group@[h] as int)!=choice
             ))]
             for j in 0..group.len() {
                 let k = group[j];
-                proof_decl! {assert(group@.contains(k));assert(live(candidates@,k as int));}
-                if candidates[i].same_layout(&candidates[k]) && layout.same(&self.items[k], prev) {
+                proof_decl! {assert(group@.contains(k));assert(live(self.items@,k as int));}
+                if layout.same_layout(&self.items[k]) && layout.same(&self.items[k], prev) {
                     r = k;
                     break;
                 }
             }
             proof_decl! {
-                assert(r==i ==> forall |k:usize| group@.contains(k) ==> self.key(a,c,k as int)!=choice) by {
+                assert(r==i ==> forall |k:usize| group@.contains(k) ==> self.key(c,k as int)!=choice) by {
                     if r==i {
-                        assert forall |k:usize| group@.contains(k) implies self.key(a,c,k as int)!=choice by {
+                        assert forall |k:usize| group@.contains(k) implies self.key(c,k as int)!=choice by {
                             assert(group@[group@.index_of(k)]==k);
                         }
                     }
                 }
-                assert(r<i ==> d[r as int]==r && self.key(a,c,r as int)==choice);
-                assert forall |h:int| 0<=h<i && live(a,h) implies (#[trigger] d[h]==r)==(self.key(a,c,h)==choice) by {
+                assert(r<i ==> d[r as int]==r && self.key(c,r as int)==choice);
+                assert forall |h:int| 0<=h<i && live(a,h) implies (#[trigger] d[h]==r)==(self.key(c,h)==choice) by {
                     let k=d[h];
-                    assert(self.key(a,c,k as int)==self.key(a,c,h));
-                    if self.key(a,c,h)==choice {assert(group@.contains(k));}
+                    assert(self.key(c,k as int)==self.key(c,h));
+                    if self.key(c,h)==choice {assert(group@.contains(k));}
                 }
             }
             if r == i {
@@ -172,7 +212,7 @@ impl Image {
             }
             next.push(r);
             proof_decl! {
-                assert(self.refines(a,c,next@,(i+1) as nat));
+                assert(self.refines(c,next@,(i+1) as nat));
                 assert forall |p:Partition,h:usize| buckets@.contains_key(p) && #[trigger] buckets@[p]@.contains(h) <==>
                     h<next@.len() && next@[h as int]==h && self.group(c,h as int)==p by {
                     if p==key {
@@ -190,20 +230,19 @@ impl Image {
         next
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.graph() && candidates@.len()==self.items@.len(),
-        ensures self.quotient(candidates@,out@)))]
-    pub(super) fn partition(&self, candidates: &[FramePlan]) -> Vec<usize> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.graph(),
+        ensures self.stable(out@)))]
+    pub(super) fn partition(&self) -> Vec<usize> {
         let mut classes = vec![0; self.items.len()];
-        proof_decl! {assert(classes@ =~= Seq::new(candidates@.len(),|_:int|0usize));leader_bound(classes@);}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(candidates@,classes@),leaders(classes@).len()<=classes@.len(),
+        proof_decl! {assert(classes@ =~= Seq::new(self.items@.len(),|_:int|0usize));leader_bound(classes@);}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(classes@),leaders(classes@).len()<=classes@.len(),
             decreases classes@.len()-leaders(classes@).len()
         ))]
         loop {
-            let next = self.refine(candidates, &classes);
-            proof_decl! {self.distinguish(candidates@,classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);
+            let next = self.refine(&classes);
+            proof_decl! {self.distinguish(classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);
             leader_bound(next@);}
             if next == classes {
-                proof_decl! {self.complete(candidates@,next@);}
                 return next;
             }
             proof_decl! {assert(next@!=classes@);assert(leaders(next@).len()>leaders(classes@).len());}

@@ -1325,7 +1325,10 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         "a cycle cannot invent a return value"
     );
     assert_eq!(s.graph.frames.items.len(), 2);
-    assert_eq!(s.graph.frames.targets[&(1, 0)], InstanceId(1));
+    assert_eq!(
+        s.graph.frames.edges.at(InstanceId(1), 0).unwrap().target,
+        InstanceId(1)
+    );
     for depth in [1, 8, 32, 128] {
         let mut source = String::from("function f0(x:number){return x+1;}\n");
         for i in 1..=depth {
@@ -1336,7 +1339,7 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
         let s = inspect(&source);
         assert!(s.status.is_some());
         assert_eq!(s.graph.frames.items.len(), depth + 2);
-        assert_eq!(s.graph.frames.targets.len(), 2 * depth + 1);
+        assert_eq!(s.graph.frames.edges.count(), 2 * depth + 1);
         assert_eq!(s.locals["result"], [Value::scalar(Ty::NUMBER)]);
     }
     let chain = |n, extra| {

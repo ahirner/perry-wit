@@ -64,7 +64,7 @@ impl Calculation {
             _ if class(r)==t.dynamic=>self.domain is Dynamic,
             Binary(BinaryOp::Add,..) if class(r)==t.string=>self.domain is String,
             Binary(BinaryOp::Mul|BinaryOp::Add|BinaryOp::Sub|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Pow,..)
-                |Unary(UnaryOp::Neg,_)|Numeric(_)=>self.domain is Number,
+                |Unary(UnaryOp::Neg,_)|Update(..)=>self.domain is Number,
             _=>self.domain is Int32,
         }
     }
@@ -81,8 +81,8 @@ impl Branch {
 impl FramePlan {
     pub(super) open spec fn aligned(self,d:&Emission)->bool {
         let i=self.owner.0 as int;
-        &&& i<d.frames.items@.len()
-        &&& d.summary(i).requests@.len()==self.registers@.len()
+        &&& i<d.frames.positions@.len()
+        &&& d.code@[self.template.index() as int].requests@.len()==self.registers@.len()
         &&& forall |j:int| 0<=j<self.registers@.len() ==> (#[trigger] self.registers@[j]).addressing.valid()
     }
 }
@@ -97,34 +97,29 @@ impl Bodies {
     }
 }
 impl<'a> Emission<'a> {
+    pub(super) open spec fn node(self,i:int)->FramePlan {
+        self.frames.chosen(InstanceId(i as u32))
+    }
     pub(super) open spec fn summary(self,i:int)->Summary {
-        self.code@[self.frames.items@[i].template.0 as int]
+        self.code@[self.node(i).template.0 as int]
     }
     pub(super) open spec fn target(self,i:int,j:int)->InstanceId {
-        InstanceId(self.frames.items@[i].calls@[j] as u32)
+        InstanceId(self.node(i).calls@[j] as u32)
     }
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.target(i,j).0 as int;
-        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.frames.items@[k].template,body:&self.summary(k)}
+        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.node(k).template,body:&self.summary(k)}
     }
     pub(super) open spec fn ready(self)->bool {
-        let v=self.frames.items@;
-        &&& v.len()<=u32::MAX && self.frames.graph()
-        &&& vstd::std_specs::hash::hash_map_inv(&self.frames.groups)
-        &&& forall |i:int| 0<=i<v.len() ==> {
-            let b=#[trigger] v[i];
-            b.template.index()<self.code@.len() && b.calls@.len()==self.summary(i).calls@.len() && self.summary(i).defined()
+        let v=*self.frames;
+        &&& v.positions@.len()<=u32::MAX && vstd::std_specs::hash::hash_map_inv(&v.groups)
+        &&& forall |i:int| 0<=i<v.plans@.len() ==> {
+            let b=#[trigger] v.plans@[i];
+            let j=b.owner.0 as int;
+            &&& b.aligned(&self) && v.positions@[j]==i && b.safe(v.positions@.len())
+            &&& b.template.index()<self.code@.len() && b.calls@.len()==self.code@[b.template.index() as int].calls@.len() && self.code@[b.template.index() as int].defined()
         }
-    }
-
-    pub(super) open spec fn planned(self,xs:Bodies)->bool {
-        &&& xs.positions@.len()==self.frames.items@.len()
-        &&& forall |i:int| 0<=i<xs.plans@.len() ==> {
-            let b=#[trigger] xs.plans@[i];
-            b.aligned(&self) && xs.positions@[b.owner.0 as int]==i
-        }
-        &&& forall |id:InstanceId| #![trigger xs.has(id)] #![trigger xs.chosen(id)] id.0<self.frames.items@.len() ==>
-            xs.has(id) && self.frames.items@[xs.chosen(id).owner.0 as int].template==self.frames.items@[id.0 as int].template
+        &&& forall |id:InstanceId| #![trigger v.has(id)] #![trigger v.chosen(id)] id.0<v.positions@.len() ==> v.has(id)
     }
 }
 pub(super) trait Observation: Sized { spec fn term(self)->Term; }
@@ -188,8 +183,8 @@ impl<'a> Instructions<'a> {
         let x=self.plan.receiver;
         let home=match x {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
         match home {
-            Some(OriginId((i,pc))) if f.groups@.contains_key(i) && f.groups@[i]@.len()>0 && self.plans.has(f.groups@[i]@[0])=>
-                out==Some((OriginId((self.plans.chosen(f.groups@[i]@[0]).owner.0,pc)), f.items@[self.plan.owner.0 as int].template)),
+            Some(OriginId((i,pc))) if f.groups@.contains_key(i) && f.groups@[i]@.len()>0 && self.dispatch.frames.has(f.groups@[i]@[0])=>
+                out==Some((OriginId((self.dispatch.frames.chosen(f.groups@[i]@[0]).owner.0,pc)), self.plan.template)),
             _=>out is None,
         }
     }
@@ -198,7 +193,7 @@ impl<'a> Instructions<'a> {
         let pc=o.0.1 as int;
         let body=self.dispatch.summary(i);
         &&& self.opens(Some((o,t))) && self.source.environment@.len()>0
-        &&& i<self.dispatch.frames.items@.len() && pc<body.effects@.len()
+        &&& i<self.dispatch.frames.positions@.len() && pc<body.effects@.len()
         &&& body.effects@[pc] matches Effect::Allocate(_,k) && self.dispatch.types.form(k)==TyKind::Func(FuncIdentity::Capturing(t))
     }
     pub(super) closed spec fn provides(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
@@ -206,10 +201,10 @@ impl<'a> Instructions<'a> {
         &&& forall |o:OriginId,t:crate::TemplateId| #[trigger] self.factory(o,t) ==> out==Some((o,t))
     }
     pub(super) closed spec fn emits(self,o:OriginId,t:crate::TemplateId,b:Self)->bool {
-        self.factory(o,t) && b.valid() && b.plan.owner.0==o.0.0 && b.starts(&self.dispatch,self.plans,b.plan.owner)
+        self.factory(o,t) && b.valid() && b.plan.owner.0==o.0.0 && b.starts(&self.dispatch,b.plan.owner)
     }
     pub(super) closed spec fn level(self)->nat {
-        self.dispatch.frames.items@[self.plan.owner.0 as int].template.0 as nat
+        self.plan.template.0 as nat
     }
     pub(super) closed spec fn carries(self,r:Register,out:Option<Captured>)->bool
         decreases self.level()
@@ -229,12 +224,12 @@ impl<'a> Instructions<'a> {
                 && #[trigger] self.emits(o,t,b) && (if b.level()<self.level() { b.carries(env[i].outer,out) } else {out is None})
         }
     }
-    pub(super) closed spec fn starts(self,d:&Emission,xs:&Bodies,owner:InstanceId)->bool {
-        self.pc==0 && self.dispatch==*d && self.plans==xs && *self.plan==xs.chosen(owner) && *self.source==d.summary(owner.0 as int)
+    pub(super) closed spec fn starts(self,d:&Emission,owner:InstanceId)->bool {
+        self.pc==0 && self.dispatch==*d && *self.plan==d.frames.chosen(owner) && *self.source==d.summary(owner.0 as int)
     }
     pub(super) closed spec fn valid(self)->bool {
-        self.dispatch.ready() && self.dispatch.planned(*self.plans) && self.plans.has(self.plan.owner) &&
-        *self.plan==self.plans.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.source.effects@.len() &&
+        self.dispatch.ready() && self.dispatch.frames.has(self.plan.owner) &&
+        *self.plan==self.dispatch.frames.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.source.effects@.len() &&
         *self.source==self.dispatch.summary(self.plan.owner.0 as int)
     }
     pub(super) closed spec fn advances<L:Layouts>(self,z:Self,l:L,out:Option<(u32,Instruction<'a>)>)->bool {
@@ -246,7 +241,7 @@ impl<'a> Instructions<'a> {
                 Effect::Invoke(call)=> (match self.source.effects@[i as int] {
                     Effect::Invoke(j)=>{
                         let request=self.dispatch.at(self.plan.owner.0 as int,j as int);
-                        let chosen=self.plans.chosen(self.dispatch.target(self.plan.owner.0 as int,j as int));
+                        let chosen=self.dispatch.frames.chosen(self.dispatch.target(self.plan.owner.0 as int,j as int));
                         *call.callee==chosen && call.call==request
                     },
                     _=>false,
@@ -275,7 +270,6 @@ impl<'a> Instructions<'a> {
                 },
                 Effect::Counter(x,k,r)=>self.source.effects@[i as int]==Effect::Counter(x,k,r),
                 Effect::Compute(c,r)=>self.source.effects@[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
-                Effect::Advance(op,x,y)=>self.source.effects@[i as int]==Effect::Advance(op,x,y),
                 Effect::Literal(r,v)=>self.source.effects@[i as int]==Effect::Literal(r,v),
                 Effect::Allocate(r,init)=>{
                     use crate::fact::{Fact,Datum};

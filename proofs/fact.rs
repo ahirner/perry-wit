@@ -85,83 +85,67 @@ pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
 pub(super) open spec fn fires(t:&TypeTable,x:Fact,y:Fact)->bool {
     exists |f:Fact| #[trigger] interaction(t,x,y,f)
 }
-pub(super) open spec fn derives(t:&TypeTable,w:Facts,f:Fact) -> bool {
-    exists |x:Fact,y:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f)
-}
 pub(super) open spec fn closed(t:&TypeTable,w:Facts) -> bool {
     forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> w.contains(f)
 }
 pub(super) open spec fn solution(t:&TypeTable,s:Facts,w:Facts) -> bool {
-    &&& s <= w && closed(t,w)
-    &&& forall |z:Facts| s<=z && #[trigger] closed(t,z) ==> w<=z
+    closed(t,w) && s<=w && forall |z:Facts| #[trigger] closed(t,z) && s<=z ==> w<=z
 }
-pub(super) open spec fn scoped(s:Facts,n:ISet<Slot>,m:ISet<crate::OriginId>)->bool {
-    forall |x:Fact| #[trigger] s.contains(x) ==> x.fits(n,m)
+spec fn equivalent(t:&TypeTable,a:Facts,b:Facts)->bool {
+    forall |z:Facts| #[trigger] closed(t,z) ==> (a<=z <==> b<=z)
 }
-/// Copy cycles transport observations. Every one has a finite path from a seed or a computation.
-use crate::law::{reachable,follow,Rule,stable,obstruction};
-spec fn copy(f:Fact)->bool {f matches Fact::Consume(_,Use::Copy(_))}
-#[verifier::opaque]
-spec fn flow(t:&TypeTable,s:Facts,w:Facts,v:Value)->Rule<Slot> {
-    |i:Slot,p:Option<Slot>| match p {
-        None=>{
-            let f=Fact::Publish(i,Datum::Value(v));
-            s.contains(f) || exists |a:Fact,b:Fact| w.contains(a) && w.contains(b) && !copy(a) && !copy(b) && #[trigger] interaction(t,a,b,f)
-        },
-        Some(j)=>w.contains(Fact::Consume(j,Use::Copy(i))),
+
+enum Derivation { Input(Fact), Step(Fact,Box<Self>,Box<Self>) }
+impl Derivation {
+    spec fn conclusion(self)->Fact {
+        match self { Self::Input(f)|Self::Step(f,_,_)=>f }
+    }
+    spec fn proves(self,t:&TypeTable,s:Facts)->bool decreases self {
+        match self {
+            Self::Input(f)=>s.contains(f),
+            Self::Step(f,x,y)=>x.proves(t,s) && y.proves(t,s) &&
+                interaction(t,x.conclusion(),y.conclusion(),f),
+        }
+    }
+    proof fn sound(self,t:&TypeTable,s:Facts,z:Facts)
+        requires self.proves(t,s),closed(t,z),s<=z
+        ensures z.contains(self.conclusion())
+        decreases self
+    {
+        if let Self::Step(f,x,y)=self {
+            x.sound(t,s,z);
+            y.sound(t,s,z);
+        }
     }
 }
-pub(super) closed spec fn sourced(t:&TypeTable,s:Facts,w:Facts)->bool {
-    forall |i:Slot,v:Value| #[trigger] w.contains(Fact::Publish(i,Datum::Value(v))) <==> reachable(flow(t,s,w,v),i)
+spec fn finite(t:&TypeTable,s:Facts)->Facts {
+    ISet::new(|f:Fact| exists |d:Derivation| #[trigger] d.proves(t,s) && d.conclusion()==f)
 }
-proof fn paths(t:&TypeTable,s:Facts,w:Facts)
-    requires solution(t,s,w)
-    ensures sourced(t,s,w)
+proof fn completeness(t:&TypeTable,s:Facts,z:Facts)
+    requires solution(t,s,z)
+    ensures z==finite(t,s)
 {
-    reveal(flow);
-    let justified=ISet::new(|f:Fact| w.contains(f) &&
-        (f matches Fact::Publish(i,Datum::Value(v)) ==> reachable(flow(t,s,w,v),i)));
-    assert forall |f:Fact| s.contains(f) implies #[trigger] justified.contains(f) by {
-        if let Fact::Publish(i,Datum::Value(v))=f {follow(flow(t,s,w,v),None,i);}
+    let w=finite(t,s);
+    assert forall |f:Fact| #[trigger] s.contains(f) implies w.contains(f) by {assert(Derivation::Input(f).proves(t,s));}
+    assert forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f)
+        implies w.contains(f) by {
+        let a=choose |d:Derivation|d.proves(t,s) && d.conclusion()==x;
+        let b=choose |d:Derivation|d.proves(t,s) && d.conclusion()==y;
+        assert(Derivation::Step(f,Box::new(a),Box::new(b)).proves(t,s));
     }
-    assert forall |a:Fact,b:Fact,f:Fact| justified.contains(a) && justified.contains(b) && #[trigger] interaction(t,a,b,f)
-        implies justified.contains(f) by {
-        if let Fact::Publish(i,Datum::Value(v))=f {
-            let r=flow(t,s,w,v);
-            if let Fact::Consume(j,Use::Copy(_))=a { follow(r,Some(j),i); }
-            else if let Fact::Consume(j,Use::Copy(_))=b { follow(r,Some(j),i); }
-            else { follow(r,None,i); }
-        }
+    assert(closed(t,w));assert(z<=w);
+    assert forall |f:Fact| #[trigger] w.contains(f) implies z.contains(f) by {
+        let d=choose |d:Derivation|d.proves(t,s) && d.conclusion()==f;
+        d.sound(t,s,z);
     }
-    assert(s<=justified);assert(closed(t,justified));assert(w<=justified);
-    assert forall |i:Slot,v:Value| #[trigger] w.contains(Fact::Publish(i,Datum::Value(v))) <==> reachable(flow(t,s,w,v),i) by {
-        let r=flow(t,s,w,v);
-        let absent=|k:Slot| !w.contains(Fact::Publish(k,Datum::Value(v)));
-        assert forall |k:Slot,p:Option<Slot>| #[trigger] r(k,p) && absent(k) implies p matches Some(j) && absent(j) by {
-            let f=Fact::Publish(k,Datum::Value(v));
-            if let Some(j)=p {
-                assert(interaction(t,Fact::Publish(j,Datum::Value(v)),Fact::Consume(j,Use::Copy(k)),f));
-            } else {
-                let (a,b)=choose |a:Fact,b:Fact| w.contains(a) && w.contains(b) && !copy(a) && !copy(b) && #[trigger] interaction(t,a,b,f);
-            }
-        }
-        assert(stable(r,absent));
-        obstruction(r,i);
-    }
-}
-pub(super) open spec fn exact(t:&TypeTable,s:Facts,w:Facts) -> bool {
-    &&& solution(t,s,w) && sourced(t,s,w) && crate::quotient::sound(t,s,w)
-    &&& forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) ==> scoped(w,n,m)
-    &&& forall |f:Fact| #[trigger] w.contains(f) <==> s.contains(f) || derives(t,w,f)
-    &&& forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) ==> w<=z && (s==a ==> w==z)
-    &&& forall |a:Facts| #[trigger] solution(t,a,s) ==> w==s
+    assert(z =~= w);
 }
 
 pub(super) open spec fn frontier(t:&TypeTable,seeds:Facts,w:Facts,todo:Facts) -> bool {
     let b=w.union(todo);
+    &&& forall |z:Facts| #[trigger] closed(t,z) && seeds<=z ==> b<=z
     &&& seeds<=b
     &&& forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> b.contains(f)
-    &&& forall |z:Facts| seeds<=z && #[trigger] closed(t,z) ==> b<=z
 }
 /// The batch contains exactly the results forced by the new fact and its partners.
 /// Quantifying over upper bounds works for a prefix of either arrival order.
@@ -194,54 +178,62 @@ pub(super) open spec fn untouched(t:&TypeTable,w:Facts,new:Facts,z:Facts,c:Facts
     &&& forall |x:Fact,y:Fact,f:Fact| z.contains(x) && z.contains(y) && #[trigger] interaction(t,x,y,f)
         && c.contains(f) && !w.contains(f) ==> c.contains(x) && !w.contains(x) || c.contains(y) && !w.contains(y)
 }
-pub(super) open spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->bool {
-    &&& exact(t,w.union(new),z)
-    &&& forall |s:Facts| #[trigger] solution(t,s,w) ==> exact(t,s.union(new),z)
+spec fn scope(n:ISet<Slot>,m:ISet<crate::OriginId>)->Facts { ISet::new(|f:Fact|f.fits(n,m)) }
+pub(super) closed spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->bool {
+    let s=w.union(new);
+    &&& forall |base:Facts,body:spec_fn(Facts)->bool| #[trigger] crate::law::generated(base,new,body) ==>
+        forall |u:Facts| #[trigger] closed(t,u) ==> (z<=u <==> (w<=u && base<=u && body(u)))
+    &&& solution(t,s,z) && z==finite(t,s) && crate::quotient::sound(t,s,z)
+    &&& forall |a:Facts| #[trigger] equivalent(t,a,w) ==> solution(t,a.union(new),z)
+    &&& forall |p:Facts,r:Facts| #[trigger] solution(t,p,r) ==> (s<=p ==> z<=r) && (p==s ==> z==r) &&
+        (z==p ==> z==r)
+    &&& forall |p:Facts| #[trigger] equivalent(t,z.union(p),s.union(p))
     &&& forall |c:Facts| #[trigger] untouched(t,w,new,z,c) ==> z.intersect(c)==w.intersect(c)
+    &&& forall |n:ISet<Slot>,m:ISet<crate::OriginId>| {
+        let allowed=#[trigger] scope(n,m);
+        s<=allowed ==> z<=allowed
+    }
 }
 pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
     requires frontier(t,w.union(new),z,ISet::empty()),
     ensures incremental(t,w,new,z)
 {
+    let s=w.union(new);
     assert(z.union(ISet::empty()) =~= z);
-    assert(solution(t,w.union(new),z));
-    least(t,w.union(new),z);
-    assert forall |s:Facts| #[trigger] solution(t,s,w) implies exact(t,s.union(new),z) by {
-        assert forall |b:Facts| s.union(new)<=b && #[trigger] closed(t,b) implies z<=b by {
-            assert(s<=b);assert(w<=b);assert(w.union(new)<=b);
+    assert(solution(t,s,z));
+    completeness(t,s,z);
+    crate::quotient::preserve(t,s,z);
+    assert forall |base:Facts,body:spec_fn(Facts)->bool| #[trigger] crate::law::generated(base,new,body) implies
+        forall |u:Facts| #[trigger] closed(t,u) ==> (z<=u <==> (w<=u && base<=u && body(u))) by {
+        assert forall |u:Facts| #[trigger] closed(t,u) implies (z<=u <==> (w<=u && base<=u && body(u))) by {
+            assert(new<=u <==> (base<=u && body(u)));
+            assert(s<=u <==> z<=u);
         }
-        least(t,s.union(new),z);
+    }
+    assert forall |a:Facts| #[trigger] equivalent(t,a,w) implies solution(t,a.union(new),z) by {
+        assert forall |b:Facts| a.union(new)<=b && #[trigger] closed(t,b) implies z<=b by {
+            assert(a<=b);assert(w<=b);assert(s<=b);
+        }
+    }
+    assert forall |p:Facts| #[trigger] equivalent(t,z.union(p),s.union(p)) by {
+        assert forall |b:Facts| #[trigger] closed(t,b) implies (z.union(p)<=b <==> s.union(p)<=b) by {
+            if s.union(p)<=b {assert(s<=b);}
+        }
+    }
+    assert forall |p:Facts,r:Facts| #[trigger] solution(t,p,r) implies (s<=p ==> z<=r) &&
+        (p==s ==> z==r) && (z==p ==> z==r) by {
+        if p==s || z==p {assert(z =~= r);}
     }
     assert forall |c:Facts| #[trigger] untouched(t,w,new,z,c) implies z.intersect(c)==w.intersect(c) by {
         let cap=ISet::new(|x:Fact| z.contains(x) && (w.contains(x) || !c.contains(x)));
-        assert(w.union(new)<=cap);
-        assert(closed(t,cap));
-        assert(z<=cap);
+        assert(s<=cap); assert(closed(t,cap)); assert(z<=cap);
         assert(z.intersect(c) =~= w.intersect(c));
     }
-}
-proof fn least(t:&TypeTable,s:Facts,w:Facts)
-    requires solution(t,s,w)
-    ensures exact(t,s,w)
-{
-    crate::quotient::preserve(t,s,w);
-    paths(t,s,w);
     reveal(builtin);
-    assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| #[trigger] scoped(s,n,m) implies scoped(w,n,m) by {
+    assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| s<=#[trigger] scope(n,m)
+        implies z<=scope(n,m) by {
         let cap=ISet::new(|f:Fact|f.fits(n,m));
-        assert(s<=cap); assert(closed(t,cap)); assert(w<=cap);
+        assert(closed(t,cap));assert(z<=cap);
     }
-    let n=ISet::new(|f:Fact| s.contains(f) || derives(t,w,f));
-    assert forall |f:Fact| #[trigger] n.contains(f) implies w.contains(f) by {
-        if derives(t,w,f) {
-            let (x,y)=choose |x:Fact,y:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f);
-        }
-    }
-    assert(closed(t,n));
-    assert(w<=n);
-    assert forall |a:Facts,z:Facts| s<=a && #[trigger] solution(t,a,z) implies w<=z && (s==a ==> w==z) by {
-        if s==a {assert(z<=w); assert(w =~= z);}
-    }
-    assert forall |a:Facts| #[trigger] solution(t,a,s) implies w==s by {assert(w<=s);assert(w =~= s);}
 }
 }

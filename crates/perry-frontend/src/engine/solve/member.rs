@@ -58,7 +58,7 @@ impl<I: Copy> Edit<I> {
         match self {
             Self::Data(p) => p,
             Self::ReflectGet(r) | Self::Has(r) => Port::Read(r),
-            Self::Sequence(Sequence::Iterate, r) => Port::Read(r),
+            Self::Sequence(Sequence::Iterate | Sequence::Each(_), r) => Port::Read(r),
             Self::Sequence(_, w) | Self::Delete(w, _) | Self::ReflectSet(w, _) => Port::Write(w),
         }
     }
@@ -73,10 +73,10 @@ impl<I: Copy> Edit<I> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub(super) struct Member<I = Register> {
+pub(super) struct Member<I = Register, K = Key<I>> {
     pub(super) base: I,
     pub(super) receiver: I,
-    pub(super) key: Key<I>,
+    pub(super) key: K,
     pub(super) edit: Edit<I>,
 }
 
@@ -95,7 +95,7 @@ pub(super) struct Access {
 }
 
 impl Member {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolves(frame,out)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out => ensures self.faithful(frame,out),self.resolves(frame,out),out==self.bind(frame)))]
     pub(super) fn bind(self, frame: InstanceId) -> Reference {
         Reference {
             base: frame.local(self.base),
@@ -118,9 +118,9 @@ impl Member {
     }
 }
 
-impl Reference {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.owner()))]
-    pub(super) fn storage(self) -> Slot {
+impl<I: Copy, K> Member<I, K> {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.storage()))]
+    pub(super) fn storage(self) -> I {
         match self.edit.port() {
             Port::Read(_) => self.base,
             Port::Write(_) => self.receiver,

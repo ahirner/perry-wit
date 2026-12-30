@@ -218,10 +218,66 @@ pub proof fn restrict<O,P,V>(x:spec_fn(O)->V,y:spec_fn(O)->V,a:ISet<O>,b:ISet<P>
     requires agrees(x,y,a), forall |p:P| b.contains(p) ==> a.contains(#[trigger] ask(p))
     ensures agrees(|p:P|x(ask(p)),|p:P|y(ask(p)),b)
 {}
-pub proof fn suffix<A,V>(x:spec_fn(Seq<A>)->V,y:spec_fn(Seq<A>)->V,a:A)
-    requires x==y
-    ensures x(seq![])==y(seq![]), forall |w:Seq<A>| #[trigger] x(seq![a]+w)==#[trigger] y(seq![a]+w)
-{
-    restrict(x,y,ISet::full(),ISet::full(),|s:Seq<A>|seq![a]+s);
+/// A history consists of observations the client can request after each step.
+#[verifier::reject_recursive_types(S)]
+#[verifier::reject_recursive_types(A)]
+pub struct System<S,A,V> {
+    pub see: spec_fn(S)->V,
+    pub step: spec_fn(S,A)->S,
+}
+pub type History<A,V> = spec_fn(Seq<A>)->V;
+
+impl<S,A,V> System<S,A,V> {
+    pub open spec fn read(self,x:S,h:Seq<A>)->V decreases h.len() {
+        if h.len()==0 {(self.see)(x)}
+        else {self.read((self.step)(x,h[0]),h.drop_first())}
+    }
+
+    pub open spec fn view(self,x:S)->History<A,V> {
+        |h:Seq<A>| self.read(x,h)
+    }
+
+    pub proof fn congruence<T>(self,b:System<T,A,V>,x:S,y:T,a:A)
+        requires self.view(x)==b.view(y)
+        ensures (self.see)(x)==(b.see)(y),
+            self.view((self.step)(x,a))==b.view((b.step)(y,a))
+    {
+        let f=self.view(x);
+        let g=b.view(y);
+        assert(f(seq![])==self.read(x,seq![]) && g(seq![])==b.read(y,seq![]));
+        assert(self.view((self.step)(x,a)) =~= b.view((b.step)(y,a))) by {
+            assert forall |w:Seq<A>| #[trigger] self.read((self.step)(x,a),w)==#[trigger] b.read((b.step)(y,a),w) by {
+                let v=seq![a]+w;
+                assert(v[0]==a && v.drop_first() =~= w);
+                assert(f(v)==self.read(x,v) && g(v)==b.read(y,v));
+            }
+        }
+    }
+
+    pub open spec fn simulates<T>(self,b:System<T,A,V>,r:spec_fn(S,T)->bool)->bool {
+        forall |x:S,y:T| #[trigger] r(x,y) ==> (self.see)(x)==(b.see)(y)
+            && forall |a:A| #[trigger] r((self.step)(x,a),(b.step)(y,a))
+    }
+
+    pub proof fn invariant<T>(self,b:System<T,A,V>,r:spec_fn(S,T)->bool,x:S,y:T,h:Seq<A>)
+        requires self.simulates(b,r),r(x,y)
+        ensures self.read(x,h)==b.read(y,h)
+        decreases h.len()
+    {
+        if h.len()>0 {
+            self.invariant(b,r,(self.step)(x,h[0]),(b.step)(y,h[0]),h.drop_first());
+        }
+    }
+
+    pub proof fn equivalent<T>(self,b:System<T,A,V>,r:spec_fn(S,T)->bool)
+        requires self.simulates(b,r)
+        ensures forall |x:S,y:T| #[trigger] r(x,y) ==> self.view(x)==b.view(y)
+    {
+        assert forall |x:S,y:T| #[trigger] r(x,y) implies self.view(x)==b.view(y) by {
+            assert(self.view(x) =~= b.view(y)) by {
+                assert forall |h:Seq<A>| #[trigger] self.read(x,h)==#[trigger] b.read(y,h) by {self.invariant(b,r,x,y,h);}
+            }
+        }
+    }
 }
 }

@@ -1,3 +1,22 @@
+# Observable semantics
+
+Correctness is relative to an observer. The source of a call supplies a binding and an ordered program. Analysis asks what may flow to each place. Execution asks which effects, values and exceptions occur in order. A caller can distinguish identity by writing through a second reference and reading back. A WIT client can observe the declared payload or a rejection, including when both sides use the same machine type.
+
+## Refinement criterion
+
+Let `read(s, h)` observe the state reached by a finite history of allowed operations `h`, including the empty history. Two states agree if their answers agree for every such history. An answer includes the outcome and any change visible in a continuation. The allowed histories must include writes through aliases, tests for property presence, and calls that throw or suspend. They are closed under prefixes. Agreement passes to any restriction of the histories. After an operation `a` the remaining histories are precisely the suffixes `h` for which `a·h` was allowed. This gives congruence, including in recursive bodies, by induction over finite histories.
+
+For the collecting semantics, a query asks whether a consequence holds in every closed extension of the input. Its answer must coincide with membership in the completed analysis. Every derived fact needs a finite justification under the same call binding. Closing a prefix and then adding inputs must agree with closing all inputs together. A quotient can share a result exactly when it preserves derivations and its image is already closed. A layout permission must survive all the observations of each place that depends on it. Widening admits additional observations and can only remove permissions.
+
+For the execution semantics, a source step and its typed implementation must have the same visible result or exception and leave related states. The empty prefix preserves the initial state. If each step preserves the relation, replacing any traversed prefix preserves every allowed continuation. This includes a jump back to an earlier instruction. The statement concerns every finite prefix, so it requires no bound on recursion or the number of loop visits. A silent implementation step can change temporary values only while preserving the relation. Progress must be justified separately to rule out unbounded silent execution.
+
+## Iteration
+
+For an ordinary array, let `j` be the number of successful advances. The first visit has `j = 0`. A live traversal observes the current length of the acquired receiver at each visit. A spread into a potentially aliased destination uses the input length observed before appending. A visit ends when `j ≥ length`. Otherwise the next observation is a read of property `j` on that receiver. An absent position without an inherited value yields `undefined`. A failed guard performs no read. A normal continuation and a `continue` each advance once. A break, throw or return does not advance. This specification fixes no instruction count, temporary register or control-flow layout.
+
+For arbitrary initial prefix `p` and source `x`, after `j` successful appends the visible destination is `p` followed by the first `j` iterated values of `x`. Each appended position is present. If an element is a reference, future observations of its referent agree with those through the original element. No reverse assignment follows from the copy. This specialization requires ordinary indexed access and the built-in iterator. A custom iterator has observable acquisition and step calls and needs its own path.
+
+
 # Call semantics
 
 A statement contributes a directed relation. For example, a copy from `src[i]` to `dst[j]` contributes an edge from the source element to the destination element. Both endpoints belong to one invocation. A shared implementation of `reverse` can therefore serve any number of disjoint arrays.
@@ -43,7 +62,7 @@ For a family of observations O, x ≡ₒ y means o(x) = o(y) for every o in O. R
 
 The input index visits each reachable template once. Each call binds its arguments and three exits in one operation. For a call between components, [the request](packet.rs) gives each input object a relative name on first encounter. An alias uses the same name. Applications reuse a stored answer for the same template and request. The answer gives the changes to input objects and the values at each exit. Applying it restores each input identity and names fresh objects at the caller and site. Every object in the request must have a finite path of field references from an argument. An unconnected cycle cannot enter the key.
 
-The call edge owns its actual names. The summary owns a disjoint range of formal names. At the fixed point, [selection](kernel.rs) binds that range to the entire input vector of one live edge. Each later live edge to the same application replaces the whole vector. A superseded call cannot supply a closure environment to the writer. This selection affects storage after propagation. Each answer has already delivered its effects through its own edge.
+The call edge owns its target, actual names and field bindings. The summary owns a disjoint range of formal names. At the fixed point, [selection](kernel.rs) binds that range to the entire input vector of one live edge. Each later live edge to the same application replaces the whole vector. A superseded call cannot supply a closure environment to the writer. This selection affects storage after propagation. Each answer has already delivered its effects through its own edge.
 
 A fresh result belongs to one caller, site and output position. Its name stays fixed when the answer changes. The name points to the current producer, which may itself forward a result. Each extra step that discovers a producer resolves at least one more name. After at most one step per name the answer is stable. A cycle without a producer yields no receiver. [Receiver lookup](issue.rs) follows the chain before selecting a body.
 
@@ -55,7 +74,7 @@ A reader subscribes to the slots and objects it examines, including empty inputs
 
 Access depends on the set of observed types and the current requirement. Equal sets have the same least upper bound. Rechecking an existing storage decision against a new requirement preserves its carrier and addressing. A widened guest use still needs its guard. A WIT use always requests validation.
 
-A [body observation](instances.rs) follows any finite sequence of call positions and reads the template, call count, result handle and ordered handles of all registers. Invalid paths yield no label. Prefixing a position gives the observation of a successor. Agreement is therefore a congruence for dispatch, even on cycles. Refinement splits a class whenever its local labels or its callees’ classes disagree. Every strict refinement adds a representative. The final classes contain exactly the live applications with equal observations.
+A [body observation](instances.rs) follows any finite sequence of call positions and reads the template, call count, result handle and ordered handles of all registers. Invalid paths yield no label. The [same simulation law](law.rs) applies to field histories and packed code. Related states have equal observations and each operation takes them to related states. In the call graph, a state is an original or packed frame. Two states are related when they belong to the same stable class. Every original frame must agree with the body actually selected for it, even when their raw target indices differ. Distinct emitted bodies of one template must be distinguishable along some finite path. This law concerns layouts. It does not authorize combining object identities or sharing effects between callers.
 
 [Planning](transfer.rs) charges each template at most once per distinct observation. For source costs w(t) and sets of admitted layouts L(t), the total cost of the issued bodies is at most Σₜ w(t) · |L(t)|. This is linear in helper depth for bounded template size and a bounded number of layouts per template. It bounds body copies. The size of an encoded component and the cost of discovering distinct requests need separate accounting.
 
@@ -66,6 +85,14 @@ A local place is the pair of its frame and register. Four distinct positions nam
 A body contributes effects for constants, allocations, assignments, arithmetic and member operations. A call contributes the edges of its binding. For a closed store H, pending inputs Q, body effects B and call edges E, [dispatch](agenda.rs) and [closure](transfer.rs) give the least closed extension of H ∪ Q ∪ B ∪ E. This assumes valid root inputs and resolved summaries. Only a complete plan supplies specialized instructions.
 
 The same [law](law.rs) characterizes a batch, a row of interactions and a record projection. An upper bound contains the output exactly when it contains the initial set and every result required by the relation. This accounts for both missing and spurious effects. Closure preserves any sets of place and object identities covering the inputs.
+
+## Meaning of a batch
+
+For a fixed type table let M(S) be the set of all worlds that contain the batch S and respect every propagation rule. The observer asks whether a world is still possible. Entailment of a fact is membership in every possible world. Combining batches intersects these sets of worlds. Therefore replacing a batch by any batch with the same meaning preserves every future answer. A recursive group imposes all its equations at once. Its observable consequences are the intersection of its possible worlds.
+
+A finite derivation starts with an input. An interaction joins two finite derivations, which may have unequal heights. Each conclusion is forced in every possible world. Conversely the set of finitely justified facts is itself a possible world. This rules out self-supporting cycles for all effects, including returns, computed keys and descriptors. For a publication reached through copies, following the proof backwards reaches a seed or a computation. A proposed new observation in a region untouched by an update would require a shorter new derivation in that same region.
+
+The work queue has one obligation. At every boundary its processed facts and outstanding obligations taken together describe exactly the initial worlds. Each processed pair has its conclusion in the processed or pending set. On exhaustion the processed set is itself a possible world, so membership, entailment and finite justification coincide. A summary is adequate when it restricts a caller's worlds exactly as the direct interpretation of the body under its binding does.
 
 ## Closure
 

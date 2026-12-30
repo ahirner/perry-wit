@@ -83,16 +83,14 @@ pub(crate) fn analyze<'r>(
     let plans = kernel
         .close(&program.code, program.types, &order(&program.code), layouts)?
         .ok_or_else(|| Diagnostic::internal("call requires a unique callable target"))?;
-    let frames = kernel.issued;
-    drop(kernel.frames);
-    drop(kernel.rows);
+    drop(kernel);
     let Program { index, code, .. } = program;
     let dispatch = transfer::Emission {
-        frames: &frames,
+        frames: &plans,
         code: &code,
         types: &types,
     };
-    emit::module(ctx, dispatch, &plans, &index, roots)
+    emit::module(ctx, dispatch, &index, roots)
 }
 
 impl<'h> Program<'h, '_> {

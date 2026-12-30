@@ -13,7 +13,7 @@ use perry_mir::Primitive;
 #[derive(Clone, Copy)]
 pub(super) enum Expression {
     Unary(UnaryOp, Register),
-    Numeric(Register),
+    Update(perry_hir::ir::UpdateOp, Register, Register),
     Narrow(perry_contract::types::Integer, Register),
     Binary(BinaryOp, Register, Register),
     Imul(Register, Register),

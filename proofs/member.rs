@@ -1,6 +1,10 @@
 
 verus! {
 impl Member {
+    pub(super) closed spec fn faithful(self,b:InstanceId,r:Reference)->bool {
+        self.resolves(b,r) && forall |x:Member,a:InstanceId| #[trigger] x.resolves(a,r) ==> self==x && a==b
+    }
+
     pub(super) open spec fn resolves(self,b:InstanceId,r:Reference) -> bool {
         let x=match self.edit.port() { Port::Read(x)|Port::Write(x)=>x };
         &&& r.base==b.at(self.base) && r.receiver==b.at(self.receiver) && r.edit.part()==self.edit.part()
