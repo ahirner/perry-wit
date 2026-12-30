@@ -134,8 +134,11 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
         Use::Builtin(key, _) => {
             proof_decl! { reveal(builtin); }
             let k = t.kind(v.ty);
-            if matches!(k, TyKind::Open | TyKind::Dynamic) {
-                return Some(Publish(out, Datum::Value(Value::dynamic(Provenance::Open))));
+            if matches!(
+                k,
+                TyKind::Null | TyKind::Void | TyKind::Never | TyKind::Bottom
+            ) {
+                return None;
             }
             let list = matches!(
                 k,
@@ -153,7 +156,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                     Some(Publish(out, Datum::Value(Value::scalar(Ty::VOID))))
                 };
             }
-            let ty = match key {
+            match key {
                 Property::Field(n)
                     if (list
                         || matches!(
@@ -162,12 +165,13 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                         ))
                         && t.is_length(n) =>
                 {
-                    Ty::NUMBER
+                    Value::scalar(Ty::NUMBER)
                 }
-                _ if list && matches!(key, Property::Item(_) | Property::Index) => Ty::VOID,
-                _ => return None,
-            };
-            Value::scalar(ty)
+                _ if list && matches!(key, Property::Item(_) | Property::Index) => {
+                    Value::scalar(Ty::VOID)
+                }
+                _ => Value::dynamic(Provenance::Open),
+            }
         }
         Use::Select(key, part, port) => {
             let object = v.identity()?;
