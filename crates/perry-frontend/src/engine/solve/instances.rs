@@ -235,7 +235,7 @@ impl Frames {
             forall |r| !allocation && #[trigger] self.ranked(id,r) ==>
                 0<=r(x)<=r(checkpoint) && r(x)+n<=r(id),
             decreases u64::MAX-n))]
-        while x.0.0 >= FORMAL {
+        while x.0.0 >= FORMAL && (allocation || x.0.0 < RETURNED) {
             n = n.checked_add(1)?;
             if n & (n - 1) == 0 {
                 checkpoint = x;

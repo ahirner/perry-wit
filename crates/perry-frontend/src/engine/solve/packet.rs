@@ -141,20 +141,6 @@ impl Value {
         };
         (tag, self.ty.0, data)
     }
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.object()))]
-    pub(super) fn object(self) -> Option<OriginId> {
-        match self.origin {
-            Provenance::Object(o) => Some(o),
-            _ => None,
-        }
-    }
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.on(o)))]
-    pub(super) fn on(self, o: OriginId) -> Self {
-        Self {
-            origin: Provenance::Object(o),
-            ..self
-        }
-    }
 }
 
 impl Interface {
