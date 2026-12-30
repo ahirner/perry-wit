@@ -160,13 +160,14 @@ impl Transfer {
     ensures out matches Ok(p) ==> {
         let w=final(work).nodes@;
         &&& final(work).valid() && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(index)@,d,w)
-        &&& Observations(old(index)@).arranges::<I>(d,w,i as int,p)
+        &&& Observations(old(index)@,origins@).arranges::<I>(d,w,i as int,p)
         &&& old(index).same(*final(index)) && final(checks).current(final(index)@,d.types)
         &&& final(render).sealed(d.types,final(checks).recipes())
         &&& *final(lifetimes) matches Some(l) ==> l.valid(final(index)@,d.types)
     }
 ))]
 fn frame<I: Interner>(
+    origins: &[crate::engine::relation::OriginId],
     index: &mut Index,
     d: &Dispatch<'_>,
     work: &mut Contexts,
@@ -178,7 +179,7 @@ fn frame<I: Interner>(
     let id = InstanceId(i as u32);
     let node = &work.nodes[i];
     let owner = node.actor;
-    proof_decl! {let ghost obs=Observations(old(index)@);let ghost x=*node;}
+    proof_decl! {let ghost obs=Observations(old(index)@,origins@);let ghost x=*node;}
     let t = d.types;
     let summary = &d.code[d.frames.items[owner.index()].index()];
     let original = owner.resolve(Place::Result);
@@ -193,7 +194,7 @@ fn frame<I: Interner>(
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             checks.current(index@,t),render.sealed(t,checks.recipes()),*lifetimes matches Some(l) ==> l.valid(index@,t),old(index).same(*index),
             forall |k:int| 0<=k<j && k<summary.arity ==> (#[trigger] node.key(old(index)@,d).1[k] matches Some(h) ==> registers@[k].site.storage==h),
-            receiver == obs.receiver(d,*node,j as int),
+            obs.receives(d,*node,j as int,receiver),
             obs.planned::<I>(d,*node,params@,requests@.take(j as int),t,registers@),registers@.len()==j
         ))]
     for j in 0..requests.len() {
@@ -359,11 +360,12 @@ impl Transfer {
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self.valid(t),self.index@==old(self).index@,self.readers==old(self).readers,self.ready==old(self).ready,
             checks.current(self.index@,t),render.sealed(t,checks.recipes()),lifetimes matches Some(l) ==> l.valid(self.index@,t),
-            work.valid(),derived::<I>(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@),
+            work.valid(),derived::<I>(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@,origins@),
             decreases u32::MAX-i))]
         while i < work.nodes.len() {
             proof_decl! {let ghost before=work.nodes@;}
             let plan = frame::<I>(
+                &origins,
                 &mut self.index,
                 d,
                 &mut work,

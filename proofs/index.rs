@@ -17,6 +17,22 @@ pub(super) proof fn legal(t:&TypeTable)
     assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && (x==y || x.candidate(t,y)) by {}
 }
 type Row=Seq<Fact>;
+pub(super) open spec fn live_origin(names:Seq<OriginId>,active:Seq<bool>,f:Fact)->Option<OriginId> {
+    match f {
+        Fact::Publish(_,Datum::Value(Value{origin:Provenance::Object(alias),..}))=>
+            match crate::packet::owner(names,alias){
+                Some(id) if id.0.0<active.len() && active[id.0.0 as int]=>Some(id),_=>None,
+            },
+        _=>None,
+    }
+}
+/// One live allocation site determines the capture layout even when aliases
+/// still carry names from retired specializations.
+pub(super) open spec fn consensus(p:Seq<Fact>,names:Seq<OriginId>,active:Seq<bool>,out:Option<OriginId>)->bool {
+    let owners=p.map_values(|f|live_origin(names,active,f));
+    forall |i:OriginId| out==Some(i) <==> (owners.contains(Some(i)) &&
+        forall |j:OriginId| #[trigger] owners.contains(Some(j)) ==> j==i)
+}
 type List=Seq<usize>;
 type Posts=Map<Bucket,Offsets>;
 impl View for Index {

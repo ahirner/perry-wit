@@ -76,7 +76,7 @@ impl Dispatch<'_> {
         &&& forall |k:int| #![trigger key.1[k]] #![trigger layout.1[k]] 0<=k<n ==> (key.1[k] matches Some(h) ==> layout.1[k]==h)
     }
 }
-struct Observations(History);
+struct Observations(History,Seq<crate::OriginId>);
 impl Observations {
     spec fn arranges<I:Interner>(self,d:&Dispatch,w:Seq<Context>,i:int,v:FramePlan)->bool {
         let x=w[i];
@@ -86,10 +86,13 @@ impl Observations {
         &&& self.routes(d,w,x.actor,v.registers@,v.calls@) && v.calls@.len()==d.summary(k).calls@.len()
     }
 
-    spec fn receiver(self,d:&Dispatch,o:Context,n:int)->Option<crate::engine::relation::OriginId> {
-        match evidence(published(self.0,o.at(self.0,d,0))) {
-            Evidence::One(Value {origin:Provenance::Object(id),..}) if n>0=>Some(id),
-            _=>None,
+    spec fn receives(self,d:&Dispatch,o:Context,n:int,result:Option<crate::OriginId>)->bool {
+        let p=published(self.0,o.at(self.0,d,0));
+        match evidence(p) {
+            Evidence::One(Value {origin:Provenance::Object(id),..}) if n>0=>result==Some(id),
+            Evidence::Mixed if n>0 && d.summary(o.actor.0 as int).environment@.len()>0 =>
+                crate::index::consensus(p,self.1,d.frames.active@,result),
+            _=>result==None,
         }
     }
     spec fn unique(self,i:Slot,y:Ty)->bool { evidence(published(self.0,i)) matches Evidence::One(x) && x.ty==y }
@@ -132,7 +135,7 @@ impl Observations {
         let i=x.actor.0 as int;
         let c=d.summary(i).contract;
         let t=d.types;
-        &&& out.receiver==self.receiver(d,x,out.registers@.len() as int)
+        &&& self.receives(d,x,out.registers@.len() as int,out.receiver)
         &&& out.captures@.len()==d.summary(i).bindings@.len()
         &&& forall |j:int| 0<=j<out.captures@.len() ==> d.summary(i).bindings@[j].selects(self.0,t,x.actor,#[trigger] out.captures@[j])
         &&& self.planned::<I>(d,x,inputs(c,t),d.summary(i).requests@,t,out.registers@)
@@ -237,8 +240,8 @@ impl Transfer {
     pub(super) open spec fn linked(self,d:&Dispatch,i:u32,j:usize)->bool{
         d.assigned(i,j) && self.target(d.types,InstanceId(i),d.summary(i as int).calls@[j as int])==Some(d.at(i as int,j as int).template)
     }
-    spec fn staged<I:Interner>(self,d:&Dispatch,w:Seq<Context>,ps:Shapes)->bool {
-        ps.len()<=w.len() && forall |i:int| live(ps,i) ==> Observations(self.index@).arranges::<I>(d,w,i,#[trigger] ps[i])
+    spec fn staged<I:Interner>(self,d:&Dispatch,w:Seq<Context>,ps:Shapes,names:Seq<crate::OriginId>)->bool {
+        ps.len()<=w.len() && forall |i:int| live(ps,i) ==> Observations(self.index@,names).arranges::<I>(d,w,i,#[trigger] ps[i])
     }
     spec fn crosses(self,d:&Dispatch,ps:Shapes,w:Seq<Context>,b:Bodies,i:u32,j:usize)->bool {
         let from=InstanceId(i);
@@ -271,7 +274,7 @@ impl Transfer {
     pub(super) closed spec fn handoff<I:Interner>(self,d:&Dispatch,b:Bodies,roots:usize)->bool {
         exists |w:Seq<Context>,ps:Shapes| {
             &&& crate::contexts::starts(w,roots) && crate::contexts::located(w,b.groups@)
-            &&& ps.len()==w.len() && #[trigger] self.staged::<I>(d,w,ps)
+            &&& ps.len()==w.len() && #[trigger] self.staged::<I>(d,w,ps,b.origins@)
             &&& b.represents(ps) && derived::<I>(self.index@,d,w)
             &&& forall |i:u32| i<d.frames.items@.len() && d.frames.active@[i as int] ==> #[trigger] b.groups@.contains_key(i)
             &&& forall |u:u32,j:usize| u<ps.len() && j<ps[u as int].calls@.len() ==> #[trigger] self.crosses(d,ps,w,b,u,j)
@@ -279,7 +282,7 @@ impl Transfer {
     }
     proof fn realize<I:Interner>(self,d:&Dispatch,w:Contexts,ps:Shapes,b:Bodies,roots:usize)
         requires d.ready(),d.resolved(),self.certified(d),w.valid(),derived::<I>(self.index@,d,w.nodes@),crate::contexts::starts(w.nodes@,roots),
-            self.staged::<I>(d,w.nodes@,ps),ps.len()==w.nodes@.len(),b.groups==w.groups,b.represents(ps),
+            self.staged::<I>(d,w.nodes@,ps,b.origins@),ps.len()==w.nodes@.len(),b.groups==w.groups,b.represents(ps),
             d.frames.graph(d.code@).reachable(roots,d.frames.active@)
         ensures (Emission{frames:&b,code:d.code,types:d.types}).ready(),self.handoff::<I>(d,b,roots)
     {
