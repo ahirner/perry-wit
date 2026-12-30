@@ -54,7 +54,6 @@ impl Runtime {
     }
 }
 
-use super::heap::Inputs;
 use super::protocol::{Sites, at};
 use crate::engine::types::{ChildPairs, ExprIdx};
 use std::collections::BTreeMap;

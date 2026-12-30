@@ -347,7 +347,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arg in args {
                     let value = Some((arg, self.operand(arg)));
                     let edit = (Change::Value, Property::Element);
-                    self.edit(s.inst, site, (object, stripped), edit, value);
+                    self.edit((s.inst, site), (object, stripped), edit, value);
                 }
             }
         }

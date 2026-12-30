@@ -378,7 +378,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if let Settlement::Thenable(target) = plan {
             self.generated_calls.by_body[reader].insert(key, target);
-            self.link_call(reader, site, target, &heap::Inputs::plain(&[(expr, input)]));
+            self.link_call((reader, site), target, &Inputs::plain(&[(expr, input)]));
         } else {
             self.generated_calls.by_body[reader].remove(&key);
         }

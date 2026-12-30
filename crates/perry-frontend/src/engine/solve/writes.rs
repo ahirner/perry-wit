@@ -10,12 +10,13 @@ pub(super) struct SiteWrites {
     pub(super) calls: Vec<usize>,
 }
 
-/// Calls of later jobs have no expression.
-pub(super) type Writes = BTreeMap<(InstanceId, Option<ExprIdx>), SiteWrites>;
+/// An expression of a function. Calls of later jobs have none.
+pub(super) type At = (InstanceId, Option<ExprIdx>);
+pub(super) type Writes = BTreeMap<At, SiteWrites>;
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn record_write(&mut self, inst: InstanceId, site: Option<ExprIdx>, write: Write) {
-        let own = &mut self.writes.entry((inst, site)).or_default().own;
+    pub(super) fn record_write(&mut self, at @ (inst, site): At, write: Write) {
+        let own = &mut self.writes.entry(at).or_default().own;
         if !own.contains(&write) {
             own.push(write);
             self.facts.mark(Fact::Writes(inst));
@@ -40,11 +41,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn invalidate_at(
-        &mut self,
-        inst: InstanceId,
-        sites: impl std::ops::RangeBounds<(InstanceId, Option<ExprIdx>)>,
-    ) {
+    fn invalidate_at(&mut self, inst: InstanceId, sites: impl std::ops::RangeBounds<At>) {
         if self.guards.is_empty() {
             return;
         }
@@ -108,7 +105,7 @@ impl<'h> Solver<'h, '_> {
         };
         self.guards.suspended |= matches!(expr, Expr::Await(..));
         if let Some(write) = write {
-            self.record_write(inst, Some(site), write);
+            self.record_write((inst, Some(site)), write);
         }
         let point = (inst, Some(site));
         self.invalidate_at(inst, point..=point);

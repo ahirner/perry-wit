@@ -1,4 +1,4 @@
-use super::{InstanceId, Result, Solver, heap::Inputs};
+use super::{Inputs, InstanceId, Result, Solver};
 use crate::engine::types::{ExprIdx, Idx};
 use std::collections::BTreeMap;
 
@@ -123,7 +123,7 @@ impl Solver<'_, '_> {
         let reason = self.callee_throws(caller, target);
         self.raise_type(reason);
         let site = self.generated_site(caller);
-        self.link_call(caller, site, target, inputs);
+        self.link_call((caller, site), target, inputs);
         Ok(target)
     }
 

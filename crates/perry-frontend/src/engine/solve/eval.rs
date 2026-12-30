@@ -139,7 +139,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             };
             if let Settler::Resolve(crate::source::Settlement::Thenable(target)) = body {
-                self.link_call(inst_id, Some(site), target, &heap::Inputs::of(None));
+                self.link_call((inst_id, Some(site)), target, &Inputs::of(None));
             }
             let entry = self.inst_sites[inst_id].entry(site, SiteEntry::default);
             if entry.settler() != Some(body) {
@@ -329,7 +329,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.push_values(inst, base, &[value]);
         let edit = (Change::Value, Property::Element);
         let site = self.index.expressions.index(item);
-        self.edit(inst, site, (array, base), edit, Some((item, value)));
+        self.edit((inst, site), (array, base), edit, Some((item, value)));
     }
 
     pub(super) fn push_argument(
@@ -615,7 +615,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self.index.locals.rows[lidx].reassigned()
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
-                    self.record_write(s.inst, Some(site), Write::Local(*id));
+                    self.record_write((s.inst, Some(site)), Write::Local(*id));
                     self.guards.invalidate_binding(*id);
                 }
             }
