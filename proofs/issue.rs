@@ -64,7 +64,7 @@ impl Calculation {
                 &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
-            Property(_)|CollectionEntry(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            FunctionCase(..)|Property(_)|CollectionEntry(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
@@ -274,7 +274,7 @@ impl<'a> Instructions<'a> {
                     &&& a.call==Invocation{caller:p.owner,site:&self.body().calls@[j as int],
                         template:k.template,body:&self.dispatch.code@[k.template.index() as int]}
                 },
-                Effect::Callable(check,y)=>source[i as int]==Effect::Callable(check.source,y) &&
+                Effect::Callable(check,y,test)=>source[i as int]==Effect::Callable(check.source,y,test) &&
                     check.optional==self.plan.registers@[check.source as int].optional,
                 Effect::Resume(x,s,r)=>source[i as int]==Effect::Resume(x,s,r),
                 Effect::CheckBinding(r)=>source[i as int]==Effect::CheckBinding(r),

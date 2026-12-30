@@ -165,6 +165,7 @@ impl Contexts {
             &&& derived::<I>(old(index)@,d,w)
             &&& id.0<w.len() && w[id.0 as int].key(old(index)@,d)==d.request(old(index)@,x,j,crate::instances::handles(registers@))
         }))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn require<I: crate::engine::construction::Interner>(
         &mut self,
         d: &Dispatch<'_>,

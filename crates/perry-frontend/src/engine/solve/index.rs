@@ -9,7 +9,7 @@ use super::{
     member::{Access, Object, Port},
     property::{Property, Provenance, Selector, Value},
 };
-use super::{InstanceId, bindings::Binding};
+use super::{InstanceId, TemplateId, bindings::Binding};
 use crate::engine::construction::Interner;
 use crate::engine::postings::Offsets;
 use crate::engine::relation::OriginId;
@@ -125,6 +125,14 @@ enum Initial {
 
 type Positions = HashMap<Bucket, Offsets>;
 
+#[derive(Clone, Copy)]
+enum Targets {
+    Pending,
+    Unknown,
+    Single(TemplateId),
+    Conflict(TemplateId, TemplateId),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Evidence {
@@ -218,7 +226,7 @@ impl Fact {
                     None => *property,
                 });
             }
-            Callee::Callback(_) => {}
+            Callee::Callback(..) => {}
         }
         match kind {
             TyKind::Func(

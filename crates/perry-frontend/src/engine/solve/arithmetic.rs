@@ -28,6 +28,7 @@ pub(super) enum Expression {
     Imul(Register, Register),
     Compare(CompareOp, Register, Register),
     Magnitude(crate::TypeName),
+    FunctionCase(Register, u32),
     Position,
     Registry,
     CollectionEntry([Register; 4]),

@@ -6,6 +6,7 @@ mod bindings;
 mod body;
 mod contexts;
 mod dependencies;
+mod dispatch;
 mod emit;
 mod entries;
 mod fact;
@@ -86,6 +87,7 @@ pub(crate) fn analyze<'r>(
             "too many allocation sites in one function",
         ));
     }
+    dispatch::partition(&mut program.code)?;
     let layouts = super::layout::Layouts::new(program.ctx);
     let mut kernel = Kernel {
         frames: graph,
@@ -144,7 +146,7 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
                         successors.extend(builtins.iter().map(|(_, t)| t.index()));
                         successors.push(property.index());
                     }
-                    body::Callee::Callback(_) => {}
+                    body::Callee::Callback(..) => {}
                 }
             }
             successors

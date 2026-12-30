@@ -22,7 +22,7 @@ pub(super) enum Use {
     Copy(Slot),
     Resume(Selector, Slot),
     Resolve(crate::engine::relation::OriginId, Slot),
-    Callable(Slot),
+    Callable(Slot, Option<(u32, bool)>),
     Builtin(Property, Slot),
     Unary(Apply, Slot),
     Binary(Binary, Slot, Slot),
@@ -120,7 +120,7 @@ impl Use {
             Self::Copy(i)
             | Self::Resume(_, i)
             | Self::Resolve(_, i)
-            | Self::Callable(i)
+            | Self::Callable(i, _)
             | Self::Builtin(_, i)
             | Self::Unary(_, i)
             | Self::Binary(_, _, i)
@@ -166,8 +166,19 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             }));
         }
         Use::Resume(Selector::Fulfilled, _) => v,
-        Use::Callable(_) if matches!(t.kind(v.ty), TyKind::Func(_)) => v,
-        Use::Resume(..) | Use::Callable(_) => return None,
+        Use::Callable(_, test) => {
+            use crate::engine::types::FuncIdentity::*;
+            let TyKind::Func(Static(f) | Fresh(f) | Capturing(f)) = t.kind(v.ty) else {
+                return None;
+            };
+            if let Some((mask, yes)) = test {
+                if (f.0 & mask != 0) != yes {
+                    return None;
+                }
+            }
+            v
+        }
+        Use::Resume(..) => return None,
         Use::Unary(op, _) => op.result(t.kind(v.ty), v.origin),
         Use::Binary(op, r, _) => {
             let lhs = Operand::of(t.kind(v.ty));

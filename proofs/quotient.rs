@@ -32,7 +32,7 @@ impl Fact {
                 Use::Copy(_)=>Use::Copy(sink),
                 Use::Resume(p,_)=>Use::Resume(p,sink),
                 Use::Resolve(o,_)=>Use::Resolve(o,sink),
-                Use::Callable(_)=>Use::Callable(sink),
+                Use::Callable(_,test)=>Use::Callable(sink,test),
                 Use::Builtin(p,_)=>Use::Builtin(p,sink),
                 Use::Binary(op,r,_)=>Use::Binary(op,q(r),sink),
                 Use::Unary(op,_)=>Use::Unary(op,sink),

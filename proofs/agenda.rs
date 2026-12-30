@@ -47,7 +47,7 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId)->Datum {
         },
         Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
         Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
-        Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
+        FunctionCase(..)|Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
         Magnitude(_)=>Datum::Value(Value::scalar(Ty::BIGINT)),
         Narrow(w,_) if w.height()==4=>Datum::Value(Value::scalar(Ty::BIGINT)),
         Narrow(crate::Integer::U32,_)=>number,
@@ -62,7 +62,7 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId)->Datum {
 spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
     match e {
-        Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
+        Expression::FunctionCase(r,_)|Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
         Expression::Property(_)|Expression::Run(..)|Expression::CollectionEntry(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
@@ -142,7 +142,7 @@ impl Effect {
                 _=>true,
             },
             Effect::Compute(e,r)=>r<n && match e {
-                Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
+                Expression::FunctionCase(x,_)|Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
                 Expression::Property(p)=>match p {
                     Resolution::Read(x,k)=>x<n && k<n,
@@ -155,7 +155,7 @@ impl Effect {
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
             },
-            Effect::Callable(x,y)=>x<n && y<n,
+            Effect::Callable(x,y,_)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && (y matches Place::Exception(Some(k)) ==> k<n),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
@@ -185,7 +185,7 @@ impl Effect {
                     if s is Resolve {Consume(at(x),Use::Resolve(id,at(r)))}
                     else {Publish(at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))}]
             },
-            Effect::Callable(x,y)=>seq![Consume(at(x),Use::Callable(at(y)))],
+            Effect::Callable(x,y,test)=>seq![Consume(at(x),Use::Callable(at(y),test))],
             Effect::Compute(e,r)=>{
                 let result=Fact::calculate(b,e,r,id);
                 match e {
@@ -256,7 +256,7 @@ impl Call {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
         &&& self.handler matches Some(h) ==> h<size
-        &&& self.callee matches crate::body::Callee::Callback(Some(r)) ==> r<size
+        &&& self.callee matches crate::body::Callee::Callback(Some(r),_) ==> r<size
         &&& forall |k:int| 0<=k<self.arguments@.len() ==> #[trigger] self.arguments@[k]<size
     }
     pub(super) open spec fn input(self,body:Summary,i:usize)->Actual {
@@ -265,14 +265,14 @@ impl Call {
         let insert=self.callee is Callback && body.receives_this;
         let k=if insert && i>env {i-1} else {i as int};
         if insert && i==env {
-            match self.callee {crate::body::Callee::Callback(Some(x))=>Actual::Value(x),_=>Actual::Omitted}
+            match self.callee {crate::body::Callee::Callback(Some(x),_)=>Actual::Value(x),_=>Actual::Omitted}
         } else if k<args.len() {Actual::Value(args[k])}
         else if let Some(t)=self.spread {Actual::Spread(t,(k-args.len()) as usize)}
         else {Actual::Omitted}
     }
     pub(super) open spec fn actuals(self,body:Summary)->Seq<Register> {
         let args=self.arguments@;
-        if self.callee is Callback && body.environment@.len()==0 && args.len()>0 {
+        if self.callee is Callback && !body.dispatches && body.environment@.len()==0 && args.len()>0 {
             args.skip(1)
         } else {args}
     }

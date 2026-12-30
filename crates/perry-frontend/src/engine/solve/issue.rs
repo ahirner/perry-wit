@@ -350,8 +350,8 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            Property(_) | CollectionEntry(..) | Registry | Narrow(..) | Inspect(_) | Print(..)
-            | Run(..) => Direct,
+            FunctionCase(..) | Property(_) | CollectionEntry(..) | Registry | Narrow(..)
+            | Inspect(_) | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number
@@ -510,12 +510,13 @@ impl<'a> Instructions<'a> {
         let e = *source.effects.get(pc)?;
         self.pc += 1;
         let op = match e {
-            Effect::Callable(x, y) => Effect::Callable(
+            Effect::Callable(x, y, test) => Effect::Callable(
                 Callable {
                     source: x,
                     optional: self.plan.registers[x as usize].optional,
                 },
                 y,
+                test,
             ),
             Effect::Invoke(j) => {
                 let caller = self.plan.owner;

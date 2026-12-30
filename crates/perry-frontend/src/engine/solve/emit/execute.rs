@@ -340,7 +340,7 @@ pub(super) fn body(
                     }
                 }
             }
-            Effect::Callable(check, r) => {
+            Effect::Callable(check, r, _) => {
                 let v = check.load((code, &mut *ctx, &regs))?;
                 regs.store(r, checked(ctx, v, plan.registers[r as usize].site.storage)?);
             }

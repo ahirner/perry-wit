@@ -339,8 +339,8 @@ impl Summary {
 impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()+1<LOCAL_LIMIT, arguments@.len()>0,old(self).block<=old(self).effects@.len(),
         ensures out==old(self).requests@.len()+1, final(self).block>old(self).block,
-        final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32)).push(Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee==Callee::Callback(receiver),final(self).calls@.last().handler==handler,final(self).calls@.last().spread==spread,final(self).calls@.last().result==out,
+        final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32,None)).push(Effect::Invoke(old(self).calls@.len() as usize)),
+        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee==Callee::Callback(receiver,None),final(self).calls@.last().handler==handler,final(self).calls@.last().spread==spread,final(self).calls@.last().result==out,
         final(self).calls@.last().arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
     pub(super) fn callback(
         &mut self,
@@ -351,9 +351,9 @@ impl Summary {
     ) -> Register {
         let mut args = arguments;
         let at = self.register();
-        self.effects.push(Effect::Callable(args[0], at));
+        self.effects.push(Effect::Callable(args[0], at, None));
         args[0] = at;
-        let result = self.call(Callee::Callback(receiver), args, spread, handler);
+        let result = self.call(Callee::Callback(receiver, None), args, spread, handler);
         self.block = self.effects.len();
         result
     }

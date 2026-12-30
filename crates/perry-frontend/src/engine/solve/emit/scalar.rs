@@ -278,6 +278,15 @@ impl Code<'_> {
                 let wrapped = self.cast(ctx, x, width);
                 self.cast(ctx, wrapped, calc.result)
             }
+            FunctionCase(src, mask) => {
+                let function = read(ctx, src)?;
+                let callable = self.json(ctx, function);
+                let construct = self.flag(ctx, false);
+                let id = self.service(ctx, I::JsonFunctionIndex, vec![callable, construct]);
+                let bit = self.literal(ctx, f64::from(mask));
+                let bits = self.service(ctx, I::BitAnd, vec![id, bit]);
+                self.truth(ctx, bits)
+            }
             Property(p) => {
                 use crate::engine::solve::arithmetic::Resolution::*;
                 let mut json = |ctx: &mut Context, r| -> Result<Value> {

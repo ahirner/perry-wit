@@ -66,7 +66,14 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
         (Use::Resume(p,i),Datum::Value(v)) => if v.ty==crate::Ty::PENDING {
             identity(v) matches Some(o) && f==access(Access{group:0,object:o,property:p,port:Port::Read(i)})
         } else {p is Fulfilled && f==Fact::Publish(i,d)},
-        (Use::Callable(i),Datum::Value(v)) => (t.form(v.ty) is Func) && f==Fact::Publish(i,d),
+        (Use::Callable(i,test),Datum::Value(v)) => {
+            use crate::FuncIdentity::*;
+            match t.form(v.ty) {
+                TyKind::Func(Static(k)|Fresh(k)|Capturing(k))=>
+                    (test matches Some((mask,yes)) ==> ((k.0 & mask)!=0)==yes) && f==Fact::Publish(i,d),
+                _=>false,
+            }
+        },
         (Use::Builtin(key,out),Datum::Value(v)) =>
             f matches Fact::Publish(i,d) && i==out && builtin(t,v,key,d),
         (Use::Unary(op,out),Datum::Value(v)) =>

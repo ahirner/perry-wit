@@ -87,7 +87,7 @@ impl Fact {
             let k=t.form(v.ty);
             match c {
                 Callee::Direct(id)=>Some(id),
-                Callee::Callback(_)=>match k {
+                Callee::Callback(..)=>match k {
                     TyKind::Func(Capturing(f)|Fresh(f)|Static(f))=>Some(f),
                     _=>None,
                 },
@@ -116,16 +116,50 @@ spec fn offered(t:&TypeTable,f:Fact,c:crate::body::Callee)->bool {
         _=>true,
     }
 }
-/// A call observes the implementation of each possible receiver.
+spec fn separates(c:crate::body::Callee,x:crate::TemplateId,y:crate::TemplateId,z:crate::TemplateId)->bool {
+    match c {
+        crate::body::Callee::Callback(_,Some((base,n)))=>{
+            let bit=(z.0-base.0) as u32;
+            let mask=1u32<<bit;
+            &&& base.0<=z.0<base.0+n && bit<32
+            &&& (x.0 & mask!=0)!=(y.0 & mask!=0)
+            &&& forall |s:ISet<u32>| s.contains(x.0) && s.contains(y.0) ==> {
+                let a=s.filter(|i:u32|i&mask!=0);
+                let b=s.filter(|i:u32|i&mask==0);
+                a!=s && b!=s && a.disjoint(b) && a.union(b) =~= s
+            }
+        },
+        _=>false,
+    }
+}
+spec fn refine(c:crate::body::Callee,x:crate::TemplateId,y:crate::TemplateId)->Option<crate::TemplateId>{
+    let bit=(x.0^y.0).trailing_zeros();
+    if let crate::body::Callee::Callback(_,Some((base,n)))=c {
+        if bit<n && bit<32 && base.0+bit<=u32::MAX {Some(crate::TemplateId((base.0+bit) as u32))} else {None}
+    } else {None}
+}
+spec fn classify(p:Row,t:&TypeTable,c:crate::body::Callee)->Targets {
+    use Targets::*;
+    let target=|f:Fact|f.callable(t,c);
+    if p.len()==0 {Pending}
+    else if !p.all(|f:Fact|target(f).is_some()) {Unknown}
+    else {
+        let first=target(p[0]);
+        let rest=p.filter(|f|target(f)!=first);
+        if rest.len()==0 {Single(first.unwrap())}
+        else {Conflict(first.unwrap(),target(rest[0]).unwrap())}
+    }
+}
+/// A homogeneous row calls its shared implementation. Two conflicting witnesses
+/// split the row only on an observed difference.
 #[verifier::opaque]
 pub(super) closed spec fn dispatch(p:Row,t:&TypeTable,c:crate::body::Callee)->Option<crate::TemplateId> {
-    let offered=p.filter(|f| offered(t,f,c));
-    let target=|f:Fact|f.callable(t,c);
-    if p.len()>0 && offered.len()==0 {
-        match c {crate::body::Callee::Override{inherited,..}=>Some(inherited),_=>None}
-    } else if offered.len()>0 && offered.all(|f:Fact|target(f)==target(offered[0])) {
-        target(offered[0])
-    } else {None}
+    match classify(p.filter(|f| offered(t,f,c)),t,c){
+        Targets::Single(k)=>Some(k),
+        Targets::Conflict(a,b)=>refine(c,a,b),
+        Targets::Pending if p.len()>0 => match c {crate::body::Callee::Override{inherited,..}=>Some(inherited),_=>None},
+        _=>None,
+    }
 }
 pub(super) open spec fn evidence(v:Row)->Evidence {
         if v.len()==0 {Evidence::Pending} else if v.len()==1 {

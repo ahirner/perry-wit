@@ -44,7 +44,7 @@ impl Fact {
             Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op, site))),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
             Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
-            Compare(..) | Unary(UnaryOp::Not, _) => {
+            FunctionCase(..) | Compare(..) | Unary(UnaryOp::Not, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::BOOLEAN)))
             }
             Magnitude(_) | Narrow(Integer::I64 | Integer::U64, _) => {
@@ -132,7 +132,9 @@ impl Effect {
                     }
                 }
             }
-            Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
+            Self::Callable(x, y, test) => {
+                Fact::Consume(b.local(x), Use::Callable(b.local(y), test))
+            }
             Self::Compute(e, r) => {
                 use perry_input::Routine;
                 match e {
@@ -401,7 +403,8 @@ impl Invocation<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.operands()))]
     fn arguments(&self) -> &[Register] {
         let args = self.site.arguments.as_slice();
-        if matches!(self.site.callee, super::body::Callee::Callback(_))
+        if matches!(self.site.callee, super::body::Callee::Callback(..))
+            && !self.body.dispatches
             && self.body.environment.is_empty()
             && !args.is_empty()
         {
@@ -418,8 +421,8 @@ impl Invocation<'_> {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.supplied()))]
     pub(super) fn prefix(&self) -> usize {
-        let bound =
-            matches!(self.site.callee, super::body::Callee::Callback(_)) && self.body.receives_this;
+        let bound = matches!(self.site.callee, super::body::Callee::Callback(..))
+            && self.body.receives_this;
         self.arguments().len().saturating_add(bound as usize)
     }
 
@@ -441,7 +444,7 @@ impl Invocation<'_> {
             self.body.rest.expect("variable argument")
         };
         let mut k = i;
-        if let super::body::Callee::Callback(receiver) = self.site.callee {
+        if let super::body::Callee::Callback(receiver, _) = self.site.callee {
             if self.body.receives_this {
                 let env = (!self.body.environment.is_empty()) as usize;
                 if i == env {

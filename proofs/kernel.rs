@@ -173,7 +173,7 @@ spec fn usable(c:Code)->bool {
             crate::body::Callee::Direct(id) => id.0<c.len(),
             crate::body::Callee::Override{inherited,shadowed,..}=>inherited.0<c.len() && shadowed.0<c.len(),
             crate::body::Callee::Member{builtins,property} => property.0<c.len() && (forall |r:int| 0<=r<builtins@.len() ==> (#[trigger] builtins@[r]).1.0<c.len()),
-            crate::body::Callee::Callback(_) => true,
+            crate::body::Callee::Callback(_,routes) => routes matches Some((start,n)) ==> start.0+n <= c.len(),
         })
 }
 impl Application {

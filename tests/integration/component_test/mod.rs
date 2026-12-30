@@ -1462,6 +1462,37 @@ export function decode(text: string) {
 }
 
 #[test]
+fn mixed_callbacks_keep_their_own_environments_and_return_aliases() -> Result<()> {
+    let mut component = Instance::compile(
+        r#"
+package test:dispatch;
+world boundary {
+    export select: func(left: bool) -> f64;
+    export listing: func() -> list<f64>;
+}
+"#,
+        r#"
+export function select(left: boolean) {
+    const a = { n: 2 }, b = { n: 3 };
+    const choose = left ? (() => a) : (() => b);
+    const selected = choose();
+    selected.n++;
+    return 10 * a.n + b.n;
+}
+export function listing() {
+    const values = [1, 2];
+    Object.defineProperty(values, 0, { get() { return 5; } });
+    Object.defineProperty(values, 1, { get() { return 6; } });
+    return values;
+}
+"#,
+    )?;
+    component.check("select", (true,), &33.0f64)?;
+    component.check("select", (false,), &24.0f64)?;
+    component.check("listing", (), &vec![5.0f64, 6.0])
+}
+
+#[test]
 fn an_accessor_is_observed_by_guest_reads_and_exported_list_elements() -> Result<()> {
     let mut component = Instance::compile(
         r#"

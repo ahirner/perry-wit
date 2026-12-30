@@ -12,7 +12,7 @@ pub(super) enum Receiver {
 #[derive(Debug)]
 pub(super) enum Callee {
     Direct(TemplateId),
-    Callback(Option<Register>),
+    Callback(Option<Register>, Option<(TemplateId, u32)>),
     Member {
         builtins: std::rc::Rc<Vec<(Receiver, TemplateId)>>,
         property: TemplateId,
@@ -45,7 +45,7 @@ pub(super) enum Effect<
     CheckBinding(Register),
     Resume(Register, Suspension, Register),
     Invoke(C),
-    Callable(F, Register),
+    Callable(F, Register, Option<(u32, bool)>),
     Copy(Register, D),
     Counter(Register, Limit, Register),
     Compute(E, Register),
@@ -113,6 +113,7 @@ pub(super) struct Capture {
 pub(super) struct Summary {
     pub(super) asynchronous: bool,
     pub(super) receives_this: bool,
+    pub(super) dispatches: bool,
     pub(super) environment: Vec<Capture>,
     pub(super) links: Vec<Link>,
     pub(super) block: usize,
