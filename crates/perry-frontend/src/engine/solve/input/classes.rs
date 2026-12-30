@@ -8,6 +8,7 @@ use perry_input::Invocation;
 pub(super) enum Scope<'h> {
     Function,
     Builtin,
+    Callback(Register),
     Method(&'h Class),
     Constructor(&'h Class, Register),
     Initializer(Register),
@@ -17,7 +18,7 @@ pub(super) enum Scope<'h> {
 impl Scope<'_> {
     pub(super) fn receiver(self) -> Result<Register> {
         match self {
-            Self::Constructor(_, r) | Self::Initializer(r) => Ok(r),
+            Self::Constructor(_, r) | Self::Initializer(r) | Self::Callback(r) => Ok(r),
             Self::Builtin | Self::Method(_) => Ok(0),
             _ => Err(Diagnostic::unsupported("unbound this")),
         }
@@ -26,7 +27,7 @@ impl Scope<'_> {
     pub(super) fn has_receiver(self) -> bool {
         matches!(
             self,
-            Self::Builtin | Self::Method(_) | Self::Constructor(..)
+            Self::Builtin | Self::Method(_) | Self::Constructor(..) | Self::Callback(_)
         )
     }
 }
@@ -231,7 +232,7 @@ impl<'a, 'h> Input<'a, 'h> {
             arm.body.boundary(Branch::Else);
             if may_shadow {
                 let arguments = std::iter::once(0).chain(2..=count).collect();
-                let result = arm.body.callback(arguments, None, None);
+                let result = arm.body.callback(Some(1), arguments, None, None);
                 arm.body.effects.push(Effect::Copy(result, Place::Result));
             } else {
                 let fail = arm.error("TypeError", None, None)?;
@@ -245,8 +246,7 @@ impl<'a, 'h> Input<'a, 'h> {
             Ok(self.index.prepare("<method call>", body))
         };
         let target = Callee::Override {
-            owner,
-            name,
+            expected: Some((owner, name)),
             inherited: make(false)?,
             shadowed: make(true)?,
         };
@@ -621,7 +621,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 for a in args {
                     values.push(self.expr(a)?);
                 }
-                Ok(self.body.callback(values, None, self.handler))
+                Ok(self.body.callback(None, values, None, self.handler))
             }
             Expr::ClassRef(name) => self.class_value(self.index.classes.get(name)?),
             Expr::StaticFieldGet {

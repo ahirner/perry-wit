@@ -86,7 +86,12 @@ impl Fact {
                     return None;
                 }
                 Some(match write.property {
-                    Selector::Member(Part::Redefined, _) => {
+                    Selector::Member(Part::Redefined, _)
+                        if !matches!(
+                            read.property,
+                            Selector::Member(Part::Getter | Part::Setter, _)
+                        ) =>
+                    {
                         Publish(target, Datum::Value(Value::dynamic(Provenance::Open)))
                     }
                     _ => Consume(source, Use::Copy(target)),

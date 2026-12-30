@@ -1,6 +1,6 @@
 use super::{
     Idx, InstanceId, Slot,
-    arithmetic::{Apply, Binary as Pair, Expression},
+    arithmetic::{Apply, Binary as Pair, Expression, Resolution},
     body::{Address, Call, Effect, Link, Summary},
     fact::{Datum, Fact, Use},
     instances::Frames,
@@ -29,6 +29,14 @@ impl Fact {
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
             }
+            Property(p) => Self::Publish(
+                out,
+                Datum::Value(Value::dynamic(if matches!(p, Resolution::Extract(..)) {
+                    Provenance::Missing
+                } else {
+                    Provenance::Scalar
+                })),
+            ),
             Registry => Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open))),
             CollectionEntry(..) => {
                 Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open)))
@@ -128,6 +136,30 @@ impl Effect {
                         b.local(src),
                         Use::Unary(Apply::Numeric, b.local(before)),
                     )),
+                    Expression::Property(p) => {
+                        let read = Port::Read(b.local(r));
+                        let (base, key, part) = match p {
+                            Resolution::Read(x, k) => (x, Key::Computed(b.local(k)), Part::Getter),
+                            Resolution::Write(x, k, v, receiver) => {
+                                let key = Key::Computed(b.local(k));
+                                let owner = b.local(receiver.unwrap_or(x));
+                                q.push(Fact::Consume(
+                                    owner,
+                                    Use::Select(key, Part::Data, Port::Write(b.local(v))),
+                                ));
+                                q.push(Fact::Consume(
+                                    owner,
+                                    Use::Select(key, Part::Gap, Port::Write(UNDEFINED)),
+                                ));
+                                (x, key, Part::Setter)
+                            }
+                            Resolution::Extract(pair, name, _) => {
+                                (pair, Key::Fixed(Property::Field(name)), Part::Data)
+                            }
+                            Resolution::Data(_, x, k) => (x, Key::Computed(b.local(k)), Part::Data),
+                        };
+                        q.push(Fact::Consume(b.local(base), Use::Select(key, part, read)));
+                    }
                     Expression::Run(Routine::DefineProperty, x, Some(k), Some(d)) => {
                         q.push(Fact::Consume(
                             b.local(x),
@@ -354,9 +386,9 @@ pub(super) enum Actual {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Invocation<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.operands()))]
-    pub(super) fn arguments(&self) -> &[Register] {
+    fn arguments(&self) -> &[Register] {
         let args = self.site.arguments.as_slice();
-        if matches!(self.site.callee, super::body::Callee::Callback)
+        if matches!(self.site.callee, super::body::Callee::Callback(_))
             && self.body.environment.is_empty()
             && !args.is_empty()
         {
@@ -371,11 +403,18 @@ impl Invocation<'_> {
         self.body.asynchronous
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.supplied()))]
+    pub(super) fn prefix(&self) -> usize {
+        let bound =
+            matches!(self.site.callee, super::body::Callee::Callback(_)) && self.body.receives_this;
+        self.arguments().len().saturating_add(bound as usize)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
     pub(super) fn arity(&self) -> usize {
         let n = self.body.arity as usize;
-        if self.body.rest.is_some() && self.arguments().len() > n {
-            self.arguments().len()
+        if self.body.rest.is_some() && self.prefix() > n {
+            self.prefix()
         } else {
             n
         }
@@ -388,9 +427,27 @@ impl Invocation<'_> {
         } else {
             self.body.rest.expect("variable argument")
         };
-        let actual = match (self.arguments().get(i), self.site.spread) {
+        let mut k = i;
+        if let super::body::Callee::Callback(receiver) = self.site.callee {
+            if self.body.receives_this {
+                let env = (!self.body.environment.is_empty()) as usize;
+                if i == env {
+                    return (
+                        param,
+                        match receiver {
+                            Some(x) => Actual::Value(x),
+                            None => Actual::Omitted,
+                        },
+                    );
+                }
+                if i > env {
+                    k -= 1;
+                }
+            }
+        }
+        let actual = match (self.arguments().get(k), self.site.spread) {
             (Some(r), _) => Actual::Value(*r),
-            (None, Some(seq)) => Actual::Spread(seq, i - self.arguments().len()),
+            (None, Some(seq)) => Actual::Spread(seq, k - self.arguments().len()),
             (None, None) => Actual::Omitted,
         };
         (param, actual)

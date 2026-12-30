@@ -261,9 +261,10 @@ impl Transfer {
         &&& key==w[to.0 as int].key(self.index@,d) && d.fits(key,end.layout())
         &&& !c.body.asynchronous && unique((callee.env())(Place::Result)) && unique(caller.at(r)) ==>
             r<args.len() && args[r as int]==result
-        &&& forall |k:int| 0<=k<c.operands().len() && k<c.body.arity ==> {
-            let a=#[trigger] c.operands()[k];
-            unique(caller.at(a)) && unique(callee.at(k as u32)) ==> a<args.len() && k<params.len() && args[a as int]==params[k]
+        &&& forall |k:int| 0<=k<c.body.arity ==> {
+            if let crate::agenda::Actual::Value(a)=(#[trigger] c.position(k as usize)).1 {
+                unique(caller.at(a)) && unique(callee.at(k as u32)) ==> a<args.len() && k<params.len() && args[a as int]==params[k]
+            } else {true}
         }
     }
 

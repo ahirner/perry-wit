@@ -64,7 +64,7 @@ impl Calculation {
                 &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
-            CollectionEntry(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            Property(_)|CollectionEntry(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
@@ -153,7 +153,7 @@ pub(super) closed spec fn advances<W:Trace,V>(a:W,b:W,op:UpdateOp,d:Domain,x:V,o
 impl Applied<'_> {
     pub(super) closed spec fn suffix(self,out:Option<crate::root::Traversal>)->bool {
         let n=self.call.body.arity;
-        let start=if self.call.operands().len()>=n {0usize} else {(n-self.call.operands().len()) as usize};
+        let start=if self.call.supplied()>=n {0usize} else {(n-self.call.supplied()) as usize};
         match (self.call.site.spread,self.call.body.rest) {
             (Some(r),Some(_))=>out matches Some(t) && t.scans(crate::root::Iterand::Arguments(self.call.caller.at(r)),self.callee.owner.at(n),crate::site::Extent::Snapshot,start),
             _=>out is None,

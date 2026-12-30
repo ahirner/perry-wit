@@ -50,9 +50,12 @@ impl Dispatch<'_> {
         let y=self.frames.edges@[(x.0,j)].target;
         let output=k==c.body.arity;
         let local=if output {(y.env())(Place::Result)}else{y.at(k as u32)};
-        let r=if output {c.site.result}else{c.operands()[k]};
-        if (output || k<c.operands().len()) && heap(p,x.at(r),self.types) is Some
-        {match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None}}else{None}
+        let actual=if output {crate::agenda::Actual::Value(c.site.result)}else{c.position(k as usize).1};
+        match actual {
+            crate::agenda::Actual::Value(r) if heap(p,x.at(r),self.types) is Some =>
+                match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None},
+            _=>None,
+        }
     }
     pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<TypeHandle>)->Key {
         let y=self.frames.edges@[(x.0,j)].target;

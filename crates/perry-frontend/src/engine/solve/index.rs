@@ -138,9 +138,10 @@ impl Fact {
     fn offers(self, t: &TypeTable, c: &super::body::Callee) -> bool {
         proof_decl! {reveal(offered);}
         match c {
-            super::body::Callee::Override { owner, name, .. } => match self {
+            super::body::Callee::Override { expected, .. } => match self {
                 Fact::Publish(_, Datum::Value(v)) => {
-                    v.origin != Provenance::Inherited(*owner, *name)
+                    v.origin != Provenance::Missing
+                        && !matches!((expected, v.origin), (Some((owner,name)), Provenance::Inherited(o,n)) if *owner==o && *name==n)
                         && matches!(
                             t.kind(v.ty),
                             TyKind::Func(_)
@@ -217,7 +218,7 @@ impl Fact {
                     None => *property,
                 });
             }
-            Callee::Callback => {}
+            Callee::Callback(_) => {}
         }
         match kind {
             TyKind::Func(

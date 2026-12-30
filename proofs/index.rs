@@ -87,7 +87,7 @@ impl Fact {
             let k=t.form(v.ty);
             match c {
                 Callee::Direct(id)=>Some(id),
-                Callee::Callback=>match k {
+                Callee::Callback(_)=>match k {
                     TyKind::Func(Capturing(f)|Fresh(f)|Static(f))=>Some(f),
                     _=>None,
                 },
@@ -107,8 +107,8 @@ impl Fact {
 #[verifier::opaque]
 spec fn offered(t:&TypeTable,f:Fact,c:crate::body::Callee)->bool {
     match c {
-        crate::body::Callee::Override{owner,name,..}=>match f {
-            Fact::Publish(_,Datum::Value(v))=>v.origin!=Provenance::Inherited(owner,name) &&
+        crate::body::Callee::Override{expected,..}=>match f {
+            Fact::Publish(_,Datum::Value(v))=>v.origin!=Provenance::Missing && (match v.origin {Provenance::Inherited(o,n)=>expected!=Some((o,n)), _=>true}) &&
                 matches!(t.form(v.ty),TyKind::Func(_)|TyKind::Dynamic|TyKind::Open|TyKind::Signature{..}|TyKind::ClassConstructor(_)),
             _=>true,
         },

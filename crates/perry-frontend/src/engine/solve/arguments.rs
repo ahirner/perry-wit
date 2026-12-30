@@ -13,11 +13,12 @@ use crate::engine::{
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires body.defined(),old(self).requests@.len()==0,old(self).calls@.len()==0,old(self).effects@.len()==0,
-        ensures ok ==> final(self).contract==contract && final(self).asynchronous==body.asynchronous,final(self).adapter(t,callee,params(contract,t,body),body.asynchronous,ok)))]
+        ensures ok ==> final(self).contract==contract && final(self).asynchronous==body.asynchronous,final(self).adapter(t,callee,observer,params(contract,t,body),body.asynchronous,ok)))]
     pub(super) fn adapt(
         &mut self,
         t: &TypeTable,
         callee: TemplateId,
+        observer: Option<TemplateId>,
         contract: Option<Contract>,
         body: &Summary,
     ) -> bool {
@@ -41,7 +42,10 @@ impl Summary {
         let arity = inputs.len();
         proof_decl! {assert(inputs@ =~= params(contract,t,body));}
         if !self.expand(t, inputs, 0)
-            || self.requests.len() >= LOCAL_LIMIT as usize - (body.asynchronous as usize)
+            || self.requests.len()
+                >= LOCAL_LIMIT as usize
+                    - (body.asynchronous as usize)
+                    - (observer.is_some() as usize)
         {
             return false;
         }
@@ -54,6 +58,11 @@ impl Summary {
         let result = self.call(super::body::Callee::Direct(callee), arguments, None, None);
         let result = if body.asynchronous {
             self.resume(result, super::body::Suspension::Forward)
+        } else {
+            result
+        };
+        let result = if let Some(id) = observer {
+            self.call(super::body::Callee::Direct(id), vec![result], None, None)
         } else {
             result
         };

@@ -1,3 +1,4 @@
+pub(super) mod accessors;
 mod classes;
 use classes::{Classes, Scope};
 
@@ -33,6 +34,7 @@ pub(super) struct ModuleIndex<'h> {
     methods: HashMap<(crate::engine::types::NameId, perry_input::Invocation, usize), Callee>,
     literals: perry_input::LiteralShapes<'h>,
     classes: Classes<'h>,
+    accessors: accessors::Accessors<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
 }
@@ -70,6 +72,8 @@ impl<'h> ModuleIndex<'h> {
             params: &[],
             body: &hir.init,
         };
+        let literals = perry_input::LiteralShapes::new(&hir.classes);
+        let accessors = accessors::Accessors::new(hir, &literals);
         Self {
             source: hir,
             realm: false,
@@ -79,8 +83,9 @@ impl<'h> ModuleIndex<'h> {
             methods: HashMap::default(),
             bodies: vec![init],
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
-            literals: perry_input::LiteralShapes::new(&hir.classes),
+            literals,
             classes: Classes::new(&hir.classes),
+            accessors,
         }
     }
 
@@ -379,8 +384,9 @@ impl<'a, 'h> Input<'a, 'h> {
         self.returns = view.width;
         self.scope = view.scope;
         let params = view.params.iter().filter(|p| p.arguments_object.is_none());
-        let mut next =
-            u32::from(view.scope.has_receiver() || captures.is_some_and(|xs| !xs.is_empty()));
+        self.body.receives_this = matches!(view.scope, Scope::Callback(_));
+        let mut next = u32::from(view.scope.has_receiver())
+            + u32::from(captures.is_some_and(|xs| !xs.is_empty()));
         let rest =
             !matches!(view.scope, Scope::Constructor(..)) && params.clone().any(|p| p.is_rest);
         self.signature(params.clone().count() + next as usize, rest);
@@ -754,6 +760,20 @@ impl<'a, 'h> Input<'a, 'h> {
                         .call(target, vec![reference.object, *value], None, self.handler);
                     *value
                 }
+                (
+                    key,
+                    Access::Read
+                    | Access::Assign(_)
+                    | Access::ReflectSet(..)
+                    | Access::ReflectGet(..)
+                    | Access::Update { .. },
+                ) if self.index.accessors.observes(key) => {
+                    let index = match *key {
+                        MemberKey::Named(n, _) => self.literal(&Expr::String(n.into()))?,
+                        MemberKey::Computed(r, _) => r,
+                    };
+                    self.accessor(reference.object, index, reference.access)?
+                }
                 _ => self.body.project(reference, self.types),
             }
         } else {
@@ -840,7 +860,7 @@ impl<'a, 'h> Input<'a, 'h> {
             own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
             if invocation == perry_input::Invocation::Call {
                 let args = std::iter::once(f).chain(1..count).collect();
-                own.callback(args, None, None)
+                own.callback(Some(0), args, None, None)
             } else {
                 f
             }
@@ -993,7 +1013,7 @@ impl<'a, 'h> Input<'a, 'h> {
         } else {
             vec![callback, item, index, list]
         };
-        let value = self.body.callback(args, None, self.handler);
+        let value = self.body.callback(None, args, None, self.handler);
         match method {
             V::Map => self
                 .body
@@ -1233,7 +1253,7 @@ impl<'a, 'h> Input<'a, 'h> {
             Some(target) => self
                 .body
                 .call(Callee::Direct(target), arguments, spread, self.handler),
-            None => self.body.callback(arguments, spread, self.handler),
+            None => self.body.callback(None, arguments, spread, self.handler),
         })
     }
 
@@ -1523,11 +1543,23 @@ impl<'a, 'h> Input<'a, 'h> {
                 captures_this: false,
                 captures_new_target: false,
                 is_async,
+                is_arrow,
                 ..
             } => {
+                let mut receiver = false;
+                if !*is_arrow {
+                    perry_hir::tdz_check::for_each_stmts_expr(body, &mut |e| {
+                        receiver |= matches!(e, Expr::This)
+                    });
+                }
+                let scope = if receiver {
+                    Scope::Callback(u32::from(!captures.is_empty()))
+                } else {
+                    Scope::Function
+                };
                 return self.closure(
                     Definition {
-                        scope: Scope::Function,
+                        scope,
                         asynchronous: *is_async,
                         name: "<closure>",
                         width: None,
@@ -1783,7 +1815,9 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 match op {
                     Some(op) => run(op, this),
-                    None => return Ok(self.body.callback(operands, None, self.handler)),
+                    None => {
+                        return Ok(self.body.callback(Some(this), operands, None, self.handler));
+                    }
                 }
             }
             Expr::InstanceOf {

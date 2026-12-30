@@ -144,7 +144,7 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
                         successors.extend(builtins.iter().map(|(_, t)| t.index()));
                         successors.push(property.index());
                     }
-                    body::Callee::Callback => {}
+                    body::Callee::Callback(_) => {}
                 }
             }
             successors

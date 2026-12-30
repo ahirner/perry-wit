@@ -1469,6 +1469,8 @@ package test:accessors;
 world boundary {
     export read: func() -> f64;
     export listing: func() -> list<f64>;
+    export receiver: func(delta: f64) -> f64;
+    export invalid: func() -> list<f64>;
 }
 "#,
         r#"
@@ -1479,10 +1481,28 @@ function cells() {
 }
 export function read() { return cells()[0]; }
 export function listing() { return cells(); }
+export function receiver(delta: number) {
+    const target = { x: 1, n: 0 }, other = { n: 8 };
+    Object.defineProperty(target, "x", {
+        get() { return this.n; },
+        set(value: number) { this.n = value + delta; }
+    });
+    if (!Reflect.set(target, "x", 5, other)) return -1;
+    target.x++;
+    return 10 * target.n + Reflect.get(target, "x", other);
+}
+export function invalid() {
+    const values = [1];
+    Object.defineProperty(values, 0, { get() { return "invalid"; } });
+    return values;
+}
 "#,
     )?;
     component.check("read", (), &5.0f64)?;
-    component.check("listing", (), &vec![5.0f64, 2.0])
+    component.check("listing", (), &vec![5.0f64, 2.0])?;
+    component.check("receiver", (2.0f64,), &37.0f64)?;
+    assert!(component.call::<_, Vec<f64>>("invalid", ()).is_err());
+    Ok(())
 }
 
 #[test]

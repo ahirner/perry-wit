@@ -36,6 +36,8 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId)->Datum {
     let signed=Datum::Value(Value::scalar(Ty::INT32));
     match e {
         DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        Property(Resolution::Extract(..))=>Datum::Value(Value::dynamic(Provenance::Missing)),
+        Property(_)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
         Registry=>Datum::Value(Value::dynamic(Provenance::Open)),
         CollectionEntry(..)=>Datum::Value(Value::dynamic(Provenance::Open)),
         Run(op,..)=>match op {
@@ -62,7 +64,7 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     match e {
         Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
-        Expression::Run(..)|Expression::CollectionEntry(..)=>true,
+        Expression::Property(_)|Expression::Run(..)|Expression::CollectionEntry(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
         Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
     }
@@ -142,6 +144,12 @@ impl Effect {
             Effect::Compute(e,r)=>r<n && match e {
                 Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
                 Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
+                Expression::Property(p)=>match p {
+                    Resolution::Read(x,k)=>x<n && k<n,
+                    Resolution::Write(x,k,v,receiver)=>x<n && k<n && v<n && (receiver matches Some(r) ==> r<n),
+                    Resolution::Extract(x,..)=>x<n,
+                    Resolution::Data(pair,x,k)=>pair<n && x<n && k<n,
+                },
                 Expression::CollectionEntry(v)=>forall |j:int| 0<=j<4 ==> #[trigger] v[j]<n,
                 Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
@@ -182,6 +190,19 @@ impl Effect {
                 let result=Fact::calculate(b,e,r,id);
                 match e {
                     Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
+                    Expression::Property(p)=>{
+                        let read=|x,k,part|Consume(at(x),Use::Select(k,part,Port::Read(at(r))));
+                        let key=|k|Key::Computed(at(k));
+                        match p {
+                            Resolution::Read(x,k)=>seq![read(x,key(k),Part::Getter),result],
+                            Resolution::Write(x,k,v,receiver)=>{
+                                let write=|part,w|Consume(at(receiver.unwrap_or(x)),Use::Select(key(k),part,Port::Write(w)));
+                                seq![write(Part::Data,at(v)),write(Part::Gap,UNDEFINED),read(x,key(k),Part::Setter),result]
+                            },
+                            Resolution::Extract(pair,name,_)=>seq![read(pair,Key::Fixed(Property::Field(name)),Part::Data),result],
+                            Resolution::Data(_,x,k)=>seq![read(x,key(k),Part::Data),result],
+                        }
+                    },
                     Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
                         seq![Consume(at(x),Use::Select(Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
                     Expression::Run(Routine::DefineProperties|Routine::SetPrototype,x,Some(d),_)=>
@@ -232,7 +253,19 @@ impl Call {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
         &&& self.handler matches Some(h) ==> h<size
+        &&& self.callee matches crate::body::Callee::Callback(Some(r)) ==> r<size
         &&& forall |k:int| 0<=k<self.arguments@.len() ==> #[trigger] self.arguments@[k]<size
+    }
+    pub(super) open spec fn input(self,body:Summary,i:usize)->Actual {
+        let args=self.actuals(body);
+        let env=if body.environment@.len()>0 {1int} else {0int};
+        let insert=self.callee is Callback && body.receives_this;
+        let k=if insert && i>env {i-1} else {i as int};
+        if insert && i==env {
+            match self.callee {crate::body::Callee::Callback(Some(x))=>Actual::Value(x),_=>Actual::Omitted}
+        } else if k<args.len() {Actual::Value(args[k])}
+        else if let Some(t)=self.spread {Actual::Spread(t,(k-args.len()) as usize)}
+        else {Actual::Omitted}
     }
     pub(super) open spec fn actuals(self,body:Summary)->Seq<Register> {
         let args=self.arguments@;
@@ -280,16 +313,15 @@ impl Invocation<'_> {
     pub(super) open spec fn operands(self)->Seq<Register> { self.site.actuals(*self.body) }
 
     pub(super) open spec fn position(self,i:usize)->(Register,Actual) {
-        let p=self.body.arity;
-        let xs=self.operands();
-        (if i<p{i as u32}else{self.body.rest.unwrap()},
-         if i<xs.len(){Actual::Value(xs[i as int])}
-         else if let Some(t)=self.site.spread {Actual::Spread(t,(i-xs.len()) as usize)}
-         else{Actual::Omitted})
+        (if i<self.body.arity{i as u32}else{self.body.rest.unwrap()},self.site.input(*self.body,i))
+    }
+    pub(super) open spec fn supplied(self)->nat {
+        let n=self.operands().len()+if self.site.callee is Callback && self.body.receives_this {1nat} else {0nat};
+        if n>usize::MAX {usize::MAX as nat} else {n}
     }
     pub(super) open spec fn length(self)->nat {
         let p=self.body.arity as nat;
-        let a=self.operands().len();
+        let a=self.supplied();
         if self.body.rest is Some && a>p {a} else {p}
     }
     pub(super) open spec fn pending(self)->bool { self.body.asynchronous }

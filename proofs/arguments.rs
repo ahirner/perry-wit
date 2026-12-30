@@ -63,21 +63,27 @@ impl Summary {
         &&& self.requests@==r && self.effects@==e.push(Effect::Copy(self.arity,Place::Result))
     }
 
-    pub(super) closed spec fn adapter(self,t:&TypeTable,callee:TemplateId,p:Seq<Ty>,asynchronous:bool,ok:bool)->bool {
+    pub(super) closed spec fn adapter(self,t:&TypeTable,callee:TemplateId,observer:Option<TemplateId>,p:Seq<Ty>,asynchronous:bool,ok:bool)->bool {
         if ok {
             let last=self.requests@.len()-1;
-            let r=(last-asynchronous as int) as Register;
+            let resolved=(last-observer.is_some() as int) as Register;
+            let r=(resolved-asynchronous as int) as Register;
             let (xs,es)=expansion(t,p,0,r as nat);
             &&& self.incoming() =~= es
-            &&& last<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==if asynchronous {xs.push(Ty::OPEN).push(Ty::OPEN)} else {xs.push(Ty::OPEN)}
-            &&& self.calls@.len()==1 && self.calls@[0].arguments@==positions(p.len())
+            &&& last<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@=={
+                 let values=if asynchronous {xs.push(Ty::OPEN).push(Ty::OPEN)} else {xs.push(Ty::OPEN)};
+                 if observer.is_some() {values.push(Ty::OPEN)} else {values}
+             }
+            &&& self.calls@.len()==1+observer.is_some() as int && self.calls@[0].arguments@==positions(p.len())
+            &&& observer matches Some(id) ==> self.calls@[1].arguments@ =~= seq![resolved] && self.calls@[1]==(Call{callee:crate::body::Callee::Direct(id),spread:None,handler:None,result:last as Register,..self.calls@[1]})
             &&& self.calls@[0]==(Call{callee:crate::body::Callee::Direct(callee),spread:None,handler:None,result:r,..self.calls@[0]})
             &&& self.effects@=={
                 let invoke=es.push(Effect::Invoke(0));
-                (if asynchronous {invoke.push(Effect::Resume(r,crate::body::Suspension::Forward,last as u32))} else {invoke}).push(Effect::Copy(last as u32,Place::Result))
+                let ready=if asynchronous {invoke.push(Effect::Resume(r,crate::body::Suspension::Forward,resolved))} else {invoke};
+                (if observer.is_some() {ready.push(Effect::Invoke(1))} else {ready}).push(Effect::Copy(last as u32,Place::Result))
             }
         } else {
-            overflow(t,p,0,asynchronous as nat)
+            overflow(t,p,0,asynchronous as nat+observer.is_some() as nat)
 
         }
     }

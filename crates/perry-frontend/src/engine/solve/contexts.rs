@@ -58,7 +58,10 @@ impl Index {
         let (local, actual) = if k == c.body.arity {
             (x.actor.resolve(Place::Result), c.site.result)
         } else {
-            (x.actor.local(k), *c.arguments().get(k as usize)?)
+            let super::agenda::Actual::Value(r) = c.argument(k as usize).1 else {
+                return None;
+            };
+            (x.actor.local(k), r)
         };
         let o = self.heap(local, d.types)?;
         self.heap(caller.local(actual), d.types)?;

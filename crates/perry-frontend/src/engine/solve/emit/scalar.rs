@@ -278,6 +278,45 @@ impl Code<'_> {
                 let wrapped = self.cast(ctx, x, width);
                 self.cast(ctx, wrapped, calc.result)
             }
+            Property(p) => {
+                use crate::engine::solve::arithmetic::Resolution::*;
+                let mut json = |ctx: &mut Context, r| -> Result<Value> {
+                    let item = read(ctx, r)?;
+                    Ok(self.json(ctx, item))
+                };
+                let result = match p {
+                    Read(base, key) => {
+                        let target = json(ctx, base)?;
+                        let name = json(ctx, key)?;
+                        self.effect(ctx, I::JsonRequireCoercible, vec![target]);
+                        let resolve = self.flag(ctx, true);
+                        self.service(ctx, I::JsonPropertyRead, vec![target, name, resolve])
+                    }
+                    Write(base, key, value, receiver) => {
+                        let target = json(ctx, base)?;
+                        let name = json(ctx, key)?;
+                        let item = json(ctx, value)?;
+                        if let Some(r) = receiver {
+                            let owner = json(ctx, r)?;
+                            self.service(ctx, I::JsonReflectWrite, vec![target, name, item, owner])
+                        } else {
+                            let resolve = self.flag(ctx, true);
+                            self.service(
+                                ctx,
+                                I::JsonPropertyWrite,
+                                vec![target, name, item, resolve],
+                            )
+                        }
+                    }
+                    Extract(raw, _, write) => {
+                        let pair = json(ctx, raw)?;
+                        let write = self.flag(ctx, write);
+                        self.service(ctx, I::JsonAccessor, vec![pair, write])
+                    }
+                    Data(raw, ..) => json(ctx, raw)?,
+                };
+                self.adapt(ctx, result, calc.result)?
+            }
             CollectionEntry([receiver, key, val, seq]) => {
                 let mut inputs = Vec::with_capacity(4);
                 for i in [receiver, key, val] {

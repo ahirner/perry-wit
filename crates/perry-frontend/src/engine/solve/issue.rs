@@ -200,7 +200,7 @@ impl Applied<'_> {
         let list = self.call.site.spread?;
         self.call.body.rest?;
         let n = self.call.body.arity;
-        let prefix = self.call.arguments().len();
+        let prefix = self.call.prefix();
         Some(Traversal::new(
             Iterand::Arguments(self.call.caller.local(list)),
             self.callee.owner.local(n),
@@ -341,9 +341,8 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            CollectionEntry(..) | Registry | Narrow(..) | Inspect(_) | Print(..) | Run(..) => {
-                Direct
-            }
+            Property(_) | CollectionEntry(..) | Registry | Narrow(..) | Inspect(_) | Print(..)
+            | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number

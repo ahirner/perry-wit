@@ -258,6 +258,20 @@ impl SourceModule<'_> {
 }
 
 impl Bodies {
+    pub fn source_expressions<'a>(&'a self, mut visit: impl FnMut(&'a perry_hir::ir::Expr)) {
+        use perry_hir::tdz_check::{
+            for_each_class_expr, for_each_function_expr, for_each_stmts_expr,
+        };
+        for_each_stmts_expr(&self.init, &mut visit);
+        for f in &self.functions {
+            if crate::source::runtime_member(&f.name).is_none() {
+                for_each_function_expr(f, &mut visit);
+            }
+        }
+        for c in &self.classes {
+            for_each_class_expr(c, &mut visit);
+        }
+    }
     pub fn script(&self, name: &str) -> Option<FuncId> {
         self.functions
             .iter()

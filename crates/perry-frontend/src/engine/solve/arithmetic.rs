@@ -11,7 +11,16 @@ use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::Primitive;
 
 #[derive(Clone, Copy)]
+pub(super) enum Resolution {
+    Read(Register, Register),
+    Write(Register, Register, Register, Option<Register>),
+    Extract(Register, crate::engine::types::NameId, bool),
+    Data(Register, Register, Register),
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Expression {
+    Property(Resolution),
     Unary(UnaryOp, Register),
     Update(perry_hir::ir::UpdateOp, Register, Register),
     Narrow(perry_contract::types::Integer, Register),

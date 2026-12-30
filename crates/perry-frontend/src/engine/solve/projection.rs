@@ -4,7 +4,10 @@ use super::{
     member::{Edit, Key, Member, Port},
     property::{Property, Provenance, Value},
 };
-use super::{arithmetic::Expression, body::Effect};
+use super::{
+    arithmetic::{Expression, Resolution},
+    body::Effect,
+};
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
 use perry_hir::ir::{ArrayElement, BinaryOp, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
@@ -157,7 +160,7 @@ impl Summary {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
         ensures old(self).advances(*final(self),src,op,pair,false)))]
-    fn advance(&mut self, src: Register, op: UpdateOp) -> (Register, Register) {
+    pub(super) fn advance(&mut self, src: Register, op: UpdateOp) -> (Register, Register) {
         let before = self.register();
         let after = self.compute(Expression::Update(op, src, before));
         (before, after)
@@ -169,6 +172,21 @@ impl Summary {
         let (before, after) = self.advance(dst, op);
         self.effects.push(Effect::Copy(after, Place::Local(dst)));
         (before, after)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(output=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
+        !matches!(action,Resolution::Extract(..)|Resolution::Data(..)),
+        ensures old(self).resolves_property(*final(self),final(t),action,output)))]
+    pub(super) fn resolve(
+        &mut self,
+        t: &mut TypeTable,
+        action: Resolution,
+    ) -> (Register, Register) {
+        let write = matches!(action, Resolution::Write(..));
+        let name = t.intern_name(if write { "set" } else { "get" });
+        let pair = self.compute(Expression::Property(action));
+        let callback = self.compute(Expression::Property(Resolution::Extract(pair, name, write)));
+        (pair, callback)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
@@ -322,10 +340,11 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()+1<LOCAL_LIMIT, arguments@.len()>0,old(self).block<=old(self).effects@.len(),
         ensures out==old(self).requests@.len()+1, final(self).block>old(self).block,
         final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32)).push(Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee is Callback,final(self).calls@.last().handler==handler,final(self).calls@.last().spread==spread,final(self).calls@.last().result==out,
+        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee==Callee::Callback(receiver),final(self).calls@.last().handler==handler,final(self).calls@.last().spread==spread,final(self).calls@.last().result==out,
         final(self).calls@.last().arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
     pub(super) fn callback(
         &mut self,
+        receiver: Option<Register>,
         arguments: Vec<Register>,
         spread: Option<Register>,
         handler: Option<Register>,
@@ -334,7 +353,7 @@ impl Summary {
         let at = self.register();
         self.effects.push(Effect::Callable(args[0], at));
         args[0] = at;
-        let result = self.call(Callee::Callback, args, spread, handler);
+        let result = self.call(Callee::Callback(receiver), args, spread, handler);
         self.block = self.effects.len();
         result
     }

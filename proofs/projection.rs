@@ -4,6 +4,18 @@ pub(super) closed spec fn initializers(r:Register,fields:Seq<crate::ObjectProp>,
     Seq::new(fields.len(),|i:int| Effect::Access(Member{base:r,receiver:r,key:Key::Fixed(Property::Field(fields[i].name)),edit:Edit::Data(Port::Write(values[i]))}))
 }
 impl Summary {
+    pub(super) closed spec fn resolves_property(self,z:Summary,t:&TypeTable,action:Resolution,r:(Register,Register))->bool {
+        let (raw,callback)=r;
+        &&& raw==self.requests@.len() && callback==raw+1 && z.requests@==self.requests@.push(Ty::OPEN).push(Ty::OPEN)
+        &&& z.effects@.drop_last() =~= self.effects@.push(Effect::Compute(Expression::Property(action),raw))
+        &&& match z.effects@.last(){
+            Effect::Compute(Expression::Property(Resolution::Extract(slot,key,setter)),out)=>
+                slot==raw && out==callback && (setter==(action is Write)) &&
+                t.spelling(key)==vstd::utf8::encode_utf8(if action is Write {"set"@} else {"get"@}),
+            _=>false,
+        }
+    }
+
     pub(super) closed spec fn test_bound(self,t:&TypeTable)->Option<crate::body::Limit> {
         use crate::body::{Bound,Limit};
         let es=self.effects@;

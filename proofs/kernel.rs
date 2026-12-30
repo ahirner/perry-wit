@@ -25,9 +25,11 @@ impl Kernel {
         match self.rows.target(d.types,InstanceId(i),b.calls@[j as int]) {
             None=>None,
             Some(k)=>Some((k,Seq::new(d.code@[k.0 as int].arity as nat,|r:int|{
-                let args=a.actuals(d.code@[k.0 as int]);
-                if r<args.len() { self.formal(i,args[r]) }
-                else if a.spread.is_some() { None } else { Some(crate::Ty::VOID) }})))
+                match a.input(d.code@[k.0 as int],r as usize) {
+                    crate::agenda::Actual::Value(x)=>self.formal(i,x),
+                    crate::agenda::Actual::Omitted=>Some(crate::Ty::VOID),
+                    crate::agenda::Actual::Spread(..)=>None,
+                }})))
         }
     }
 
@@ -160,7 +162,7 @@ spec fn usable(c:Code)->bool {
             crate::body::Callee::Direct(id) => id.0<c.len(),
             crate::body::Callee::Override{inherited,shadowed,..}=>inherited.0<c.len() && shadowed.0<c.len(),
             crate::body::Callee::Member{builtins,property} => property.0<c.len() && (forall |r:int| 0<=r<builtins@.len() ==> (#[trigger] builtins@[r]).1.0<c.len()),
-            crate::body::Callee::Callback => true,
+            crate::body::Callee::Callback(_) => true,
         })
 }
 impl Application {

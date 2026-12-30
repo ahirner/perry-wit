@@ -12,14 +12,13 @@ pub(super) enum Receiver {
 #[derive(Debug)]
 pub(super) enum Callee {
     Direct(TemplateId),
-    Callback,
+    Callback(Option<Register>),
     Member {
         builtins: std::rc::Rc<Vec<(Receiver, TemplateId)>>,
         property: TemplateId,
     },
     Override {
-        owner: u32,
-        name: crate::engine::types::NameId,
+        expected: Option<(u32, crate::engine::types::NameId)>,
         inherited: TemplateId,
         shadowed: TemplateId,
     },
@@ -113,6 +112,7 @@ pub(super) struct Capture {
 #[derive(Default)]
 pub(super) struct Summary {
     pub(super) asynchronous: bool,
+    pub(super) receives_this: bool,
     pub(super) environment: Vec<Capture>,
     pub(super) links: Vec<Link>,
     pub(super) block: usize,
