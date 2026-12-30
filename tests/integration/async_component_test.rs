@@ -334,7 +334,7 @@ async fn timers_and_awaits_cross_host_suspensions() -> Result<()> {
         completion.call_async(&mut store, (true,)).await?,
         (Err("failed".into()),)
     );
-    for round in 0..20 {
+    for round in 0..100 {
         let (observation,) = run.call_async(&mut store, (3.5,)).await?;
         assert_eq!(
             observation,
@@ -349,7 +349,7 @@ async fn timers_and_awaits_cross_host_suspensions() -> Result<()> {
         assert_eq!(total, 10);
         store.assert_concurrent_state_empty();
         assert!(store.data().table.is_empty(), "host resources leaked");
-        if round == 2 {
+        if round == 49 {
             store.data_mut().memory.peak = 0;
         }
     }

@@ -303,6 +303,8 @@ pub(crate) struct Collector {
     volume: usize,
     threshold: usize,
     pressure_threshold: usize,
+    /// Whether the last collection reclaimed most of what was allocated before it.
+    recycles: bool,
     poison: bool,
     counters: Counters,
 }
@@ -324,6 +326,7 @@ impl Collector {
             volume: 0,
             threshold: MIN_THRESHOLD,
             pressure_threshold: 4096,
+            recycles: false,
             poison: false,
             counters: Counters {
                 allocations: 0,
@@ -489,8 +492,15 @@ impl Collector {
     pub(crate) fn due(&self) -> bool {
         let due = self.volume >= self.threshold;
         #[cfg(all(target_arch = "wasm32", feature = "collectible"))]
-        let due =
-            due || self.volume >= self.pressure_threshold && crate::ALLOCATOR.available() < 8192;
+        let due = due
+            || self.volume >= self.pressure_threshold && {
+                let unusable = if self.recycles {
+                    crate::ALLOCATOR.fragments()
+                } else {
+                    0
+                };
+                crate::ALLOCATOR.available() < 8192 + unusable
+            };
         due
     }
     pub(crate) fn counters(&self) -> Counters {
@@ -707,7 +717,8 @@ impl Collector {
         // Back off unproductive pressure collections with the traced graph's size. Opaque
         // payloads cost one mark; a retained byte buffer must not delay header reclamation.
         let reclaimed = self.counters.live_bytes.saturating_sub(live);
-        self.pressure_threshold = if live == 0 || reclaimed >= (self.volume / 2).max(2048) {
+        self.recycles = live == 0 || reclaimed >= (self.volume / 2).max(2048);
+        self.pressure_threshold = if self.recycles {
             4096
         } else {
             traced.max(4096)
