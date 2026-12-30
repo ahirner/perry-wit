@@ -1613,6 +1613,24 @@ fn base64_round_trips_wit_byte_lists() -> Result<()> {
 }
 
 #[test]
+fn header_iterators_need_no_other_dynamic_value() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:headers; world boundary {export keys:func(value:string)->string; export entries:func(value:string)->string;}",
+        "export function keys(value: string): string {
+            const names: string[] = [];
+            for (const name of new Headers({ a: value, b: value }).keys()) names.push(name);
+            return names.join();
+        }
+        export function entries(value: string): string {
+            const [first] = new Headers({ a: value }).entries();
+            return first!.join();
+        }",
+    )?;
+    guest.check("keys", ("x",), &"a,b".to_owned())?;
+    guest.check("entries", ("x",), &"a,x".to_owned())
+}
+
+#[test]
 fn canonical_byte_payloads_reuse_input_storage_in_both_directions() -> Result<()> {
     let mut resolve = wit_parser::Resolve::default();
     let package = resolve.push_str("reuse.wit", "package test:reuse; world reuse {export text:func(value:string)->list<u8>;export bytes:func(value:list<u8>)->list<u8>;}")?;

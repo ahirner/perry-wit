@@ -363,6 +363,7 @@ impl<'h> Solver<'h, '_> {
             Home::StringIteratorPrototype,
             Home::MapIteratorPrototype,
             Home::SetIteratorPrototype,
+            Home::GeneratorPrototype,
         ] {
             if self.facts.reaches(caller, Homes::of(&[home])) {
                 self.read_home(caller, home);
