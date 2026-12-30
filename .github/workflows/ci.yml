@@ -180,7 +180,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -194,7 +194,7 @@ jobs:
         path: dist
     - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
     - run: tar -xzf dist/perry-wit-x86_64-unknown-linux-musl.tar.gz -C dist
-    - run: PERRY_WIT="$PWD/dist/perry-wit" SHARD=${{ matrix.shard }}/8 scripts/check.sh test262
+    - run: PERRY_WIT="$PWD/dist/perry-wit" SHARD=${{ matrix.shard }}/${{ strategy.job-total }} scripts/check.sh test262
 
   bench-perry:
     needs: flake-build
