@@ -326,6 +326,8 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             export position: func(x: tuple<f64,string>) -> tuple<f64,string>;
             export nested: func(x: envelope) -> envelope;
             export unchanged: func(x: envelope) -> envelope;
+            export publish: func(x: person) -> person;
+            export consume: func() -> person;
         }
     "#,
         )
@@ -349,6 +351,10 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         export function position(x: any) { x[0] = x[1]; return x; }
         export function nested(x: any) { change(x.inner); return x; }
         export function unchanged(x: any) { return x; }
+        let current: any;
+        function readCurrent() { return current; }
+        export function publish(x: any) { current = x; return x; }
+        export function consume() { return readCurrent(); }
     "#;
     let files = Default::default();
     let input =
@@ -362,7 +368,16 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
         .unwrap();
     let image = program.inspect(&mut graph).unwrap().unwrap();
     let results = &image.plans;
-    assert_eq!(roots.len(), 6);
+    assert_eq!(roots.len(), 8);
+    let [published, consumed] = [7, 8].map(|i| {
+        graph
+            .values(InstanceId(i).resolve(crate::engine::relation::Place::Result))
+            .into_iter()
+            .filter_map(|v| v.identity())
+            .collect::<Vec<_>>()
+    });
+    assert!(matches!(published.as_slice(), [member::Object::Local(_)]));
+    assert_eq!(consumed, published);
     assert!(matches!(
         results[6].boundary,
         Some((_, Conversion::Identity))

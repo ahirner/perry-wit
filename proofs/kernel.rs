@@ -87,12 +87,26 @@ impl Kernel {
         assert(b.exact());
     }
 
+    /// The last declaration of each active slot fixes its module storage.
+    spec fn places(self,c:Code,active:Seq<bool>,n:usize,count:usize)->bool {
+        forall |i:u32,j:int| #![trigger c[self.frames.items@[i as int].0 as int].links@[j]] i<active.len() && active[i as int] && (i<n || (i==n && j<count)) ==> {
+            let links=c[self.frames.items@[i as int].0 as int].links@;
+            let l=links[j];
+            0<=j<links.len() && (forall |k:int| j<k<links.len() ==> (#[trigger] links[k]).local!=l.local)
+                ==> match l.address {
+                    crate::body::Address::Module(id)=>self.frames.homes@.get((i,l.local))==Some(Slot::module_storage(id)),
+                    _=>true,
+                }
+        }
+    }
+
     pub(super) closed spec fn independent<I:Interner>(self,base:Self,code:&[Summary],types:&TypeTable,g:Seq<usize>,out:Option<Bodies>) -> bool {
         let d=Dispatch { frames:&self.frames,code,types };
         let roots=base.frames.items@.len() as usize;
         &&& exists |p:Self,b:Tables| #[trigger] p.sealed(base,b,code@,g,types) && self.installed(p)
             && (out matches Some(image) ==> b.selected(Tables::receipts(p.frames,
                 ISet::new(|s:Site|p.frames.graph(code@).site(s) && self.frames.active@[s.0 as int])),image.origins@))
+        &&& self.places(code@,self.frames.active@,self.frames.items@.len() as usize,0)
         &&& d.ready() && self.observations(d,out is Some).exact() && (out matches Some(v) ==> {
             let e=crate::transfer::Emission { frames:&v,code,types };
             &&& e.ready() && v.compact()

@@ -73,6 +73,9 @@ impl Effect {
         final(q).pending@==old(q).pending@+self.batch(b,i as int,group),
         generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,group,z)),
         self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int,group).last(),b,e,r,OriginId((b.0,i as u32))),
+        (self is Allocate && b.0<u32::MAX-2 && (b.0!=0 || group==0)) ==> (
+            final(q).pending@.last() matches Fact::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..}))
+            && (crate::packet::singleton(o)==(group==0))),
         self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int,group).last(),b,limit,r),
         final(q).size()==old(q).size()+self.weight()))]
     fn instantiate(self, b: InstanceId, i: usize, group: u32, q: &mut Agenda) {

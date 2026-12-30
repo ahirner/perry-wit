@@ -101,14 +101,14 @@ impl Kernel {
         proof_decl! {let ghost basis=tables;}
         let (active, complete) = tables.activate(&self.frames, code, roots);
         proof_decl! {let ghost raw=self.frames;}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes),self.places(code@,active@,i,0)))]
         for i in 0..n {
             if !active[i] {
                 continue;
             }
             let owner = InstanceId(i as u32);
             let b = &code[self.frames.items[i].index()];
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes)))]
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes),self.places(code@,active@,i,ji)))]
             for ji in 0..b.links.len() {
                 let link = b.links[ji];
                 let home = match link.address {
