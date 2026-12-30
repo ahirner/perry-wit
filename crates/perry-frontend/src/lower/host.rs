@@ -43,7 +43,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     "signal",
                 )
                 .ok_or_else(|| unsupported!("setTimeout options must be a literal {{ signal }}"))?;
-                Some(self.typed_operand(ctx, signal, Kind::AbortSignal, "an AbortSignal")?)
+                let target = perry_mir::AbortSignalType::get(ctx).into();
+                Some(self.coerced_operand(ctx, signal, target)?)
             }
         };
         Ok(self.emit_value(TimerOp::new(ctx, delay, value, signal), ctx))
