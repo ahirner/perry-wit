@@ -8,14 +8,25 @@ use perry_input::wit::WitValue;
 
 impl TypeTable {
     pub(crate) fn wit_type(&mut self, ctx: &Context, value: WitValue<'_>) -> Ty {
+        self.wit_input(ctx, value, None)
+    }
+
+    pub(crate) fn wit_input(
+        &mut self,
+        ctx: &Context,
+        value: WitValue<'_>,
+        hint: Option<(&HirType, bool)>,
+    ) -> Ty {
+        use HirType as H;
         let value = value.canonical();
         let key = (std::ptr::from_ref(value.resolve), value.ty);
-        if let Some(&ty) = self.wit_shapes.get(&key) {
+        if hint.is_none()
+            && let Some(&ty) = self.wit_shapes.get(&key)
+        {
             return ty;
         }
-        let contract = project(value.resolve, value.ty, |&ty| {
-            self.wit_type(ctx, WitValue { ty, ..value })
-        });
+        let contract = project(value.resolve, value.ty, |&ty| WitValue { ty, ..value });
+        let declaration = hint.map(|(ty, _)| ty);
         let case = |table: &mut Self, name, ty, payload, value: Option<Ty>| {
             let tag = table.property(name, ty, false);
             match value {
@@ -27,7 +38,7 @@ impl TypeTable {
             }
         };
         let ty = match contract {
-            Contract::Alias(ty) => ty,
+            Contract::Alias(ty) => self.wit_input(ctx, ty, hint),
             Contract::Scalar(Scalar::Bool) => Ty::BOOLEAN,
             Contract::Scalar(Scalar::F32 | Scalar::F64) => Ty::NUMBER,
             Contract::Scalar(Scalar::Integer(domain)) => Ty::integer_value(domain),
@@ -47,15 +58,65 @@ impl TypeTable {
             }
             Contract::Future(item) => {
                 let reason = self.named(ctx, "Error");
-                self.promise_rejecting(item.unwrap_or(Ty::VOID), reason)
+                let inner = item.map(|v| self.wit_type(ctx, v)).unwrap_or(Ty::VOID);
+                self.promise_rejecting(inner, reason)
             }
-            Contract::List(item) => self.array(item),
-            Contract::Option(item) => self.wit_option(item),
-            Contract::Tuple(items) => self.tuple(&items),
+            Contract::List(item) => {
+                let child = match declaration {
+                    Some(H::Array(inner)) => Some((inner.as_ref(), false)),
+                    _ => None,
+                };
+                let ty = self.wit_input(ctx, item, child);
+                self.array(ty)
+            }
+            Contract::Option(item) => {
+                let (payload, declared) = match declaration {
+                    Some(H::Union(items)) => {
+                        let mut members =
+                            items.iter().filter(|ty| !matches!(ty, H::Void | H::Null));
+                        let payload = members.next().filter(|_| members.next().is_none());
+                        let absent = match (items.contains(&H::Void), items.contains(&H::Null)) {
+                            (true, false) => Absence::Undefined,
+                            (true, true) => Absence::Both,
+                            _ => Absence::Null,
+                        };
+                        (payload, absent)
+                    }
+                    Some(H::Void) => (None, Absence::Undefined),
+                    _ => (declaration, Absence::Null),
+                };
+                let item = self.wit_input(ctx, item, payload.map(|ty| (ty, false)));
+                self.wit_option(item, hint.is_some_and(|(_, optional)| optional), declared)
+            }
+            Contract::Tuple(items) => {
+                let parts = items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        let child = match declaration {
+                            Some(H::Tuple(xs)) => xs.get(i).map(|x| (x, false)),
+                            _ => None,
+                        };
+                        self.wit_input(ctx, item, child)
+                    })
+                    .collect::<Vec<_>>();
+                self.tuple(&parts)
+            }
             Contract::Record(fields) => {
                 let props = fields
                     .iter()
-                    .map(|(name, ty)| self.wit_field(name, *ty, false))
+                    .map(|(name, ty)| {
+                        let key = self.wit_key(name);
+                        let child = match declaration {
+                            Some(H::Object(o)) => o
+                                .properties
+                                .get(self.name_str(key))
+                                .map(|p| (&p.ty, p.optional)),
+                            _ => None,
+                        };
+                        let value = self.wit_input(ctx, *ty, child);
+                        super::records::wit_field(key, value, false)
+                    })
                     .collect::<Vec<_>>();
                 self.object(&props, None)
             }
@@ -63,7 +124,9 @@ impl TypeTable {
                 let fields: Vec<_> = flags
                     .flags
                     .iter()
-                    .map(|flag| self.wit_field(&flag.name, Ty::BOOLEAN, true))
+                    .map(|flag| {
+                        super::records::wit_field(self.wit_key(&flag.name), Ty::BOOLEAN, true)
+                    })
                     .collect();
                 self.object(&fields, None)
             }
@@ -80,7 +143,8 @@ impl TypeTable {
                     .into_iter()
                     .map(|(tag, value)| {
                         let tag = self.literal(ctx, tag);
-                        case(self, "tag", tag, "val", value)
+                        let payload = value.map(|v| self.wit_type(ctx, v));
+                        case(self, "tag", tag, "val", payload)
                     })
                     .collect();
                 self.union(&cases)
@@ -91,13 +155,16 @@ impl TypeTable {
                 let cases =
                     [(true, value, ok), (false, error, err)].map(|(success, name, payload)| {
                         let tag = self.boolean_literal(success);
+                        let payload = payload.map(|v| self.wit_type(ctx, v));
                         case(self, RESULT_TAG, tag, name, payload)
                     });
                 self.union(&cases)
             }
             Contract::Unsupported(_) => Ty::OPEN,
         };
-        self.wit_shapes.insert(key, ty);
+        if hint.is_none() {
+            self.wit_shapes.insert(key, ty);
+        }
         ty
     }
 }

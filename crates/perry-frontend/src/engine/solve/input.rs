@@ -59,7 +59,7 @@ pub(super) struct Definition<'h> {
     pub(super) asynchronous: bool,
     pub(super) name: &'h str,
     width: Option<Integer>,
-    params: &'h [Param],
+    pub(super) params: &'h [Param],
     pub(super) body: &'h [Stmt],
 }
 

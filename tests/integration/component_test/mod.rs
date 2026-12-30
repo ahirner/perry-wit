@@ -852,6 +852,40 @@ fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
 }
 
 #[test]
+fn the_same_option_can_be_optional_or_nullable_in_guest_code() -> Result<()> {
+    boundary!(
+        "package test:absence;
+        world boundary {
+            record item { display-name: option<string> }
+            export inspect: func(first: list<item>, second: item) -> string;
+            export read: func(value: item) -> string;
+        }"
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+type Entry = { displayName?: string };
+export function inspect(first: Entry[], second: { displayName: string | null }) {
+    return JSON.stringify([first, second]);
+}
+export function read(value: Entry) { return value.displayName; }
+"#,
+    )?;
+    let missing = Item { display_name: None };
+    let present = Item {
+        display_name: Some("X".into()),
+    };
+    guest.check(
+        "inspect",
+        (&[missing.clone(), present.clone()][..], &missing),
+        &r#"[[{},{"displayName":"X"}],{"displayName":null}]"#.to_owned(),
+    )?;
+    guest.check("read", (&present,), &"X".to_owned())?;
+    assert!(guest.call::<_, String>("read", (&missing,)).is_err());
+    Ok(())
+}
+
+#[test]
 fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
     boundary!(
         r#"package test:projection;

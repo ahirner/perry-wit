@@ -39,6 +39,8 @@ impl Absence {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(v=>ensures holds(Some(self),v),
+        v==if self is Undefined {Absent::Undefined} else {Absent::Null}))]
     pub fn prefer_null(self) -> Absent {
         if self.admits(Absent::Null) {
             Absent::Null

@@ -18,19 +18,20 @@ impl Program<'_, '_> {
             .into_iter()
             .map(|w| {
                 w.try_map(|decl, t| {
-                    let contract = self.contract(decl);
-                    let list = contract.is_some_and(|c| {
-                        matches!(
-                            self.types.kind(c.result),
-                            TyKind::Fixed(Aggregate::Array(_))
-                        )
-                    });
-                    lists |= list;
                     t.try_map(|id| {
-                        self.index
+                        let id = self
+                            .index
                             .template_of_func(id)
-                            .map(|id| (id, contract, list))
-                            .ok_or_else(|| Diagnostic::internal("missing export template"))
+                            .ok_or_else(|| Diagnostic::internal("missing export template"))?;
+                        let contract = self.contract(decl, id);
+                        let list = contract.is_some_and(|c| {
+                            matches!(
+                                self.types.kind(c.result),
+                                TyKind::Fixed(Aggregate::Array(_))
+                            )
+                        });
+                        lists |= list;
+                        Ok((id, contract, list))
                     })
                 })
             })
@@ -50,20 +51,33 @@ impl Program<'_, '_> {
             .collect()
     }
 
-    fn contract(&mut self, decl: &ExportDeclaration<'_>) -> Option<Contract> {
+    fn contract(&mut self, decl: &ExportDeclaration<'_>, id: TemplateId) -> Option<Contract> {
         match decl {
             ExportDeclaration::Function(f, _) => {
-                let mut boundary = |ty| {
-                    self.types.wit_type(
-                        self.ctx,
-                        WitValue {
-                            resolve: f.resolve,
-                            ty,
-                        },
-                    )
+                let wire = |ty| WitValue {
+                    resolve: f.resolve,
+                    ty,
                 };
-                let params: Vec<_> = f.function.params.iter().map(|p| boundary(p.ty)).collect();
-                let result = f.function.result.map(boundary).unwrap_or(Ty::VOID);
+                let mut formals = self
+                    .index
+                    .view(id)
+                    .params
+                    .iter()
+                    .filter(|p| p.arguments_object.is_none());
+                let params: Vec<_> = f
+                    .function
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let hint = formals.next().map(|p| (&p.ty, p.optional));
+                        self.types.wit_input(self.ctx, wire(p.ty), hint)
+                    })
+                    .collect();
+                let result = f
+                    .function
+                    .result
+                    .map(|ty| self.types.wit_type(self.ctx, wire(ty)))
+                    .unwrap_or(Ty::VOID);
                 Some(Contract {
                     params: self.types.type_list(&params),
                     result,
