@@ -114,24 +114,13 @@ pub(super) fn prove_initialized(
     else {
         return Ok(result);
     };
-    if crate::is_async(ctx, init) {
-        return Ok(result);
-    }
     let entry = init.get_entry_block(ctx);
     let mut initialized = HSet::new();
     for (block, op) in crate::block_operations(ctx, init) {
-        if crate::may_throw(ctx, op)
-            || crate::calls::callee(ctx, op).is_some()
-            || matches!(
-                crate::semantics::OperationKind::classify(ctx, op),
-                crate::semantics::OperationKind::Foreign(_)
-                    | crate::semantics::OperationKind::Await
-            )
-        {
-            return Ok(result);
+        if block != entry || crate::exceptions::is_handled(ctx, op) {
+            break;
         }
-        if block == entry
-            && Operation::is_op::<crate::StoreOp>(op, ctx)
+        if Operation::is_op::<crate::StoreOp>(op, ctx)
             && let Some(cell) = GlobalOp::of(ctx, op.deref(ctx).get_operand(0))
         {
             initialized.insert(cell.name(ctx));
@@ -140,8 +129,13 @@ pub(super) fn prove_initialized(
     if initialized.is_empty() {
         return Ok(result);
     }
+    let during = pliron_control::reachable_symbols(
+        ctx,
+        &functions,
+        [init.get_symbol_name(ctx)].into_iter().collect(),
+    );
     for f in &functions {
-        if f.get_symbol_name(ctx).as_ref() == INITIALIZER {
+        if during.contains(&f.get_symbol_name(ctx)) {
             continue;
         }
         for op in crate::operations(ctx, f).into_iter().rev() {

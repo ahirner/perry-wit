@@ -16,6 +16,7 @@ use crate::{
 use pliron::{
     builtin::types::IntegerType,
     context::{Context, Ptr},
+    identifier::Identifier,
     operation::Operation,
     result::Result,
     r#type::Typed,
@@ -456,6 +457,16 @@ impl Solver {
                 has_promise_operand,
             } => (op, kind, target, has_aggregate, has_promise_operand),
         };
+        if kind == OperationKind::Intrinsic(Intrinsic::ModuleInitialize)
+            && let Some(root) = self
+                .analysis
+                .generic_context(&Identifier::new(crate::INITIALIZER))
+            && self.analysis.states[root].results.len() == 1
+        {
+            self.analysis.states[root].callers.insert((id, index));
+            self.call_results(ctx, id, root, op, true);
+            return Ok(());
+        }
         if let (OperationKind::Call { asynchronous }, Some(target)) = (kind, target) {
             let generic = self.analysis.generic[target];
             let first = self.analysis.states[generic].callers.insert((id, index));

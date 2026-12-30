@@ -39,14 +39,24 @@ impl Entry<'_> {
         unit: TypeHandle,
     ) -> (Start, Option<TypeHandle>) {
         use Start::*;
-        match self {
-            Entry::Initializer => (Sync, None),
-            Entry::Command => (Task, Some(unit)),
-            Entry::Adapter(body, result) => (if body.asynchronous { Task } else { Sync }, result),
-            Entry::Guest(body, result) => {
-                (if body.asynchronous { Task } else { Sync }, Some(result))
+        let pending = exported && code[0].asynchronous;
+        let result = match self {
+            Entry::Initializer => {
+                return if pending {
+                    (Task, Some(unit))
+                } else {
+                    (Sync, None)
+                };
             }
-        }
+            Entry::Guest(body, t) => return (if body.asynchronous { Task } else { Sync }, Some(t)),
+            Entry::Adapter(body, t) if !body.asynchronous => return (Sync, t),
+            Entry::Adapter(_, t) => t.unwrap_or(unit),
+            Entry::Command => unit,
+        };
+        (
+            if pending { AfterInitialization } else { Task },
+            Some(result),
+        )
     }
 }
 
