@@ -171,8 +171,12 @@ impl Effect {
             Effect::Callable(x,y)=>seq![Consume(at(x),Use::Callable(at(y)))],
             Effect::Compute(e,r)=>{
                 let result=Fact::calculate(b,e,r);
-                if let Expression::Update(_,x,y)=e {seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result]}
-                else {seq![result]}
+                match e {
+                    Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
+                    Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
+                        seq![Consume(at(x),Use::Select(Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
+                    _=>seq![result],
+                }
             },
             Effect::Gather(_,x,y)=>seq![Consume(at(x),Use::Copy(at(y)))],
             Effect::Counter(_,k,r)=>seq![Consume(at(k.1),Use::Unary(Apply::Counter(k.0),at(r)))],

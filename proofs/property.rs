@@ -40,6 +40,7 @@ pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -
     match (stored, query) {
         (_, Has(q)) => match stored {Prototype=>true, Member(_,k)|Absent(k)=>overlap(t,k,q),_=>false},
         (_, Holes) => stored matches Absent(k) && overlap(t, k, Property::Element),
+        (Member(Part::Redefined,k),Member(Part::Data,q)) => overlap(t,k,q),
         (Member(x, k), Member(y, q)) => x == y && overlap(t, k, q),
         (Absent(k), Member(Part::Data,q)) => overlap(t,k,q),
         (Member(Part::Data, Property::Field(n)), Absent(k)) => overlap(t, k, Property::Field(n)),

@@ -81,12 +81,21 @@ pub(super) open spec fn facts<A>(s:Seq<A>)->ISet<A> { ISet::new(|x:A|s.contains(
 pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
     Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
 }
+/// A descriptor changes what can be observed through every alias. The
+/// descriptor itself is never the value of the redefined property.
+pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
+    &&& w.causes(r,t,w.at(),r.at())
+    &&& f==match w.property {
+        Selector::Member(Part::Redefined,_)=>Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
+        _=>Fact::Consume(w.at(),Use::Copy(r.at())),
+    }
+}
 pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
     match (x,y) {
         (Fact::Publish(i,d),Fact::Consume(j,u)) | (Fact::Consume(j,u),Fact::Publish(i,d)) =>
             i==j && delivery(t,u,d,f),
         (Fact::Site(a),Fact::Site(b)) =>
-            f matches Fact::Consume(s,Use::Copy(r)) && a.pair(b,t,s,r),
+            observes(t,a,b,f) || observes(t,b,a,f),
         (Fact::Declare(i,p,k),_) => x==y && f==projection(i,p,k),
         _ => false,
     }

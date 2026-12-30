@@ -573,3 +573,17 @@ export function run(n: number) {
         &[("run", &[0.], 341.)],
     )
 }
+
+#[test]
+fn redefinition_reaches_reads_through_aliases() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(n: number) {
+    const list = [2, 4], alias = list;
+    Object.defineProperty(alias, 0, { value: n, writable: false });
+    return +list[0] * 10 + list[1];
+}
+"#,
+        &[("run", &[9.], 94.)],
+    )
+}

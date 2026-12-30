@@ -5,6 +5,7 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
     Data,
+    Redefined,
     Presence,
     Gap,
     Absent,
