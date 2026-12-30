@@ -13,7 +13,7 @@ use crate::engine::relation::OriginId;
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum PortId {
     Register(u32),
-    Field(usize, Selector),
+    Field(usize, Selector, Option<OriginId>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,16 +26,25 @@ pub(super) enum Payload {
 #[derive(Default)]
 pub(super) struct Interface(pub(super) Vec<(PortId, Payload)>);
 
-pub(super) type Word = (usize, (u32, (u32, u32)), (usize, u32), Option<Atom>);
+pub(super) type Word = (
+    (usize, Option<(u32, u32)>),
+    (u32, (u32, u32)),
+    (usize, u32),
+    Option<Atom>,
+);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl PortId {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.word(value)))]
     pub(super) fn word(self, value: Payload) -> Word {
-        let (position, property) = match self {
-            Self::Register(r) => (r as usize, (0, (0, 0))),
-            Self::Field(i, p) => (
+        let (position, destination, property) = match self {
+            Self::Register(r) => (r as usize, None, (0, (0, 0))),
+            Self::Field(i, p, route) => (
                 i,
+                match route {
+                    Some(o) => Some(o.0),
+                    None => None,
+                },
                 match p {
                     Selector::Member(part, k) => (8 + part as u32, k.name()),
                     Selector::Prototype => (1, (0, 0)),
@@ -49,8 +58,8 @@ impl PortId {
             ),
         };
         match value {
-            Payload::Plain(d) => (position, property, (0, 0), Some(d.atom())),
-            Payload::Reference(ty, i) => (position, property, (i, ty.0), None),
+            Payload::Plain(d) => ((position, destination), property, (0, 0), Some(d.atom())),
+            Payload::Reference(ty, i) => ((position, destination), property, (i, ty.0), None),
         }
     }
 }
@@ -102,7 +111,7 @@ impl Names {
             ids: HashMap::default(),
         }
     }
-    #[cfg_attr(verus_keep_ghost,verus_spec(i=>requires old(self).valid(),ensures
+    #[cfg_attr(verus_keep_ghost,verus_spec(i=>requires old(self).valid(),!singleton(o),ensures
         final(self).valid(),old(self).objects@.is_prefix_of(final(self).objects@),
         i<final(self).objects@.len(),final(self).objects@[i as int]==o,
         final(self).objects@==if old(self).objects@.contains(o) {old(self).objects@} else {old(self).objects@.push(o)}
@@ -230,14 +239,13 @@ impl Interface {
                 i<names.objects@.len(),xs==names.objects@.take(i as int),names.objects@[i as int]==o,cursor<=w.len(),
                 g.fields(h,i,formals,w.take(cursor as int)).records(*old(rows),*rows,reader,*old(names),*names,*self,roots@),
                 decreases usize::MAX-cursor))]
-            while let Some(Fact::Site(Access {
-                property: p,
-                port: Port::Write(slot),
-                ..
-            })) = rows
-                .index
-                .next(Node::Object(Object::Local(o)), &mut cursor, t)
+            while let Some(Fact::Site(access)) =
+                rows.index
+                    .next(Node::Object(Object::Local(o)), &mut cursor, t)
             {
+                let Port::Write(slot) = access.port else {
+                    unreachable!()
+                };
                 proof_decl! {
                     assert(w.take(cursor as int).drop_last() =~= w.take(cursor-1));
                 }
@@ -245,7 +253,13 @@ impl Interface {
                     continue;
                 }
                 rows.subscribe(Node::Slot(slot), reader, t);
-                self.row(&mut rows.index, slot, PortId::Field(i, p), names, t);
+                self.row(
+                    &mut rows.index,
+                    slot,
+                    PortId::Field(i, access.property, access.writeback()),
+                    names,
+                    t,
+                );
             }
             proof_decl! {
                 assert(names.objects@.take(i+1).drop_last() =~= xs);
@@ -298,7 +312,7 @@ impl Interface {
                 Datum::Value(super::Value {
                     ty,
                     origin: Provenance::Object(o),
-                }) => Payload::Reference(ty, names.bind(o)),
+                }) if !o.shared() => Payload::Reference(ty, names.bind(o)),
                 _ => Payload::Plain(d),
             };
             proof_decl! {
@@ -364,15 +378,20 @@ impl Interface {
                     Some(e) => e[r as usize],
                     None => dst.local(r),
                 },
-                PortId::Field(i, property) => {
+                PortId::Field(i, property, destination) => {
                     let n = u32::try_from(store.atoms.len()).ok()?;
                     let id = *store.atoms.entry(value.atom()).or_insert(n);
                     let slot = Slot((u32::MAX - if input { 1 } else { 2 }, id));
                     if let (false, Payload::Reference(_, k)) = (input, x) {
                         fields.push((names[k], slot));
                     }
+                    let (object, group) = match destination {
+                        Some(o) => (o, objects[i].0.0),
+                        None => (objects[i], 0),
+                    };
                     q.push(Fact::Site(Access {
-                        object: Object::Local(objects[i]),
+                        group,
+                        object: Object::Local(object),
                         property,
                         port: Port::Write(slot),
                     }));
@@ -428,16 +447,16 @@ impl Store {
         final(self).atoms==old(self).atoms,final(self).valid(),old(self).source@.is_prefix_of(final(self).source@),
         out.is_none()==(!old(self).knows(origin)||old(self).source@.len()>u32::MAX),
         out matches Some(o) ==> final(self).source@==old(self).source@.push(origin)
-            && o==OriginId((u32::MAX,old(self).source@.len() as u32)) && !old(self).knows(o) && final(self).knows(o) && final(self).home(o)==old(self).home(origin),
+            && o==OriginId((if shared {(u32::MAX-1) as u32}else{u32::MAX},old(self).source@.len() as u32)) && !old(self).knows(o) && final(self).knows(o) && final(self).home(o)==old(self).home(origin),
         forall |p:OriginId| #[trigger] old(self).knows(p) ==> final(self).knows(p) && final(self).home(p)==old(self).home(p)
     ))]
-    pub(super) fn fresh(&mut self, origin: OriginId) -> Option<OriginId> {
+    pub(super) fn fresh(&mut self, origin: OriginId, shared: bool) -> Option<OriginId> {
         let id = u32::try_from(self.source.len()).ok()?;
-        if origin.0.0 == u32::MAX && origin.0.1 >= id {
+        if origin.forwarded() && origin.0.1 >= id {
             return None;
         }
         self.source.push(origin);
-        let y = OriginId((u32::MAX, id));
+        let y = OriginId((if shared { u32::MAX - 1 } else { u32::MAX }, id));
         proof_decl! {
             let ghost p=old(self).source@;
             let ghost q=self.source@;
@@ -445,7 +464,7 @@ impl Store {
             assert forall |o:OriginId| #[trigger] old(self).knows(o) implies
                 self.knows(o) && self.home(o)==old(self).home(o) by {
                 more_names(p,q,o,p.len());
-                if o.0.0==u32::MAX && step(p,o,p.len())!=step(p,o,p.len()+1) {
+                if o.forwarded() && step(p,o,p.len())!=step(p,o,p.len()+1) {
                     relay(p,o);
                 }
                 more_names(p,q,o,q.len());
@@ -455,7 +474,7 @@ impl Store {
         Some(y)
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).valid(),alias.0.0==u32::MAX,old(self).knows(alias),old(self).knows(parent),
+        requires old(self).valid(),alias.forwarded(),old(self).knows(alias),old(self).knows(parent),
         ensures final(self).valid(),final(self).atoms==old(self).atoms,
             final(self).source@==old(self).source@.update(alias.0.1 as int,parent),
             final(self).same_producer(alias,parent)
@@ -473,7 +492,7 @@ impl OriginId {
         let mut x = self;
         let mut left = refs.len();
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant step(refs@,x,left as nat)==owner(refs@,self),decreases left))]
-        while x.0.0 == u32::MAX {
+        while x.forwarded() {
             left = left.checked_sub(1)?;
             x = *refs.get(x.0.1 as usize)?;
         }

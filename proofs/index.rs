@@ -51,7 +51,7 @@ impl Fact {
     pub(super) closed spec fn candidate(self,t:&TypeTable,b:Self)->bool {
         match (self,b) {
             (Fact::Publish(i,_),Fact::Consume(j,_)) | (Fact::Consume(j,_),Fact::Publish(i,_))=>i==j,
-            (Fact::Site(a),Fact::Site(z))=>a.object==z.object && (a.port is Read)!=(z.port is Read) &&
+            (Fact::Site(a),Fact::Site(z))=>a.storage()==z.storage() && (a.port is Read)!=(z.port is Read) &&
                 (self.key(t).0 is Computed || b.key(t).0 is Computed || self.key(t)==b.key(t)),
             _=>false,
         }
@@ -152,7 +152,7 @@ spec fn visible(n:Node,returns:bool)->bool {
 }
 /// A caller-owned object can retain the stored value after the writer exits.
 spec fn crosses(f:Fact)->bool {
-    f matches Fact::Site(w) && w.port is Write && (w.object matches Object::Local(a) && a.0.0!=w.at().0.0)
+    f matches Fact::Site(w) && w.port is Write && (w.storage() matches Object::Local(a) && a.0.0!=w.at().0.0)
 }
 spec fn active(p:Row,x:Node)->bool {
     history(p,x).len()>0
@@ -391,7 +391,7 @@ pub(super) closed spec fn permits(log:Row,o:Object,t:&TypeTable,shape:Aggregate)
 pub(super) open spec fn owner(f:Fact)->Option<Node> {
     match f {
         Fact::Publish(i,_)=>Some(Node::Slot(i)),
-        Fact::Site(w) if w.port is Write=>Some(Node::Object(w.object)),
+        Fact::Site(w) if w.port is Write=>Some(Node::Object(w.storage())),
         _=>None,
     }
 }

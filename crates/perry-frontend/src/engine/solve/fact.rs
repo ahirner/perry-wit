@@ -26,8 +26,8 @@ pub(super) enum Use {
     Builtin(Property, Slot),
     Unary(Apply, Slot),
     Binary(Binary, Slot, Slot),
-    Select(Key, Part, Port<Slot>),
-    Name(Object, Part, Port<Slot>),
+    Select(u32, Key, Part, Port<Slot>),
+    Name(u32, Object, Part, Port<Slot>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,8 +40,8 @@ pub(super) enum Fact {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==select(r)))]
-    pub(super) fn member(r: Reference) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==select(group,r)))]
+    pub(super) fn member(group: u32, r: Reference) -> Self {
         match (r.edit.part(), r.edit.port()) {
             (Part::Presence, Port::Read(at)) => Self::Publish(
                 at,
@@ -49,7 +49,16 @@ impl Fact {
             ),
             _ => Self::Consume(
                 r.storage(),
-                Use::Select(r.key, r.edit.part(), r.edit.port()),
+                Use::Select(
+                    if matches!(r.edit.port(), Port::Write(_)) {
+                        group
+                    } else {
+                        0
+                    },
+                    r.key,
+                    r.edit.part(),
+                    r.edit.port(),
+                ),
             ),
         }
     }
@@ -81,6 +90,7 @@ impl Fact {
                 };
                 if matches!(read.object, Object::Exposed)
                     || read.object != write.object
+                    || write.writeback().is_some()
                     || !read.property.overlaps(write.property, t)
                 {
                     return None;
@@ -114,8 +124,8 @@ impl Use {
             | Self::Builtin(_, i)
             | Self::Unary(_, i)
             | Self::Binary(_, _, i)
-            | Self::Select(_, _, Port::Read(i) | Port::Write(i))
-            | Self::Name(_, _, Port::Read(i) | Port::Write(i)) => i,
+            | Self::Select(_, _, _, Port::Read(i) | Port::Write(i))
+            | Self::Name(_, _, _, Port::Read(i) | Port::Write(i)) => i,
         }
     }
 }
@@ -149,6 +159,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
         Use::Resolve(..) => v,
         Use::Resume(property, _) if v.ty == Ty::PENDING => {
             return Some(observe(Access {
+                group: 0,
                 object: v.identity()?,
                 property,
                 port: Port::Read(out),
@@ -211,7 +222,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 _ => Value::dynamic(Provenance::Open),
             }
         }
-        Use::Select(key, part, port) => {
+        Use::Select(group, key, part, port) => {
             let object = v.identity()?;
             if part == Part::Gap
                 && !matches!(
@@ -224,15 +235,16 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             let property = match key {
                 Key::Fixed(k) => part.selector(k),
                 Key::Capture(id) => Selector::Capture(id),
-                Key::Computed(i) => return Some(Consume(i, Use::Name(object, part, port))),
+                Key::Computed(i) => return Some(Consume(i, Use::Name(group, object, part, port))),
             };
             return Some(observe(Access {
+                group,
                 object,
                 property,
                 port,
             }));
         }
-        Use::Name(object, part, port) => {
+        Use::Name(group, object, part, port) => {
             let k = match v.origin {
                 Provenance::Key(k) => k,
                 _ => Property::Any,
@@ -249,6 +261,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 return None;
             }
             return Some(observe(Access {
+                group,
                 object,
                 property: part.selector(k),
                 port,

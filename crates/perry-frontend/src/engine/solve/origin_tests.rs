@@ -242,7 +242,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     assert!(g.values(first).is_empty());
     g.wave();
     g.data(&s.types, alias, key, Port::Write(stored));
-    assert!(g.wave().contains(&Reader::call(owner(), 0)));
+    assert!(g.wave().contains(&Reader(owner(), 0)));
     assert_eq!(objects(&g.values(first)), [item].into());
     g.data(&s.types, alias, key, Port::Write(stored));
     assert!(g.wave().is_empty());
@@ -263,7 +263,7 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     g.access(&types, child, Selector::Prototype, Port::Write(slot));
     let base = Value::dynamic(Provenance::Object(g.object()));
     g.add(slot, base);
-    assert_eq!(g.wave(), [Reader::call(owner(), 0)]);
+    assert_eq!(g.wave(), [Reader(owner(), 0)]);
     assert_eq!(g.values(chain), [base]);
     let name = Property::Field(types.intern_name("late"));
     g.describe(a, Getter, name);
@@ -304,7 +304,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
     );
     g.read(receiver, owner(), &types);
     g.edge(added, actuals);
-    assert_eq!(g.wave(), [Reader::call(owner(), 0)]);
+    assert_eq!(g.wave(), [Reader(owner(), 0)]);
     g.edge(actuals, receiver);
     assert_eq!(
         g.descriptors(receiver),
@@ -522,14 +522,19 @@ fn module_updates_keep_their_aliases_without_specializing_readers() {
         function nested() { return box.value; }
         function publish(value: number[]) { current = value; box.value = value; }
         function bump() { version++; }
+        function stash() { const fresh = [3]; box.value = fresh; return fresh; }
+        const made = stash();
+        function again() { return made; }
         const first = through();
         bump();
         publish(b);
-        const second = through(), third = nested();
+        const second = through(), third = nested(), same = again();
     "#,
     );
-    s.expect(&["first", "second", "third"], &["a", "b"]);
-    for name in ["get", "through", "nested", "bump"] {
+    s.expect(&["first", "second"], &["a", "b"]);
+    s.expect(&["third"], &["a", "b", "made"]);
+    s.expect(&["same"], &["made"]);
+    for name in ["get", "through", "nested", "bump", "again"] {
         let n = s
             .graph
             .frames
@@ -1166,7 +1171,7 @@ fn named_field_layout_only_visits_applicable_slots() {
             g.read(reads[0], owner(), &types);
             g.wave();
             g.add(wild, Value::scalar(Ty::STRING));
-            assert!(g.wave().contains(&Reader::call(owner(), 0)));
+            assert!(g.wave().contains(&Reader(owner(), 0)));
             assert!(g.values(reads[0]).contains(&Value::scalar(Ty::STRING)));
         }
     }

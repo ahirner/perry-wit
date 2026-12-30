@@ -11,16 +11,16 @@ impl Fact {
         &&& match self {
             Self::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..})) |
             Self::Site(Access{object:Object::Local(o),..}) |
-            Self::Consume(_,Use::Resolve(o,_)|Use::Name(Object::Local(o),..))=>m(o)==c,
+            Self::Consume(_,Use::Resolve(o,_)|Use::Name(_,Object::Local(o),..))=>m(o)==c,
             _=>true,
         }
     }
 }
 
-pub(super) open spec fn select(r:Reference) -> Fact {
+pub(super) open spec fn select(group:u32,r:Reference) -> Fact {
     if r.edit.part().selector(Property::Any) is Has && r.edit.port() is Read {
         Fact::Publish(r.edit.port().slot(),Datum::Value(Value::scalar(crate::Ty::BOOLEAN)))
-    } else { Fact::Consume(r.owner(),Use::Select(r.key,r.edit.part(),r.edit.port())) }
+    } else { Fact::Consume(r.owner(),Use::Select(if r.edit.port() is Write {group}else{0},r.key,r.edit.part(),r.edit.port())) }
 }
 
 #[verifier::opaque]
@@ -64,7 +64,7 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
         (Use::Resolve(id,i),Datum::Value(v))=> f==Fact::Publish(i,Datum::Value(if v.ty==crate::Ty::PENDING {v}
             else {Value{ty:crate::Ty::PENDING,origin:Provenance::Object(id)}})),
         (Use::Resume(p,i),Datum::Value(v)) => if v.ty==crate::Ty::PENDING {
-            identity(v) matches Some(o) && f==access(Access{object:o,property:p,port:Port::Read(i)})
+            identity(v) matches Some(o) && f==access(Access{group:0,object:o,property:p,port:Port::Read(i)})
         } else {p is Fulfilled && f==Fact::Publish(i,d)},
         (Use::Callable(i),Datum::Value(v)) => (t.form(v.ty) is Func) && f==Fact::Publish(i,d),
         (Use::Builtin(key,out),Datum::Value(v)) =>
@@ -73,18 +73,18 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
             f==Fact::Publish(out,Datum::Value(op.result(t.form(v.ty),v.origin))),
         (Use::Binary(op,r,out),Datum::Value(v)) =>
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
-        (Use::Select(key,p,port),Datum::Value(v)) =>
+        (Use::Select(group,key,p,port),Datum::Value(v)) =>
             identity(v) matches Some(o) && (p==Part::Gap ==> t.form(v.ty) is ListLiteral || (t.form(v.ty) matches crate::TyKind::Fixed(crate::Aggregate::Array(_)))) &&
             f==match key {
-                Key::Fixed(n) => access(Access{object:o,property:p.selector(n),port}),
-                Key::Capture(id) => access(Access{object:o,property:Selector::Capture(id),port}),
-                Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
+                Key::Fixed(n) => access(Access{group,object:o,property:p.selector(n),port}),
+                Key::Capture(id) => access(Access{group,object:o,property:Selector::Capture(id),port}),
+                Key::Computed(i) => Fact::Consume(i,Use::Name(group,o,p,port)),
             },
-        (Use::Name(o,p,port),Datum::Value(v)) =>
+        (Use::Name(group,o,p,port),Datum::Value(v)) =>
             (p==Part::Gap ==> match property(v) {
                 Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
                 k=>k.positions() && k!=Property::Item(0),
-            }) && f==access(Access{object:o,property:p.selector(property(v)),port}),
+            }) && f==access(Access{group,object:o,property:p.selector(property(v)),port}),
         _ => false,
     }
 }
@@ -98,7 +98,7 @@ pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
 /// Only a shared allocation can justify a directed copy. Exposure
 /// expresses uncertainty about a receiver, never a shared identity.
 pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
-    &&& w.object is Local && w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
+    &&& w.object is Local && w.destination() is None && w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
     &&& f==match w.property {
         Selector::Member(Part::Redefined,_) if !matches!(r.property, Selector::Member(Part::Getter|Part::Setter,_))=>
             Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),

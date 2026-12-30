@@ -99,7 +99,7 @@ impl Summary {
             final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:list,receiver:list,
                 key:Key::Fixed(Property::Element),edit:Edit::Sequence(step,r)})),
             forall |b:crate::InstanceId| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,
-                Fact::Consume(b.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
+                Fact::Consume(b.at(list),Use::Select(0,Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
     ))]
     pub(super) fn iterate(&mut self, list: Register, step: Sequence) -> Register {
         let r = self.register();

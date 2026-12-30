@@ -84,9 +84,9 @@ spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
             Bound::Length=>form is ListLiteral || form matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) || text(form),
         };
         let key=if valid {Property::Element} else {Property::Any};
-        forall |o:Object,p:Part,port:Port<Slot>|
-            #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(o,p,port))) ==>
-            z.contains(crate::fact::access(Access{object:o,property:p.selector(key),port}))
+        forall |o:Object,p:Part,port:Port<Slot>,group:u32|
+            #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) ==>
+            z.contains(crate::fact::access(Access{group,object:o,property:p.selector(key),port}))
     }
 }
 proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
@@ -97,15 +97,15 @@ proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
     let op=Apply::Counter(k.0);
     let at=|value|Fact::Publish(b.at(r),Datum::Value(value));
     let f=Fact::Consume(b.at(k.1),Use::Unary(op,b.at(r)));
-    assert forall |z:Facts,t:&TypeTable,v:Value,o:Object,p:Part,port:Port<Slot>|
+    assert forall |z:Facts,t:&TypeTable,v:Value,o:Object,p:Part,port:Port<Slot>,group:u32|
         z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) &&
-        #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(o,p,port))) implies
-        z.contains(crate::fact::access(Access{object:o,property:p.selector(property(op.result(t.form(v.ty),v.origin))),port})) by {
+        #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) implies
+        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(op.result(t.form(v.ty),v.origin))),port})) by {
         let x=op.result(t.form(v.ty),v.origin);
         assert(interaction(t,f,Fact::Publish(b.at(k.1),Datum::Value(v)),at(x)));
-        assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(o,p,port)),
-            crate::fact::access(Access{object:o,property:p.selector(property(x)),port})));
+        assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(group,o,p,port)),
+            crate::fact::access(Access{group,object:o,property:p.selector(property(x)),port})));
     }
 }
 spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register,site:OriginId)->bool {
@@ -165,7 +165,7 @@ impl Effect {
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    pub(super) open spec fn batch(self,b:InstanceId,i:int)->Seq<Fact> {
+    pub(super) open spec fn batch(self,b:InstanceId,i:int,group:u32)->Seq<Fact> {
         use crate::{site::Sequence,body::Suspension};
         use perry_input::Routine;
         use Fact::*;
@@ -181,7 +181,7 @@ impl Effect {
             },
             Effect::Resume(x,s,r)=>{
                 let property=if s is Reject {Selector::Rejected} else {Selector::Fulfilled};
-                seq![Site(Access{object:Object::Local(id),port:Port::Write(at(x)),property}),
+                seq![Site(Access{group:0,object:Object::Local(id),port:Port::Write(at(x)),property}),
                     if s is Resolve {Consume(at(x),Use::Resolve(id,at(r)))}
                     else {Publish(at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))}]
             },
@@ -191,12 +191,12 @@ impl Effect {
                 match e {
                     Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
                     Expression::Property(p)=>{
-                        let read=|x,k,part|Consume(at(x),Use::Select(k,part,Port::Read(at(r))));
+                        let read=|x,k,part|Consume(at(x),Use::Select(0,k,part,Port::Read(at(r))));
                         let key=|k|Key::Computed(at(k));
                         match p {
                             Resolution::Read(x,k)=>seq![read(x,key(k),Part::Getter),result],
                             Resolution::Write(x,k,v,receiver)=>{
-                                let write=|part,w|Consume(at(receiver.unwrap_or(x)),Use::Select(key(k),part,Port::Write(w)));
+                                let write=|part,w|Consume(at(receiver.unwrap_or(x)),Use::Select(group,key(k),part,Port::Write(w)));
                                 seq![write(Part::Data,at(v)),write(Part::Gap,UNDEFINED),read(x,key(k),Part::Setter),result]
                             },
                             Resolution::Extract(pair,name,_)=>seq![read(pair,Key::Fixed(Property::Field(name)),Part::Data),result],
@@ -204,13 +204,13 @@ impl Effect {
                         }
                     },
                     Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
-                        seq![Consume(at(x),Use::Select(Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
+                        seq![Consume(at(x),Use::Select(group,Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
                     Expression::Run(Routine::DefineProperties|Routine::SetPrototype,x,Some(d),_)=>
-                        seq![Consume(at(x),Use::Select(Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(d)))),result],
+                        seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(d)))),result],
                     Expression::Run(Routine::SetIntegrity(_),x,..)=>
-                        seq![Consume(at(x),Use::Select(Key::Fixed(Property::Any),Part::Restricted,Port::Write(at(x)))),result],
+                        seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Restricted,Port::Write(at(x)))),result],
                     Expression::Run(Routine::ToObject,x,..)=>
-                        seq![Consume(at(x),Use::Select(Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(r)))),result],
+                        seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(r)))),result],
                     _=>seq![result],
                 }
             },
@@ -229,20 +229,22 @@ impl Effect {
                     (Port::Read(x),Some(Sequence::Each(_)),_)=>seq![edge(Use::Builtin(Property::Index,x))],
                     (Port::Read(x),None,Key::Fixed(k)) if r.edit.part()==Part::Data && (k is Field || k is Item)=>seq![edge(Use::Builtin(k,x))],
                     (Port::Read(x),None,Key::Computed(_)) if r.edit.part()==Part::Data=>seq![edge(Use::Builtin(Property::Index,x))],
-                    (Port::Write(_),None,Key::Computed(_)) if r.edit.part()==Part::Data=>seq![edge(Use::Select(r.key,Part::Gap,Port::Write(UNDEFINED)))],
+                    (Port::Write(_),None,Key::Computed(_)) if r.edit.part()==Part::Data=>seq![edge(Use::Select(group,r.key,Part::Gap,Port::Write(UNDEFINED)))],
                     _=>seq![],
                 };
-                status+implicit+seq![select(r)]
+                status+implicit+seq![select(group,r)]
             },
         }
     }
-    spec fn weight(self)->nat {self.batch(InstanceId(0),0).len()}
+    spec fn weight(self)->nat {self.batch(InstanceId(0),0,0).len()}
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        let xs=self.batch(b,i);
+        forall |group:u32| {
+        let xs=#[trigger] self.batch(b,i,group);
         xs.len()>0 && (xs.last()==f || xs.drop_last().contains(f))
+        }
     }
-    spec fn requires_at(self,b:InstanceId,i:int,z:Facts)->bool {
-        crate::fact::facts(self.batch(b,i))<=z
+    spec fn requires_at(self,b:InstanceId,i:int,group:u32,z:Facts)->bool {
+        crate::fact::facts(self.batch(b,i,group))<=z
     }
 }
 pub(super) open spec fn valid(e:Seq<Effect>,n:nat)->bool {
@@ -276,12 +278,12 @@ impl Call {
 }
 use crate::{member::{Object,Access},property::Selector};
 spec fn observes(z:Facts,o:OriginId,p:Selector,y:Slot)->bool {
-    z.contains(Fact::Site(Access{object:Object::Local(o),property:p,port:Port::Read(y)})) ||
+    z.contains(Fact::Site(Access{group:0,object:Object::Local(o),property:p,port:Port::Read(y)})) ||
         exists |i:Slot| #[trigger] z.contains(Fact::Consume(i,Use::Resume(p,y))) &&
             z.contains(Fact::Publish(i,Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)})))
 }
 spec fn channel(facts:Facts,o:OriginId,p:Selector,x:Slot)->bool {
-    let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
+    let edge=|port| Fact::Site(Access{group:0,object:Object::Local(o),property:p,port});
     &&& facts.contains(edge(Port::Write(x)))
     &&& forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
         #[trigger] observes(z,o,p,y) &&
@@ -290,11 +292,11 @@ spec fn channel(facts:Facts,o:OriginId,p:Selector,x:Slot)->bool {
 }
 proof fn read_channel(facts:Facts,o:OriginId,p:Selector,x:Slot)
     requires p is Fulfilled || p is Rejected,
-        facts.contains(Fact::Site(Access{object:Object::Local(o),property:p,port:Port::Write(x)}))
+        facts.contains(Fact::Site(Access{group:0,object:Object::Local(o),property:p,port:Port::Write(x)}))
     ensures channel(facts,o,p,x)
 {
     reveal(crate::fact::interaction);
-    let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
+    let edge=|port| Fact::Site(Access{group:0,object:Object::Local(o),property:p,port});
     assert forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
         #[trigger] observes(z,o,p,y) &&
         #[trigger] z.contains(Fact::Publish(x,Datum::Value(v)))
@@ -370,13 +372,13 @@ impl Invocation<'_> {
     }
     pub(super) open spec fn promise(self,q:Facts)->Facts {
         let q=match self.site.spread {
-            Some(list)=>q.insert(Fact::Consume(self.caller.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(self.elements())))),
+            Some(list)=>q.insert(Fact::Consume(self.caller.at(list),Use::Select(0,Key::Fixed(Property::Element),Part::Data,Port::Read(self.elements())))),
             None=>q,
         };
         if self.pending() {
             let r=self.site.result;
             let id=OriginId((self.caller.0,(u32::MAX-1-r) as u32));
-            let put=|property,x|Fact::Site(Access{object:Object::Local(id),property,port:Port::Write(x)});
+            let put=|property,x|Fact::Site(Access{group:0,object:Object::Local(id),property,port:Port::Write(x)});
             q.insert(Fact::Publish(self.caller.at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)})))
              .insert(put(Selector::Fulfilled,self.exits()[0])).insert(put(Selector::Rejected,self.exits()[1]))
         }
@@ -391,29 +393,32 @@ impl InstanceId {
 }
 impl Link {
     pub(super) open spec fn location(self,b:InstanceId)->Slot {b.at((LOCAL_LIMIT+self.local) as u32)}
-    pub(super) open spec fn path(self,b:InstanceId,z:Facts)->bool {
+    pub(super) open spec fn path(self,b:InstanceId,group:u32,z:Facts)->bool {
         let c=self.location(b);
-        let edge=|k,id,p| z.contains(Fact::Consume(b.at(k),Use::Select(Key::Capture(id),Part::Data,p)));
+        let edge=|k,id,p| z.contains(Fact::Consume(b.at(k),Use::Select(group,Key::Capture(id),Part::Data,p)));
         match self.address {
-            Address::Module(_)=>true,
+            Address::Module(id)=>z.contains(Fact::Site(Access{group:0,object:Object::Local(OriginId::module(0)),
+                property:Selector::Capture(crate::LocalIdx(id)),port:Port::Read(Slot::module_storage(id))})),
             Address::Captured(k,id)=>edge(k,id,Port::Read(c)),
             Address::Enclose(k,id,forward)=>edge(k,id,Port::Write(c)) &&
                 (!forward ==> z.contains(Fact::Publish(c,Datum::Value(Value::dynamic(Provenance::Object(OriginId(c.0))))))),
         }
     }
     spec fn path_len(self)->nat {
-        (!(self.address is Module)) as nat+(self.address matches Address::Enclose(_,_,false)) as nat
+        1+(self.address matches Address::Enclose(_,_,false)) as nat
     }
 
     pub(super) open spec fn edge(self,b:InstanceId,world:OriginId,read:bool)->Fact {
         let x=b.at(self.local);
         match self.address {
+            Address::Module(id) if read=>Fact::Consume(Slot::module_storage(id),Use::Copy(x)),
             Address::Module(id)=>Fact::Site(crate::member::Access {
-                object: crate::member::Object::Local(if read {OriginId((0,u32::MAX))} else {world}),
+                group:0,
+                object: crate::member::Object::Local(world),
                 property: crate::property::Selector::Capture(crate::LocalIdx(id)),
-                port:if read{Port::Read(if b.0==0{x}else{Slot::module_input(id)})}else{Port::Write(x)},
+                port:if read{Port::Read(x)}else{Port::Write(x)},
             }),
-            Address::Captured(_,id)|Address::Enclose(_,id,_)=>Fact::Consume(self.location(b),Use::Select(Key::Capture(id),Part::Data,if read{Port::Read(x)}else{Port::Write(x)})),
+            Address::Captured(_,id)|Address::Enclose(_,id,_)=>Fact::Consume(self.location(b),Use::Select(world.0.0,Key::Capture(id),Part::Data,if read{Port::Read(x)}else{Port::Write(x)})),
         }
     }
 }
@@ -421,21 +426,21 @@ impl Summary {
     pub(super) closed spec fn linked(self,b:InstanceId,world:OriginId,n:nat,z:Facts)->bool {
         forall |i:int| 0<=i<n ==> {
             let link=#[trigger] self.links@[i];
-            &&& link.path(b,z)
+            &&& link.path(b,world.0.0,z)
             &&& link.read ==> z.contains(link.edge(b,world,true))
             &&& link.write ==> z.contains(link.edge(b,world,false))
         }
     }
     pub(super) closed spec fn edges(self,n:nat)->nat {
         let xs=self.links@.take(n as int);
-        xs.filter(|p:Link|p.read).len()+xs.filter(|p:Link|p.write).len()+xs.filter(|p:Link|!(p.address is Module)).len()+xs.filter(|p:Link|p.address matches Address::Enclose(_,_,false)).len()
+        xs.filter(|p:Link|p.read).len()+xs.filter(|p:Link|p.write).len()+n+xs.filter(|p:Link|p.address matches Address::Enclose(_,_,false)).len()
     }
 
     pub(super) closed spec fn seeds(self,n:nat)->nat {
         crate::law::total(self.effects@.take(n as int),|e:Effect|e.weight())
     }
-    pub(super) closed spec fn instantiated(self,owner:InstanceId,n:nat,z:Facts)->bool {
-        forall |i:int| 0<=i<n ==> (#[trigger] self.effects@[i]).requires_at(owner,i,z)
+    pub(super) closed spec fn instantiated(self,owner:InstanceId,group:u32,n:nat,z:Facts)->bool {
+        forall |i:int| 0<=i<n ==> (#[trigger] self.effects@[i]).requires_at(owner,i,group,z)
     }
     pub(super) open spec fn ordered(self)->bool {
         let sites=self.effects@.filter(|e:Effect| e is Invoke);

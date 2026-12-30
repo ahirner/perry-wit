@@ -25,21 +25,7 @@ use super::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) struct Reader(pub(super) InstanceId, pub(super) usize, pub(super) Topic);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Topic {
-    Call,
-    Binding,
-}
-
-impl Reader {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::call(owner,site)))]
-    pub(super) fn call(owner: InstanceId, site: usize) -> Self {
-        Self(owner, site, Topic::Call)
-    }
-}
+pub(super) struct Reader(pub(super) InstanceId, pub(super) usize);
 
 #[derive(Clone, Copy)]
 pub(super) struct Emission<'a> {

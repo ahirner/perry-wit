@@ -30,18 +30,18 @@ impl Summary {
 }
 use crate::{fact::delivery,member::{Access as Site,identity,property},property::Selector};
 /// Both address forms must publish the same edit when they resolve to the same key.
-spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool)->bool {
+spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool,group:u32)->bool {
     let n=property(k);
     let a=Port::Write(w);
     identity(x) matches Some(o) ==> {
         let field=if present {Selector::Member(Part::Data,n)}else{Selector::Absent(n)};
-        let edit=Fact::Site(Site{object:o,property:field,port:a});
-        &&& delivery(t,Use::Select(Key::Fixed(n),p,a),Datum::Value(x),edit)
-        &&& delivery(t,Use::Name(o,p,a),Datum::Value(k),edit)
+        let edit=Fact::Site(Site{group,object:o,property:field,port:a});
+        &&& delivery(t,Use::Select(group,Key::Fixed(n),p,a),Datum::Value(x),edit)
+        &&& delivery(t,Use::Name(group,o,p,a),Datum::Value(k),edit)
     }
 }
 spec fn occupancy(p:Part,present:bool)->bool {
-    forall |t:&TypeTable,x:Value,k:Value,w:crate::Slot| #[trigger] at(t,p,x,k,w,present)
+    forall |t:&TypeTable,x:Value,k:Value,w:crate::Slot,group:u32| #[trigger] at(t,p,x,k,w,present,group)
 }
 pub(super) open spec fn visit(list:Register,mode:Extent,item:Register)->Effect {
     Effect::Access(Member{base:list,receiver:list,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Each(mode),item)})

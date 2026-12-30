@@ -7,7 +7,7 @@ impl Names {
         &&& hash_map_inv(&self.ids)
         &&& forall |k:int| 0<=k<self.objects@.len() ==> {
             let o=#[trigger] self.objects@[k];
-            self.ids@.contains_key(o.0) && self.ids@[o.0]==k
+            !singleton(o) && self.ids@.contains_key(o.0) && self.ids@[o.0]==k
         }
         &&& forall |i:(u32,u32)| self.ids@.contains_key(i) ==> {
             let k=#[trigger] self.ids@[i];
@@ -30,7 +30,7 @@ proof fn separate(a:(PortId,Payload),b:(PortId,Payload))
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl Payload {
     spec fn legal(self,n:nat)->bool {
-        match self { Self::Plain(d)=>d.object() is None,Self::Reference(_,i)=>i<n }
+        match self { Self::Plain(d)=>d.object() matches Some(o) ==> singleton(o),Self::Reference(_,i)=>i<n }
     }
     spec fn read(self,x:Objects)->Datum {
         match self {
@@ -80,8 +80,8 @@ impl Query {
         if w.len()==0 {self} else {
             let prev=self.fields(h,i,m,w.drop_last());
             match w.last() {
-                Fact::Site(Access{property:p,port:Port::Write(k),..}) if i>=m || k.0.0!=u32::MAX-1
-                    =>prev.column(h,PortId::Field(i,p),k),
+                Fact::Site(a) if a.port is Write && (i>=m || a.at().0.0!=u32::MAX-1)
+                    =>prev.column(h,PortId::Field(i,a.property,a.destination()),a.at()),
                 _=>prev,
             }
         }
@@ -109,7 +109,7 @@ impl Query {
 }
 impl PortId {
     spec fn parent(self,base:nat) -> Option<usize> {
-        match self { Self::Register(_) => None, Self::Field(i,_) => if i<base {None} else {Some(i)} }
+        match self { Self::Register(_) => None, Self::Field(i,..) => if i<base {None} else {Some(i)} }
     }
 }
 
@@ -163,7 +163,7 @@ spec fn indexed(m:Atoms)->bool {
 pub(super) open spec fn step(p:Objects,x:OriginId,n:nat)->Option<OriginId>
     decreases n
 {
-    if x.0.0!=u32::MAX {Some(x)}
+    if !x.forwarded() {Some(x)}
     else if n==0 || x.0.1>=p.len() {None}
     else {step(p,p[x.0.1 as int],(n-1) as nat)}
 }
@@ -174,7 +174,7 @@ proof fn stable(p:Objects,n:nat,x:OriginId)
     ensures step(p,x,n) is Some ==> step(p,x,n+1)==step(p,x,n)
     decreases n
 {
-    if n>0 && x.0.0==u32::MAX && x.0.1<p.len(){stable(p,(n-1) as nat,p[x.0.1 as int]);}
+    if n>0 && x.forwarded() && x.0.1<p.len(){stable(p,(n-1) as nat,p[x.0.1 as int]);}
 }
 proof fn gain(p:Objects,n:nat,x:OriginId)
     requires step(p,x,n)!=step(p,x,n+1)
@@ -185,7 +185,7 @@ proof fn gain(p:Objects,n:nat,x:OriginId)
     let i=x.0.1 as int;
     let a=resolved(p,n);
     let b=resolved(p,n+1);
-    assert(x.0.0==u32::MAX && i<p.len());
+    assert(x.forwarded() && i<p.len());
     if n>0 {gain(p,(n-1) as nat,p[i]);}
     assert(!a.contains(i));
     assert(a.insert(i)<=b) by {
@@ -197,7 +197,7 @@ proof fn gain(p:Objects,n:nat,x:OriginId)
 }
 pub(super) open spec fn owner(p:Objects,x:OriginId)->Option<OriginId> {step(p,x,p.len())}
 pub(super) proof fn relay(p:Objects,x:OriginId)
-    requires x.0.0==u32::MAX,x.0.1<p.len()
+    requires x.forwarded(),x.0.1<p.len()
     ensures owner(p,x)==owner(p,p[x.0.1 as int])
 {
     let n=p.len();
@@ -210,21 +210,21 @@ pub(super) proof fn relay(p:Objects,x:OriginId)
     }
 }
 pub(super) open spec fn closed(p:Objects)->bool {
-    forall |i:int| 0<=i<p.len() ==> (#[trigger] p[i]).0.0!=u32::MAX || p[i].0.1<p.len()
+    forall |i:int| 0<=i<p.len() ==> !(#[trigger] p[i]).forwarded() || p[i].0.1<p.len()
 }
 proof fn more_names(p:Objects,q:Objects,x:OriginId,k:nat)
-    requires closed(p),p.is_prefix_of(q),x.0.0!=u32::MAX || x.0.1<p.len()
+    requires closed(p),p.is_prefix_of(q),!x.forwarded() || x.0.1<p.len()
     ensures step(p,x,k)==step(q,x,k)
     decreases k
 {
-    if k>0 && x.0.0==u32::MAX {
+    if k>0 && x.forwarded() {
         let i=x.0.1 as int;
         assert(q[i]==p[i]);
         more_names(p,q,p[i],(k-1) as nat);
     }
 }
 impl Store {
-    pub(super) open spec fn knows(self,o:OriginId)->bool {o.0.0!=u32::MAX || o.0.1<self.source@.len()}
+    pub(super) open spec fn knows(self,o:OriginId)->bool {!o.forwarded() || o.0.1<self.source@.len()}
     pub(super) open spec fn home(self,o:OriginId)->Option<OriginId> {owner(self.source@,o)}
     pub(super) open spec fn same_producer(self,left:OriginId,right:OriginId)->bool {
         self.knows(left) && self.knows(right) && self.home(left)==self.home(right)
@@ -267,10 +267,11 @@ impl Target {
     spec fn sends(self,p:PortId,d:Datum,m:Atoms,z:Facts)->bool {
         match p {
             PortId::Register(r)=>z.contains(d.posted(match self.exits {Some(e)=>e@[r as int],None=>self.frame.at(r)})),
-            PortId::Field(i,k)=>{
+            PortId::Field(i,k,destination)=>{
+                let receiver=self.x[i as int];
                 let at=Slot((if self.exits is None {(u32::MAX-1) as u32}else{(u32::MAX-2) as u32},m[d.atom()]));
                 &&& m.contains_key(d.atom()) && z.contains(d.posted(at))
-                &&& z.contains(Fact::Site(Access{object:Object::Local(self.x[i as int]),property:k,port:Port::Write(at)}))
+                &&& z.contains(Fact::Site(Access{group:if destination is Some {receiver.0.0}else{0},object:Object::Local(if destination is Some {destination.unwrap()}else{receiver}),property:k,port:Port::Write(at)}))
             }
         }
     }
@@ -283,7 +284,7 @@ impl Interface {
         &&& covered(self.0@,n)
         &&& forall |i:int| 0<=i<self.0@.len() ==> match (#[trigger] self.0@[i]).0 {
             PortId::Register(r)=>!out || r<3,
-            PortId::Field(k,_)=>k<n,
+            PortId::Field(k,..)=>k<n,
         }
     }
     pub(super) proof fn widen(self,exit:bool,n:nat,m:nat)

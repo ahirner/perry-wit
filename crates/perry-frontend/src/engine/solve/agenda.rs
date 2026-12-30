@@ -70,12 +70,12 @@ impl Fact {
 
 impl Effect {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires i<u32::MAX,ensures
-        final(q).pending@==old(q).pending@+self.batch(b,i as int),
-        generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,z)),
-        self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int).last(),b,e,r,OriginId((b.0,i as u32))),
-        self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int).last(),b,limit,r),
+        final(q).pending@==old(q).pending@+self.batch(b,i as int,group),
+        generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,group,z)),
+        self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int,group).last(),b,e,r,OriginId((b.0,i as u32))),
+        self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int,group).last(),b,limit,r),
         final(q).size()==old(q).size()+self.weight()))]
-    fn instantiate(self, b: InstanceId, i: usize, q: &mut Agenda) {
+    fn instantiate(self, b: InstanceId, i: usize, group: u32, q: &mut Agenda) {
         use super::member::Edit;
         let fact = match self {
             Self::Control(super::body::Branch::Protect(r)) => {
@@ -110,6 +110,7 @@ impl Effect {
                             Fulfilled
                         };
                         q.push(Fact::Site(Access {
+                            group: 0,
                             object: Object::Local(id),
                             property,
                             port: Port::Write(x),
@@ -145,11 +146,11 @@ impl Effect {
                                 let owner = b.local(receiver.unwrap_or(x));
                                 q.push(Fact::Consume(
                                     owner,
-                                    Use::Select(key, Part::Data, Port::Write(b.local(v))),
+                                    Use::Select(group, key, Part::Data, Port::Write(b.local(v))),
                                 ));
                                 q.push(Fact::Consume(
                                     owner,
-                                    Use::Select(key, Part::Gap, Port::Write(UNDEFINED)),
+                                    Use::Select(group, key, Part::Gap, Port::Write(UNDEFINED)),
                                 ));
                                 (x, key, Part::Setter)
                             }
@@ -158,12 +159,16 @@ impl Effect {
                             }
                             Resolution::Data(_, x, k) => (x, Key::Computed(b.local(k)), Part::Data),
                         };
-                        q.push(Fact::Consume(b.local(base), Use::Select(key, part, read)));
+                        q.push(Fact::Consume(
+                            b.local(base),
+                            Use::Select(0, key, part, read),
+                        ));
                     }
                     Expression::Run(Routine::DefineProperty, x, Some(k), Some(d)) => {
                         q.push(Fact::Consume(
                             b.local(x),
                             Use::Select(
+                                group,
                                 Key::Computed(b.local(k)),
                                 Part::Redefined,
                                 Port::Write(b.local(d)),
@@ -178,6 +183,7 @@ impl Effect {
                     ) => q.push(Fact::Consume(
                         b.local(x),
                         Use::Select(
+                            group,
                             Key::Fixed(Property::Any),
                             Part::Redefined,
                             Port::Write(b.local(d)),
@@ -186,6 +192,7 @@ impl Effect {
                     Expression::Run(Routine::SetIntegrity(_), x, ..) => q.push(Fact::Consume(
                         b.local(x),
                         Use::Select(
+                            group,
                             Key::Fixed(Property::Any),
                             Part::Restricted,
                             Port::Write(b.local(x)),
@@ -194,6 +201,7 @@ impl Effect {
                     Expression::Run(Routine::ToObject, x, ..) => q.push(Fact::Consume(
                         b.local(x),
                         Use::Select(
+                            group,
                             Key::Fixed(Property::Any),
                             Part::Redefined,
                             Port::Write(b.local(r)),
@@ -236,13 +244,13 @@ impl Effect {
                         if matches!(r.key, Key::Computed(_)) {
                             q.push(Fact::Consume(
                                 r.receiver,
-                                Use::Select(r.key, Part::Gap, Port::Write(UNDEFINED)),
+                                Use::Select(group, r.key, Part::Gap, Port::Write(UNDEFINED)),
                             ));
                         }
                     }
                     _ => {}
                 }
-                Fact::member(r)
+                Fact::member(group, r)
             }
             Self::Allocate(r, ty) => {
                 let origin = Provenance::Object(OriginId((b.0, i as u32)));
@@ -283,12 +291,20 @@ impl Link {
         owner.binding(self.local)
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,
-        ensures generated(old(q)@,final(q)@,|z:Facts|self.path(owner,z)),
+        ensures generated(old(q)@,final(q)@,|z:Facts|self.path(owner,group,z)),
         final(q).size()==old(q).size()+self.path_len()))]
-    fn connect(self, owner: InstanceId, q: &mut Agenda) {
+    fn connect(self, owner: InstanceId, group: u32, q: &mut Agenda) {
         let cell = self.cell(owner);
         let (r, key, port) = match self.address {
-            Address::Module(_) => return,
+            Address::Module(id) => {
+                q.push(Fact::Site(super::member::Access {
+                    group: 0,
+                    object: super::member::Object::Local(OriginId::module(0)),
+                    property: super::property::Selector::Capture(super::LocalIdx(id)),
+                    port: Port::Read(Slot::module_storage(id)),
+                }));
+                return;
+            }
             Address::Captured(r, key) => (r, key, Port::Read(cell)),
             Address::Enclose(r, key, forward) => {
                 if !forward {
@@ -302,7 +318,7 @@ impl Link {
         };
         q.push(Fact::Consume(
             owner.local(r),
-            Use::Select(Key::Capture(key), Part::Data, port),
+            Use::Select(group, Key::Capture(key), Part::Data, port),
         ));
     }
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.local<LOCAL_LIMIT,ensures out==self.edge(owner,world,read)))]
@@ -314,22 +330,16 @@ impl Link {
             Port::Write(reg)
         };
         match self.address {
+            Address::Module(id) if read => Fact::Consume(Slot::module_storage(id), Use::Copy(reg)),
             Address::Module(id) => Fact::Site(super::member::Access {
-                object: super::member::Object::Local(if read {
-                    OriginId::module(0)
-                } else {
-                    world
-                }),
+                group: 0,
+                object: super::member::Object::Local(world),
                 property: super::property::Selector::Capture(super::LocalIdx(id)),
-                port: if read && owner.0 != 0 {
-                    Port::Read(Slot::module_input(id))
-                } else {
-                    port
-                },
+                port,
             }),
             Address::Captured(_, id) | Address::Enclose(_, id, _) => Fact::Consume(
                 self.cell(owner),
-                Use::Select(Key::Capture(id), Part::Data, port),
+                Use::Select(world.0.0, Key::Capture(id), Part::Data, port),
             ),
         }
     }
@@ -338,27 +348,27 @@ impl Link {
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
         final(q).size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(self.links@.len()),
-        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,world,self.links@.len(),z))
+        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,world.0.0,self.effects@.len(),z) && self.linked(owner,world,self.links@.len(),z))
     ))]
     pub(super) fn instantiate(&self, owner: InstanceId, world: OriginId, q: &mut Agenda) {
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            q.size()==old(q).size()+self.seeds(i as nat),generated(old(q)@,q@,|z:Facts|self.instantiated(owner,i as nat,z))
+            q.size()==old(q).size()+self.seeds(i as nat),generated(old(q)@,q@,|z:Facts|self.instantiated(owner,world.0.0,i as nat,z))
         ))]
         for i in 0..self.effects.len() {
             proof_decl! {
                 self.effects@.lemma_take_succ_push(i as int);
                 crate::law::charge(self.effects@.take(i as int),self.effects@[i as int],|e:Effect|e.weight());
             }
-            self.effects[i].instantiate(owner, i, q);
+            self.effects[i].instantiate(owner, i, world.0.0, q);
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             q.size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(i as nat),
-            generated(old(q)@,q@,|z:Facts|self.instantiated(owner,self.effects@.len(),z) && self.linked(owner,world,i as nat,z))
+            generated(old(q)@,q@,|z:Facts|self.instantiated(owner,world.0.0,self.effects@.len(),z) && self.linked(owner,world,i as nat,z))
         ))]
         for i in 0..self.links.len() {
             proof_decl! {broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push};}
             let link = self.links[i];
-            link.connect(owner, q);
+            link.connect(owner, world.0.0, q);
             if link.read {
                 q.push(link.bind(owner, world, true));
             }
@@ -473,7 +483,12 @@ impl Invocation<'_> {
         if let Some(list) = s.spread {
             q.push(Fact::Consume(
                 c.local(list),
-                Use::Select(Key::Fixed(Property::Element), Part::Data, Port::Read(items)),
+                Use::Select(
+                    0,
+                    Key::Fixed(Property::Element),
+                    Part::Data,
+                    Port::Read(items),
+                ),
             ));
             if let Some(rest) = self.body.rest {
                 args.push((rest, items));
@@ -513,11 +528,13 @@ impl Invocation<'_> {
                 }),
             ));
             q.push(Fact::Site(Access {
+                group: 0,
                 object,
                 property: Selector::Fulfilled,
                 port: Port::Write(fulfilled),
             }));
             q.push(Fact::Site(Access {
+                group: 0,
                 object,
                 property: Selector::Rejected,
                 port: Port::Write(rejected),

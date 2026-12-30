@@ -24,6 +24,16 @@ impl Reference {
     }
 }
 impl Access {
+    pub(super) open spec fn destination(self)->Option<crate::OriginId>{
+        match self.object {
+            Object::Local(o) if self.group>0 && self.port is Write && crate::packet::singleton(o)=>Some(o),
+            _=>None,
+        }
+    }
+    pub(super) open spec fn storage(self)->Object{
+        if self.destination() is Some {Object::Local(crate::OriginId::module(self.group as usize))} else {self.object}
+    }
+
     pub(super) open spec fn at(self) -> Slot {
         match self.port {Port::Read(i)|Port::Write(i)=>i}
     }

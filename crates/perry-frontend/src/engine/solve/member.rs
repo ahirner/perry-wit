@@ -86,9 +86,30 @@ pub(super) enum Object {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct Access {
+    pub(super) group: u32,
     pub(super) object: Object,
     pub(super) property: Selector,
     pub(super) port: Port<Slot>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Access {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out==self.destination()))]
+    pub(super) fn writeback(self) -> Option<OriginId> {
+        match (self.object, self.port) {
+            (Object::Local(o), Port::Write(_)) if self.group != 0 && o.shared() => Some(o),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out==self.storage()))]
+    pub(super) fn owner(self) -> Object {
+        if self.writeback().is_some() {
+            Object::Local(OriginId::module(self.group as usize))
+        } else {
+            self.object
+        }
+    }
 }
 
 impl Member {

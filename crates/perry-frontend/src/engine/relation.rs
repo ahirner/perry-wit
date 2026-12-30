@@ -27,17 +27,23 @@ pub(crate) struct Slot(pub(crate) (u32, u32));
 pub(crate) struct OriginId(pub(crate) (u32, u32));
 
 impl OriginId {
+    /// The final two frame ids distinguish returned module allocations from local aliases.
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.shared()))]
+    pub(crate) fn shared(self) -> bool {
+        (self.0.0 == 0 && self.0.1 != u32::MAX) || self.0.0 == u32::MAX - 1
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.forwarded()))]
+    pub(crate) fn forwarded(self) -> bool {
+        self.0.0 >= u32::MAX - 1
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::module(group)))]
     pub(crate) fn module(group: usize) -> Self {
         Self((group as u32, u32::MAX))
     }
 }
 impl Slot {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns Self::module_input(id)))]
-    pub(crate) fn module_input(id: u32) -> Self {
-        Self((u32::MAX, id))
-    }
-
     /// The last column belongs to module declarations. Its last entry holds undefined.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::module_storage(id)))]
     pub(crate) fn module_storage(id: u32) -> Self {

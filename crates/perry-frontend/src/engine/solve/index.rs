@@ -268,7 +268,7 @@ impl Fact {
             Self::Consume(i, _) => (Node::Slot(i), Role::Consumer),
             Self::Declare(i, ..) => (Node::Slot(i), Role::Declaration),
             Self::Site(a) => (
-                Node::Object(a.object),
+                Node::Object(a.owner()),
                 match a.port {
                     Port::Read(_) => Role::Consumer,
                     Port::Write(_) => Role::Provider,

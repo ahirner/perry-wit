@@ -4,7 +4,7 @@ use super::{
     agenda::{Agenda, Dispatch},
     body::Summary,
     instances::Frames,
-    transfer::{Bodies, Topic, Transfer},
+    transfer::{Bodies, Transfer},
 };
 
 use crate::engine::construction::Interner;
@@ -40,10 +40,6 @@ impl Kernel {
         let mut tables = Tables {
             roots,
             store: Store::new(),
-            module: Module {
-                images: HashMap::default(),
-                source: HashMap::default(),
-            },
             created: HashMap::default(),
             cells: Vec::with_capacity(roots),
             memo: HashMap::default(),
@@ -86,11 +82,8 @@ impl Kernel {
                 let ghost a=tables;
                 self.rows.index.finite(types);
             }
-            match site.2 {
-                Topic::Call => self.apply(code, types, &mut tables, groups, site, &mut scratch),
-                Topic::Binding => self.load(code, types, &mut tables, site, &mut scratch.packet),
-            }
-            .ok_or_else(I::invalid)?;
+            self.apply(code, types, &mut tables, groups, site, &mut scratch)
+                .ok_or_else(I::invalid)?;
             proof_decl! {let ghost z=*self;}
             self.rows.finish(&mut self.agenda, types);
             proof_decl! {
@@ -139,6 +132,9 @@ impl Kernel {
                 };
                 let local = owner.local(link.local);
                 self.frames.homes.insert(local.0, home);
+                if matches!(link.address, super::body::Address::Module(_)) {
+                    continue;
+                }
                 let mut cursor = 0;
                 #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),decreases usize::MAX-cursor))]
                 while let Some(Fact::Publish(_, x)) =
@@ -150,14 +146,7 @@ impl Kernel {
                         home,
                         match x.object() {
                             Some(o) => {
-                                if matches!(link.address, super::body::Address::Module(_)) {
-                                    x.on(match tables.module.source.get(&o.0) {
-                                        Some(v) => *v,
-                                        None => o,
-                                    })
-                                } else {
-                                    x.on(o.original(&tables.store.source).ok_or_else(I::invalid)?)
-                                }
+                                x.on(o.original(&tables.store.source).ok_or_else(I::invalid)?)
                             }
                             None => x,
                         },
@@ -213,7 +202,6 @@ struct Scratch {
 struct Tables {
     roots: usize,
     store: Store,
-    module: Module,
     created: HashMap<(u32, usize, usize), OriginId>,
     cells: Vec<Application>,
     memo: HashMap<(u32, bool, usize, Vec<super::packet::Word>), u32>,
@@ -244,6 +232,7 @@ impl Kernel {
             self.agenda.push(Fact::Consume(
                 owner.resolve(Place::Result),
                 Use::Select(
+                    0,
                     Key::Fixed(Property::Element),
                     Part::Data,
                     Port::Read(owner.elements()),
@@ -251,20 +240,10 @@ impl Kernel {
             ));
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),
-            self.rows.pending()==old(self).rows.pending().union(tasks(owner,*b,j as nat,0))))]
+            self.rows.pending()==old(self).rows.pending().union(tasks(owner,j as nat))))]
         for j in 0..b.calls.len() {
-            self.rows.ready.insert(Reader::call(owner, j));
-            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(tasks(owner,*b,(j+1) as nat,0)));}
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),
-            self.rows.pending()==old(self).rows.pending().union(tasks(owner,*b,b.calls@.len(),j as nat))))]
-        for j in 0..b.links.len() {
-            let link = b.links[j];
-            if owner.0 != 0 && link.read && matches!(link.address, super::body::Address::Module(_))
-            {
-                self.rows.ready.insert(Reader(owner, j, Topic::Binding));
-            }
-            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(tasks(owner,*b,b.calls@.len(),(j+1) as nat)));}
+            self.rows.ready.insert(Reader(owner, j));
+            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(tasks(owner,(j+1) as nat)));}
         }
         if owner.index() < tables.roots {
             let key = (
@@ -292,7 +271,7 @@ impl Kernel {
             &&& z.active(code@,types,b) && old(tables).keeps(b)
             &&& old(self).grows(z,code@) && z.frames.edges==old(self).frames.edges && z.rows.readers==old(self).rows.readers
             &&& id.0<b.cells@.len() && z.frames.items@[id.0 as int]==template
-            &&& b.module==old(tables).module && old(tables).cells@.is_prefix_of(b.cells@)
+            &&& old(tables).cells@.is_prefix_of(b.cells@)
             &&& match parent {
                 Some(p)=>{
                     let g=old(tables).cells@[p.0 as int].group;
@@ -379,7 +358,7 @@ impl Kernel {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).active(code@,types,*old(tables)),defined(code@),groups@.len()==code@.len(),
-        job.2==Topic::Call,task(job,code@,old(self).frames.items@),
+        task(job,code@,old(self).frames.items@),
         ensures out is Some ==> final(self).active(code@,types,*final(tables)) && final(self).action(*old(self),*old(tables),*final(tables),job,code@,groups@,types)
     ))]
     fn apply(
@@ -391,7 +370,7 @@ impl Kernel {
         job: Reader,
         scratch: &mut Scratch,
     ) -> Option<()> {
-        let Reader(owner, j, _) = job;
+        let Reader(owner, j) = job;
         let here = self.frames.items[owner.index()];
         let body = &code[here.index()];
         let site = &body.calls[j];
@@ -523,16 +502,16 @@ impl Kernel {
 impl Tables {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires id.0<old(self).cells@.len(), job.0.0<old(self).cells@.len(),
-            old(self).store.valid(),old(self).module.valid(old(self).store.source@.len()),old(self).separate(),
+            old(self).store.valid(),old(self).separate(),
             old(self).cells@[id.0 as int].formals==objects@.len()+1,
             old(self).cells@[id.0 as int].formals<=old(self).cells@[id.0 as int].names.objects@.len(),
         ensures out matches Some(y) ==> {
             let z=*final(self); let c=z.cells@[id.0 as int];
-            &&& z.store.valid() && z.module.valid(z.store.source@.len()) && z.separate()
+            &&& z.store.valid() && z.separate()
             &&& old(self).store.source@.len()<=z.store.source@.len()
-            &&& z==Self{store:z.store,module:z.module,created:z.created,..*old(self)}
+            &&& z==Self{store:z.store,created:z.created,..*old(self)}
             &&& y@.len()==c.names.objects@.len()
-            &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,z.store,z.cells@,y@)
+            &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,z.store,y@)
         }
     ))]
     fn restore(
@@ -547,52 +526,42 @@ impl Tables {
         let mut actuals = objects;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self.store.valid(), self.store.source@.len()==scope, self.separate(),
-            relayed(self.store,self.created@,job,*callee,self.module,callee.formals as int,i as int)))]
+            relayed(self.store,self.created@,job,*callee,callee.formals as int,i as int)))]
         for i in callee.formals..callee.names.objects.len() {
             let o = callee.names.objects[i];
-            if o.0.0 == u32::MAX && o.0.1 as usize >= scope {
+            if o.forwarded() && o.0.1 as usize >= scope {
                 return None;
             }
             let key = (job.0.0, job.1, i - callee.formals);
             if let Some(&v) = self.created.get(&key) {
-                if !self.module.source.contains_key(&o.0) {
-                    self.store.rebind(v, o);
-                }
+                self.store.rebind(v, o);
             }
         }
         actuals.push(OriginId::module(group));
         proof_decl! {broadcast use vstd::map_lib::lemma_submap_of_trans;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            actuals@.len()==i,self.store.valid(),self.separate(),self.module.valid(self.store.source@.len()),
-            scope<=self.store.source@.len(), forall |k:(u32,u32)| old(self).store.knows(OriginId(k)) ==> #[trigger] self.module.source@.get(k)==old(self).module.source@.get(k),
-            relayed(self.store,self.created@,job,*callee,old(self).module,i as int,callee.names.objects@.len() as int),
-            binds(objects@,self.created@,group,job,callee.names.objects@,old(self).module,self.module,self.store,self.cells@,actuals@)))]
+            actuals@.len()==i,self.store.valid(),self.separate(),
+            scope<=self.store.source@.len(),
+            relayed(self.store,self.created@,job,*callee,i as int,callee.names.objects@.len() as int),
+            binds(objects@,self.created@,group,job,callee.names.objects@,self.store,actuals@)))]
         for i in callee.formals..callee.names.objects.len() {
             let o = callee.names.objects[i];
-            if o.0.0 == u32::MAX && o.0.1 as usize >= scope {
+            if o.forwarded() && o.0.1 as usize >= scope {
                 return None;
             }
-            let new = if let Some(&root) = self.module.source.get(&o.0) {
-                self.module
-                    .resolve(&mut self.store, &self.cells, group, root)?
-            } else {
-                let key = (job.0.0, job.1, i - callee.formals);
-                if let Some(&z) = self.created.get(&key) {
-                    proof_decl! {
-                        assert(points(self.store,z,o));
-                        crate::packet::relay(self.store.source@,z);
-                        assert(self.store.same_producer(z,o));
-                    }
-                    z
-                } else {
-                    let z = self.store.fresh(o)?;
-                    self.created.insert(key, z);
-                    z
+            let key = (job.0.0, job.1, i - callee.formals);
+            let new = if let Some(&z) = self.created.get(&key) {
+                proof_decl! {
+                    assert(points(self.store,z,o));
+                    crate::packet::relay(self.store.source@,z);
+                    assert(self.store.same_producer(z,o));
                 }
+                z
+            } else {
+                let z = self.store.fresh(o, group == 0)?;
+                self.created.insert(key, z);
+                z
             };
-            proof_decl! {
-                assert(self.module.source@.get(o.0)==old(self).module.source@.get(o.0));
-            }
             actuals.push(new);
         }
         Some(actuals)
@@ -604,8 +573,8 @@ impl Tables {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires
         f.wired(code@),roots<=f.items@.len(),old(self).partition(),old(self).bound(*f),
         ensures f.graph(code@).reachable(roots,out.0@),out.1==f.graph(code@).complete(out.0@),
-            old(self).selected(Self::receipts(*f,ISet::new(|s:Site|f.graph(code@).site(s) && out.0@[s.0 as int])),final(self).store.source@),
-            final(self).module==old(self).module))]
+            old(self).selected(Self::receipts(*f,ISet::new(|s:Site|f.graph(code@).site(s) && out.0@[s.0 as int])),final(self).store.source@)))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn activate(&mut self, f: &Frames, code: &[Summary], roots: usize) -> (Vec<bool>, bool) {
         proof_decl! {reveal(Tables::ranges);broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_len};}
         let mut active = vec![false; f.items.len()];
@@ -688,119 +657,7 @@ impl Tables {
     }
 }
 
-struct Module {
-    images: HashMap<(usize, u32, u32), OriginId>,
-    source: HashMap<(u32, u32), OriginId>,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Module {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires old(self).valid(old(store).source@.len()),old(store).valid(),
-        ensures out matches Some(o) ==> {
-            &&& final(self).valid(final(store).source@.len()) && final(store).valid()
-            &&& old(self).extends(*final(self)) && final(self).names(*final(store),cells@,group,root,o)
-            &&& old(store).source@.is_prefix_of(final(store).source@)
-            &&& forall |x:OriginId| #[trigger] old(store).knows(x) ==> final(store).home(x)==old(store).home(x)
-            &&& forall |v:(u32,u32)| old(store).knows(OriginId(v)) ==> #[trigger] final(self).source@.get(v)==old(self).source@.get(v)
-        }
-    ))]
-    fn resolve(
-        &mut self,
-        store: &mut Store,
-        cells: &[Application],
-        group: usize,
-        root: OriginId,
-    ) -> Option<OriginId> {
-        if group == 0 {
-            return Some(root);
-        }
-        let home = root.original(&store.source)?;
-        let owner = home.0.0 as usize;
-        if owner < cells.len() && cells[owner].group == group {
-            return Some(home);
-        }
-        let key = (group, root.0.0, root.0.1);
-        if let Some(&v) = self.images.get(&key) {
-            return Some(v);
-        }
-        let v = store.fresh(root)?;
-        self.images.insert(key, v);
-        self.source.insert(v.0, root);
-        Some(v)
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Kernel {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires old(self).active(code@,types,*old(tables)),job.2==Topic::Binding,task(job,code@,old(self).frames.items@),
-        ensures out is Some ==> final(self).active(code@,types,*final(tables))
-            && forall |g:Seq<usize>| #[trigger] final(self).action(*old(self),*old(tables),*final(tables),job,code@,g,types)
-    ))]
-    fn load(
-        &mut self,
-        code: &[Summary],
-        types: &TypeTable,
-        tables: &mut Tables,
-        job: Reader,
-        data: &mut Interface,
-    ) -> Option<()> {
-        proof_decl! {reveal(Tables::ranges);}
-        let Reader(owner, i, _) = job;
-        let group = tables.cells[owner.index()].group;
-        let link = code[self.frames.items[owner.index()].index()].links[i];
-        let super::body::Address::Module(id) = link.address else {
-            return None;
-        };
-        let roots = [(link.local, Slot::module_input(id))];
-        let mut names = Names::new();
-        data.observe(&mut self.rows, &roots, &mut names, 0, job, types);
-        proof_decl! {
-            broadcast use vstd::map_lib::lemma_submap_of_trans;
-            let ghost x=names.objects@;
-            assert(roots@ =~= seq![(link.local,Slot::module_input(id))]);
-        }
-        let mut objects = names.objects;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            tables.store.valid(),tables.module.valid(tables.store.source@.len()),old(tables).module.extends(tables.module),
-            objects@.len()==x.len(), tables.separate(), tables.partition(),
-            forall |j:int| 0<=j<x.len() ==> if j<i {tables.module.names(tables.store,tables.cells@,group,x[j],#[trigger] objects@[j])} else {objects@[j]==x[j]}
-        ))]
-        for i in 0..objects.len() {
-            objects[i] =
-                tables
-                    .module
-                    .resolve(&mut tables.store, &tables.cells, group, objects[i])?;
-        }
-        data.send(
-            owner,
-            None,
-            &objects,
-            &[],
-            &mut tables.store,
-            &mut self.agenda,
-        )?;
-        proof_decl! {let ghost posted=self.agenda@;}
-        if !objects.is_empty() {
-            self.agenda.push(Fact::Consume(
-                owner.local(link.local),
-                Use::Copy(owner.resolve(Place::Outside)),
-            ));
-        }
-        proof_decl! {
-            old(tables).carry(*tables,self.frames.items@,self.frames.items@);
-            assert(tables.partition());
-            assert(tables.valid(self.frames.items@));
-            assert(self.active(code@,types,*tables));
-            let ghost e=Read{data:*data,from:names,to:objects@,posted};
-            assert(e.transfers(*old(tables),*tables,job,link,old(self).rows,self.rows,old(self).agenda@,self.agenda@));
-        }
-        Some(())
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(store).valid(),id.0<u32::MAX,
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(store).valid(),id.0<u32::MAX-2,
     ensures out matches Some(y) ==> y.valid() && y.objects@.len()==xs@.len()+1 && final(store).valid()
         && final(store).atoms==old(store).atoms && old(store).source@.is_prefix_of(final(store).source@)
         && final(store).source@.len()==old(store).source@.len()+xs@.len() && renamed(*old(store),*final(store),xs@,y.objects@,id)
@@ -812,7 +669,7 @@ fn inputs(store: &mut Store, xs: &[OriginId], id: InstanceId) -> Option<Names> {
         store.source@.len()==old(store).source@.len()+i,
         renamed(*old(store),*store,xs@,names.objects@,id)))]
     for i in 0..xs.len() {
-        let o = store.fresh(xs[i])?;
+        let o = store.fresh(xs[i], false)?;
         proof_decl! {
             assert(!names.objects@.contains(o)) by {
                 if names.objects@.contains(o) { let j=names.objects@.index_of(o);assert(names.objects@[j]==o); }
