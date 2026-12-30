@@ -1,14 +1,12 @@
-//! The properties of objects, the edits that change them and the questions that edits answer.
 use super::{
     InstanceId,
     events::Fact,
     subscriptions::{Subscriptions, Worklist},
 };
-use crate::engine::types::{Layout, NameId, Ty, TyKind, TypeTable, materialize};
-use perry_hir::ir::Expr;
-use pliron::context::Context;
+use crate::engine::types::{Layout, NameId, Ty, TypeTable, materialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(in crate::engine) enum Property {
     Field(NameId),
     Argument(u32),
@@ -25,6 +23,7 @@ pub(in crate::engine) enum Property {
 
 /// How a write changes an object under a key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Change {
     Value,
     /// A deletion, or a hole in an array.
@@ -39,8 +38,21 @@ pub(super) enum Change {
 
 pub(super) type Edit = (Change, Property);
 
+/// The edit under a key that no caller chooses. Some changes concern the whole object.
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns filed(edit)))]
+pub(super) fn filed(edit: Edit) -> Edit {
+    match edit {
+        (_, Property::Argument(_))
+        | (Change::Prototype | Change::Integrity | Change::Undeclared, _) => {
+            (edit.0, Property::Any)
+        }
+        _ => edit,
+    }
+}
+
 /// A question about an object that an edit can answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     /// Whether the object can have a property that its layout does not show.
     Member(Property),
@@ -48,25 +60,39 @@ pub(super) enum Probe {
     Overwritten(Property),
     Prototype,
     Holes,
+    /// Whether the object itself can have attributes or an accessor under the property.
     Descriptor(Property),
+    /// Whether a read of the property can run code.
+    Accessor(Property),
 }
 
 impl Probe {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.key()))]
     fn key(self) -> Property {
         match self {
-            Self::Member(key) | Self::Overwritten(key) | Self::Descriptor(key) => key,
+            Self::Member(key)
+            | Self::Overwritten(key)
+            | Self::Descriptor(key)
+            | Self::Accessor(key) => key,
             Self::Prototype => Property::Any,
             Self::Holes => Property::Element,
         }
     }
 
-    pub(super) fn answered_by(self, (change, key): Edit, types: &TypeTable) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types, self, edit) ==> out))]
+    pub(super) fn answered_by(self, edit: Edit, types: &TypeTable) -> bool {
+        let (change, key) = edit;
         match (self, change) {
-            (Self::Member(_) | Self::Overwritten(_) | Self::Prototype, Change::Prototype)
+            (
+                Self::Member(_) | Self::Overwritten(_) | Self::Accessor(_) | Self::Prototype,
+                Change::Prototype,
+            )
             | (Self::Member(_), Change::Undeclared) => true,
             (Self::Member(asked), Change::Value | Change::Descriptor)
             | (Self::Overwritten(asked), Change::Value | Change::Descriptor | Change::Absent)
-            | (Self::Descriptor(asked), Change::Descriptor) => key.overlaps(asked, types),
+            | (Self::Descriptor(asked) | Self::Accessor(asked), Change::Descriptor) => {
+                key.overlaps(asked, types)
+            }
             (Self::Holes, Change::Absent) => key.overlaps(Property::Element, types),
             _ => false,
         }
@@ -74,7 +100,8 @@ impl Probe {
 }
 
 /// The objects that a published edit can have changed, from the fewest questions to the most.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Reach {
     /// Objects that a type or their creation names.
     Named,
@@ -82,30 +109,48 @@ pub(super) enum Reach {
     Dynamic,
 }
 
+impl Reach {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.includes(asked)))]
+    fn includes(self, asked: Self) -> bool {
+        matches!(asked, Self::Named) || matches!(self, Self::Dynamic)
+    }
+}
+
 /// The edits of the program by the name of their key.
 #[derive(Default)]
 pub(super) struct Edits(Vec<Vec<(Reach, Edit)>>);
 
+#[cfg_attr(verus_keep_ghost, verus_spec(row => ensures row@ == Seq::<(Reach, Edit)>::empty()))]
+fn no_edits() -> Vec<(Reach, Edit)> {
+    Vec::new()
+}
+
 impl Edits {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).recorded(*final(self), reach, edit, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn record(
         &mut self,
         reach: Reach,
-        (change, key): Edit,
+        edit: Edit,
         subs: &mut Subscriptions,
         jobs: &mut Worklist,
     ) {
-        let key = key.unresolved();
-        let target = Fact::Property(key.bucket());
-        let row = materialize(&mut self.0, target.key().1, Vec::new);
-        let entry = (reach, (change, key));
-        if !row.contains(&entry) {
-            row.push(entry);
-            subs.announce(jobs, target);
-            subs.announce(jobs, Fact::Published);
+        let edit = filed(edit);
+        let target = Fact::Property(edit.1.bucket());
+        let row = materialize(&mut self.0, target.key().1, no_edits);
+        let entry = (reach, edit);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !row@.take(it.index@).contains(entry)))]
+        for &known in row.iter() {
+            if known == entry {
+                return;
+            }
         }
+        row.push(entry);
+        subs.announce(jobs, target);
+        subs.announce(jobs, Fact::Published);
     }
 
     /// Whether an edit of at least `reach` answers the question.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), ensures self.answered(types, reach, probe, *old(subs), *final(subs), reader, out)))]
     pub(super) fn answer(
         &self,
         types: &TypeTable,
@@ -114,18 +159,41 @@ impl Edits {
         subs: &mut Subscriptions,
         reader: InstanceId,
     ) -> bool {
-        let key = probe.key();
-        if key.bucket().is_none() && matches!(probe, Probe::Member(_) | Probe::Overwritten(_)) {
-            return true;
-        }
-        let mut answered = false;
-        for name in [None, key.bucket()] {
-            subs.read(reader, Fact::Property(name));
-            answered = answered || self.touches(types, reach, probe, name);
-        }
-        answered
+        let Some(name) = probe.key().bucket() else {
+            subs.read(reader, Fact::Published);
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |n: int, i: int| 0 <= n < it.index@ && 0 <= i < self.0@[n]@.len() ==> !hits(types, reach, probe, #[trigger] self.0@[n]@[i])))]
+            for row in &self.0 {
+                if touches(row, types, reach, probe) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        subs.read(reader, Fact::Property(None));
+        subs.read(reader, Fact::Property(Some(name)));
+        self.touches(types, reach, probe, None) || self.touches(types, reach, probe, Some(name))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |i: int| 0 <= i < self.row(name).len() ==> !hits(types, reach, probe, #[trigger] self.row(name)[i])))]
+    fn touches(&self, types: &TypeTable, reach: Reach, probe: Probe, name: Option<NameId>) -> bool {
+        let row = Fact::Property(name).key().1;
+        row < self.0.len() && touches(&self.0[row], types, reach, probe)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |i: int| 0 <= i < row@.len() ==> !hits(types, reach, probe, #[trigger] row@[i])))]
+fn touches(row: &[(Reach, Edit)], types: &TypeTable, reach: Reach, probe: Probe) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !hits(types, reach, probe, #[trigger] row@[i])))]
+    for &(reached, edit) in row {
+        if reached.includes(reach) && probe.answered_by(edit, types) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Edits {
     /// Whether every edit that dynamic code published satisfies `test`.
     pub(super) fn all(
         &self,
@@ -138,21 +206,10 @@ impl Edits {
             .filter(|(reach, _)| *reach == Reach::Dynamic)
             .all(|&(_, edit)| test(edit))
     }
-
-    fn touches(&self, types: &TypeTable, reach: Reach, probe: Probe, name: Option<NameId>) -> bool {
-        let Some(row) = self.0.get(Fact::Property(name).key().1) else {
-            return false;
-        };
-        for &(reached, edit) in row {
-            if reached >= reach && probe.answered_by(edit, types) {
-                return true;
-            }
-        }
-        false
-    }
 }
 
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
     pub(super) fn bucket(self) -> Option<NameId> {
         match self {
             Self::Field(id) | Self::Symbol(id) => Some(id),
@@ -176,6 +233,7 @@ impl Property {
             Self::Any
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && other.names(types, k) ==> out))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
@@ -192,14 +250,20 @@ impl Property {
             | (Field(_) | Item(_) | Element, Text)
             | (Text, Field(_) | Item(_) | Element) => true,
             (Field(name), Item(position)) | (Item(position), Field(name)) => {
-                matches!(perry_mir::array_index(types.bytes(name)), Some(i) if i == position)
+                match perry_mir::array_index(types.bytes(name)) {
+                    Some(i) => i == position,
+                    None => false,
+                }
             }
-            (Field(name), Element) | (Element, Field(name)) => types.numeric(name),
+            (Field(name), Element) | (Element, Field(name)) => {
+                perry_mir::array_index(types.bytes(name)).is_some() || types.numeric(name)
+            }
             _ => self == other,
         }
     }
 
     /// The least length of a list of which this key names only items.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && !(k is Entry) ==> item(k, out as nat) || out == u32::MAX))]
     fn extent(self, types: &TypeTable) -> u32 {
         let position = match self {
             Self::Field(name) => perry_mir::array_index(types.bytes(name)),
@@ -213,6 +277,7 @@ impl Property {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |k: Name, n: nat| #[trigger] self.names(types, k) ==> !#[trigger] item(k, n)))]
     fn names_item(self, types: &TypeTable) -> bool {
         match self {
             Self::Field(name) => perry_mir::array_index(types.bytes(name)).is_some(),
@@ -222,37 +287,12 @@ impl Property {
     }
 }
 
-impl Property {
-    pub(in crate::engine) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
-        match expr.known_symbol() {
-            Some(name) => Property::Symbol(types.intern_name(&name)),
-            None => Property::AnySymbol,
-        }
-    }
-
-    pub(super) fn unresolved(self) -> Self {
-        match self {
-            Self::Argument(_) => Self::Any,
-            _ => self,
-        }
-    }
-
-    /// The property that a computed key of type `ty` names.
-    pub(super) fn computed(types: &mut TypeTable, ctx: &Context, ty: Ty) -> Option<Self> {
-        match types.kind(ty) {
-            TyKind::Bottom => None,
-            TyKind::Literal(name) => Some(Self::Field(types.intern_symbol(ctx, name))),
-            TyKind::Symbol => Some(Self::AnySymbol),
-            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => Some(Self::Element),
-            _ if types.converts_to_text(ty) => Some(Self::Text),
-            _ => Some(Self::Any),
-        }
-    }
-}
-
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Needs {
     /// What the storage of an object needs after an edit.
-    pub(super) fn of((change, key): Edit, types: &TypeTable) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
+    pub(super) fn of(edit: Edit, types: &TypeTable) -> Self {
+        let (change, key) = edit;
         let length = match change {
             Change::Value => key.extent(types),
             Change::Absent if !key.names_item(types) => 0,
@@ -268,6 +308,7 @@ impl Needs {
     }
 
     /// What the storage of an object needs after dynamic code edits it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
     pub(super) fn of_dynamic(edit: Edit, types: &TypeTable) -> Self {
         let needs = Self::of(edit, types);
         match edit.0 {
@@ -279,6 +320,7 @@ impl Needs {
 
 /// What the storage of an object needs after a write.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Needs {
     /// The least length of a list that the write neither resizes nor leaves with a hole.
     length: u32,
@@ -294,6 +336,7 @@ impl Needs {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.within(out), other.within(out)))]
     pub(super) fn join(self, other: Self) -> Self {
         let length = if self.length < other.length {
             other.length
@@ -307,6 +350,7 @@ impl Needs {
     }
 
     /// The layout that an object with `layout` has to take.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_none() ==> self.met(layout), out matches Some(next) ==> !self.met(layout) && self.met(next)))]
     pub(super) fn reshaped(self, types: &TypeTable, layout: Layout) -> Option<Layout> {
         match layout {
             Layout::Tuple(slots) if types.ty_slice(slots).len() < self.length as usize => {

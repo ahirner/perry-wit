@@ -41,6 +41,9 @@ impl<I, T> View for IdxVec<I, T> {
 impl<I, T> Default for IdxVec<I, T> {
     fn default() -> Self { IdxVec { data: Vec::new(), key: PhantomData } }
 }
+impl<I, T> IdxVec<I, T> {
+    pub fn push(&mut self, x: T) ensures final(self)@ == old(self)@.push(x) { self.data.push(x); }
+}
 impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
     open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }
 }
@@ -247,6 +250,18 @@ impl<T> HSet<T> {
     pub fn insert(&mut self, x: T) -> (fresh: bool) ensures fresh == !old(self)@.contains(x), final(self)@ == old(self)@.insert(x) { unimplemented!() }
     #[verifier::external_body]
     pub fn remove(&mut self, x: &T) -> (found: bool) ensures found == old(self)@.contains(*x), final(self)@ == old(self)@.remove(*x) { unimplemented!() }
+}
+}
+verus! {
+pub struct FxBuildHasher;
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+#[verifier::reject_recursive_types(S)]
+pub struct IndexSet<T, S>(PhantomData<(T, S)>);
+impl<T, S> View for IndexSet<T, S> { type V = Set<T>; uninterp spec fn view(&self) -> Set<T>; }
+impl<T, S> IndexSet<T, S> {
+    #[verifier::external_body]
+    pub fn insert(&mut self, x: T) -> (fresh: bool) ensures fresh == !old(self)@.contains(x), final(self)@ == old(self)@.insert(x) { unimplemented!() }
 }
 }
 pub mod utils { pub mod table { pub use super::super::HSet; } }

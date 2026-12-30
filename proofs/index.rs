@@ -29,7 +29,7 @@ proof fn decimals_read_back(v: nat)
     decreases v,
 {
     reveal_with_fuel(read, 2);
-    if v >= 10 { decimals_read_back(v / 10); assert(decimal(v).drop_last() == decimal(v / 10)); }
+    if v >= 10 { decimals_read_back(v / 10); assert(decimal(v).drop_last() == decimal(v / 10)); assert(power((decimal(v).len() - 1) as nat) == power((decimal(v / 10).len() - 1) as nat) * 10 || decimal(v / 10).len() == 1); }
 }
 proof fn canonicals_are_decimal(s: Seq<u8>)
     requires canonical(s),

@@ -55,6 +55,27 @@ impl<'e> Inputs<'e> {
     }
 }
 
+impl Property {
+    pub(in crate::engine) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
+        match expr.known_symbol() {
+            Some(name) => Self::Symbol(types.intern_name(&name)),
+            None => Self::AnySymbol,
+        }
+    }
+
+    /// The property that a computed key of type `ty` names.
+    pub(super) fn computed(types: &mut TypeTable, ctx: &Context, ty: Ty) -> Option<Self> {
+        match types.kind(ty) {
+            TyKind::Bottom => None,
+            TyKind::Literal(name) => Some(Self::Field(types.intern_symbol(ctx, name))),
+            TyKind::Symbol => Some(Self::AnySymbol),
+            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => Some(Self::Element),
+            _ if types.converts_to_text(ty) => Some(Self::Text),
+            _ => Some(Self::Any),
+        }
+    }
+}
+
 impl Heap<'_> {
     /// Whether dynamic code holds no reference to the object yet.
     pub(super) fn hides(&self, object: Ty) -> bool {
@@ -281,8 +302,9 @@ impl<'h> Solver<'h, '_> {
                     .collect(),
             };
             let mut added = Added::default();
-            let row = self.writes.entry((owner, site)).or_default();
-            if self.effects.link(call, &mut row.calls, &mut added) {
+            let calls = &mut self.writes.entry((owner, site)).or_default().calls;
+            if !calls.iter().any(|&id| *self.effects.call(id) == call) {
+                calls.push(self.effects.link(call, &mut added));
                 self.facts.mark(Fact::Writes(owner));
             }
             self.publish_writes(added);
@@ -344,7 +366,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {
-        let edit = (change, key.unresolved());
+        let edit = property::filed((change, key));
         self.facts.publish(Reach::Dynamic, edit);
         self.reshape_dynamic(Needs::of_dynamic(edit, self.types));
         let store = (edit, stored.ty());
@@ -374,7 +396,7 @@ impl<'h> Solver<'h, '_> {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
         let (change, key) = edit;
-        let edit = (change, key.unresolved());
+        let edit = property::filed((change, key));
         if !history.edits.contains(&edit) {
             history.edits.push(edit);
             self.facts.mark(Fact::Edits(object));
@@ -695,7 +717,7 @@ impl<'h> Solver<'h, '_> {
 
     /// Whether an accessor that the program defines can run when code reads `key` of `ty`.
     fn runs_accessor(&mut self, reader: InstanceId, ty: Ty, key: Property) -> bool {
-        self.changed(reader, ty, Probe::Descriptor(key))
+        self.changed(reader, ty, Probe::Accessor(key))
             || self.is_boxed(ty)
                 && self.index.classes.values().any(|class| {
                     (class.members.iter()).any(|(member, _)| {

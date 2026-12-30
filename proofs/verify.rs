@@ -12,6 +12,8 @@ macro_rules! checked {
 
 extern crate self as perry_mir;
 extern crate self as pliron;
+extern crate self as indexmap;
+extern crate self as rustc_hash;
 use crate as engine;
 use crate as solve;
 
@@ -30,13 +32,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(index, "../runtime/abi/src/json/index.rs", "index.rs");
 use index::{array_index, array_position};
 checked!(join, "../runtime/abi/src/join.rs", "join.rs");
-checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
-use execution::{Delivery, Execution};
 checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
-use events::Reader;
-checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
-use property::{Part, Property, Provenance};
-type Key = (Part, Property);
 #[verifier::loop_isolation(false)]
 mod dense {
     use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
@@ -44,21 +40,17 @@ mod dense {
     include!("dense.rs");
 }
 checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
+checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
+checked!(effects, "../crates/perry-frontend/src/engine/solve/effects.rs", "effects.rs");
 checked!(rows, "../crates/perry-frontend/src/engine/plans/rows.rs", "rows.rs");
 checked!(function_ids, "../crates/perry-frontend/src/engine/function_ids.rs", "function_ids.rs");
-checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
-use scheduling::Worklist;
-mod sites { pub(crate) use crate::adapters::Invocation; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
-mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
-checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
 checked!(range, "../runtime/abi/src/layout/range.rs", "range.rs");
 use range::Range;
-use property::Value;
 use events::Fact;
-type Facts = adapters::Facts<locations::Locations, Fact>;
+type Facts = adapters::Facts<IdxVec<LocId, Ty>, Fact>;
 checked!(locations, "../crates/perry-frontend/src/engine/solve/locations.rs", "locations.rs");
 mod lower { pub(crate) use crate::adapters::lowering::*; checked!(objects, "../crates/perry-frontend/src/lower/objects.rs"); }
 mod heap { pub(crate) type ObjectId = u32; }

@@ -2,8 +2,18 @@ use vstd::prelude::*;
 verus! {
 pub broadcast proof fn pop_push<T>(s: Seq<T>)
     requires s.len() > 0,
-    ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s,
+    ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s, s.contains(s.last()),
+{ assert(s[s.len() - 1] == s.last()); }
+
+pub broadcast proof fn first_contained<T>(s: Seq<T>)
+    requires s.len() > 0,
+    ensures s.contains(#[trigger] s[0]),
 {}
+
+pub broadcast proof fn pop_contains<T>(s: Seq<T>, x: T)
+    requires s.len() > 0,
+    ensures #![trigger s.contains(x), s.subrange(0, s.len() - 1)] #![trigger s.subrange(0, s.len() - 1).contains(x)] s.contains(x) <==> s.subrange(0, s.len() - 1).contains(x) || x == s.last(),
+{ broadcast use vstd::seq_lib::lemma_seq_contains_after_push; pop_push(s); }
 
 pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
     requires s.len() > 0, s.no_duplicates(),

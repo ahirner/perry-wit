@@ -3,6 +3,7 @@ use crate::engine::types::NameId;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum DynamicSource {
     CallableProperty,
     PrototypeConversion,
@@ -13,18 +14,22 @@ pub(super) enum DynamicSource {
 
 impl DynamicSource {
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) const CONVERSION_KEYS: [&str; 3] = ["toString", "valueOf", "__proto__"];
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn conversion_key(name: &str) -> bool {
     CONVERSION_KEYS.contains(&name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     Source(DynamicSource),
     Flag(Flag),
@@ -45,6 +50,7 @@ pub(super) enum Fact {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Flag {
     Escape(TemplateId),
     /// The template's function values are dynamic objects from their creation.
@@ -63,6 +69,7 @@ pub(super) const KINDS: usize = 16;
 
 impl Fact {
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(k => ensures k == self.key(), k.0 < KINDS, k.1 <= u32::MAX + 1))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),
