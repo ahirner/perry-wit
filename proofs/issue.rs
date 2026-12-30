@@ -300,12 +300,12 @@ impl<'a> Instructions<'a> {
                 Effect::Compute(c,r)=>source[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
                 Effect::Literal(r,v)=>source[i as int]==Effect::Literal(r,v),
                 Effect::Allocate(r,init)=>{
-                    use crate::fact::{Fact,Datum};
+                    use crate::fact::Fact;
                     let e=source[i as int];
                     let b=self.plan.owner;
                     e matches Effect::Allocate(k,t) && k==r && init==self.dispatch.types.form(t) && init.classified() &&
-                        forall |group:u32| #[trigger] e.produces(b,i as int,group,Fact::Publish(b.at(r),Datum::Value(crate::Value{ty:t,origin:
-                            crate::Provenance::Object(crate::OriginId::allocation(b,i,r,group))})))
+                        forall |group:u32| #[trigger] e.produces(b,i as int,group,Fact::Publish(b.at(r),crate::Value{ty:t,origin:
+                            crate::Provenance::Object(crate::OriginId::allocation(b,i,r,group))}))
                 },
             }
         }

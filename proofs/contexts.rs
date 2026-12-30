@@ -124,15 +124,20 @@ impl Context {
         self.via matches Some((_,_,v)) ==> forall |a:RegisterPlan| #[trigger] v@.contains(a) ==> a.authorized::<I>(p,t)
     }
 }
+impl Context {
+    #[verifier::opaque]
+    pub(super) open spec fn follows(self,p:History,d:&Dispatch,prior:Seq<Context>)->bool {
+        match self.via {
+            None => self.initial(),
+            Some((o,j,v)) => exists |parent:Context| prior.contains(parent) && parent.actor==o &&
+                #[trigger] parent.applies(p,d,self,j,v@)
+        }
+    }
+}
 pub(super) open spec fn derived<I:Interner>(p:History,d:&Dispatch,w:Seq<Context>)->bool {
     forall |i:int| 0<=i<w.len() ==> {
         let x=#[trigger] w[i];
-        &&& x.basis(d) && x.supports::<I>(p,d.types)
-        &&& match x.via {
-            None=>x.initial(),
-            Some((o,j,v))=>exists |parent:Context| w.take(i).contains(parent) && parent.actor==o &&
-                #[trigger] parent.applies(p,d,x,j,v@)
-        }
+        x.basis(d) && x.supports::<I>(p,d.types) && x.follows(p,d,w.take(i))
     }
 }
 impl Contexts {

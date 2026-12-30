@@ -80,10 +80,7 @@ pub(crate) struct Record {
     pub(crate) rows: usize,
 }
 
-pub(crate) struct Columns {
-    fields: Vec<Column>,
-    positions: HashMap<usize, usize>,
-}
+pub(crate) type Columns = HashMap<usize, usize>;
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -91,62 +88,44 @@ enum Input {
     Types,
 }
 
-impl Columns {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).valid(),terms@.len()>0,
-        ensures ok==old(self).has(key),final(self).valid(),
-          forall |n| #[trigger] final(self).has(n)==old(self).has(n) &&
-              final(self).values(n)==if n==key && ok {join(old(self).values(n),terms@.to_set(),child)} else {old(self).values(n)}
+impl Record {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).building(keys),terms@.len()>0,
+        ensures ok==old(self).column(keys,key).0,final(self).building(keys),
+        forall |n| #[trigger] final(self).column(keys,n)==if n==key && ok {
+            (true,join(old(self).column(keys,n).1,terms@.to_set(),child))
+        }else{old(self).column(keys,n)}
     ))]
-    pub(crate) fn write(&mut self, key: NameId, terms: &[Ty], child: Option<Child>) -> bool {
-        let Some(&j) = self.positions.get(&key.index()) else {
+    pub(crate) fn write(
+        &mut self,
+        keys: &Columns,
+        key: NameId,
+        terms: &[Ty],
+        child: Option<Child>,
+    ) -> bool {
+        let Some(&j) = keys.get(&key.index()) else {
             return false;
         };
-        let col = &mut self.fields[j];
-        col.data.include(terms, child);
-        proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n)==
-                if n==key {join(old(self).values(n),terms@.to_set(),child)} else {old(self).values(n)} by {
-                if n==key {assert(self.values(n) =~= join(old(self).values(n),terms@.to_set(),child));}
-            }
-        }
+        self.fields[j].data.include(terms, child);
         true
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
-        out matches Some(row) ==> row.exact(|n|self.has(n),|n|self.values(n)),
-        out.is_some()==(forall |n| #[trigger] self.has(n) ==> self.values(n).0!=Set::<Ty>::empty())
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.building(_keys),
+        ensures out==(forall |n| (#[trigger] self.column(_keys,n)).0 ==> self.column(_keys,n).1.0.len()>0)
     ))]
-    pub(crate) fn finish(self) -> Option<Record> {
-        if let Some(_i) = self.fields.iter().position(
+    pub(crate) fn complete(&self, _keys: &Columns) -> bool {
+        let gap = self.fields.iter().position(
             #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.data.alternatives@.len()==0)))]
             |c:&Column| ->bool {c.data.alternatives.is_empty()}
-        ) {
-            proof_decl! {
-                let ghost n=self.fields@[_i as int].name;
-                assert(self.has(n)); assert(self.values(n)==empty());
-            }
-            return None;
-        }
-        let row = Record {
-            fields: self.fields,
-            rows: 1,
-        };
+        );
         proof_decl! {
-            assert forall |n:NameId| #[trigger] self.has(n) implies self.values(n).0!=Set::<Ty>::empty() by {
-                let v=self.fields@[self.positions@[n.at()] as int].data.alternatives@;
-                assert(v.len()>0); assert(v.contains(v[0])); assert(self.values(n).0.contains(v[0]));
-            }
-            assert(indexed(row.fields@,self.positions@));
-            assert forall |n:NameId| #[trigger] row.has(n)==self.has(n) by {
-                if self.has(n) {assert((|c:Column| c.key()==n)(row.fields@[self.positions@[n.at()] as int]));}
-            }
-            assert(row.exact(|n|self.has(n),|n|self.values(n)));
+            assert forall |i:int| 0<=i<self.width() implies
+                ((#[trigger] self.fields@[i]).profile().0.len()==0) == (self.fields@[i].data.alternatives@.len()==0)
+                by { self.fields@[i].data.alternatives@.lemma_cardinality_of_empty_set_is_0(); }
+            if let Some(i)=gap {assert(self.column(_keys,self.fields@[i as int].name).0);}
         }
-        Some(row)
+        gap.is_none()
     }
-}
 
-impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires i<self.width(),ensures out==self.missing(i as int)))]
     pub(crate) fn optional(&self, i: usize) -> bool {
         self.fields[i].required_through < self.rows
@@ -173,32 +152,26 @@ pub(super) fn wit_field(name: NameId, ty: Ty, optional: bool) -> ObjectProp {
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.product(shapes@,out)))]
     pub(crate) fn merge_records(&self, shapes: &[PropertiesId]) -> Record {
-        let columns = self.collect_columns(shapes, Input::Types);
-        let row = Record {
-            fields: columns.fields,
-            rows: shapes.len(),
-        };
-        proof_decl! { assert(self.columns(shapes@,seq![],Input::Types,columns.positions@,row.fields@)); assert(self.product(shapes@,row)); }
-        row
+        self.collect_columns(shapes, Input::Types).0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial(self.data.props(shape))))]
-    pub(crate) fn initial_columns(&self, shape: PropertiesId) -> Columns {
-        let c = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.0.building(&out.1),
+        forall |n| #[trigger] out.0.column(&out.1,n)==(present(self.data.props(shape),n),empty())))]
+    pub(crate) fn initial_columns(&self, shape: PropertiesId) -> (Record, Columns) {
+        let (row, keys) = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
         proof_decl! {
-            assert(c.valid());
-            assert forall |n| #[trigger] c.has(n)==present(self.data.props(shape),n) && c.values(n)==empty() by {
+            assert forall |n| #[trigger] row.column(&keys,n)==(present(self.data.props(shape),n),empty()) by {
                 let f=|p:PropertiesId|present(self.data.props(p),n);
                 assert(f(seq![shape][0])==f(shape));
-                assert(c.values(n)==empty());
+                assert(row.column(&keys,n).1==empty());
             }
         }
-        c
+        (row, keys)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures hash_map_inv(&out.positions),
-        self.columns(shapes@,seq![],mode,out.positions@,out.fields@)))]
-    fn collect_columns(&self, shapes: &[PropertiesId], mode: Input) -> Columns {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures hash_map_inv(&out.1),out.0.rows==shapes@.len(),
+        self.columns(shapes@,seq![],mode,out.1@,out.0.fields@)))]
+    fn collect_columns(&self, shapes: &[PropertiesId], mode: Input) -> (Record, Columns) {
         let mut positions = HashMap::<usize, usize>::default();
         let initial = match shapes.first() {
             Some(&p) => self.object_slice(p).len(),
@@ -241,6 +214,12 @@ impl TypeTable {
                 }
             }
         }
-        Columns { fields, positions }
+        (
+            Record {
+                fields,
+                rows: shapes.len(),
+            },
+            positions,
+        )
     }
 }

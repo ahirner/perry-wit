@@ -44,10 +44,8 @@ impl Kernel {
             cells: Vec::with_capacity(roots),
             memo: HashMap::default(),
         };
-        self.agenda.push(Fact::Publish(
-            UNDEFINED,
-            Datum::Value(Value::scalar(Ty::VOID)),
-        ));
+        self.agenda
+            .push(Fact::Publish(UNDEFINED, Value::scalar(Ty::VOID)));
         proof_decl! {reveal(Tables::ranges);
         assert(tables.index()=~=Map::empty()) by {reveal(vstd::std_specs::hash::hash_map_deep_view_impl);}
         assert(self.run(code@,types,tables));}
@@ -195,7 +193,7 @@ impl Kernel {
 }
 
 use super::agenda::Invocation;
-use super::fact::{Datum, Fact, Use};
+use super::fact::{Fact, Use};
 use super::member::{Key, Port};
 use super::packet::{Interface, Names, Store};
 use super::property::{Part, Property, Value};

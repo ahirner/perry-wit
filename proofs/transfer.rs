@@ -40,13 +40,13 @@ impl Transfer {
     }
     pub(super) open spec fn informs(self,z:Self)->bool { self.notified(z,z.history()) }
     pub(super) open spec fn causes(self,r:Reader,f:Fact)->bool {
-        !self.facts().contains(f) && (crate::index::owner(f) matches Some(n) && self.listens(n,r))
+        crate::index::owner(f) matches Some(n) && self.listens(n,r)
     }
     pub(super) open spec fn notified(self,z:Self,h:History)->bool {
         &&& self.readers==z.readers && self.history().is_prefix_of(h)
         &&& self.history()==h ==> self.ready==z.ready
         &&& forall |r:Reader| #[trigger] z.ready@.contains(r) ==
-            (self.ready@.contains(r) || h.any(|f:Fact|self.causes(r,f)))
+            (self.ready@.contains(r) || h.skip(self.history().len() as int).any(|f:Fact|self.causes(r,f)))
         &&& forall |i:Node,r:Reader| #[trigger] self.listens(i,r) ==>
             z.listens(i,r) && (z.pending().contains(r) || crate::index::history(self.history(),i)==crate::index::history(h,i))
     }
@@ -76,6 +76,12 @@ impl Dispatch<'_> {
         &&& forall |k:int| #![trigger key.1[k]] #![trigger layout.1[k]] 0<=k<n ==> (key.1[k] matches Some(h) ==> layout.1[k]==h)
     }
 }
+impl<I:Interner> Layouts<I> {
+    spec fn current(self,p:History,t:&TypeTable)->bool {
+        &&& self.checks.current(p,t) && self.render.sealed(t,self.checks.recipes())
+        &&& self.lifetimes matches Some(l) ==> l.valid(p,t)
+    }
+}
 struct Observations(History,Seq<crate::OriginId>);
 impl Observations {
     spec fn arranges<I:Interner>(self,d:&Dispatch,w:Seq<Context>,i:int,v:FramePlan)->bool {
@@ -102,7 +108,7 @@ impl Observations {
             let n=request(p,i,s[i]);
             let at=o.at(self.0,d,i as u32);
             (i<p.len() ==> candidate.site.access==crate::site::Access::Validate(p[i])) &&
-            candidate.addressing.valid() && chooses::<I>(self.0,at,t,n,candidate,candidate.kept)
+            chooses::<I>(self.0,at,t,n,candidate,candidate.kept)
         }
     }
     spec fn routes(self,d:&Dispatch,w:Seq<Context>,x:InstanceId,v:Seq<RegisterPlan>,xs:Seq<usize>)->bool {

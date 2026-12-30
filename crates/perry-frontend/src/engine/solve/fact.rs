@@ -11,13 +11,6 @@ use super::{
 use crate::engine::types::{Aggregate, TyKind, TypeTable};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Datum {
-    Value(Value),
-    Descriptor(Part, Property),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
     Copy(Slot),
     Resume(Selector, Slot),
@@ -39,10 +32,9 @@ pub(super) enum Use {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Fact {
-    Publish(Slot, Datum),
+    Publish(Slot, Value),
     Consume(Slot, Use),
     Site(Access),
-    Declare(Slot, Part, Property),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -50,10 +42,9 @@ impl Fact {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==select(group,r)))]
     pub(super) fn member(group: u32, r: Reference) -> Self {
         match (r.edit.part(), r.edit.port()) {
-            (Part::Presence, Port::Read(at)) => Self::Publish(
-                at,
-                Datum::Value(Value::scalar(crate::engine::types::Ty::BOOLEAN)),
-            ),
+            (Part::Presence, Port::Read(at)) => {
+                Self::Publish(at, Value::scalar(crate::engine::types::Ty::BOOLEAN))
+            }
             _ => Self::Consume(
                 r.storage(),
                 Use::Select(
@@ -111,7 +102,7 @@ impl Fact {
                         Selector::Member(Part::Getter | Part::Setter, _)
                     ) =>
                     {
-                        Publish(target, Datum::Value(Value::dynamic(Provenance::Open)))
+                        Publish(target, Value::dynamic(Provenance::Open))
                     }
                     _ => Consume(source, Use::Copy(target)),
                 })
@@ -143,23 +134,16 @@ impl Use {
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==access(site)))]
 fn observe(site: Access) -> Fact {
     match (site.object, site.port) {
-        (Object::Exposed, Port::Read(r)) => {
-            Fact::Publish(r, Datum::Value(Value::dynamic(Provenance::Open)))
-        }
+        (Object::Exposed, Port::Read(r)) => Fact::Publish(r, Value::dynamic(Provenance::Open)),
         _ => Fact::Site(site),
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,d,f)))]
-fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option<Fact> {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,v,f)))]
+fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Directories) -> Option<Fact> {
     use crate::engine::types::Ty;
     use Fact::*;
     let out = rule.output();
-    let v = match d {
-        Datum::Descriptor(p, k) if matches!(rule, Use::Copy(_)) => return Some(Declare(out, p, k)),
-        Datum::Descriptor(..) => return None,
-        Datum::Value(v) => v,
-    };
     let value = match rule {
         Use::Copy(_) => v,
         Use::Resolve(id, _) if v.ty != Ty::PENDING => Value {
@@ -224,7 +208,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                     _ if known => return None,
                     _ => Value::scalar(Ty::VOID),
                 };
-                return Some(Publish(out, Datum::Value(fallback)));
+                return Some(Publish(out, fallback));
             }
             if let (Property::Field(n), TyKind::Native(h)) = (key, k) {
                 use super::root::Getter;
@@ -237,7 +221,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                     } else {
                         Value::scalar(Ty::NUMBER)
                     };
-                    return Some(Publish(out, Datum::Value(value)));
+                    return Some(Publish(out, value));
                 }
             }
             match key {
@@ -310,5 +294,5 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             }));
         }
     };
-    Some(Publish(out, Datum::Value(value)))
+    Some(Publish(out, value))
 }

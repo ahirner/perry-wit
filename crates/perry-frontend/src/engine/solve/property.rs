@@ -19,7 +19,6 @@ pub(super) enum Part {
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Property {
     Field(NameId),
-    Argument(u32),
     Symbol(NameId),
     AnySymbol,
     Item(u32),
@@ -75,8 +74,6 @@ impl Property {
         match (self, other) {
             (Any, _)
             | (_, Any)
-            | (Argument(_), _)
-            | (_, Argument(_))
             | (AnySymbol, Symbol(_))
             | (Symbol(_), AnySymbol)
             | (Item(_), Element)
@@ -152,14 +149,4 @@ pub(super) enum Provenance {
     Inherited(u32, NameId),
     Open,
     Key(Property),
-}
-
-impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==canonical(self),forall |t:&TypeTable,n:Name| #[trigger] self.names(t,n) ==> out.names(t,n)))]
-    pub(super) fn unresolved(self) -> Self {
-        match self {
-            Self::Argument(_) => Self::Any,
-            _ => self,
-        }
-    }
 }

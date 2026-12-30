@@ -170,12 +170,19 @@ fn check_growth(mut compile: impl FnMut(usize) -> [usize; 3]) {
 }
 
 impl Kernel {
-    fn describe(&mut self, slot: Slot, part: Part, property: Property) {
-        self.agenda.push(fact::Fact::Declare(slot, part, property));
+    fn capability(&mut self, base: Slot, key: Slot, part: Part, port: Port<Slot>) {
+        self.agenda.push(fact::Fact::Consume(
+            base,
+            fact::Use::Capability(0, OriginId::module(0), key, part, port),
+        ));
         self.flush();
     }
-    fn descriptors(&self, slot: Slot) -> Vec<(Part, Property)> {
-        self.rows.descriptors(slot)
+}
+
+fn key_value(key: Property) -> Value {
+    Value {
+        ty: Ty::NUMBER,
+        origin: Provenance::Key(key),
     }
 }
 
@@ -253,7 +260,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
 #[test]
 fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     let mut g = Kernel::default();
-    let mut types = TypeTable::fixture();
+    let types = TypeTable::fixture();
     let child = Object::Local(g.object());
     let [a, b, pair, chain, slot] = [(); 5].map(|_| g.slot());
     g.edge(a, pair);
@@ -261,88 +268,115 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
     g.access(&types, child, Selector::Prototype, Port::Read(chain));
     assert_eq!(g.read(chain, owner(), &types), Evidence::Pending);
     g.access(&types, child, Selector::Prototype, Port::Write(slot));
-    let base = Value::dynamic(Provenance::Object(g.object()));
+    let id = g.object();
+    let base = Value::dynamic(Provenance::Object(id));
     g.add(slot, base);
     assert_eq!(g.wave(), [Reader(owner(), 0)]);
     assert_eq!(g.values(chain), [base]);
-    let name = Property::Field(types.intern_name("late"));
-    g.describe(a, Getter, name);
+    let [key, unknown, descriptor, getter, setter, data] = [(); 6].map(|_| g.slot());
+    let saved = Value::dynamic(Provenance::Object(g.object()));
+    g.add(descriptor, saved);
+    g.add(key, key_value(Property::item(4)));
+    g.add(a, base);
+    g.capability(a, key, Descriptor, Port::Write(descriptor));
     g.edge(pair, chain);
-    for i in [0, 1] {
-        g.describe(a, Setter, Property::Argument(i));
-    }
-    assert_eq!(
-        g.descriptors(a),
-        [
-            (Getter, name),
-            (Setter, Property::Argument(0)),
-            (Setter, Property::Argument(1))
-        ]
+    g.capability(chain, key, Getter, Port::Read(getter));
+    g.capability(chain, unknown, Setter, Port::Read(setter));
+    g.access(
+        &types,
+        Object::Local(id),
+        Member(Data, Property::item(4)),
+        Port::Read(data),
     );
-    assert_eq!(
-        g.descriptors(chain),
-        [(Getter, name), (Setter, Property::Any)]
-    );
+    assert_eq!(g.values(getter), [saved]);
+    assert!(g.values(setter).is_empty());
+    assert_eq!(g.values(data), [Value::dynamic(Provenance::Open)]);
+    g.add(unknown, Value::scalar(Ty::STRING));
+    g.add(unknown, Value::scalar(Ty::NUMBER));
+    assert_eq!(g.values(setter), [saved]);
     assert_eq!(g.values(chain), [base]);
+    assert_eq!(
+        g.rows
+            .accesses()
+            .filter(|a| a.property == Member(Setter, Property::Any))
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn accessor_connections_follow_growth_on_the_same_call_edge() {
     let mut g = Kernel::default();
-    let mut types = TypeTable::fixture();
-    let [prior, other, added, actuals, receiver] = [(); 5].map(|_| g.slot());
-    let name = Property::Field(types.intern_name("existing"));
-    g.describe(prior, Data, Property::Any);
-    g.describe(prior, Getter, name);
-    g.describe(added, Setter, name);
+    let types = TypeTable::fixture();
+    let [
+        prior,
+        other,
+        added,
+        actuals,
+        receiver,
+        key,
+        target,
+        unrelated,
+    ] = [(); 8].map(|_| g.slot());
+    g.add(key, key_value(Property::item(1)));
+    let mut descriptors = Vec::new();
+    for at in [prior, added, other] {
+        let obj = g.object();
+        g.add(at, Value::dynamic(Provenance::Object(obj)));
+        let slot = g.slot();
+        let value = Value::dynamic(Provenance::Object(g.object()));
+        g.add(slot, value);
+        descriptors.push(value);
+        g.capability(at, key, Descriptor, Port::Write(slot));
+    }
     g.edge(prior, actuals);
-    g.edge(other, actuals);
     g.edge(actuals, receiver);
-    assert_eq!(
-        g.descriptors(receiver),
-        [(Data, Property::Any), (Getter, name)]
-    );
-    g.read(receiver, owner(), &types);
+    g.capability(receiver, key, Getter, Port::Read(target));
+    g.capability(other, key, Getter, Port::Read(unrelated));
+    assert_eq!(g.values(target), descriptors[..1]);
+    g.read(target, owner(), &types);
     g.edge(added, actuals);
     assert_eq!(g.wave(), [Reader(owner(), 0)]);
     g.edge(actuals, receiver);
-    assert_eq!(
-        g.descriptors(receiver),
-        [(Data, Property::Any), (Getter, name), (Setter, name)]
-    );
-    assert!(g.descriptors(other).is_empty());
+    assert!(g.wave().is_empty());
+    assert_eq!(g.values(target), descriptors[..2]);
+    assert_eq!(g.values(unrelated), descriptors[2..]);
 }
 
 #[test]
-fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
+fn descriptor_derivations_survive_late_consumers_and_cycles() {
     for count in [8, 16, 32] {
         let mut g = Kernel::default();
-        let mut types = TypeTable::fixture();
-        let [source, early, late] = [(); 3].map(|_| g.slot());
+        let [source, early, late, base, descriptor] = [(); 5].map(|_| g.slot());
+        let receiver = g.object();
+        g.add(base, Value::dynamic(Provenance::Object(receiver)));
+        g.capability(base, late, Descriptor, Port::Write(descriptor));
         g.edge(source, early);
+        let start = g.rows.offers;
         let mut keys = Vec::new();
         for i in 0..count {
             if i == count / 2 {
                 g.edge(early, late);
                 g.edge(late, early);
             }
-            let key = Property::Field(types.intern_name(&format!("p{i}")));
-            keys.push((Data, key));
-            g.describe(source, Data, key);
-            assert_eq!(g.descriptors(early), keys);
+            keys.push(key_value(Property::item(i)));
+            g.add(source, keys[i]);
+            assert_eq!(g.values(early), keys);
             g.edge(source, early);
         }
-        assert_eq!(g.descriptors(late), keys);
-        assert_eq!(g.rows.offers, 4 * count);
-        for i in [0, 1] {
-            g.describe(source, Data, Property::Argument(i));
+        assert_eq!(g.values(late), keys);
+        assert_eq!(g.rows.offers - start, 4 * count);
+        let unknown = [Ty::STRING, Ty::NUMBER].map(Value::scalar);
+        for value in unknown {
+            g.add(source, value);
         }
-        assert!(
-            g.descriptors(source)
-                .ends_with(&[(Data, Property::Argument(0)), (Data, Property::Argument(1))])
-        );
-        keys.push((Data, Property::Any));
-        assert_eq!(g.descriptors(late), keys);
+        assert!(g.values(source).ends_with(&unknown));
+        let writes: Vec<_> = g.rows.accesses().map(|a| a.property).collect();
+        let mut expected: Vec<_> = (0..count)
+            .map(|i| Member(Descriptor, Property::item(i)))
+            .collect();
+        expected.push(Member(Descriptor, Property::Any));
+        assert_eq!(writes, expected);
     }
 }
 
@@ -1219,22 +1253,22 @@ fn growing_source_sets_deliver_only_changed_members() {
         let mut keys = Vec::new();
         for i in 0..n {
             let source = slots[(i * 17) % n];
-            let key = Property::item(i);
-            keys.push((Data, key));
-            g.describe(source, Data, key);
+            let key = key_value(Property::item(i));
+            keys.push(key);
+            g.add(source, key);
             for _ in 0..if i == 0 { n } else { 2 } {
                 g.edge(source, receiver);
             }
         }
-        assert_eq!(g.descriptors(receiver), keys);
+        assert_eq!(g.values(receiver), keys);
         assert_eq!(g.rows.offers, 2 * n);
         for &source in &slots {
             g.edge(source, receiver);
         }
         assert_eq!(g.rows.offers, 2 * n);
-        let late = Property::item(n);
-        g.describe(slots[0], Data, late);
-        assert_eq!(g.descriptors(receiver).last(), Some(&(Data, late)));
+        let late = key_value(Property::item(n));
+        g.add(slots[0], late);
+        assert_eq!(g.values(receiver).last(), Some(&late));
         g.edge(receiver, escapes);
         for &source in &slots {
             let v = Value::dynamic(Provenance::Object(g.object()));

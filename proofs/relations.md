@@ -148,7 +148,7 @@ The work queue has one obligation. At every boundary its processed facts and out
 
 ## Closure
 
-The [direct model](fact.rs) has four kinds of facts. A register publishes a value or descriptor. A consumer copies a register, selects a member, waits for a key or applies an operation. A declaration gives the original descriptor. An access records a read or write at one object and key.
+The [direct model](fact.rs) has three kinds of facts. A register publishes a value. A consumer copies a register, selects a member, waits for a key or applies an operation. An access records a read or write at one object and key, including writes that install a descriptor.
 
 For a scalar operation, project each possible input onto the domains that affect its result. For example, a string operand makes addition concatenate. Numeric updates preserve the distinction between `bigint` and `number`. A binary operation subscribes to the right register once per distinct left domain. Arrival order cannot change the image of the operand pairs. An unproved domain or an incompatible numeric pair requires dynamic handling. The operation must still perform observable conversions or throw.
 
@@ -156,11 +156,11 @@ For a named read, a declared record field guarantees initial presence only if it
 
 A counter initialized at `n` and advanced only by unit increments reads `n + j` after `j` updates. When `0 ≤ n` and `n + j < limit ≤ 2³² − 1`, the body reads an array index and the next increment is still exact. Subscribe the guarded read to the upper bound. Each eligible bound contributes an indexed key. Every incompatible bound adds a general key, even if it arrives after the indexed access. The numeric register still reads the counter.
 
-A declaration projects its key. A publication and consumer at the same register produce their delivery. Matching data accesses on one identified object produce a directed copy. An unknown receiver has no identity with which to justify a copy. Reading it yields an open value. A write through it exposes its operand. Concrete alternatives still carry their reads and writes through aliases. An operation that returns a fresh object, such as a successful parse of a JSON record, supplies the allocation at its own frame and effect position even when its shape is dynamic.
+A publication and consumer at the same register produce their delivery. Matching data accesses on one identified object produce a directed copy. An unknown receiver has no identity with which to justify a copy. Reading it yields an open value. A write through it exposes its operand. Concrete alternatives still carry their reads and writes through aliases. An operation that returns a fresh object, such as a successful parse of a JSON record, supplies the allocation at its own frame and effect position even when its shape is dynamic.
 
 Assign any region labels to slots and allocations. A fact belongs to a region if that region contains all its operands, result and named objects. If each input fact belongs to a single region, each derivable fact does too. The labels can partition the heap arbitrarily and leave unreachable names unassigned. This excludes introducing a path between unrelated inputs by matching their unknown receivers.
 
-Redefining a property can replace a data slot with a getter. Reads of that key through any alias then require a runtime lookup. An unknown key can overlap any field. Write `R(x,y,f)` when such an interaction derives `f`. A projection uses `x = y`. For initial facts `S`,
+Redefining a property can replace a data slot with a getter. Reads of that key through any alias then require a runtime lookup. An unknown key can overlap any field. Write `R(x,y,f)` when such an interaction derives `f`. Each interaction has two distinct premises. For initial facts `S`,
 
 ```text
 step(X) = S ∪ { f | x,y ∈ X and R(x,y,f) }
@@ -171,17 +171,17 @@ The answer contains the seeds and is closed under all interactions. It lies insi
 
 `Transfer::finish` keeps admitted facts and a queue. Each fact has one position in insertion order. Register lookups use the opposite side of the same register. A named access merges the matching and wildcard positions on its object in order. A wildcard uses all opposite positions.
 
-For a new fact a, processed partners V and initial queue Q, an upper bound Z contains the updated queue exactly when it contains Q and every result R(a, b, f) with b in V or b = a. This equality for every Z fixes the queue contents. Each step reads the next matching position once. A duplicate probes the log once and leaves the queue unchanged.
+When a fresh fact a meets its earlier partners V, the log gains exactly those conclusions R(a, b, f) for b in V that were absent before. Each step reads the next matching position once. A duplicate probes the log once and leaves the queue unchanged.
 
 Only a fresh fact visits its earlier counterparts. A new copy replays old observations and receives future ones. Every possible new interaction is either admitted or queued. Each removal decreases the number of unoccupied entries or leaves that count fixed and shortens the queue. A registered reader becomes pending when its evidence changes. Absence decisions remain provisional until closure.
 
-For an old history F and fresh entries Δ, the new ordered pairs are F × Δ, Δ × F and Δ × Δ. The [arrival law](law.rs) charges the pair to its greater insertion index. A self-pair costs no lookup. Only a declaration produces its own projection. Reading a candidate and producing a consequence are separate events. The write and read ports determine the direction of a copy in either arrival order.
+For an old history F and fresh entries Δ, the new ordered pairs are F × Δ, Δ × F and Δ × Δ. The [arrival law](law.rs) charges the pair to its greater insertion index. A self-pair has no matching rule and costs no lookup. Reading a candidate and producing a consequence are separate events. The write and read ports determine the direction of a copy in either arrival order.
 
 ## Sharing a context
 
 Let q rename registers and leave heap identities fixed. Every interaction survives renaming. For the least closure C, this gives q(C(S)) ⊆ C(q(S)). Equality holds exactly when q(C(S)) is closed. New matches at a merged register can violate that condition.
 
-The [per-slot guarantee](quotient.rs) holds if each destination has a matching producer for each incoming fact. A tail call can have a different predecessor from the first activation. For a missing copy at an original destination, it suffices to find a source in the corresponding input class whose observations already arrive there. A value arrives unchanged. A descriptor arrives as a declaration. Each lifted interaction then holds at every original destination. Merging `id(a)` and `id(b)` fails this test when the inputs have distinct identities.
+The [per-slot guarantee](quotient.rs) holds if each destination has a matching producer for each incoming fact. A tail call can have a different predecessor from the first activation. For a missing copy at an original destination, it suffices to find a source in the corresponding input class whose observations already arrive there. Each copied value retains its identity. Each lifted interaction then holds at every original destination. Merging `id(a)` and `id(b)` fails this test when the inputs have distinct identities.
 
 Each dispatch round solves the simultaneous equations of its bodies and calls. In the least solution, a value reaches a slot exactly when a finite path of directed copies leads there from a seed or a computation producing that value. This accounts for mutual recursion, changed arguments and return paths of arbitrary length. A cycle of copies alone contributes nothing. The guarantee applies to the chosen abstract graph. Exactness against a separate unfolding requires the per-slot condition above.
 

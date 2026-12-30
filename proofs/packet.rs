@@ -21,7 +21,7 @@ use crate::{index::history, transfer::listeners};
 type Objects=Seq<OriginId>;
 type Log=Seq<Fact>;
 pub(super) type Batch=Seq<(PortId,Payload)>;
-type Entries=Seq<(PortId,Datum)>;
+type Entries=Seq<(PortId,Value)>;
 pub(super) open spec fn stamp(b:Batch)->Seq<Word>{b.map_values(|e:(PortId,Payload)|e.0.word(e.1))}
 proof fn separate(a:(PortId,Payload),b:(PortId,Payload))
     requires a.0.word(a.1)==b.0.word(b.1)
@@ -33,10 +33,10 @@ impl Payload {
     spec fn legal(self,n:nat)->bool {
         match self { Self::Plain(d)=>d.object() matches Some(o) ==> singleton(o),Self::Reference(_,i)=>i<n }
     }
-    spec fn read(self,x:Objects)->Datum {
+    spec fn read(self,x:Objects)->Value {
         match self {
             Self::Plain(d)=>d,
-            Self::Reference(ty,i)=>Datum::Value(crate::Value{ty,origin:Provenance::Object(x[i as int])}),
+            Self::Reference(ty,i)=>crate::Value{ty,origin:Provenance::Object(x[i as int])},
         }
     }
 }
@@ -46,7 +46,7 @@ spec fn covered(b:Batch,n:nat)->bool {
 spec fn values(b:Batch,x:Objects)->Entries {
     b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(x)))
 }
-spec fn datum(f:Fact)->Datum{match f {Fact::Publish(_,x)=>x,_=>arbitrary()}}
+spec fn datum(f:Fact)->Value{match f {Fact::Publish(_,x)=>x,_=>arbitrary()}}
 spec fn loads(p:PortId,r:Log)->Entries {
     r.map_values(|f:Fact|(p,datum(f)))
 }
@@ -55,7 +55,7 @@ spec fn loads(p:PortId,r:Log)->Entries {
 pub(super) open spec fn singleton(o:OriginId)->bool {(o.0.0==0 && o.0.1<u32::MAX) || o.0.0==u32::MAX-1 ||
     o.0.0<u32::MAX-2 && crate::relation::INPUT_BASE<=o.0.1<crate::relation::INPUT_BASE+crate::relation::LOCAL_LIMIT}
 spec fn transport(s:Entries,n:Names,x:Objects)->Entries {
-    s.map_values(|e:(PortId,Datum)| (e.0, match e.1.object() {
+    s.map_values(|e:(PortId,Value)| (e.0, match e.1.object() {
         Some(id) if singleton(id)=>e.1,
         Some(id)=>e.1.on(x[n.ids@[id.0] as int]),
         None=>e.1,
@@ -228,16 +228,11 @@ impl Store {
         self.source==z.source && self.atoms@.submap_of(z.atoms@) && z.valid()
     }
     pub(super) closed spec fn full(self)->bool {self.atoms@.len()>u32::MAX}
-    proof fn separates(self,a:Datum,b:Datum)
+    proof fn separates(self,a:Value,b:Value)
         ensures (a.atom()==b.atom())==(a==b),
             self.valid() && self.atoms@.contains_key(a.atom()) && self.atoms@.contains_key(b.atom()) ==>
                 (self.atoms@[a.atom()]==self.atoms@[b.atom()])==(a==b)
     {}
-}
-impl Datum {
-    spec fn posted(self,i:Slot)->Fact {
-        match self {Self::Descriptor(p,k)=>Fact::Declare(i,p,k),_=>Fact::Publish(i,self)}
-    }
 }
 type Return=Option<[Slot;3]>;
 struct Target { frame:InstanceId,exits:Return,x:Objects }
@@ -258,19 +253,19 @@ impl Interface {
     }
 }
 impl Target {
-    spec fn sends(self,p:PortId,d:Datum,m:Atoms,z:Facts)->bool {
+    spec fn sends(self,p:PortId,d:Value,m:Atoms,z:Facts)->bool {
         match p {
-            PortId::Register(r)=>z.contains(d.posted(match self.exits {Some(e)=>e@[r as int],None=>self.frame.at(r)})),
+            PortId::Register(r)=>z.contains(Fact::Publish(match self.exits {Some(e)=>e@[r as int],None=>self.frame.at(r)},d)),
             PortId::Field(i,k,destination)=>{
                 let receiver=self.x[i as int];
                 let at=Slot((if self.exits is None {(u32::MAX-1) as u32}else{(u32::MAX-2) as u32},m[d.atom()]));
-                &&& m.contains_key(d.atom()) && z.contains(d.posted(at))
+                &&& m.contains_key(d.atom()) && z.contains(Fact::Publish(at,d))
                 &&& z.contains(Fact::Site(Access{group:if destination is Some {receiver.0.0}else{0},object:Object::Local(if destination is Some {destination.unwrap()}else{receiver}),property:k,port:Port::Write(at)}))
             }
         }
     }
     spec fn produces(self,rows:Entries,m:Atoms,q:Facts,y:Facts)->bool {
-        generated(q,y,|z:Facts| rows.all(|e:(PortId,Datum)|self.sends(e.0,e.1,m,z)))
+        generated(q,y,|z:Facts| rows.all(|e:(PortId,Value)|self.sends(e.0,e.1,m,z)))
     }
 }
 impl Interface {

@@ -241,6 +241,7 @@ impl Contexts {
             reveal(Context::applies);
             assert(w[i as int].applies(p,d,request,j,registers@));
             assert(w.contains(w[i as int]));
+            assert(request.follows(p,d,w)) by {reveal(Context::follows);}
             assert forall |k:int| 0<=k<=w.len() implies #[trigger] z.take(k)==w.take(k) by {
                 assert(z.take(k) =~= w.take(k));
             }

@@ -1,5 +1,5 @@
 use super::{
-    fact::{Datum, Fact, Use},
+    fact::{Fact, Use},
     member::{Access, Object, Port},
     property::{Part, Property, Selector},
     *,
@@ -46,7 +46,7 @@ impl Kernel {
     }
 
     pub(super) fn add(&mut self, slot: Slot, value: Value) {
-        self.agenda.push(Fact::Publish(slot, Datum::Value(value)));
+        self.agenda.push(Fact::Publish(slot, value));
         self.flush();
     }
 

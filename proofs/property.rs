@@ -6,7 +6,7 @@ pub(crate) enum Name { Text(Seq<u8>), Symbol(NameId) }
 impl Property {
     pub(crate) open spec fn names(self, t: &TypeTable, k: Name) -> bool {
         match (self, k) {
-            (Property::Any | Property::Argument(_), _) => true,
+            (Property::Any, _) => true,
             (Property::Field(n), Name::Text(s)) => s == t.spelling(n),
             (Property::Item(i), Name::Text(s)) => crate::array_position(s) == Some(i),
             (Property::Element, Name::Text(s)) => crate::numeral(s),
@@ -17,10 +17,9 @@ impl Property {
         }
     }
     pub(crate) open spec fn positions(self) -> bool {
-        self is Any || self is Argument || self is Item || self is Element || self is Index
+        self is Any || self is Item || self is Element || self is Index
     }
 }
-pub(crate) open spec fn canonical(k: Property) -> Property { if k is Argument { Property::Any } else { k } }
 pub(crate) open spec fn meets(t: &TypeTable, a: Property, b: Property) -> bool {
     exists |k: Name| #[trigger] a.names(t, k) && b.names(t, k)
 }

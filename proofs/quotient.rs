@@ -1,6 +1,6 @@
 use vstd::prelude::*;
 verus! {
-use crate::fact::{Fact,Facts,Use,arrival,interaction,solution,closed};
+use crate::fact::{Fact,Facts,Use,interaction,solution,closed};
 use crate::member::{Key,Port};
 use crate::{Slot,TypeTable};
 
@@ -8,7 +8,7 @@ pub(super) type Rename=spec_fn(Slot)->Slot;
 impl Fact {
     pub(super) open spec fn sink(self)->Slot {
         match self {
-            Self::Publish(i,_)|Self::Declare(i,..)=>i,
+            Self::Publish(i,_)=>i,
             Self::Site(a)=>a.at(),
             Self::Consume(_,u)=>u.output(),
         }
@@ -26,7 +26,6 @@ impl Fact {
         let port=|p:Port<Slot>| if p is Read {Port::Read(sink)} else {Port::Write(sink)};
         match self {
             Self::Publish(_,d)=>Self::Publish(sink,d),
-            Self::Declare(_,p,k)=>Self::Declare(sink,p,k),
             Self::Site(a)=>Self::Site(crate::member::Access{port:port(a.port),..a}),
             Self::Consume(i,u)=>Self::Consume(q(i),match u {
                 Use::Copy(_)=>Use::Copy(sink),
@@ -66,7 +65,7 @@ pub(super) closed spec fn copyable(w:Facts,q:Rename)->Facts {
 spec fn admits(w:Facts,q:Rename,x:Fact)->bool {
     copyable(w,q).contains(x) || (x matches Fact::Consume(k,Use::Copy(h)) && q(h)==h &&
         forall |i:Slot| #[trigger] q(i)==h ==> exists |j:Slot| #[trigger] q(j)==k &&
-            forall |d:crate::fact::Datum| #[trigger] w.contains(Fact::Publish(j,d)) ==> w.contains(arrival(i,d)))
+            forall |d:crate::Value| #[trigger] w.contains(Fact::Publish(j,d)) ==> w.contains(Fact::Publish(i,d)))
 }
 spec fn compatible(s:Facts,w:Facts,q:Rename)->bool {
     forall |x:Fact| #[trigger] project(s,q).contains(x) ==> admits(w,q,x)
@@ -81,18 +80,18 @@ proof fn recover(t:&TypeTable,q:Rename,w:Facts,x:Fact,y:Fact,z:Fact)
     assert forall |i:Slot| #[trigger] q(i)==z.sink() implies represented(w,q,z,i) by {
         if !copyable(w,q).contains(b) {
             let k=match b {Fact::Consume(k,_)=>k,_=>i};
-            let j=choose |j:Slot| #[trigger] q(j)==k && forall |d:crate::fact::Datum|
-                #[trigger] w.contains(Fact::Publish(j,d)) ==> w.contains(arrival(i,d));
+            let j=choose |j:Slot| #[trigger] q(j)==k && forall |d:crate::Value|
+                #[trigger] w.contains(Fact::Publish(j,d)) ==> w.contains(Fact::Publish(i,d));
             assert(represented(w,q,a,j));
             let f=choose |f:Fact| w.contains(f) && f.rename(q)==a && f.sink()==j;
             if let Fact::Publish(_,d)=f {
-                assert(w.contains(arrival(i,d)));
-                assert(arrival(i,d).rename(q)==z && arrival(i,d).sink()==i);
+                assert(w.contains(Fact::Publish(i,d)));
+                assert(Fact::Publish(i,d).rename(q)==z && Fact::Publish(i,d).sink()==i);
             }
         } else {
             assert(represented(w,q,b,i));
             let g=choose |g:Fact| w.contains(g) && g.rename(q)==b && g.sink()==i;
-            let j=match g {Fact::Consume(k,_)|Fact::Declare(k,..)=>k,_=>a.sink()};
+            let j=match g {Fact::Consume(k,_)=>k,_=>a.sink()};
             assert(q(j)==a.sink());
             assert(represented(w,q,a,j));
             let f=choose |f:Fact| w.contains(f) && f.rename(q)==a && f.sink()==j;
@@ -110,7 +109,7 @@ pub(super) closed spec fn reflects(t:&TypeTable,q:Rename,s:Facts,w:Facts,z:Facts
     &&& project(s,q)<=copyable(s,q) ==> compatible(s,w,q) && z<=copyable(w,q)
     &&& compatible(s,w,q) ==> {
         &&& project(w,q)==z
-        &&& forall |i:Slot,d:crate::fact::Datum| #[trigger] w.contains(Fact::Publish(i,d)) <==> z.contains(Fact::Publish(q(i),d))
+        &&& forall |i:Slot,d:crate::Value| #[trigger] w.contains(Fact::Publish(i,d)) <==> z.contains(Fact::Publish(q(i),d))
     }
 }
 pub(super) broadcast proof fn quotient(t:&TypeTable,q:Rename,s:Facts,w:Facts,z:Facts)
@@ -145,7 +144,7 @@ pub(super) broadcast proof fn quotient(t:&TypeTable,q:Rename,s:Facts,w:Facts,z:F
         if copyable(w,q).contains(f) {assert(represented(w,q,f,f.sink()));}
     }
     assert(z =~= project(w,q));
-    assert forall |i:Slot,d:crate::fact::Datum| #[trigger] w.contains(Fact::Publish(i,d)) <==> z.contains(Fact::Publish(q(i),d)) by {
+    assert forall |i:Slot,d:crate::Value| #[trigger] w.contains(Fact::Publish(i,d)) <==> z.contains(Fact::Publish(q(i),d)) by {
         if z.contains(Fact::Publish(q(i),d)) { assert(represented(w,q,Fact::Publish(q(i),d),i)); }
     }
 }

@@ -1,7 +1,7 @@
 use super::{
-    HashMap, InstanceId, Reader, Slot, TypeTable,
+    HashMap, InstanceId, Reader, Slot, TypeTable, Value,
     agenda::Agenda,
-    fact::{Datum, Fact},
+    fact::Fact,
     index::Node,
     member::{Access, Object, Port},
     property::{Property, Provenance, Selector},
@@ -19,7 +19,7 @@ pub(super) enum PortId {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Payload {
-    Plain(Datum),
+    Plain(Value),
     Reference(crate::engine::types::Ty, usize),
 }
 
@@ -134,7 +134,6 @@ impl Property {
     pub(super) fn name(self) -> (u32, u32) {
         match self {
             Self::Field(id) => (0, id.0),
-            Self::Argument(i) => (1, i),
             Self::Symbol(id) => (2, id.0),
             Self::AnySymbol => (3, 0),
             Self::Item(i) => (4, i),
@@ -147,42 +146,31 @@ impl Property {
 
 pub(super) type Atom = (u32, u32, (u32, u32));
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Datum {
+impl Value {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.atom()))]
     pub(super) fn atom(self) -> Atom {
-        match self {
-            Self::Value(v) => {
-                let (tag, data) = match v.origin {
-                    Provenance::Scalar => (0, (0, 0)),
-                    Provenance::Missing => (1, (0, 0)),
-                    Provenance::Open => (2, (0, 0)),
-                    Provenance::Object(o) => (3, o.0),
-                    Provenance::Key(k) => (4, k.name()),
-                    Provenance::Inherited(id, name) => (6, (id, name.0)),
-                };
-                (tag, v.ty.0, data)
-            }
-            Self::Descriptor(part, key) => (5, part as u32, key.name()),
-        }
+        let (tag, data) = match self.origin {
+            Provenance::Scalar => (0, (0, 0)),
+            Provenance::Missing => (1, (0, 0)),
+            Provenance::Open => (2, (0, 0)),
+            Provenance::Object(o) => (3, o.0),
+            Provenance::Key(k) => (4, k.name()),
+            Provenance::Inherited(id, name) => (5, (id, name.0)),
+        };
+        (tag, self.ty.0, data)
     }
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.object()))]
     pub(super) fn object(self) -> Option<OriginId> {
-        match self {
-            Self::Value(super::Value {
-                origin: Provenance::Object(o),
-                ..
-            }) => Some(o),
+        match self.origin {
+            Provenance::Object(o) => Some(o),
             _ => None,
         }
     }
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.on(o)))]
     pub(super) fn on(self, o: OriginId) -> Self {
-        match self {
-            Self::Value(v) => Self::Value(super::Value {
-                origin: Provenance::Object(o),
-                ..v
-            }),
-            _ => self,
+        Self {
+            origin: Provenance::Object(o),
+            ..self
         }
     }
 }
@@ -309,10 +297,10 @@ impl Interface {
         while let Some(Fact::Publish(_, d)) = index.next(Node::Slot(at), &mut cursor, t) {
             proof_decl! { let ghost prev=names.objects@; }
             let x = match d {
-                Datum::Value(super::Value {
+                Value {
                     ty,
                     origin: Provenance::Object(o),
-                }) if !o.shared() => Payload::Reference(ty, names.bind(o)),
+                } if !o.shared() => Payload::Reference(ty, names.bind(o)),
                 _ => Payload::Plain(d),
             };
             proof_decl! {
@@ -367,10 +355,10 @@ impl Interface {
             let (p, x) = self.0[j];
             proof_decl! { let ghost m=store.atoms@; }
             let value = match x {
-                Payload::Reference(ty, i) => Datum::Value(super::Value {
+                Payload::Reference(ty, i) => Value {
                     ty,
                     origin: Provenance::Object(objects[i]),
-                }),
+                },
                 Payload::Plain(v) => v,
             };
             let at = match p {
@@ -398,10 +386,7 @@ impl Interface {
                     slot
                 }
             };
-            match value {
-                Datum::Descriptor(part, key) => q.push(Fact::Declare(at, part, key)),
-                _ => q.push(Fact::Publish(at, value)),
-            }
+            q.push(Fact::Publish(at, value));
             proof_decl! {
                 assert(m.submap_of(store.atoms@));
                 assert(indexed(store.atoms@));
@@ -418,8 +403,8 @@ impl Interface {
                     if p is Field {assert(u.dom().contains(value.atom()));assert(u[value.atom()]==n[value.atom()]);}
                     assert(b.take(j+1)==b.take(j as int).push(b[j as int]));assert(b.take(j+1)[j as int]==(p,x));
                     assert forall |z:Facts| #[trigger] q@.subset_of(z) <==>
-                        old(q)@<=z && values(b.take(j+1),t.x).all(|e:(PortId,Datum)|t.sends(e.0,e.1,u,z)) by {
-                        crate::law::extend(values(b.take(j as int),t.x),(p,value),|e:(PortId,Datum)|t.sends(e.0,e.1,u,z));
+                        old(q)@<=z && values(b.take(j+1),t.x).all(|e:(PortId,Value)|t.sends(e.0,e.1,u,z)) by {
+                        crate::law::extend(values(b.take(j as int),t.x),(p,value),|e:(PortId,Value)|t.sends(e.0,e.1,u,z));
                     }
                 }
             }

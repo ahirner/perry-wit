@@ -1,5 +1,5 @@
 verus! {
-use crate::{Part,InstanceId,Primitive,TyKind,fact::{Fact,Datum,Facts,Use,closed,interaction}};
+use crate::{Part,InstanceId,Primitive,TyKind,fact::{Fact,Facts,Use,closed,interaction}};
 pub(super) closed spec fn initializers(r:Register,fields:Seq<crate::ObjectProp>,values:Seq<Register>)->Seq<Effect> {
     Seq::new(fields.len(),|i:int| Effect::Access(Member{base:r,receiver:r,key:Key::Fixed(Property::Field(fields[i].name)),edit:Edit::Data(Port::Write(values[i]))}))
 }
@@ -36,8 +36,8 @@ spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool,group:
     identity(x) matches Some(o) ==> {
         let field=if present {Selector::Member(Part::Data,n)}else{Selector::Absent(n)};
         let edit=Fact::Site(Site{group,object:o,property:field,port:a});
-        &&& delivery(t,Use::Select(group,Key::Fixed(n),p,a),Datum::Value(x),edit)
-        &&& delivery(t,Use::Name(group,o,p,a),Datum::Value(k),edit)
+        &&& delivery(t,Use::Select(group,Key::Fixed(n),p,a),x,edit)
+        &&& delivery(t,Use::Name(group,o,p,a),k,edit)
     }
 }
 spec fn occupancy(p:Part,present:bool)->bool {

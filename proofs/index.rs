@@ -8,18 +8,20 @@ pub(super) open spec fn rules(t:&TypeTable)->Rules<Fact> {
 }
 pub(super) proof fn legal(t:&TypeTable)
     ensures rules(t).valid(),
-        forall |a:Fact,f:Fact| #[trigger] interaction(t,a,a,f) <==>
-            (a matches Fact::Declare(i,p,k) && f==crate::fact::projection(i,p,k))
+        forall |z:crate::fact::Facts| #[trigger] crate::fact::closed(t,z)==rules(t).closed(z)
 {
     broadcast use crate::adapters::interned;
+    assert forall |z:crate::fact::Facts,a:Fact,b:Fact,c:Fact| #[trigger] rules(t).closed(z) &&
+        z.contains(a) && z.contains(b) && #[trigger] interaction(t,a,b,c) implies z.contains(c)
+        by {assert((rules(t).yields)(a,b,c));}
     reveal(Fact::candidate);
     reveal(crate::fact::interaction);
-    assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && (x==y || x.candidate(t,y)) by {}
+    assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && x.candidate(t,y) by {}
 }
 type Row=Seq<Fact>;
 pub(super) open spec fn live_origin(names:Seq<OriginId>,active:Seq<bool>,f:Fact)->Option<OriginId> {
     match f {
-        Fact::Publish(_,Datum::Value(Value{origin:Provenance::Object(alias),..}))=>
+        Fact::Publish(_,Value{origin:Provenance::Object(alias),..})=>
             match crate::relation::owner(names,alias){
                 Some(id) if id.0.0<active.len() && active[id.0.0 as int]=>Some(id),_=>None,
             },
@@ -94,12 +96,12 @@ spec fn selected(p:Row,accept:spec_fn(Fact)->bool,x:List,y:List) -> bool {
     }
 }
 pub(super) open spec fn arm(f:Fact)->Ty {
-    match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
+    match f { Fact::Publish(_,v)=>v.ty, _=>Ty::NEVER }
 }
 impl Fact {
     spec fn callable(self,t:&TypeTable,c:crate::body::Callee)->Option<crate::TemplateId> {
         use crate::{FuncIdentity::*,body::Callee};
-        if let Fact::Publish(_,Datum::Value(v))=self {
+        if let Fact::Publish(_,v)=self {
             let k=t.form(v.ty);
             match c {
                 Callee::Direct(id)=>Some(id),
@@ -124,7 +126,7 @@ impl Fact {
 spec fn offered(t:&TypeTable,f:Fact,c:crate::body::Callee)->bool {
     match c {
         crate::body::Callee::Override{expected,..}=>match f {
-            Fact::Publish(_,Datum::Value(v))=>v.origin!=Provenance::Missing && (match v.origin {Provenance::Inherited(o,n)=>expected!=Some((o,n)), _=>true}) &&
+            Fact::Publish(_,v)=>v.origin!=Provenance::Missing && (match v.origin {Provenance::Inherited(o,n)=>expected!=Some((o,n)), _=>true}) &&
                 matches!(t.form(v.ty),TyKind::Func(_)|TyKind::Dynamic|TyKind::Open|TyKind::Signature{..}|TyKind::ClassConstructor(_)),
             _=>true,
         },
@@ -179,13 +181,13 @@ pub(super) closed spec fn dispatch(p:Row,t:&TypeTable,c:crate::body::Callee)->Op
 }
 pub(super) open spec fn evidence(v:Row)->Evidence {
         if v.len()==0 {Evidence::Pending} else if v.len()==1 {
-            match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
+            match v[0] {Fact::Publish(_,x)=>Evidence::One(x),_=>Evidence::Mixed}
         } else {Evidence::Mixed}
     }
 /// Publication and mutation create the two directions of the same ownership graph.
 pub(super) closed spec fn dependency(f:Fact)->Option<Node> {
     match f {
-        Fact::Publish(_,Datum::Value(v))=>match crate::member::identity(v) {Some(o)=>Some(Node::Object(o)),None=>None},
+        Fact::Publish(_,v)=>match crate::member::identity(v) {Some(o)=>Some(Node::Object(o)),None=>None},
         Fact::Site(w) if w.port is Write=>Some(Node::Slot(w.at())),
         _=>None,
     }
@@ -208,7 +210,7 @@ spec fn active(p:Row,x:Node)->bool {
     history(p,x).len()>0
 }
 spec fn conflict(p:Row,t:&TypeTable,f:Fact)->bool {
-    f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) &&
+    f matches Fact::Publish(_,v) && (crate::member::identity(v) matches Some(o) &&
         (t.form(v.ty) matches TyKind::Fixed(s) && !permits(p,o,t,s)))
 }
 use crate::law::{Rule,survives};
@@ -246,12 +248,10 @@ use crate::records::{Profile,empty,join};
 ghost struct Sample {
     values:Set<Ty>,
     single:Evidence,
-    data:bool,
 }
 impl TypeTable {
     spec fn sample(&self,v:Row)->Sample {
-        Sample{values:self.data.flatten(v.map_values(|f:Fact|arm(f))),single:evidence(v),
-            data:v.all(|a:Fact|a matches Fact::Publish(_,Datum::Value(_)))}
+        Sample{values:self.data.flatten(v.map_values(|f:Fact|arm(f))),single:evidence(v)}
     }
 }
 type Write=(Selector,Sample);
@@ -265,17 +265,13 @@ spec fn writes(t:&TypeTable,p:Row,o:Object)->Writes {
 spec fn complete(t:&TypeTable,k:TyKind,xs:Writes)->bool {
     &&& k is RecordLiteral || k is ListLiteral || k is PromiseView
     &&& xs.all(|a:Write|plain(t,k,a))
-    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> terms(t,xs,Some(n)).0!=Set::empty()
+    &&& forall |n| #[trigger] initializes(t,k,Some(n)) ==> terms(t,xs,Some(n)).0.len()>0
 }
-impl Initial {
-    spec fn accumulated(self,t:&TypeTable,k:TyKind,xs:Writes)->bool {
-        &&& !(self is Fixed) ==> xs.all(|a:Write|plain(t,k,a))
-        &&& match self {
-            Initial::Fixed(shape,names)=>k==TyKind::Fixed(shape) && (shape matches Aggregate::Record(p) ==> names.ready(t.data.props(p))) &&
-                xs.all(|a:Write|fits(t,shape,a.0,a.1.values)),
-            Initial::Element(v)=>(k is ListLiteral || k is PromiseView) && v.valid() && v@==terms(t,xs,None),
-            Initial::Record(r)=>k is RecordLiteral && r.valid() && forall |n| #![trigger r.has(n)] #![trigger r.values(n)] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs,Some(n)),
-        }
+spec fn accumulated(t:&TypeTable,k:TyKind,xs:Writes,body:Option<Body>,keys:&Columns,names:&Fields)->bool {
+    match body {
+        None=>k matches TyKind::Fixed(s) && (s matches Aggregate::Record(p) ==> names.ready(t.data.props(p))) &&
+            xs.all(|a:Write|fits(t,s,a.0,a.1.values)),
+        Some(b)=>xs.all(|a:Write|plain(t,k,a)) && presents(t,k,xs,b,keys),
     }
 }
 pub(super) closed spec fn history(p:Row,n:Node)->Row {
@@ -288,63 +284,73 @@ spec fn initializes(t:&TypeTable,k:crate::TyKind,n:Option<crate::NameId>)->bool 
         _=>false,
     }
 }
-spec fn writes_cell(a:Write,n:Option<crate::NameId>)->bool {
+/// A write contributes to one named field or the object's shared payload.
+/// Rejections and unsettled promises contribute to neither.
+spec fn destination(a:Write)->Option<Option<crate::NameId>> {
     match a.0 {
-        Selector::Member(Part::Data,Property::Field(name))=>n==Some(name),
-        Selector::Fulfilled=>a.1.single !is Pending && n is None,
-        Selector::Member(Part::Data,Property::Item(_) | Property::Element)=>n is None,
-        _=>false,
+        Selector::Member(Part::Data,Property::Field(name))=>Some(Some(name)),
+        Selector::Fulfilled if a.1.single !is Pending=>Some(None),
+        Selector::Member(Part::Data,Property::Item(_) | Property::Element)=>Some(None),
+        _=>None,
     }
 }
 spec fn plain(t:&TypeTable,k:crate::TyKind,a:Write)->bool {
     if a.0 is Rejected || (a.0 is Fulfilled && a.1.single is Pending) {k is PromiseView} else {
         &&& (a.0 is Fulfilled)==(k is PromiseView)
-        &&& (exists |n| #[trigger] writes_cell(a,n) && initializes(t,k,n)) ||
+        &&& (destination(a) matches Some(n) && initializes(t,k,n)) ||
             (k is ListLiteral && (a.0 matches Selector::Absent(Property::Item(_) | Property::Element)))
-        &&& a.1.data && a.1.values.len()>0
+        &&& a.1.values.len()>0
     }
 }
 #[verifier::opaque]
 spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile {
-    xs.fold_left(empty(),|p:Profile,w:Write|if writes_cell(w,n) {
+    xs.fold_left(empty(),|p:Profile,w:Write|if destination(w)==Some(n) {
         join(p,w.1.values,w.1.single.child())
     } else {p})
 }
 broadcast proof fn append_write(t:&TypeTable,xs:Writes,w:Write,n:Option<crate::NameId>)
-    ensures #[trigger] terms(t,xs.push(w),n)==if writes_cell(w,n) {
+    ensures #[trigger] terms(t,xs.push(w),n)==if destination(w)==Some(n) {
         join(terms(t,xs,n),w.1.values,w.1.single.child())
     } else {terms(t,xs,n)}
 {
     reveal(terms);
     assert(xs.push(w).drop_last() =~= xs);
 }
-spec fn presents(t:&TypeTable,k:TyKind,xs:Writes,b:Body)->bool {
+spec fn building(b:Body,m:&Columns)->bool {
     match b {
+        Body::Promise(v)|Body::List(v)=>v.valid(),
+        Body::Values(_,r)=>r.building(m),
+        _=>false,
+    }
+}
+spec fn presents(t:&TypeTable,k:TyKind,xs:Writes,b:Body,m:&Columns)->bool {
+    building(b,m) && match b {
         Body::Promise(v)=>k is PromiseView && v@==terms(t,xs,None),
         Body::List(v)=>k is ListLiteral && v@==terms(t,xs,None),
         Body::Values(tags,r)=> k is RecordLiteral && tags@.len()==0 &&
-            r.exact(|n|initializes(t,k,Some(n)),|n|terms(t,xs,Some(n))),
+            forall |n| #[trigger] r.column(m,n)==(initializes(t,k,Some(n)),terms(t,xs,Some(n))),
         _=>false,
     }
 }
 /// A layout determines every cell observation, including child identity.
 #[verifier::opaque]
 spec fn exact(t:&TypeTable,k:TyKind,xs:Writes,b:Body)->bool {
-    presents(t,k,xs,b) && forall |ys:Writes,n:Option<crate::NameId>| #[trigger] presents(t,k,ys,b) &&
-        initializes(t,k,n) ==> terms(t,xs,n)==#[trigger] terms(t,ys,n)
+    (exists |m:&Columns| #[trigger] presents(t,k,xs,b,m)) && forall |ys:Writes,n:Option<crate::NameId>,u:&Columns|
+        #[trigger] presents(t,k,ys,b,u) && initializes(t,k,n) ==> terms(t,xs,n)==#[trigger] terms(t,ys,n)
 }
-proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,b:Body)
-    requires presents(t,k,xs,b)
+proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,b:Body,m:&Columns)
+    requires presents(t,k,xs,b,m)
     ensures exact(t,k,xs,b)
 {
     reveal(exact);
-    if let Body::Values(_,r)=b {
-        assert forall |n| #[trigger] initializes(t,k,Some(n)) implies r.has(n) by {}
+    assert forall |ys:Writes,n:Option<crate::NameId>,u:&Columns| #[trigger] presents(t,k,ys,b,u) && initializes(t,k,n)
+        implies terms(t,xs,n)==#[trigger] terms(t,ys,n) by {
+        if let (Body::Values(_,r),Some(name))=(b,n) {r.common(m,u,name);}
     }
 }
 /// Null and undefined affect presence. They cannot supply a competing allocation.
 spec fn payload(t:&TypeTable,f:Fact)->bool {
-    !(f matches Fact::Publish(_,Datum::Value(v)) &&
+    !(f matches Fact::Publish(_,v) &&
         matches!(t.form(v.ty),TyKind::Void|TyKind::Null|TyKind::Bottom|TyKind::Never))
 }
 spec fn resident(p:Row,i:Slot,t:&TypeTable)->Evidence {
@@ -407,7 +413,7 @@ spec fn listed(p:Row,t:&TypeTable,m:&Recipes,o:Object,ty:Ty)->bool {
 }
 spec fn catalog(p:Row,t:&TypeTable,m:&Recipes,len:int)->bool {
     &&& hash_map_inv(m)
-    &&& forall |j:int| 0<=j<len ==> (#[trigger] p[j] matches Fact::Publish(_,Datum::Value(v))
+    &&& forall |j:int| 0<=j<len ==> (#[trigger] p[j] matches Fact::Publish(_,v)
         ==> (crate::member::identity(v) matches Some(o) ==> listed(p,t,m,o,v.ty)))
     &&& forall |o:Object,ty:Ty| #[trigger] m@.contains_key(o.address(ty)) ==> listed(p,t,m,o,ty)
 }
@@ -422,7 +428,7 @@ pub(super) open spec fn published(log:Row,i:Slot)->Row {
     history(log,Node::Slot(i))
 }
 pub(super) closed spec fn valid_origin(log:Row,a:Fact,t:&TypeTable,shape:Aggregate)->bool {
-    a matches Fact::Publish(_,Datum::Value(v)) ==> (crate::member::identity(v) matches Some(o) ==>
+    a matches Fact::Publish(_,v) ==> (crate::member::identity(v) matches Some(o) ==>
         permits(log,o,t,shape))
 }
 pub(super) open spec fn fits(t:&TypeTable,shape:Aggregate,selector:Selector,values:Set<Ty>)->bool {
@@ -492,9 +498,7 @@ impl Index {
         &&& forall |t:&TypeTable| #[trigger] self.valid(t) ==> y.valid(t)
     }
     pub(super) proof fn finite(self,t:&TypeTable) requires self.valid(t) ensures self@.len()<=usize::MAX,self@.no_duplicates() {reveal(indexed);}
-    pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
-        crate::root::current(&self.fields,t) && self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
-    }
+    pub(super) closed spec fn valid(self,t:&TypeTable)->bool { self.through(t,self@.len() as int) }
     pub(super) closed spec fn reads(self)->Row {self.entries@.reads}
     pub(super) closed spec fn probes(self)->nat {self.entries@.offers}
     pub(super) open spec fn log(self)->crate::adapters::Trace<Fact> {
@@ -508,7 +512,7 @@ impl Index {
         &&& 0<=n<=self@.len()<=usize::MAX && indexed(self@.take(n),self.positions@,t)
     }
     pub(super) proof fn drained(self,t:&TypeTable) requires self.through(t,self@.len() as int)
-        ensures self.valid(t) {}
+        ensures self.valid(t),self@.no_duplicates() {}
 }
 /// A cursor separates earlier offsets from those still to visit.
 spec fn cursor(x:List,i:int,n:int)->bool {

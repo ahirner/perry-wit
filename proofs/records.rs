@@ -28,39 +28,28 @@ impl Column {
     pub(crate) closed spec fn profile(self)->Profile { self.data@ }
     pub(crate) closed spec fn key(self)->NameId { self.name }
 }
-impl Columns {
-    pub(crate) closed spec fn valid(self)->bool {
-        hash_map_inv(&self.positions) && indexed(self.fields@,self.positions@) &&
-        forall |j:int| 0<=j<self.fields@.len() ==> {
-            let c=#[trigger] self.fields@[j];
-            c.required_through==1 && ordered(c.data.alternatives@)
-        }
-    }
-    pub(crate) closed spec fn has(self,n:NameId)->bool { self.positions@.contains_key(n.at()) }
-    pub(crate) closed spec fn values(self,n:NameId)->Profile {
-        if self.has(n) {self.fields@[self.positions@[n.at()] as int].data@} else {empty()}
-    }
-    pub(crate) open spec fn initial(self,s:Fields)->bool {
-        &&& self.valid()
-        &&& forall |n| #![trigger self.has(n)] #![trigger self.values(n)] self.has(n)==s.any(|x:ObjectProp|x.name==n) && self.values(n)==empty()
-    }
-}
 impl Record {
     pub(crate) open spec fn has(self,n:NameId)->bool {
         self.fields@.any(|c:Column| c.key()==n)
     }
-    pub(crate) open spec fn exact(self,keys:spec_fn(NameId)->bool,terms:spec_fn(NameId)->Profile)->bool {
-        &&& exists |m:Map<usize,usize>| #[trigger] indexed(self.fields@,m)
-        &&& forall |n:NameId| #[trigger] self.has(n)==keys(n)
-        &&& forall |j:int| 0<=j<self.fields@.len() ==> {
+    pub(crate) closed spec fn building(self,keys:&Columns)->bool {
+        hash_map_inv(keys) && indexed(self.fields@,keys@) && self.rows==1 &&
+        forall |j:int| 0<=j<self.width() ==> {
             let c=#[trigger] self.fields@[j];
-            !self.missing(j) && c.profile()==terms(c.key())
+            !self.missing(j) && c.data.valid()
         }
     }
+    pub(crate) closed spec fn column(self,keys:&Columns,n:NameId)->(bool,Profile) {
+        if keys@.contains_key(n.at()) {(true,self.fields@[keys@[n.at()] as int].data@)} else {(false,empty())}
+    }
+    pub(crate) proof fn common(self,x:&Columns,y:&Columns,n:NameId)
+        requires self.building(x),self.building(y)
+        ensures self.column(x,n)==self.column(y,n)
+    {}
     pub(crate) open spec fn width(self)->nat {self.fields@.len()}
     pub(crate) closed spec fn missing(self,i:int)->bool { self.fields@[i].required_through<self.rows }
 }
-spec fn present(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k)}
+pub(crate) open spec fn present(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k)}
 spec fn frozen(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k && x.readonly)}
 spec fn needed(s:Fields,k:NameId)->bool {s.any(|x:ObjectProp|x.name==k && !x.optional)}
 impl TypeTable {

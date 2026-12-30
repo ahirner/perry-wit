@@ -512,10 +512,9 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     };
     let key = property::Property::Field(program.types.intern_name("firstName"));
     let number = graph.slot();
-    graph.agenda.push(fact::Fact::Publish(
-        number,
-        fact::Datum::Value(Value::scalar(Ty::NUMBER)),
-    ));
+    graph
+        .agenda
+        .push(fact::Fact::Publish(number, Value::scalar(Ty::NUMBER)));
     graph.data(program.types, inner, key, member::Port::Write(number));
     let offers = graph.rows.offers;
     graph.data(program.types, inner, key, member::Port::Write(number));

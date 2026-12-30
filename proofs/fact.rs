@@ -9,7 +9,7 @@ impl Fact {
         &&& c is Some
         &&& self matches Self::Consume(i,_) ==> n(i)==c && n(self.operand(i))==c
         &&& match self {
-            Self::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..})) |
+            Self::Publish(_,Value{origin:Provenance::Object(o),..}) |
             Self::Site(Access{object:Object::Local(o),..}) |
             Self::Consume(_,Use::Resolve(o,_)|Use::Name(_,Object::Local(o),..)|Use::Capability(_,o,..))=>m(o)==c,
             _=>true,
@@ -19,103 +19,93 @@ impl Fact {
 
 pub(super) open spec fn select(group:u32,r:Reference) -> Fact {
     if r.edit.part().selector(Property::Any) is Has && r.edit.port() is Read {
-        Fact::Publish(r.edit.port().slot(),Datum::Value(Value::scalar(crate::Ty::BOOLEAN)))
+        Fact::Publish(r.edit.port().slot(),Value::scalar(crate::Ty::BOOLEAN))
     } else { Fact::Consume(r.owner(),Use::Select(if r.edit.port() is Write {group}else{0},r.key,r.edit.part(),r.edit.port())) }
 }
 
 #[verifier::opaque]
-pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool {
+pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Value)->bool {
     use crate::{Aggregate,Ty,TyKind,Primitive};
     let k=t.form(v.ty);
     let list=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
-    let open=d==Datum::Value(Value::dynamic(Provenance::Open));
+    let open=d==Value::dynamic(Provenance::Open);
     match (key,k) {
         (_, TyKind::Bottom|TyKind::Void|TyKind::Null|TyKind::Never)=>false,
         (Property::Field(n),TyKind::RecordLiteral(p)|TyKind::Fixed(Aggregate::Record(p)))=>{
-            !t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) && d==Datum::Value(Value::scalar(Ty::VOID))
+            !t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) && d==Value::scalar(Ty::VOID)
         },
         (Property::Field(n),TyKind::Instance(owner,p))=>{
-            d==Datum::Value(if t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) {
+            d==if t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) {
                 Value::scalar(Ty::VOID)
-            } else {Value::dynamic(Provenance::Inherited(owner,n))})
+            } else {Value::dynamic(Provenance::Inherited(owner,n))}
         },
         (Property::Field(n),TyKind::Native(h))=>match crate::root::getter(t,h,n) {
-            Some(crate::root::Getter::Buffer)=>d==Datum::Value(Value{ty:t.buffer,origin:Provenance::Open}),
-            Some(_)=>d==Datum::Value(Value::scalar(Ty::NUMBER)),
+            Some(crate::root::Getter::Buffer)=>d==Value{ty:t.buffer,origin:Provenance::Open},
+            Some(_)=>d==Value::scalar(Ty::NUMBER),
             None=>open,
         },
         (Property::Field(n),_) if (list || k is Literal || k==TyKind::Scalar(Primitive::String)) && t.spelling(n)==b"length"@ =>
-            d==Datum::Value(Value::scalar(Ty::NUMBER)),
-        (Property::Item(_)|Property::Index,_)=>if list {d==Datum::Value(Value::scalar(Ty::VOID))} else {open},
+            d==Value::scalar(Ty::NUMBER),
+        (Property::Item(_)|Property::Index,_)=>if list {d==Value::scalar(Ty::VOID)} else {open},
         _=>open,
     }
 }
 
-pub(super) open spec fn arrival(i:Slot,d:Datum)->Fact {
-    match d {
-        Datum::Value(_)=>Fact::Publish(i,d),
-        Datum::Descriptor(p,k)=>Fact::Declare(i,p,k),
-    }
-}
 pub(super) open spec fn access(a:Access)->Fact {
     match (a.object,a.port) {
-        (Object::Exposed,Port::Read(r))=>Fact::Publish(r,Datum::Value(Value::dynamic(Provenance::Open))),
+        (Object::Exposed,Port::Read(r))=>Fact::Publish(r,Value::dynamic(Provenance::Open)),
         _=>Fact::Site(a),
     }
 }
-pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
-    match (u,d) {
-        (Use::Copy(i),_) => f==arrival(i,d),
-        (Use::Resolve(id,i),Datum::Value(v))=> f==Fact::Publish(i,Datum::Value(if v.ty==crate::Ty::PENDING {v}
-            else {Value{ty:crate::Ty::PENDING,origin:Provenance::Object(id)}})),
-        (Use::Resume(p,i),Datum::Value(v)) => if v.ty==crate::Ty::PENDING {
+pub(super) open spec fn delivery(t:&TypeTable,u:Use,v:Value,f:Fact) -> bool {
+    match u {
+        Use::Copy(i)=>f==Fact::Publish(i,v),
+        Use::Resolve(id,i) => f==Fact::Publish(i,if v.ty==crate::Ty::PENDING {v}
+            else {Value{ty:crate::Ty::PENDING,origin:Provenance::Object(id)}}),
+        Use::Resume(p,i) => if v.ty==crate::Ty::PENDING {
             identity(v) matches Some(o) && f==access(Access{group:0,object:o,property:p,port:Port::Read(i)})
-        } else {p is Fulfilled && f==Fact::Publish(i,d)},
-        (Use::Callable(i,test),Datum::Value(v)) => {
+        } else {p is Fulfilled && f==Fact::Publish(i,v)},
+        Use::Callable(i,test) => {
             use crate::FuncIdentity::*;
             match t.form(v.ty) {
                 TyKind::Func(Static(k)|Fresh(k)|Capturing(k))=>
-                    (test matches Some((mask,yes)) ==> ((k.0 & mask)!=0)==yes) && f==Fact::Publish(i,d),
+                    (test matches Some((mask,yes)) ==> ((k.0 & mask)!=0)==yes) && f==Fact::Publish(i,v),
                 _=>false,
             }
         },
-        (Use::Builtin(key,out),Datum::Value(v)) =>
+        Use::Builtin(key,out) =>
             f matches Fact::Publish(i,d) && i==out && builtin(t,v,key,d),
-        (Use::Unary(op,out),Datum::Value(v)) =>
-            f==Fact::Publish(out,Datum::Value(op.result(t.form(v.ty),v))),
-        (Use::Binary(op,r,out),Datum::Value(v)) =>
+        Use::Unary(op,out) =>
+            f==Fact::Publish(out,op.result(t.form(v.ty),v)),
+        Use::Binary(op,r,out) =>
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
-        (Use::Capability(group,channel,i,p,port),Datum::Value(v)) =>
+        Use::Capability(group,channel,i,p,port) =>
             identity(v) matches Some(o) && f==Fact::Consume(i,Use::Name(group,if o is Exposed {Object::Local(channel)} else {o},p,port)),
-        (Use::Select(group,key,p,port),Datum::Value(v)) =>
+        Use::Select(group,key,p,port) =>
             identity(v) matches Some(o) && (p==Part::Gap ==> t.form(v.ty) is ListLiteral || (t.form(v.ty) matches crate::TyKind::Fixed(crate::Aggregate::Array(_)))) &&
             f==match key {
                 Key::Fixed(n) => access(Access{group,object:o,property:p.selector(n),port}),
                 Key::Capture(id) => access(Access{group,object:o,property:Selector::Capture(id),port}),
                 Key::Computed(i) => Fact::Consume(i,Use::Name(group,o,p,port)),
             },
-        (Use::Name(group,o,p,port),Datum::Value(v)) =>
+        Use::Name(group,o,p,port) =>
             (p==Part::Gap ==> match property(v) {
                 Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
                 k=>k.positions() && k!=Property::Item(0),
             }) && f==access(Access{group,object:o,property:p.selector(property(v)),port}),
-        _ => false,
     }
 }
 
 pub(super) type Facts = ISet<Fact>;
 pub(super) open spec fn facts<A>(s:Seq<A>)->ISet<A> { ISet::new(|x:A|s.contains(x)) }
 
-pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
-    Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
-}
 /// Only a shared allocation can justify a directed copy. Exposure
 /// expresses uncertainty about a receiver, never a shared identity.
 pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
     &&& w.object is Local && w.destination() is None && w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
     &&& f==match w.property {
         _ if matches!(w.property,Selector::Member(Part::Redefined|Part::Descriptor,_)) && !matches!(r.property, Selector::Member(Part::Getter|Part::Setter,_))=>
-            Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
+            Fact::Publish(r.at(),Value::dynamic(Provenance::Open)),
         _=>Fact::Consume(w.at(),Use::Copy(r.at())),
     }
 }
@@ -126,7 +116,6 @@ pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
             i==j && delivery(t,u,d,f),
         (Fact::Site(a),Fact::Site(b)) =>
             observes(t,a,b,f) || observes(t,b,a,f),
-        (Fact::Declare(i,p,k),_) => x==y && f==projection(i,p,k),
         _ => false,
     }
 }
@@ -143,7 +132,7 @@ pub(super) open spec fn equivalent(t:&TypeTable,a:Facts,b:Facts)->bool {
 
 use crate::{adapters::Trace,law::{Match,row,owner}};
 
-/// A firing has at most one consequence. A diagonal firing needs no lookup.
+/// A firing combines two distinct facts and has at most one consequence.
 /// The two selectors are independent so the model accounts for candidate misses.
 #[verifier::reject_recursive_types(A)]
 pub(super) ghost struct Rules<A> {
@@ -170,32 +159,26 @@ impl<A> Rules<A> {
     pub(super) open spec fn valid(self)->bool {
         &&& forall |x:A,y:A| #[trigger] (self.query)(x,y) ==> x!=y && (self.query)(y,x)
         &&& forall |x:A,y:A,f:A| #[trigger] (self.yields)(x,y,f) ==>
-            (self.yields)(y,x,f) && (x==y || (self.query)(x,y))
+            (self.yields)(y,x,f) && (self.query)(x,y)
     }
     pub(super) open spec fn closed(self,z:ISet<A>)->bool {
         forall |x:A,y:A,f:A| z.contains(x) && z.contains(y) && #[trigger] (self.yields)(x,y,f) ==> z.contains(f)
     }
     spec fn work(self,h:Seq<A>,m:Match<A>)->nat {
-        crate::law::total(crate::law::arrivals(h),|r:(Seq<A>,A)|row(r.0,r.1,m).len()+m(r.1,r.1) as nat)
+        crate::law::total(crate::law::arrivals(h),|r:(Seq<A>,A)|row(r.0,r.1,m).len())
     }
     pub(super) open spec fn effect(self,h:Seq<A>,a:A,f:A)->bool {
-        (self.yields)(a,a,f) || exists |b:A| h.contains(b) && #[trigger] (self.yields)(a,b,f)
-    }
-    pub(super) open spec fn image(self,h:Seq<A>,a:A,q:ISet<A>,r:ISet<A>)->bool {
-        forall |f:A| #[trigger] r.contains(f) <==> q.contains(f) || self.effect(h,a,f)
+        exists |b:A| h.contains(b) && #[trigger] (self.yields)(a,b,f)
     }
     pub(super) open spec fn count(self,h:Seq<A>,a:A)->nat {
-        row(h,a,|x:A,y:A|self.active(x,y)).len()+self.active(a,a) as nat
-    }
-    pub(super) open spec fn step(self,l:Trace<A>,r:Trace<A>,i:int,visits:usize)->bool {
-        self.observed(l,r,l.items.take(i),l.items[i],visits as int)
+        row(h,a,|x:A,y:A|self.active(x,y)).len()
     }
     pub(super) open spec fn observed(self,l:Trace<A>,r:Trace<A>,p:Seq<A>,a:A,visits:int)->bool {
         let seen=row(p,a,self.query);
         &&& l.items.is_prefix_of(r.items)
-        &&& self.image(p,a,facts(l.items),facts(r.items))
+        &&& forall |f:A| #[trigger] r.items.contains(f) <==> l.items.contains(f) || self.effect(p,a,f)
         &&& r.reads==l.reads.push(a)+seen && visits==seen.len()
-        &&& r.offers==l.offers+self.count(p,a)<=l.offers+seen.len()+self.active(a,a) as nat
+        &&& r.offers==l.offers+self.count(p,a)<=l.offers+seen.len()
     }
 
     /// The actual insertion order is a finite derivation for every accepted fact.
@@ -226,7 +209,7 @@ impl<A> Rules<A> {
         assert(z.items.take(b.log.items.len() as int) =~= b.log.items);
     }
     pub(super) proof fn advance(self,b:Cut<A>,l:Trace<A>,r:Trace<A>,i:int,visits:usize)
-        requires self.valid(),0<=i<l.items.len(),self.progress(b,l,i),self.step(l,r,i,visits),r.items.no_duplicates()
+        requires self.valid(),0<=i<l.items.len(),self.progress(b,l,i),self.observed(l,r,l.items.take(i),l.items[i],visits as int),r.items.no_duplicates()
         ensures self.progress(b,r,i+1)
     {
         broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_index_contains};
@@ -240,7 +223,6 @@ impl<A> Rules<A> {
         assert forall |j:int| 0<=j<k.len() implies b.all().contains(#[trigger] k[j]) || self.made(k.take(j),k[j]) by {
             if j<h.len() {assert(k.take(j) =~= h.take(j));assert(k[j]==h[j]);} else {
                 if h.contains(k[j]) {let v=h.index_of(k[j]);assert(k[v]==k[j]);assert(false);}
-                assert(facts(k).contains(k[j]));
                 assert(self.effect(p,a,k[j]));
                 assert(k.take(j).contains(a));
                 assert(facts(p)<=facts(k.take(j)));
@@ -250,7 +232,6 @@ impl<A> Rules<A> {
         assert forall |x:A,y:A,f:A| z.contains(x) && z.contains(y) && #[trigger] (self.yields)(x,y,f)
             implies k.contains(f) by {
             if x==a || y==a {assert(self.effect(p,a,f));}
-            assert(facts(k).contains(f));
         }
     }
 

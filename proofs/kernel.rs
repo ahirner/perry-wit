@@ -284,7 +284,7 @@ impl Tables {
 }
 impl Kernel {
     spec fn roots(self,c:Code,t:&TypeTable,n:int,q:Facts)->bool {
-        &&& q.contains(Fact::Publish(UNDEFINED,Datum::Value(Value::scalar(Ty::VOID))))
+        &&& q.contains(Fact::Publish(UNDEFINED,Value::scalar(Ty::VOID)))
         &&& forall |i:int| 0<=i<n ==> #[trigger] instance(c[self.frames.items@[i].0 as int],t,InstanceId(i as u32),0,q)
     }
     spec fn issued(self,r:Reader)->Option<TemplateId> {

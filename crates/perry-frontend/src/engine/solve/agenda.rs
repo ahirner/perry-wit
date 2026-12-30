@@ -2,7 +2,7 @@ use super::{
     Idx, InstanceId, Slot,
     arithmetic::{Apply, Binary as Pair, Expression, Resolution, Yield},
     body::{Address, Call, Effect, Link, Summary},
-    fact::{Datum, Fact, Use},
+    fact::{Fact, Use},
     instances::Frames,
     member::{Key, Port},
     property::{Part, Property, Provenance, Value},
@@ -27,17 +27,17 @@ impl Fact {
             }
             Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
-                Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
+                Self::Publish(out, Value::scalar(Ty::NUMBER))
             }
             Property(p) => Self::Publish(
                 out,
-                Datum::Value(Value::dynamic(if matches!(p, Resolution::Extract(..)) {
+                Value::dynamic(if matches!(p, Resolution::Extract(..)) {
                     Provenance::Missing
                 } else {
                     Provenance::Scalar
-                })),
+                }),
             ),
-            Registry => Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open))),
+            Registry => Self::Publish(out, Value::dynamic(Provenance::Open)),
             Service(_, args, Yield::View) => {
                 use super::arithmetic::Operands::*;
                 let src = match args {
@@ -55,19 +55,19 @@ impl Fact {
                         origin: Provenance::Open,
                     },
                 };
-                Self::Publish(out, Datum::Value(value))
+                Self::Publish(out, value)
             }
-            Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op, site))),
-            Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
-            Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
+            Run(op, ..) => Self::Publish(out, super::arithmetic::result_of(op, site)),
+            Inspect(_) => Self::Publish(out, Value::scalar(Ty::STRING)),
+            Print(..) => Self::Publish(out, Value::scalar(Ty::VOID)),
             FunctionCase(..) | Compare(..) | Unary(UnaryOp::Not, _) => {
-                Self::Publish(out, Datum::Value(Value::scalar(Ty::BOOLEAN)))
+                Self::Publish(out, Value::scalar(Ty::BOOLEAN))
             }
             Magnitude(_) | Narrow(Integer::I64 | Integer::U64, _) => {
-                Self::Publish(out, Datum::Value(Value::scalar(Ty::BIGINT)))
+                Self::Publish(out, Value::scalar(Ty::BIGINT))
             }
-            Narrow(Integer::U32, _) => Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER))),
-            Narrow(..) | Imul(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::INT32))),
+            Narrow(Integer::U32, _) => Self::Publish(out, Value::scalar(Ty::NUMBER)),
+            Narrow(..) | Imul(..) => Self::Publish(out, Value::scalar(Ty::INT32)),
             Binary(op, x, y) => {
                 let rule = match op {
                     BinaryOp::Add => Pair::Add,
@@ -90,7 +90,7 @@ impl Effect {
         generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,group,z)),
         self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int,group).last(),b,e,r,OriginId((b.0,i as u32))),
         (self is Allocate && b.0<u32::MAX-2 && (b.0!=0 || group==0)) ==> (
-            final(q).pending@.last() matches Fact::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..}))
+            final(q).pending@.last() matches Fact::Publish(_,Value{origin:Provenance::Object(o),..})
             && (crate::packet::singleton(o)==(group==0))),
         self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int,group).last(),b,limit,r),
         final(q).size()==old(q).size()+self.weight()))]
@@ -98,7 +98,7 @@ impl Effect {
         use super::member::Edit;
         let fact = match self {
             Self::Control(super::body::Branch::Protect(r)) => {
-                Fact::Publish(b.local(r), Datum::Value(Value::dynamic(Provenance::Open)))
+                Fact::Publish(b.local(r), Value::dynamic(Provenance::Open))
             }
             Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => return,
             Self::Resume(src, how, r) => {
@@ -139,10 +139,10 @@ impl Effect {
                         } else {
                             Fact::Publish(
                                 out,
-                                Datum::Value(Value {
+                                Value {
                                     ty: Ty::PENDING,
                                     origin: Provenance::Object(id),
-                                }),
+                                },
                             )
                         }
                     }
@@ -211,49 +211,26 @@ impl Effect {
                             ),
                         ))
                     }
-                    Expression::Run(Routine::DefineData, x, Some(k), Some(d)) => {
-                        q.push(Fact::Consume(
-                            b.local(x),
-                            Use::Select(
-                                group,
-                                Key::Computed(b.local(k)),
-                                Part::Redefined,
-                                Port::Write(b.local(d)),
-                            ),
-                        ))
+                    Expression::Run(op, x, argument, descriptor) => {
+                        let any = Key::Fixed(Property::Any);
+                        let edit = match (op, argument, descriptor) {
+                            (Routine::DefineData, Some(k), Some(d)) => {
+                                Some((Key::Computed(b.local(k)), Part::Redefined, d))
+                            }
+                            (Routine::DefineProperties | Routine::SetPrototype, Some(d), _) => {
+                                Some((any, Part::Redefined, d))
+                            }
+                            (Routine::SetIntegrity(_), ..) => Some((any, Part::Restricted, x)),
+                            (Routine::ToObject, ..) => Some((any, Part::Redefined, r)),
+                            _ => None,
+                        };
+                        if let Some((key, part, v)) = edit {
+                            q.push(Fact::Consume(
+                                b.local(x),
+                                Use::Select(group, key, part, Port::Write(b.local(v))),
+                            ));
+                        }
                     }
-                    Expression::Run(
-                        Routine::DefineProperties | Routine::SetPrototype,
-                        x,
-                        Some(d),
-                        _,
-                    ) => q.push(Fact::Consume(
-                        b.local(x),
-                        Use::Select(
-                            group,
-                            Key::Fixed(Property::Any),
-                            Part::Redefined,
-                            Port::Write(b.local(d)),
-                        ),
-                    )),
-                    Expression::Run(Routine::SetIntegrity(_), x, ..) => q.push(Fact::Consume(
-                        b.local(x),
-                        Use::Select(
-                            group,
-                            Key::Fixed(Property::Any),
-                            Part::Restricted,
-                            Port::Write(b.local(x)),
-                        ),
-                    )),
-                    Expression::Run(Routine::ToObject, x, ..) => q.push(Fact::Consume(
-                        b.local(x),
-                        Use::Select(
-                            group,
-                            Key::Fixed(Property::Any),
-                            Part::Redefined,
-                            Port::Write(b.local(r)),
-                        ),
-                    )),
                     _ => {}
                 }
                 let site = OriginId((b.0, i as u32));
@@ -271,7 +248,7 @@ impl Effect {
             Self::Access(m) => {
                 let r = m.bind(b);
                 if let Some(dst) = r.edit.status() {
-                    q.push(Fact::Publish(dst, Datum::Value(Value::scalar(Ty::BOOLEAN))));
+                    q.push(Fact::Publish(dst, Value::scalar(Ty::BOOLEAN)));
                 }
                 match r.edit {
                     Edit::Sequence(perry_mir::site::Sequence::Each(_), dst) => {
@@ -301,9 +278,9 @@ impl Effect {
             }
             Self::Allocate(r, ty) => {
                 let origin = Provenance::Object(OriginId::allocation(b, i as u32, r, group));
-                Fact::Publish(b.local(r), Datum::Value(Value { ty, origin }))
+                Fact::Publish(b.local(r), Value { ty, origin })
             }
-            Self::Literal(r, x) => Fact::Publish(b.local(r), Datum::Value(x)),
+            Self::Literal(r, x) => Fact::Publish(b.local(r), x),
         };
         q.push(fact);
     }
@@ -360,7 +337,7 @@ impl Link {
                 if !forward {
                     q.push(Fact::Publish(
                         cell,
-                        Datum::Value(Value::dynamic(Provenance::Object(OriginId(cell.0)))),
+                        Value::dynamic(Provenance::Object(OriginId(cell.0))),
                     ));
                 }
                 (r, key, Port::Write(cell))
@@ -573,10 +550,10 @@ impl Invocation<'_> {
             let object = Object::Local(id);
             q.push(Fact::Publish(
                 result,
-                Datum::Value(Value {
+                Value {
                     ty: Ty::PENDING,
                     origin: Provenance::Object(id),
-                }),
+                },
             ));
             q.push(Fact::Site(Access {
                 group: 0,
@@ -594,7 +571,7 @@ impl Invocation<'_> {
                 read_channel(q@,id,Selector::Fulfilled,fulfilled);
                 read_channel(q@,id,Selector::Rejected,rejected);
                 assert(seq![fulfilled,rejected,outside].no_duplicates());
-                assert(q@.contains(Fact::Publish(result,Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))));
+                assert(q@.contains(Fact::Publish(result,Value{ty:Ty::PENDING,origin:Provenance::Object(id)})));
                 assert(self.settles(seq![fulfilled,rejected,outside],q@));
             }
             [fulfilled, rejected, outside]

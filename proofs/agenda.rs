@@ -24,58 +24,51 @@ pub(super) open spec fn converted(k:TyKind)->Option<Primitive> {
         _=>None,
     }
 }
-pub(super) open spec fn numeric(k:TyKind)->Datum {
-    Datum::Value(Value::scalar(match converted(k) {
-        Some(Primitive::BigInt)=>Ty::BIGINT,Some(_)=>Ty::NUMBER,None=>Ty::DYNAMIC,
-    }))
-}
 spec fn text(k:TyKind)->bool {
     k is Literal || k==TyKind::Scalar(Primitive::String)
 }
-spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId,source:Ty)->Datum {
+spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId,source:Ty)->Value {
     use Expression::*;
     use perry_input::Routine::*;
-    let a=numeric(x);
-
-    let number=Datum::Value(Value::scalar(Ty::NUMBER));
-    let signed=Datum::Value(Value::scalar(Ty::INT32));
+    let a=match converted(x) {Some(Primitive::BigInt)=>Ty::BIGINT,Some(_)=>Ty::NUMBER,None=>Ty::DYNAMIC};
     match e {
-        DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
-        Property(Resolution::Extract(..))=>Datum::Value(Value::dynamic(Provenance::Missing)),
-        Property(_)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
-        Registry=>Datum::Value(Value::dynamic(Provenance::Open)),
-        Service(_,_,Yield::View)=>Datum::Value(Value{ty:if x is Native {source} else {Ty::DYNAMIC},origin:Provenance::Open}),
-        Service(_,_,Yield::Fixed(ty))=>Datum::Value(Value{ty,origin:if
+        Property(Resolution::Extract(..))=>Value::dynamic(Provenance::Missing),
+        Property(_)=>Value::scalar(Ty::DYNAMIC),
+        Registry=>Value::dynamic(Provenance::Open),
+        Service(_,_,Yield::View)=>Value{ty:if x is Native {source} else {Ty::DYNAMIC},origin:Provenance::Open},
+        Service(_,_,Yield::Fixed(ty))=>Value{ty,origin:if
             ty==Ty::NUMBER || ty==Ty::STRING || ty==Ty::BIGINT || ty==Ty::BOOLEAN || ty==Ty::VOID
-            {Provenance::Scalar}else{Provenance::Open}}),
+            {Provenance::Scalar}else{Provenance::Open}},
         Run(op,..)=>match op {
             InstallPrototypes|JsonParse|ObjectCreate|NewError|OwnNames|OwnSymbols|OwnDescriptor|ObjectKeys|ForInKeys=>
-                Datum::Value(Value::dynamic(Provenance::Object(site))),
-            _=>Datum::Value(crate::arithmetic::result_of(op,site)),
+                Value::dynamic(Provenance::Object(site)),
+            _=>crate::arithmetic::result_of(op,site),
         },
-        Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
-        Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
-        FunctionCase(..)|Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
-        Magnitude(_)=>Datum::Value(Value::scalar(Ty::BIGINT)),
-        Narrow(w,_) if w.height()==4=>Datum::Value(Value::scalar(Ty::BIGINT)),
-        Narrow(crate::Integer::U32,_)=>number,
-        Narrow(..)|Imul(..)=>signed,
-        Binary(BinaryOp::Add,..) if text(x) || text(y)=>Datum::Value(Value::scalar(Ty::STRING)),
-        Binary(_,_,_) if converted(x)!=converted(y)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
-        Binary(BinaryOp::Add|BinaryOp::Mul|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Sub|BinaryOp::Pow,..)|
-        Update(..)|Unary(UnaryOp::Neg,_)=>a,
-        _=>if converted(x)==Some(Primitive::Number) {signed} else {a},
+        _=>Value::scalar(match e {
+            DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)|Narrow(crate::Integer::U32,_)=>Ty::NUMBER,
+            Inspect(_)=>Ty::STRING,
+            Print(..)=>Ty::VOID,
+            FunctionCase(..)|Compare(..)|Unary(UnaryOp::Not,_)=>Ty::BOOLEAN,
+            Magnitude(_)=>Ty::BIGINT,
+            Narrow(w,_) if w.height()==4=>Ty::BIGINT,
+            Narrow(..)|Imul(..)=>Ty::INT32,
+            Binary(BinaryOp::Add,..) if text(x) || text(y)=>Ty::STRING,
+            Binary(..) if converted(x)!=converted(y)=>Ty::DYNAMIC,
+            Binary(BinaryOp::Add|BinaryOp::Mul|BinaryOp::Div|BinaryOp::Mod|BinaryOp::Sub|BinaryOp::Pow,..)|
+            Update(..)|Unary(UnaryOp::Neg,_)=>a,
+            _=>if converted(x)==Some(Primitive::Number) {Ty::INT32} else {a},
+        }),
     }
 }
+/// A fixed result is available even before unrelated operands arrive.
 spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
-    let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),Datum::Value(d)));
+    use Expression::*;
+    let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),d));
     match e {
-        Expression::FunctionCase(r,_)|Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
-        Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
-        Expression::Service(_,args,Yield::View)=>v(args.ordered()[0],x),
-        Expression::Property(_)|Expression::Run(..)|Expression::Service(..)=>true,
-        Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
-        Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
+        Unary(UnaryOp::Neg|UnaryOp::BitNot,r)|Update(_,r,_)=>v(r,x),
+        Binary(op,r,s)=>op is UShr || v(r,x) && v(s,y),
+        Service(_,args,Yield::View)=>v(args.ordered()[0],x),
+        _=>true,
     }
 }
 spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value,site:OriginId)->Fact {
@@ -86,7 +79,7 @@ spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Valu
 spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
     use crate::{body::Bound,member::{Object,Access}};
     forall |z:Facts,t:&TypeTable,v:Value| z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) ==> {
+        #[trigger] z.contains(Fact::Publish(b.at(k.1),v)) ==> {
         let form=t.form(v.ty);
         let valid=match k.0 {
             Bound::Value=>v.origin matches Provenance::Key(Property::Item(_)|Property::Element),
@@ -104,15 +97,15 @@ proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
     reveal(interaction);
     use crate::member::{Access,Object,property};
     let op=Apply::Counter(k.0);
-    let at=|value|Fact::Publish(b.at(r),Datum::Value(value));
+    let at=|value|Fact::Publish(b.at(r),value);
     let f=Fact::Consume(b.at(k.1),Use::Unary(op,b.at(r)));
     assert forall |z:Facts,t:&TypeTable,v:Value,o:Object,p:Part,port:Port<Slot>,group:u32|
         z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) &&
+        #[trigger] z.contains(Fact::Publish(b.at(k.1),v)) &&
         #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) implies
         z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(op.result(t.form(v.ty),v))),port})) by {
         let x=op.result(t.form(v.ty),v);
-        assert(interaction(t,f,Fact::Publish(b.at(k.1),Datum::Value(v)),at(x)));
+        assert(interaction(t,f,Fact::Publish(b.at(k.1),v),at(x)));
         assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(group,o,p,port)),
             crate::fact::access(Access{group,object:o,property:p.selector(property(x)),port})));
     }
@@ -130,46 +123,43 @@ proof fn evaluate(b:InstanceId,e:Expression,r:Register,site:OriginId)
         #[trigger] inputs(e,b,z,x,y) implies z.contains(outcome(b,t,e,r,x,y,site)) by {
         let v=outcome(b,t,e,r,x,y,site);
         if let Fact::Consume(i,u)=f {
-            let left=Fact::Publish(i,Datum::Value(x));
+            let left=Fact::Publish(i,x);
             if let Use::Binary(a,j,k)=u {
                 let g=Fact::Consume(j,Use::Unary(Apply::Right(a,Operand::of(t.form(x.ty))),k));
                 assert(interaction(t,f,left,g));
-                assert(interaction(t,g,Fact::Publish(j,Datum::Value(y)),v));
+                assert(interaction(t,g,Fact::Publish(j,y),v));
             } else {assert(interaction(t,f,left,v));}
         }
     }
 }
 impl Effect {
     pub(super) open spec fn defined(self,n:nat)->bool {
+        use Effect::*;
+        use Expression::*;
+        use Resolution::*;
         match self {
-            Effect::Control(crate::body::Branch::Protect(r))=>r<n,
-            Effect::Control(_)|Effect::Invoke(_)=>true,
-            Effect::CheckBinding(r)=>r<n,
-            Effect::Resume(x,s,r)=>x<n && r<n && match s {
+            Control(crate::body::Branch::Protect(r))|CheckBinding(r)|Allocate(r,_)=>r<n,
+            Control(_)|Invoke(_)=>true,
+            Resume(x,s,r)=>x<n && r<n && match s {
                 crate::body::Suspension::Timer(k)=>k<n,
                 crate::body::Suspension::Await(h)=>h matches Some(i) ==> i<n,
                 _=>true,
             },
-            Effect::Compute(e,r)=>r<n && match e {
-                Expression::FunctionCase(x,_)|Expression::Inspect(x)|Expression::Print(_,x)|Expression::Unary(_,x)|Expression::Narrow(_,x)=>x<n,
-                Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
-                Expression::Property(p)=>match p {
-                    Resolution::Read(x,k)=>x<n && k<n,
-                    Resolution::Write(x,k,v,receiver)=>x<n && k<n && v<n && (receiver matches Some(r) ==> r<n),
-                    Resolution::Extract(x,..)=>x<n,
-                    Resolution::Data(pair,x,k)=>pair<n && x<n && k<n,
-                },
-                Expression::Service(_,v,_)=>forall |j:int| 0<=j<v.ordered().len() ==> #[trigger] v.ordered()[j]<n,
-                Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
-                Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
-                Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
+            Compute(e,r)=>r<n && match e {
+                FunctionCase(x,_)|Inspect(x)|Print(_,x)|Unary(_,x)|Narrow(_,x)|Property(Extract(x,..))=>x<n,
+                Update(_,x,y)|Binary(_,x,y)|Imul(x,y)|Compare(_,x,y)|Property(Read(x,y))=>x<n && y<n,
+                Property(Write(x,k,v,receiver))=>x<n && k<n && v<n && (receiver matches Some(i) ==> i<n),
+                Property(Data(pair,x,k))=>pair<n && x<n && k<n,
+                Service(_,v,_)=>forall |j:int| 0<=j<v.ordered().len() ==> #[trigger] v.ordered()[j]<n,
+                Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
+                Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
+                DateNow|Registry|Position|Magnitude(_)=>true,
             },
-            Effect::Callable(x,y,_)=>x<n && y<n,
-            Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
-            Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && (y matches Place::Exception(Some(k)) ==> k<n),
-            Effect::Literal(r,v)=>r<n && !(v.origin is Object),
-            Effect::Allocate(r,_)=>r<n,
-            Effect::Access(m)=>m.base<n && m.receiver<n && (m.key matches Key::Computed(k) ==> k<n) &&
+            Callable(x,y,_)=>x<n && y<n,
+            Counter(x,k,r)=>x<n && r<n && k.1<n,
+            Copy(x,y)=>x<n && match y {Place::Local(k)|Place::Exception(Some(k))=>k<n,_=>true},
+            Literal(r,v)=>r<n && !(v.origin is Object),
+            Access(m)=>m.base<n && m.receiver<n && (m.key matches Key::Computed(k) ==> k<n) &&
                 (m.edit.sequence() matches Some(crate::site::Sequence::Each(crate::site::Extent::Resume(i))) ==> i<n) &&
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
@@ -181,7 +171,7 @@ impl Effect {
         let id=OriginId((b.0,i as u32));
         let at=|r|b.at(r);
         match self {
-            Effect::Control(crate::body::Branch::Protect(r))=>seq![Publish(at(r),Datum::Value(Value::dynamic(Provenance::Open)))],
+            Effect::Control(crate::body::Branch::Protect(r))=>seq![Publish(at(r),Value::dynamic(Provenance::Open))],
             Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>seq![],
             Effect::Resume(x,s,r) if s is Await || s is Forward=>{
                 let h=match s {Suspension::Await(h)=>h,_=>None};
@@ -192,11 +182,13 @@ impl Effect {
                 let property=if s is Reject {Selector::Rejected} else {Selector::Fulfilled};
                 seq![Site(Access{group:0,object:Object::Local(id),port:Port::Write(at(x)),property}),
                     if s is Resolve {Consume(at(x),Use::Resolve(id,at(r)))}
-                    else {Publish(at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))}]
+                    else {Publish(at(r),Value{ty:Ty::PENDING,origin:Provenance::Object(id)})}]
             },
             Effect::Callable(x,y,test)=>seq![Consume(at(x),Use::Callable(at(y),test))],
             Effect::Compute(e,r)=>{
                 let result=Fact::calculate(b,e,r,id);
+                let any=Key::Fixed(Property::Any);
+                let edit=|x,k,p,d|seq![Consume(at(x),Use::Select(group,k,p,Port::Write(at(d)))),result];
                 match e {
                     Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
                     Expression::Property(p)=>{
@@ -218,27 +210,27 @@ impl Effect {
                     Expression::Run(perry_input::Routine::DefineMethod,x,Some(k),Some(d))=>
                         seq![Consume(at(x),Use::Select(group,Key::Computed(at(k)),Part::Data,Port::Write(at(d)))),result],
                     Expression::Run(perry_input::Routine::DefineData,x,Some(k),Some(d))=>
-                        seq![Consume(at(x),Use::Select(group,Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
+                        edit(x,Key::Computed(at(k)),Part::Redefined,d),
                     Expression::Run(Routine::DefineProperties|Routine::SetPrototype,x,Some(d),_)=>
-                        seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(d)))),result],
+                        edit(x,any,Part::Redefined,d),
                     Expression::Run(Routine::SetIntegrity(_),x,..)=>
-                        seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Restricted,Port::Write(at(x)))),result],
+                        edit(x,any,Part::Restricted,x),
                     Expression::Run(Routine::ToObject,x,..)=>
-                        seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(r)))),result],
+                        edit(x,any,Part::Redefined,r),
                     _=>seq![result],
                 }
             },
             Effect::Counter(_,k,r)=>seq![Consume(at(k.1),Use::Unary(Apply::Counter(k.0),at(r)))],
             Effect::Copy(x,y)=>seq![Consume(at(x),Use::Copy((b.env())(y)))],
-            Effect::Literal(r,x)=>seq![Publish(at(r),Datum::Value(x))],
+            Effect::Literal(r,x)=>seq![Publish(at(r),x)],
             Effect::Allocate(r,ty)=>{
                 let origin=if group==0 && b.0>0 {OriginId((b.0,(crate::relation::INPUT_BASE+r) as u32))}else{id};
-                seq![Publish(at(r),Datum::Value(Value{ty,origin:Provenance::Object(origin)}))]
+                seq![Publish(at(r),Value{ty,origin:Provenance::Object(origin)})]
             },
             Effect::Access(m)=>{
                 let r=m.bind(b);
                 let status=match r.edit.status() {
-                    Some(x)=>seq![Publish(x,Datum::Value(Value::scalar(Ty::BOOLEAN)))],
+                    Some(x)=>seq![Publish(x,Value::scalar(Ty::BOOLEAN))],
                     None=>seq![],
                 };
                 let edge=|u|Consume(r.owner(),u);
@@ -295,15 +287,15 @@ use crate::{member::{Object,Access},property::Selector};
 spec fn observes(z:Facts,o:OriginId,p:Selector,y:Slot)->bool {
     z.contains(Fact::Site(Access{group:0,object:Object::Local(o),property:p,port:Port::Read(y)})) ||
         exists |i:Slot| #[trigger] z.contains(Fact::Consume(i,Use::Resume(p,y))) &&
-            z.contains(Fact::Publish(i,Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)})))
+            z.contains(Fact::Publish(i,Value{ty:Ty::PENDING,origin:Provenance::Object(o)}))
 }
 spec fn channel(facts:Facts,o:OriginId,p:Selector,x:Slot)->bool {
     let edge=|port| Fact::Site(Access{group:0,object:Object::Local(o),property:p,port});
     &&& facts.contains(edge(Port::Write(x)))
     &&& forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
         #[trigger] observes(z,o,p,y) &&
-        #[trigger] z.contains(Fact::Publish(x,Datum::Value(v)))
-        ==> z.contains(Fact::Publish(y,Datum::Value(v)))
+        #[trigger] z.contains(Fact::Publish(x,v))
+        ==> z.contains(Fact::Publish(y,v))
 }
 proof fn read_channel(facts:Facts,o:OriginId,p:Selector,x:Slot)
     requires p is Fulfilled || p is Rejected,
@@ -314,16 +306,16 @@ proof fn read_channel(facts:Facts,o:OriginId,p:Selector,x:Slot)
     let edge=|port| Fact::Site(Access{group:0,object:Object::Local(o),property:p,port});
     assert forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
         #[trigger] observes(z,o,p,y) &&
-        #[trigger] z.contains(Fact::Publish(x,Datum::Value(v)))
-        implies z.contains(Fact::Publish(y,Datum::Value(v))) by {
+        #[trigger] z.contains(Fact::Publish(x,v))
+        implies z.contains(Fact::Publish(y,v)) by {
         if !z.contains(edge(Port::Read(y))) {
-            let v=Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)});
+            let v=Value{ty:Ty::PENDING,origin:Provenance::Object(o)};
             let i=choose |i:Slot| #[trigger] z.contains(Fact::Consume(i,Use::Resume(p,y))) && z.contains(Fact::Publish(i,v));
             assert(interaction(t,Fact::Publish(i,v),Fact::Consume(i,Use::Resume(p,y)),edge(Port::Read(y))));
         }
         let copy=Fact::Consume(x,Use::Copy(y));
         assert(interaction(t,edge(Port::Write(x)),edge(Port::Read(y)),copy));
-        assert(interaction(t,copy,Fact::Publish(x,Datum::Value(v)),Fact::Publish(y,Datum::Value(v))));
+        assert(interaction(t,copy,Fact::Publish(x,v),Fact::Publish(y,v)));
     }
 }
 impl Invocation<'_> {
@@ -369,7 +361,7 @@ impl Invocation<'_> {
             &&& ports.len()==3 && ports.no_duplicates()
             &&& ports[2]==(self.caller.env())(Place::Outside)
             &&& exists |o:OriginId| #[trigger] facts.contains(Fact::Publish(at,
-                Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(o)}))) &&
+                Value{ty:Ty::PENDING,origin:Provenance::Object(o)})) &&
                 channel(facts,o,Selector::Fulfilled,ports[0]) && channel(facts,o,Selector::Rejected,ports[1])
         }
     }
@@ -394,7 +386,7 @@ impl Invocation<'_> {
             let r=self.site.result;
             let id=OriginId((self.caller.0,(u32::MAX-1-r) as u32));
             let put=|property,x|Fact::Site(Access{group:0,object:Object::Local(id),property,port:Port::Write(x)});
-            q.insert(Fact::Publish(self.caller.at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)})))
+            q.insert(Fact::Publish(self.caller.at(r),Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))
              .insert(put(Selector::Fulfilled,self.exits()[0])).insert(put(Selector::Rejected,self.exits()[1]))
         }
         else {q}
@@ -418,7 +410,7 @@ impl Link {
                 property:Selector::Capture(crate::LocalIdx(id)),port:Port::Read(Slot::module_storage(id))})),
             Address::Captured(k,id)=>edge(k,id,Port::Read(c)),
             Address::Enclose(k,id,forward)=>edge(k,id,Port::Write(c)) &&
-                (!forward ==> z.contains(Fact::Publish(c,Datum::Value(Value::dynamic(Provenance::Object(OriginId(c.0))))))),
+                (!forward ==> z.contains(Fact::Publish(c,Value::dynamic(Provenance::Object(OriginId(c.0)))))),
         }
     }
     spec fn path_len(self)->nat {
