@@ -1066,7 +1066,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::NUMBER);
                     }
                 }
-                self.check_host_arguments(s, method, &arg_tys, 0)?;
+                if !hir_compat::is_destructured_literal(expr) {
+                    self.check_host_arguments(s, method, &arg_tys, 0)?;
+                }
                 Ok(Ty::OPEN)
             }
             Expr::CryptoRandomFillSync {

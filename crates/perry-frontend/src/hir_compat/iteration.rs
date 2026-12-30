@@ -99,6 +99,10 @@ fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
     }
 }
 
+pub(crate) fn is_destructured_literal(expr: &Expr) -> bool {
+    matches!(runtime(expr), Some(("arrayRecordLiteral", _)))
+}
+
 impl MemberKey<'_> {
     /// Perry emits indexed reads for both [x] = iterator and iterator[0].
     pub(crate) fn iterated(self) -> bool {

@@ -455,10 +455,12 @@ export function run(): number {
     let sum = 0;
     for (const [key, step] of steps) sum += key * step();
     steps.forEach((step) => { sum += step(); });
-    return sum;
+    let [first, second] = [() => 10, () => 100];
+    [first, second] = [second, first];
+    return sum + first() - second();
 }
 "#,
-        &[("run", &[], 3.0)],
+        &[("run", &[], 93.0)],
     )?;
     assert_numbers(
         r#"
