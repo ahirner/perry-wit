@@ -208,6 +208,9 @@ impl<'a> Instructions<'a> {
                 && #[trigger] self.emits(o,t,b) && (if b.level()<self.level() { b.carries(env[i].outer,out) } else {out is None})
         }
     }
+    pub(super) closed spec fn admits(self,z:Self,e:Seq<Effect>)->bool {
+        if self.pc==0 {e==self.source.incoming() && z==(Self{pc:e.len() as usize,..self})} else {z==self && e.len()==0}
+    }
     pub(super) closed spec fn starts(self,d:&Emission,owner:InstanceId)->bool {
         self.pc==0 && self.dispatch==*d && *self.plan==d.frames.chosen(owner) && *self.source==d.summary(owner.0 as int)
     }

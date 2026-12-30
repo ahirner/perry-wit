@@ -51,6 +51,9 @@ spec fn overflow(t:&TypeTable,p:Seq<Ty>,first:nat,reserved:nat)->bool {
     }
 }
 impl Summary {
+    pub(super) open spec fn incoming(self)->Seq<Effect> {
+        self.effects@.take(if self.block<=self.effects@.len() {self.block as int} else {self.effects@.len() as int})
+    }
     pub(super) open spec fn blank(self)->bool {self.requests@.len()==0 && self.effects@.len()==0 && self.calls@.len()==0}
     pub(super) closed spec fn external(self,t:&TypeTable,c:Contract,wait:bool)->bool {
         let p=t.members(c.params);

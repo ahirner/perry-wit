@@ -2,10 +2,10 @@ use super::{
     scalar::Code,
     value::{Block, Builder, checked, put},
 };
-use crate::engine::solve::member::{Edit, Port as AccessPort, Reference};
+use crate::engine::solve::member::{Edit, Member, Port as AccessPort};
 use crate::engine::{
     relation::{Place, Register},
-    solve::{body::Effect, issue::Instruction, member::Key, property::Property},
+    solve::{body::Effect, member::Key, property::Property},
     types::TypeTable,
 };
 use perry_mir::{
@@ -96,17 +96,19 @@ impl<'a> Boundary<'a> {
         function: &pliron::builtin::ops::FuncOp,
         binding: &str,
         asynchronous: bool,
+        inputs: &[Effect],
     ) -> Result<()> {
         use mir::{ForeignOp, Phase, PlironResultExt};
         use pliron::op::Op;
         let block = function.get_entry_block(ctx);
-        let mut args = Vec::new();
+        let count = block.deref(ctx).get_num_arguments();
+        let mut args = Vec::with_capacity(count);
         let reply = self
             .plan
             .crossing(Wire::Reply)
             .ok_or_else(|| Diagnostic::internal("missing host result contract"))?;
-        let params = block.deref(ctx).arguments().collect::<Vec<_>>();
-        for (i, v) in params.into_iter().enumerate() {
+        for i in 0..count {
+            let v = block.deref(ctx).get_argument(i);
             args.push(self.cross(block, ctx, v, Wire::Argument(i))?);
         }
         let call = |ctx: &mut Context, phase, args, results| {
@@ -136,6 +138,13 @@ impl<'a> Boundary<'a> {
             let value = op.deref(ctx).get_result(0);
             self.cross(block, ctx, value, Wire::Reply)?
         };
+        self.prepare(block, ctx, inputs, |_, r| {
+            if r as usize == count {
+                Ok(result)
+            } else {
+                Err(Diagnostic::internal("host result has invalid input root"))
+            }
+        })?;
         super::value::finish(block, ctx, Some(result));
         Ok(())
     }
@@ -165,64 +174,65 @@ impl<'a> Boundary<'a> {
     /// WIT witnesses visit each parent before its children, before any guest aliases exist.
     pub(super) fn prepare(
         &mut self,
-        code: Code<'_>,
+        block: Block,
         ctx: &mut Context,
-        regs: &super::registers::Registers,
-        op: Instruction<'_>,
+        inputs: &[Effect],
+        read: impl Fn(&mut Context, Register) -> Result<Value>,
     ) -> Result<()> {
         if self.parents.is_empty() {
             return Ok(());
         }
-        match op {
-            Effect::Access(m) => {
-                if let Reference {
+        let code = Code {
+            block,
+            types: self.types.registers(),
+        };
+        for &op in inputs {
+            match op {
+                Effect::Access(Member {
                     receiver: parent,
                     key: Key::Fixed(key),
                     edit: Edit::Data(AccessPort::Write(child)),
                     ..
-                } = m.command.value
-                {
-                    self.parents[child.0.1 as usize] = Some((parent.0.1, key));
+                }) => {
+                    self.parents[child as usize] = Some((parent, key));
                 }
-            }
-            Effect::Copy(child, to) => {
-                if let Place::Local(parent) = to.place {
+                Effect::Copy(child, Place::Local(parent)) => {
                     self.parents[child as usize] = self.parents[parent as usize];
                 }
-            }
-            Effect::Allocate(mut child, _)
-                if mir::present_type(ctx, self.plan.registers[child as usize].site.storage)
-                    == code.types.dynamic =>
-            {
-                let mut path = Vec::new();
-                while let Some(&Some((parent, key))) = self.parents.get(child as usize) {
-                    let k = match key {
-                        Property::Field(n) => code.text(ctx, self.types.name_str(n)),
-                        Property::Item(i) => code.literal(ctx, f64::from(i)),
-                        Property::Element => super::value::absent(
+                Effect::Allocate(mut child, _)
+                    if mir::present_type(ctx, self.plan.registers[child as usize].site.storage)
+                        == code.types.dynamic =>
+                {
+                    let mut path = Vec::new();
+                    while let Some(&Some((parent, key))) = self.parents.get(child as usize) {
+                        let k = match key {
+                            Property::Field(n) => code.text(ctx, self.types.name_str(n)),
+                            Property::Item(i) => code.literal(ctx, f64::from(i)),
+                            Property::Element => super::value::absent(
+                                code.block,
+                                ctx,
+                                mir::Absent::Undefined,
+                                mir::void_type(ctx),
+                            ),
+                            _ => unreachable!("WIT member"),
+                        };
+                        path.push(code.json(ctx, k));
+                        child = parent;
+                    }
+                    if !path.is_empty() {
+                        path.reverse();
+                        let root = read(ctx, child)?;
+                        let root = code.json(ctx, root);
+                        let keys = put(
                             code.block,
+                            mir::ArrayNewOp::new(ctx, code.types.dynamic, path),
                             ctx,
-                            mir::Absent::Undefined,
-                            mir::void_type(ctx),
-                        ),
-                        _ => unreachable!("WIT member"),
-                    };
-                    path.push(code.json(ctx, k));
-                    child = parent;
+                        );
+                        code.effect(ctx, I::JsonOpenPath, vec![root, keys]);
+                    }
                 }
-                if !path.is_empty() {
-                    path.reverse();
-                    let root = regs.read(code.block, ctx, child)?;
-                    let root = code.json(ctx, root);
-                    let keys = put(
-                        code.block,
-                        mir::ArrayNewOp::new(ctx, code.types.dynamic, path),
-                        ctx,
-                    );
-                    code.effect(ctx, I::JsonOpenPath, vec![root, keys]);
-                }
+                _ => {}
             }
-            _ => {}
         }
         Ok(())
     }

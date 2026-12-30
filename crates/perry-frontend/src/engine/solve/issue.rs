@@ -254,6 +254,17 @@ impl<'a> Instructions<'a> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(),
+        ensures final(self).valid(),old(self).admits(*final(self),out@)))]
+    pub(super) fn inputs(&mut self) -> &'a [Effect] {
+        if self.pc != 0 {
+            return &[];
+        }
+        let n = self.source.block.min(self.source.effects.len());
+        self.pc = n;
+        self.source.effects.split_at(n).0
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures self.opens(out)))]
     fn receiver(&self) -> Option<(OriginId, super::TemplateId)> {
         let f = self.dispatch.frames;

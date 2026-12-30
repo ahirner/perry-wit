@@ -130,7 +130,11 @@ pub(super) fn body(
     }
     let mut steps = Instructions::new(dispatch, plan.owner);
     super::closures::open(block, ctx, &mut regs, plan, summary, &steps)?;
-    let mut executing = !adapter;
+    if adapter {
+        boundary.prepare(block, ctx, steps.inputs(), |ctx, r| {
+            regs.read(block, ctx, r)
+        })?;
+    }
     while let Some((pc, instruction)) = steps.next(ctx) {
         regs.enter(
             flow.code(dispatch.types.registers()).map(|c| c.block),
@@ -189,10 +193,8 @@ pub(super) fn body(
         let block = code.block;
         match instruction {
             Effect::Invoke(call) => {
-                executing = true;
                 invoke(block, ctx, &mut regs, &mut flow, call, functions)?;
             }
-            _ if !executing => boundary.prepare(code, ctx, &regs, instruction)?,
             Effect::Literal(r, val) => {
                 let t = plan.registers[r as usize].site.storage;
                 let v = value::literal(

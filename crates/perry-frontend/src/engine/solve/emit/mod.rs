@@ -194,6 +194,7 @@ pub(super) fn module<'r>(
                 &f.op,
                 declaration.name,
                 declaration.asynchronous,
+                super::issue::Instructions::new(d, plan.owner).inputs(),
             )?;
         } else {
             execute::body(ctx, d, plan, &functions)?;

@@ -45,6 +45,7 @@ impl Summary {
         {
             return false;
         }
+        self.block = self.effects.len();
         let mut arguments = Vec::with_capacity(arity);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant arguments@==positions(i as nat)))]
         for i in 0..arity {

@@ -204,7 +204,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
-        old(self).ordered() ==> final(self).ordered(),
+        old(self).ordered() ==> final(self).ordered(),final(self).block==old(self).block,
         out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Invoke(old(self).calls@.len() as usize)),
         final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,handler,result:out})))]
     pub(super) fn call(
