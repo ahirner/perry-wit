@@ -92,7 +92,8 @@ impl Default for Transfer {
 impl Transfer {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).start(types),
-        ensures old(self).saturated(*final(self),*old(q),types),old(self).informs(*final(self)),final(self).start(types),final(q).size()==0
+        ensures old(self).saturated(*final(self),*old(q),types),old(self).informs(*final(self)),final(self).start(types),final(q).size()==0,
+            crate::fact::solution(types,old(self).facts().union(old(q)@),final(self).facts())
     ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
         proof_decl! {
@@ -137,6 +138,7 @@ impl Transfer {
             }
         }
         proof_decl! {
+            assert(self.facts().union(ISet::empty()) =~= self.facts());
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
             crate::index::owned(self.index,types,old(self).index@.len() as int);
         }

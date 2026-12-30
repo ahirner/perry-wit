@@ -96,9 +96,9 @@ pub(super) open spec fn closed(t:&TypeTable,w:Facts) -> bool {
     forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> w.contains(f)
 }
 pub(super) open spec fn solution(t:&TypeTable,s:Facts,w:Facts) -> bool {
-    closed(t,w) && s<=w && forall |z:Facts| #[trigger] closed(t,z) && s<=z ==> w<=z
+    closed(t,w) && s<=w && equivalent(t,s,w)
 }
-spec fn equivalent(t:&TypeTable,a:Facts,b:Facts)->bool {
+pub(super) open spec fn equivalent(t:&TypeTable,a:Facts,b:Facts)->bool {
     forall |z:Facts| #[trigger] closed(t,z) ==> (a<=z <==> b<=z)
 }
 
@@ -201,32 +201,21 @@ pub(super) closed spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->b
         s<=allowed ==> z<=allowed
     }
 }
+broadcast proof fn upper<T>(a:ISet<T>,b:ISet<T>,u:ISet<T>)
+    ensures #[trigger] a.union(b).subset_of(u) <==> (a<=u && b<=u)
+{}
 pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
     requires frontier(t,w.union(new),z,ISet::empty()),
     ensures incremental(t,w,new,z)
 {
+    broadcast use upper;
     let s=w.union(new);
     assert(z.union(ISet::empty()) =~= z);
     assert(solution(t,s,z));
     completeness(t,s,z);
     crate::quotient::preserve(t,s,z);
-    assert forall |base:Facts,body:spec_fn(Facts)->bool| #[trigger] crate::law::generated(base,new,body) implies
-        forall |u:Facts| #[trigger] closed(t,u) ==> (z<=u <==> (w<=u && base<=u && body(u))) by {
-        assert forall |u:Facts| #[trigger] closed(t,u) implies (z<=u <==> (w<=u && base<=u && body(u))) by {
-            assert(new<=u <==> (base<=u && body(u)));
-            assert(s<=u <==> z<=u);
-        }
-    }
-    assert forall |a:Facts| #[trigger] equivalent(t,a,w) implies solution(t,a.union(new),z) by {
-        assert forall |b:Facts| a.union(new)<=b && #[trigger] closed(t,b) implies z<=b by {
-            assert(a<=b);assert(w<=b);assert(s<=b);
-        }
-    }
-    assert forall |p:Facts| #[trigger] equivalent(t,z.union(p),s.union(p)) by {
-        assert forall |b:Facts| #[trigger] closed(t,b) implies (z.union(p)<=b <==> s.union(p)<=b) by {
-            if s.union(p)<=b {assert(s<=b);}
-        }
-    }
+    assert forall |u:Facts| #[trigger] closed(t,u) implies
+        (z<=u <==> (w<=u && new<=u)) by {}
     assert forall |p:Facts,r:Facts| #[trigger] solution(t,p,r) implies (s<=p ==> z<=r) &&
         (p==s ==> z==r) && (z==p ==> z==r) by {
         if p==s || z==p {assert(z =~= r);}

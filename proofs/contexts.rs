@@ -8,7 +8,7 @@ type Aliases=Map<(u32,u32),Slot>;
 type Groups=Map<u32,Vec<InstanceId>>;
 pub(super) open spec fn heap(p:History,s:Slot,t:&TypeTable)->Option<OriginId> {
     match evidence(published(p,s)) {
-        Evidence::One(Value {ty,origin:Provenance::Object(id)}) if t.form(ty) is RecordLiteral || t.form(ty) is ListLiteral || t.form(ty) is PromiseView=>Some(id),
+        Evidence::One(Value {ty,origin:Provenance::Object(id)}) if t.form(ty) is Fixed || t.form(ty) is RecordLiteral || t.form(ty) is ListLiteral || t.form(ty) is PromiseView=>Some(id),
         _=>None,
     }
 }

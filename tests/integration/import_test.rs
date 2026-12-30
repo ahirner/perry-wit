@@ -24,6 +24,44 @@ struct CompletionError {
 }
 
 #[test]
+fn guest_writes_follow_the_imported_value() -> Result<()> {
+    let bytes = MemoryChecked.component(
+        r#"
+        package test:imports;
+        interface service {
+            pair: func() -> tuple<string, f64>;
+        }
+        world app { import service; export run: func() -> result<string>; }
+    "#,
+        "app",
+        "guest.ts",
+        r#"
+        import { pair } from 'test:imports/service';
+        function mark(item: any, n: number) { item.note = n; }
+        export function run() {
+            const a: any = pair();
+            const b: any = pair();
+            mark(a, 42);
+            mark(b, 5);
+            return String(a.note) + ":" + String(b.note);
+        }
+    "#,
+    )?;
+    let engine = Engine::default();
+    let component = Component::new(&engine, bytes)?;
+    let mut linker = Linker::<()>::new(&engine);
+    linker
+        .instance("test:imports/service")?
+        .func_wrap("pair", |_, (): ()| Ok(((String::from("a"), 1.0_f64),)))?;
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &component)?;
+    let run =
+        instance.get_typed_func::<(), (std::result::Result<String, ()>,)>(&mut store, "run")?;
+    assert_eq!(run.call(&mut store, ())?.0.unwrap(), "42:5");
+    Ok(())
+}
+
+#[test]
 fn typed_imports_preserve_results_bytes_and_module_initialization() -> Result<()> {
     let bytes = MemoryChecked.component(
         r#"

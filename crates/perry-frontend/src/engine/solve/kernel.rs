@@ -22,7 +22,7 @@ pub(super) struct Kernel {
 impl Kernel {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(code@,types),groups@.len()==code@.len(),
-        ensures out matches Ok(c) ==> final(self).independent::<I>(code,types,old(self).frames.items@.len() as usize,c)
+        ensures out matches Ok(c) ==> final(self).independent::<I>(*old(self),code,types,groups@,c)
     ))]
     pub(super) fn close<I: Interner>(
         &mut self,
@@ -50,22 +50,31 @@ impl Kernel {
         ));
         proof_decl! {reveal(Tables::ranges);assert(self.run(code@,types,tables));}
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.run(code@,types,tables),
-            self.frames==old(self).frames,tables.cells@.len()==_root,
+            self.frames==old(self).frames,tables.cells@.len()==_root,self.rows.history()==old(self).rows.history(),
+            generated(old(self).agenda@,self.agenda@,|z:Facts|old(self).roots(code@,types,_root as int,z)),
             forall |r:Reader| r.0.0<_root && task(r,code@,self.frames.items@) ==> #[trigger] self.rows.ready@.contains(r)))]
         for _root in 0..roots {
             self.start(code, types, &mut tables, 0, Names::new());
         }
+        proof_decl! {let ghost mut k=*self;let ghost seeds=self.agenda@;let ghost mut emitted=self.rows.facts().union(seeds);}
         self.rows.finish(&mut self.agenda, types);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self.run(code@,types,tables),self.current(code@,types),roots<=self.frames.items@.len(),tables.cells@.len()==self.frames.items@.len(),
+            seeds.union(old(self).rows.facts())<=emitted,solution(types,emitted,self.rows.facts()),self.agenda.size()==0,self.answers(code@,groups@,types),
+            self.active(code@,types,tables),old(self).frames.items@.is_prefix_of(self.frames.items@),
             decreases usize::MAX+u32::MAX-self.rows.history().len()-self.frames.items@.len(),self.rows.jobs()))]
         loop {
             proof_decl! {let ghost before=*self;}
             let Some(site) = self.rows.take() else {
+                proof_decl! {
+                    k=before;
+                    assert(seeds<=k.rows.facts());
+                    assert(k.sealed(*old(self),tables,code@,groups@,types));
+                }
                 break;
             };
             proof_decl! {
                 let ghost h=*self;
+                let ghost a=tables;
                 self.rows.index.finite(types);
             }
             match site.2 {
@@ -73,34 +82,31 @@ impl Kernel {
                 Topic::Binding => self.load(code, types, &mut tables, site),
             }
             .ok_or_else(I::invalid)?;
-            proof_decl! {let ghost z=*self;before.advance(z,h,site,code@,types);}
+            proof_decl! {let ghost z=*self;}
             self.rows.finish(&mut self.agenda, types);
             proof_decl! {
-                z.replay(*self,code@,types);
+                assert(z.action(h,a,tables,site,code@,groups@,types));
+                reveal(Kernel::reply);
+                before.advance(h,z,*self,site,code@,groups@,types,emitted);
+                emitted=emitted.union(z.agenda@);
                 self.rows.index.finite(types);
-                assert(before.rows.history().len()<=usize::MAX);
-                assert(before.frames.items@.len()<=u32::MAX);
-                assert(before.rows.history().len()<=self.rows.history().len());
-                assert(before.frames.items@.len()<=self.frames.items@.len());
                 if self.rows.history().len()==h.rows.history().len(){
                     assert(z.rows.history() =~= self.rows.history());
-                    if self.frames.items@.len()==h.frames.items@.len() {assert(self.rows.ready==h.rows.ready);assert(self.rows.jobs()<before.rows.jobs());}
                 }
-                assert(before.rows.history().len()<self.rows.history().len() || before.frames.items@.len()<self.frames.items@.len() || self.rows.jobs()<before.rows.jobs());
             }
         }
         let n = self.frames.items.len();
         proof_decl! {let ghost basis=tables;}
         let (active, complete) = tables.activate(&self.frames, code, roots);
         proof_decl! {let ghost raw=self.frames;}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.frames.items==raw.items,self.frames.edges==raw.edges,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes)))]
         for i in 0..n {
             if !active[i] {
                 continue;
             }
             let owner = InstanceId(i as u32);
             let b = &code[self.frames.items[i].index()];
-            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.items==raw.items,self.frames.edges==raw.edges,self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),hash_map_inv(&self.frames.homes)))]
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes)))]
             for ji in 0..b.links.len() {
                 let link = b.links[ji];
                 let home = match link.address {
@@ -125,7 +131,7 @@ impl Kernel {
                 let local = owner.local(link.local);
                 self.frames.homes.insert(local.0, home);
                 let mut cursor = 0;
-                #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.current(code@,types),decreases usize::MAX-cursor))]
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),decreases usize::MAX-cursor))]
                 while let Some(Fact::Publish(_, x)) =
                     self.rows
                         .index
@@ -152,40 +158,20 @@ impl Kernel {
             }
         }
         self.frames.active = active;
-        proof_decl! {
-            assert(self.frames.graph(code@)==raw.graph(code@));
-        }
         let d = Dispatch {
             frames: &self.frames,
             code,
             types,
         };
-        proof_decl! {
-            assert forall |i:u32,j:usize| self.frames.valid_site(code@,i as int,j as int) &&
-                self.frames.edges@.contains_key((i,j)) implies #[trigger] d.assigned(i,j) by {
-                let t=self.frames.edges@[(i,j)].target.0 as int;
-                assert(self.frames.graph(code@).site((i,j)));assert(self.frames.graph(code@).edges.contains_key((i,j)));
-                assert(self.frames.active@[t]);
-            }
-        }
-        proof_decl! {self.admission(d);let ghost solved=self.rows;}
-        proof_decl! {
-            if complete {
-                assert forall |i:u32,j:usize| self.frames.valid_site(code@,i as int,j as int) implies #[trigger] d.assigned(i,j) by {
-                    assert(self.frames.graph(code@).site((i,j)));
-                    assert(self.frames.graph(code@).edges.contains_key((i,j)));
-                }
-            } else {
-                let s=choose |s:Site|self.frames.graph(code@).site(s) && self.frames.active@[s.0 as int] && !self.frames.edges@.contains_key(s);
-                assert(!d.assigned(s.0,s.1));
-            }
-            assert(complete==d.resolved());
-        }
+        proof_decl! {self.admission(d,roots,k,groups@);let ghost solved=self.rows;}
         if !complete {
             return Ok(None);
         }
         let image = self.rows.plan(&d, render, roots, tables.store.source)?;
-        proof_decl! { self.admission(d); assert(solved.handoff::<I>(&d,image,roots));
+        proof_decl! {
+        self.admission(d,roots,k,groups@);
+        assert(solved.handoff::<I>(&d,image,roots));
+        assert(self.installed(k) && k.sealed(*old(self),basis,code@,groups@,types));
         assert(basis.selected(raw,Tables::bound_sites(raw,ISet::new(|s:Site|raw.graph(code@).site(s) && active@[s.0 as int])),image.origins@)); }
         Ok(Some(image))
     }
@@ -251,20 +237,20 @@ impl Kernel {
             ));
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),
-            self.rows.pending()==old(self).rows.pending().union(jobs(owner,j as nat))))]
+            self.rows.pending()==old(self).rows.pending().union(tasks(owner,*b,j as nat,0))))]
         for j in 0..b.calls.len() {
             self.rows.ready.insert(Reader::call(owner, j));
-            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(jobs(owner,(j+1) as nat)));}
+            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(tasks(owner,*b,(j+1) as nat,0)));}
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.rows.valid(types),
-            self.rows.pending()==old(self).rows.pending().union(jobs(owner,b.calls@.len())).union(loads(owner,*b,j as nat))))]
+            self.rows.pending()==old(self).rows.pending().union(tasks(owner,*b,b.calls@.len(),j as nat))))]
         for j in 0..b.links.len() {
             let link = b.links[j];
             if owner.0 != 0 && link.read && matches!(link.address, super::body::Address::Module(_))
             {
                 self.rows.ready.insert(Reader(owner, j, Topic::Binding));
             }
-            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(jobs(owner,b.calls@.len())).union(loads(owner,*b,(j+1) as nat)));}
+            proof_decl! {assert(self.rows.pending() =~= old(self).rows.pending().union(tasks(owner,*b,b.calls@.len(),(j+1) as nat)));}
         }
         tables
             .members
@@ -277,12 +263,12 @@ impl Kernel {
         });
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).run(code@,types,*old(tables)),defined(code@),
-        template.0<code@.len(),old(tables).cells@.len()==old(self).frames.items@.len(),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).active(code@,types,*old(tables)),defined(code@),
+        template.0<code@.len(),
         key.fits(false,x@.len()),
         ensures out matches Some(id) ==> {
             let z=*final(self); let b=*final(tables);
-            &&& z.run(code@,types,b) && b.cells@.len()==z.frames.items@.len()
+            &&& z.active(code@,types,b)
             &&& old(self).grows(z,code@) && z.frames.edges==old(self).frames.edges && z.rows.readers==old(self).rows.readers
             &&& id.0<b.cells@.len() && z.frames.items@[id.0 as int]==template && b.cells@[id.0 as int].formals==x@.len()+1
             &&& b.module==old(tables).module && old(tables).cells@.is_prefix_of(b.cells@)
@@ -334,28 +320,17 @@ impl Kernel {
             .push((key, id));
         proof_decl! {
             assert(tables.memo@[bucket]@[n as int].1==id);
-            assert(key.sent(id,None,names.objects@,tables.store,old(self).agenda@,y));
-            assert(tables.cells@[id.0 as int].names==names);
-            assert(tables.store.source@.len()==old(tables).store.source@.len()+x@.len());
             assert(renamed(old(tables).store,tables.store,x@,names.objects@,id));
             reveal(Tables::ranges);
             let ghost cell=tables.cells@[id.0 as int];
-            assert(cell.lower()==old(tables).store.source@.len());
-            assert forall |k:int| 0<=k<cell.width() implies
-                (#[trigger] cell.names.objects@[k]).0.0==u32::MAX && cell.names.objects@[k].0.1==cell.lower()+k by {
-                assert(names.objects@[k]==cell.names.objects@[k]);
-            }
             assert(tables.partition());
-            assert(generated(y,self.agenda@,|w:Facts|instance(code@[template.0 as int],types,id,id.0 as usize,w)));
-            assert(entered(*old(tables),*tables,id,types,code@[template.0 as int],key,x@,old(self).agenda@,self.agenda@));
         }
         Some(id)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).run(code@,types,*old(tables)),usable(code@,types),groups@.len()==code@.len(),
-        job.2==Topic::Call,task(job,code@,old(self).frames.items@),old(tables).cells@.len()==old(self).frames.items@.len(),
-        ensures out is Some ==> final(self).run(code@,types,*final(tables)) && final(tables).cells@.len()==final(self).frames.items@.len() && old(self).progress(*final(self),job,code@) && final(self).decided(code@,types,job)
-            && final(self).delivered(*old(self),*old(tables),*final(tables),code@,groups@,job,types)
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).active(code@,types,*old(tables)),usable(code@),groups@.len()==code@.len(),
+        job.2==Topic::Call,task(job,code@,old(self).frames.items@),
+        ensures out is Some ==> final(self).active(code@,types,*final(tables)) && final(self).action(*old(self),*old(tables),*final(tables),job,code@,groups@,types)
     ))]
     fn apply(
         &mut self,
@@ -376,19 +351,14 @@ impl Kernel {
                 let slot = owner.local(site.arguments[0]);
                 self.rows
                     .subscribe(super::index::Node::Slot(slot), job, types);
-                proof_decl! {
-                    assert(self.rows.watchers().contains((super::index::Node::Slot(slot),job)));
-                    assert(self.rows.listens(super::index::Node::Slot(slot),job));
-                }
+                proof_decl! {assert(self.rows.watchers().contains((super::index::Node::Slot(slot),job)));}
                 let Some(t) = self.rows.lookup(slot, types).template(types, target) else {
                     self.frames.edges.link(owner, j, body.calls.len(), None);
-                    proof_decl! {assert(self.issued(job) is None);assert(self.decided(code@,types,job));}
                     return Some(());
                 };
                 t
             }
         };
-        proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
         let b = code.get(template.index())?;
         let call = Invocation {
             caller: owner,
@@ -410,12 +380,8 @@ impl Kernel {
                     id
                 }
             };
-            proof_decl! {let ghost base=self.agenda@;assert(tables.partition()) by {reveal(Tables::ranges);}}
+            proof_decl! {assert(tables.partition()) by {reveal(Tables::ranges);}}
             feedback(&mut self.agenda, id, &tables.args, exits);
-            proof_decl! {
-                assert(tables.args@==call.inputs(call.length()) && call.exits()==exits@);
-                assert(self.recurrence(*old(tables),job,id,call,types,call.promise(old(self).agenda@)));
-            }
             Edge {
                 target: id,
                 inputs: Vec::new(),
@@ -423,12 +389,10 @@ impl Kernel {
             }
         } else {
             let (key, actuals) = request(&mut self.rows, &tables.args, job, types);
-            proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
             proof_decl! {let ghost captured=self.rows; let ghost names=actuals;}
             let id = self.enter(code, types, tables, template, key, &actuals.objects)?;
             proof_decl! {let ghost opened=*tables;let ghost start=self.agenda@;}
             let callee = &mut tables.cells[id.index()];
-            proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job)); }
             let answer = Interface::observe(
                 &mut self.rows,
                 &id.outputs(),
@@ -437,7 +401,6 @@ impl Kernel {
                 job,
                 types,
             );
-            proof_decl! { assert(crate::packet::owned(old(self).rows,self.rows,job));assert(crate::packet::returns(id.ports()));}
             let arity = actuals.objects.len();
             let mut objects = tables.restore(job, id, actuals.objects)?;
             let fields = answer.send(
@@ -463,12 +426,13 @@ impl Kernel {
             proof_decl! {
                 assert(edge.inputs@ =~= names.objects@);
                 key.still(captured,self.rows,names,call.inputs(call.length()),0,job);
-                assert(entered(Tables{args:opened.args,..*old(tables)},opened,id,types,*call.body,key,names.objects@,call.promise(old(self).agenda@),start));
                 let ghost e=ApplicationStep{key,names,entered:opened,q:start,reply:answer,exits,actual:supplied};
                 let ghost rel=edge;
-                opened.revision(*tables,id.0 as int);
+                assert(tables.partition()) by {
+                    reveal(Tables::ranges);
+                    broadcast use Seq::<_>::lemma_prefix_index_eq;
+                }
 
-                assert(rel.fields@==answer.links(tables.cells@[id.0 as int].names.objects@,supplied,tables.store));
                 assert(Self::exchange(self.rows,self.agenda@,*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),rel)) by {
                     reveal(Kernel::exchange);
                     assert(e.sends(*old(tables),*tables,job,id,call,types,call.promise(old(self).agenda@),self.rows,self.agenda@,rel));
@@ -476,32 +440,14 @@ impl Kernel {
             }
             edge
         };
-        proof_decl! {
-            let ghost id=edge.target;
-            assert(id.0<self.frames.items@.len());
-            assert(self.frames.items@[id.0 as int]==template);
-            assert(tables.valid(code@,self.frames.items@));
-        }
         self.frames
             .edges
             .link(owner, j, body.calls.len(), Some(edge));
-        proof_decl! {let ghost id=edge.target;}
         proof_decl! {
-            assert(crate::packet::owned(old(self).rows,self.rows,job));
             let ghost ids=self.frames.items@;
-            assert(self.issued(job)==Some(template));
-            assert(self.binding(code@,job,id)==call);
-            assert(self.recursive(job,groups@,id)==(groups@[template.0 as int]==groups@[here.0 as int]));
             if c.callee !is Direct {
-                let x=owner.at(site.arguments@[0]);
-                assert(self.rows.watchers().contains((super::index::Node::Slot(x),job)));
-                assert(self.rows.at(x).callable(types,c.callee)==Some(template));
+                assert(self.rows.watchers().contains((super::index::Node::Slot(owner.at(site.arguments@[0])),job)));
             }
-            assert(self.decided(code@,types,job));
-            assert(self.frames.wired(code@));
-            assert(self.rows.start(types));
-            assert(tables.cells@.len()==ids.len());
-            assert(old(self).grows(*self,code@));
             assert forall |r:Reader,n:crate::index::Node| #[trigger] crate::transfer::listeners(self.rows.readers@).contains((n,r)) implies task(r,code@,ids) by {
                 if r!=job {assert(crate::transfer::listeners(old(self).rows.readers@).contains((n,r)));}
             }
@@ -521,7 +467,7 @@ impl Tables {
             let z=*final(self); let c=z.cells@[id.0 as int];
             &&& z.store.valid() && z.module.valid(z.store.source@.len()) && z.separate()
             &&& old(self).store.source@.len()<=z.store.source@.len()
-            &&& z.cells==old(self).cells && z.memo==old(self).memo && z.members==old(self).members && z.args==old(self).args
+            &&& z==Self{store:z.store,module:z.module,created:z.created,..*old(self)}
             &&& y@.len()==c.names.objects@.len()
             &&& binds(objects@,z.created@,z.cells@[job.0.0 as int].group,job,c.names.objects@,old(self).module,z.module,z.store,z.cells@,y@)
         }
@@ -583,12 +529,6 @@ impl Tables {
             };
             proof_decl! {
                 assert(self.module.source@.get(o.0)==old(self).module.source@.get(o.0));
-                assert(old(self).module.extends(self.module));
-                assert(match old(self).module.source@.get(o.0) {
-                    Some(root)=>self.module.names(self.store,self.cells@,group,root,new),
-                    None=>self.created@.get((job.0.0,job.1,(i-callee.formals) as usize))==Some(new)
-                        && points(self.store,new,o) && self.store.same_producer(new,o)
-                });
             }
             actuals.push(new);
         }
@@ -618,10 +558,8 @@ impl Tables {
         }
         let mut cursor = 0;
         proof_decl! {assert(queue@.take(0) =~= seq![]);
-        assert(Self::scanned(*f,code@,seq![],0,0) =~= ISet::<Site>::empty());
-        assert forall |i:u32| i<roots implies #[trigger] f.graph(code@).necessary(roots,i) by {}
-        assert(Self::bound_sites(*f,Self::scanned(*f,code@,seq![],0,0)) =~= ISet::<Site>::empty());
-        assert(self.selected(*f,ISet::empty(),self.store.source@)) by {reveal(Tables::selected);}}
+        reveal(Tables::selected);
+        assert(Self::scanned(*f,code@,seq![],0,0) =~= ISet::<Site>::empty());}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant cursor<=queue@.len(),
             old(self).frontier(*f,code@,roots,active@,queue@,Self::scanned(*f,code@,queue@.take(cursor as int),0,0),complete,self.store.source@),
             decreases usize::MAX-cursor))]
@@ -629,8 +567,7 @@ impl Tables {
             let from = queue[cursor];
             let n = code[f.items[from as usize].index()].calls.len();
             proof_decl! {let ghost done=queue@.take(cursor as int);
-            assert(Self::scanned(*f,code@,done,from,0) =~= Self::scanned(*f,code@,done,0,0));
-            assert(queue@.contains(from));}
+            assert(Self::scanned(*f,code@,done,from,0) =~= Self::scanned(*f,code@,done,0,0));}
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant cursor<queue@.len(),queue@[cursor as int]==from,queue@.take(cursor as int)==done,
                 old(self).frontier(*f,code@,roots,active@,queue@,Self::scanned(*f,code@,done,from,j as int),complete,self.store.source@)))]
             for j in 0..n {
@@ -641,13 +578,11 @@ impl Tables {
                     let ghost after=Self::scanned(*f,code@,done,from,j+1);
                     assert(after =~= seen.insert(key));
                     let ghost u=self.store.source@;
-                    let ghost prior=queue@;
                 }
                 if let Some(edge) = f.edges.at(InstanceId(from), j) {
                     let target = edge.target.index();
                     proof_decl! {
                         assert(queue@.contains(from));
-                        assert(f.graph(code@).necessary(roots,from));
                         assert forall |m:spec_fn(u32)->bool| #[trigger] f.graph(code@).covers(roots,m) implies m(edge.target.0) by {
                             assert(m(from)); assert(f.graph(code@).edges.contains_key(key));assert(f.graph(code@).site(key));
                         }
@@ -655,7 +590,6 @@ impl Tables {
                     if !active[target] {
                         active[target] = true;
                         queue.push(edge.target.0);
-                        proof_decl! { assert(queue@.take(cursor as int) =~= prior.take(cursor as int)); }
                     }
                     let xs = &edge.inputs;
                     if !xs.is_empty() {
@@ -670,11 +604,6 @@ impl Tables {
                 }
                 proof_decl! {
                     if !Self::bound_sites(*f,after).contains(key){assert(Self::bound_sites(*f,after) =~= m);}
-                    assert(after.subset_of(f.edges@.dom())==(seen.subset_of(f.edges@.dom()) && f.edges@.contains_key(key)));
-                    assert forall |s:Site| #[trigger] after.contains(s) && f.edges@.contains_key(s)
-                        implies active@[f.edges@[s].target.0 as int] by {if s!=key {assert(seen.contains(s));}}
-                    assert forall |i:u32| i<active@.len() && #[trigger] active@[i as int] implies f.graph(code@).necessary(roots,i) by {}
-                    assert(old(self).frontier(*f,code@,roots,active@,queue@,after,complete,self.store.source@));
                 }
             }
             proof_decl! {assert(queue@.take(cursor+1) =~= done.push(from));
@@ -683,18 +612,14 @@ impl Tables {
         }
         proof_decl! {
             assert(queue@.take(cursor as int) =~= queue@);
-            let ghost all=Self::scanned(*f,code@,queue@,0,0);
-            let ghost live=|i:u32| active@[i as int];
-            assert forall |s:Site| f.graph(code@).site(s) && live(s.0) && #[trigger] f.edges@.contains_key(s)
-                implies live(f.edges@[s].target.0) by {assert(all.contains(s));}
-            if complete {
-                assert forall |s:Site| f.graph(code@).site(s) && active@[s.0 as int] implies #[trigger] f.edges@.contains_key(s) by {assert(all.contains(s));}
-            } else {
-                let s=choose |s:Site| all.contains(s) && !f.edges@.contains_key(s);
-                assert(!f.graph(code@).edges.contains_key(s));assert(f.graph(code@).site(s));
-                assert(!f.graph(code@).complete(active@));
+            let ghost live=ISet::new(|s:Site| f.graph(code@).site(s) && active@[s.0 as int]);
+            assert(Self::scanned(*f,code@,queue@,0,0) =~= live);
+            assert forall |s:Site| f.graph(code@).site(s) && active@[s.0 as int] && #[trigger] f.edges@.contains_key(s)
+                implies active@[f.edges@[s].target.0 as int] by {assert(live.contains(s));}
+            assert(complete==f.graph(code@).complete(active@)) by {
+                assert forall |s:Site| f.graph(code@).site(s) && active@[s.0 as int] implies #[trigger] live.contains(s) by {}
+                assert(complete==live.subset_of(f.graph(code@).edges.dom()));
             }
-            assert(Self::scanned(*f,code@,queue@,0,0) =~= ISet::new(|s:Site| f.graph(code@).site(s) && active@[s.0 as int]));
         }
         (active, complete)
     }
@@ -746,16 +671,9 @@ impl Module {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Kernel {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires old(self).run(code@,types,*old(tables)),job.2==Topic::Binding,task(job,code@,old(self).frames.items@),
-            old(tables).cells@.len()==old(self).frames.items@.len(),
-        ensures out is Some ==> {
-            let z=*final(self); let b=*final(tables);
-            let link=code@[candidate(z.frames.items@,job.0)].links@[job.1 as int];
-            &&& z.run(code@,types,b) && b.cells==old(tables).cells && z.frames==old(self).frames
-            &&& old(self).progress(z,job,code@) && z.decided(code@,types,job)
-            &&& old(tables).module.extends(b.module)
-            &&& exists |e:Read| #[trigger] e.transfers(*old(tables),b,job,link,old(self).rows,z.rows,old(self).agenda@,z.agenda@)
-        }
+        requires old(self).active(code@,types,*old(tables)),job.2==Topic::Binding,task(job,code@,old(self).frames.items@),
+        ensures out is Some ==> final(self).active(code@,types,*final(tables))
+            && forall |g:Seq<usize>| #[trigger] final(self).action(*old(self),*old(tables),*final(tables),job,code@,g,types)
     ))]
     fn load(
         &mut self,
@@ -777,11 +695,6 @@ impl Kernel {
             broadcast use vstd::map_lib::lemma_submap_of_trans;
             let ghost x=names.objects@;
             assert(roots@ =~= seq![(link.local,Slot::module_input(id))]);
-            assert(crate::packet::subscribed(self.rows,seq![(link.local,Slot::module_input(id))],1,job));
-            let ghost slot=super::index::Node::Slot(Slot::module_input(id));
-            assert(self.rows.watchers().contains((slot,job)));
-            assert(self.rows.listens(slot,job));
-            assert(self.decided(code@,types,job));
         }
         let mut objects = names.objects;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -811,9 +724,6 @@ impl Kernel {
             ));
         }
         proof_decl! {
-            assert(data.captures(self.rows,names,seq![(link.local,Slot::module_input(id))],0,job));
-            assert(data.sent(owner,None,objects@,tables.store,old(self).agenda@,posted));
-            assert forall |j:int| 0<=j<x.len() implies tables.module.names(tables.store,tables.cells@,group,x[j],#[trigger] objects@[j]) by {}
             let ghost e=Read{data,from:names,to:objects@,posted};
             assert(e.transfers(*old(tables),*tables,job,link,old(self).rows,self.rows,old(self).agenda@,self.agenda@));
         }
@@ -822,11 +732,7 @@ impl Kernel {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(rows).valid(types),
-    ensures old(rows).steady(*final(rows)), old(rows).ready==final(rows).ready,
-        crate::packet::owned(*old(rows),*final(rows),job),
-        out.0.captures(*final(rows),out.1,args@,0,job),
-        Interface::dependencies(*old(rows),*final(rows),out.1,args@,0,job),
-        crate::packet::subscribed(*final(rows),args@,args@.len(),job),
+    ensures out.0.observed(*old(rows),*final(rows),out.1,args@,0,job),
         out.0.fits(false,out.1.objects@.len()),
         out.0.rooted(out.1.objects@.len())
 ))]

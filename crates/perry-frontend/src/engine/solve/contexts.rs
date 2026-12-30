@@ -33,7 +33,10 @@ impl Index {
                 origin: Provenance::Object(id),
             }) if matches!(
                 t.kind(ty),
-                TyKind::RecordLiteral(_) | TyKind::ListLiteral | TyKind::PromiseView
+                TyKind::Fixed(_)
+                    | TyKind::RecordLiteral(_)
+                    | TyKind::ListLiteral
+                    | TyKind::PromiseView
             ) =>
             {
                 Some(id)

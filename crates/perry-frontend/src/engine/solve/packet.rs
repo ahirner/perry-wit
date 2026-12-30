@@ -131,10 +131,9 @@ impl Datum {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Interface {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(rows).valid(t),old(names).valid(),
-        ensures old(rows).steady(*final(rows)),old(rows).ready==final(rows).ready,old(names).objects@.is_prefix_of(final(names).objects@),
-            Self::dependencies(*old(rows),*final(rows),*final(names),roots@,formals,reader),
-            owned(*old(rows),*final(rows),reader), subscribed(*final(rows),roots@,roots@.len(),reader),final(names).valid(),out.fits(returns(roots@),final(names).objects@.len()),
-            old(names).objects@.len()==0 ==> out.rooted(final(names).objects@.len()),out.captures(*final(rows),*final(names),roots@,formals,reader)))]
+        ensures old(names).objects@.is_prefix_of(final(names).objects@),
+            out.observed(*old(rows),*final(rows),*final(names),roots@,formals,reader),
+            old(names).objects@.len()==0 ==> out.rooted(final(names).objects@.len())))]
     pub(super) fn observe(
         rows: &mut Transfer,
         roots: &[(u32, Slot)],
@@ -149,10 +148,7 @@ impl Interface {
             assert(values(output.0@,names.objects@) =~= ISet::empty());
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
-            subscribed(*rows,roots@,j as nat,reader),old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
-            Query::args(h,roots@.take(j as int)).tracks(*old(rows),*rows,reader),
-            Query::args(h,roots@.take(j as int)).seen(output.0@,*names,*rows,reader)
+            Query::args(h,roots@.take(j as int)).records(*old(rows),*rows,reader,*old(names),*names,output,roots@,j as nat)
         ))]
         for j in 0..roots.len() {
             let (reg, at) = roots[j];
@@ -165,10 +161,8 @@ impl Interface {
         let mut i = 0;
         proof_decl! {let ghost start=Query::args(h,roots@);}
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
-            subscribed(*rows,roots@,roots@.len(),reader),old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
-            start.scan(h,names.objects@.take(i as int),formals).tracks(*old(rows),*rows,reader),
-            i<=names.objects@.len(),start.scan(h,names.objects@.take(i as int),formals).seen(output.0@,*names,*rows,reader),
+            i<=names.objects@.len(),
+            start.scan(h,names.objects@.take(i as int),formals).records(*old(rows),*rows,reader,*old(names),*names,output,roots@,roots@.len()),
             decreases usize::MAX-i))]
         while i < names.objects.len() {
             let o = names.objects[i];
@@ -181,11 +175,8 @@ impl Interface {
                 let ghost w=history(h,n);
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-                owned(*old(rows),*rows,reader),old(rows).steady(*rows),old(rows).ready==rows.ready,old(names).objects@.is_prefix_of(names.objects@),output.fits(returns(roots@),names.objects@.len()),
-            subscribed(*rows,roots@,roots@.len(),reader),old(names).objects@.len()==0 ==> introduced(output.0@,names.objects@.len()),
                 i<names.objects@.len(),xs==names.objects@.take(i as int),names.objects@[i as int]==o,cursor<=w.len(),
-                g.fields(h,i,formals,w.take(cursor as int)).tracks(*old(rows),*rows,reader),
-                g.fields(h,i,formals,w.take(cursor as int)).seen(output.0@,*names,*rows,reader),
+                g.fields(h,i,formals,w.take(cursor as int)).records(*old(rows),*rows,reader,*old(names),*names,output,roots@,roots@.len()),
                 decreases usize::MAX-cursor))]
             while let Some(Fact::Site(Access {
                 property: p,
@@ -206,18 +197,11 @@ impl Interface {
             }
             proof_decl! {
                 assert(names.objects@.take(i+1).drop_last() =~= xs);
-                assert(cursor==w.len());
                 assert(g.fields(h,i,formals,w).seen(output.0@,*names,*rows,reader));
             }
             i += 1;
         }
-        proof_decl! {
-            if old(names).objects@.len()==0 {
-                assert forall |i:usize| i<names.objects@.len() implies #[trigger] crate::law::reachable(edges(output.0@),i) by {
-                    trace(output.0@,i);
-                }
-            }
-        }
+        proof_decl! {assert(output.0@.is_prefix_of(output.0@));}
         output
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(index).valid(t),old(names).valid(),covered(old(self).0@,old(names).objects@.len()),
@@ -264,13 +248,13 @@ impl Interface {
                 let ghost b=self.0@;
                 let ghost y=b.push((port,x));
                 if introduced(b,prev.len()) {
-                    assert forall |i:usize| i<names.objects@.len() implies #[trigger] earlier(y,i) by {
-                        if i<prev.len() {
-                            assert(earlier(b,i));
-                            let j=choose |j:int| 0<=j<b.len() && link(b[j],i);
-                            assert(link(y[j],i));
-                        } else {
-                            assert(link(y[b.len() as int],i));
+                    assert forall |i:usize,z:Batch| i<names.objects@.len() && y.is_prefix_of(z)
+                        implies #[trigger] crate::law::reachable(edges(z),i) by {
+                        z.lemma_prefix_index_eq(y);
+                        assert(b.is_prefix_of(z));
+                        if i>=prev.len() {
+                            assert(z[b.len() as int]==(port,x));
+                            crate::law::follow(edges(z),port.parent(),i);
                         }
                     }
                 }
@@ -299,12 +283,14 @@ impl Interface {
         let input = exits.is_none();
         proof_decl! {let ghost t=Target{frame:dst,exits,x:objects@};let ghost b=self.0@;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(store).extends(*store),
-            fields@==if input {seq![]}else{field_links(b.take(j as int),names@,objects@,store.atoms@)},
-            generated(old(q)@,q@,|z:Facts|t.delivered(b.take(j as int),store.atoms@,z))
+            forall |m:Atoms| #[trigger] store.atoms@.submap_of(m) ==> {
+                &&& fields@==if input {seq![]}else{field_links(b.take(j as int),names@,objects@,m)}
+                &&& generated(old(q)@,q@,|z:Facts|t.delivered(b.take(j as int),m,z))
+            }
         ))]
         for j in 0..self.0.len() {
             let (p, x) = self.0[j];
-            proof_decl! { let ghost m=store.atoms@; let ghost a=q@;assert(t.legal(p)); }
+            proof_decl! { let ghost m=store.atoms@; }
             let value = match x {
                 Payload::Reference(ty, i) => Datum::Value(super::Value {
                     ty,
@@ -341,16 +327,24 @@ impl Interface {
                 assert(indexed(store.atoms@));
                 vstd::map_lib::lemma_submap_of_trans(old(store).atoms@,m,store.atoms@);
                 assert(old(store).extends(*store));
-                assert(a.subset_of(ISet::full()));
-                assert(t.delivered(b.take(j as int),m,ISet::full()));
-                if !input {t.linked(b,j as int,m,store.atoms@,names@);}
-                assert forall |z:Facts| #[trigger] q@.subset_of(z) <==>
-                    old(q)@<=z && t.delivered(b.take(j+1),store.atoms@,z) by {
-                    t.append(b,j as int,m,store.atoms@,z);
-                    assert(q@<=z <==> (a<=z && t.sends(p,value,store.atoms@,z)));
+                let ghost n=store.atoms@;
+                if p is Field {assert(n.contains_key(value.atom()));}
+                assert forall |u:Atoms| #[trigger] n.submap_of(u) implies {
+                    &&& fields@==if input {seq![]}else{field_links(b.take(j+1),names@,objects@,u)}
+                    &&& generated(old(q)@,q@,|z:Facts|t.delivered(b.take(j+1),u,z))
+                } by {
+                    broadcast use Seq::<_>::lemma_push_map_commute,Seq::<_>::lemma_filter_push;
+                    vstd::map_lib::lemma_submap_of_trans(m,n,u);
+                    if p is Field {assert(u.dom().contains(value.atom()));assert(u[value.atom()]==n[value.atom()]);}
+                    assert(b.take(j+1)==b.take(j as int).push(b[j as int]));assert(b.take(j+1)[j as int]==(p,x));
+                    assert forall |z:Facts| #[trigger] q@.subset_of(z) <==>
+                        old(q)@<=z && t.delivered(b.take(j+1),u,z) by {
+                        assert(t.delivered(b.take(j+1),u,z)==(t.delivered(b.take(j as int),u,z) && t.sends(p,value,u,z)));
+                    }
                 }
             }
         }
+        proof_decl! {assert(store.atoms@.submap_of(store.atoms@));}
         Some(fields)
     }
 }

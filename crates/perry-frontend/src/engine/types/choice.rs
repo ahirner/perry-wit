@@ -134,7 +134,7 @@ impl TypeTable {
             absent: read.absent,
         };
         let access = self.permission(arms, seen, need);
-        proof_decl! { assert(self.picks(arms@,need,seen,Decision{storage,access})); }
+        proof_decl! { assert(self.coverage(arms@,seen,storage)); }
         Decision { storage, access }
     }
 

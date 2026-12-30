@@ -48,14 +48,8 @@ proof fn more(b:Batch,x:Objects,y:Objects,p:PortId,d:Datum,v:Payload,r:Log,a:Slo
     ensures covered(b.push((p,v)),y.len()),values(b.push((p,v)),y)==values(b,x).insert((p,d)),
         loads(p,r.push(Fact::Publish(a,d)))==loads(p,r).insert((p,d))
 {
-    let f=|e:(PortId,Payload)|(e.0,e.1.read(y));
-    let g=|z:Fact|(p,datum(z));
-    assert(b.push((p,v)).map_values(f) =~= b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(x))).push((p,d))) by {
-        assert forall |i:int| 0<=i<b.len() implies (#[trigger] b[i]).1.read(y)==b[i].1.read(x) by {
-            if let Payload::Reference(_,k)=b[i].1 {assert(x[k as int]==y[k as int]);}
-        }
-    }
-    assert(r.push(Fact::Publish(a,d)).map_values(g) =~= r.map_values(g).push((p,d)));
+    broadcast use Seq::<_>::lemma_push_map_commute,Seq::<_>::lemma_prefix_index_eq;
+    assert(b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(y))) =~= b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(x))));
     assert(values(b.push((p,v)),y) =~= values(b,x).insert((p,d)));
     assert(loads(p,r.push(Fact::Publish(a,d))) =~= loads(p,r).insert((p,d)));
 }
@@ -96,6 +90,13 @@ impl Query {
             self.scan(h,x.drop_last(),m).watch(n).fields(h,(x.len()-1) as usize,m,history(h,n))
         }
     }
+    spec fn records(self,a:Transfer,b:Transfer,r:Reader,seed:Names,x:Names,out:Interface,args:Roots,n:nat)->bool {
+        &&& owned(a,b,r) && a.steady(b) && a.ready==b.ready
+        &&& seed.objects@.is_prefix_of(x.objects@) && out.fits(returns(args),x.objects@.len())
+        &&& subscribed(b,args,n,r)
+        &&& seed.objects@.len()==0 ==> introduced(out.0@,x.objects@.len())
+        &&& self.tracks(a,b,r) && self.seen(out.0@,x,b,r)
+    }
     spec fn tracks(self,t:Transfer,z:Transfer,r:Reader)->bool {
         forall |k:Node| #[trigger] z.watchers().contains((k,r)) ==
             (t.watchers().contains((k,r)) || self.reads.contains(k))
@@ -112,14 +113,8 @@ impl PortId {
     }
 }
 
-spec fn link(e:(PortId,Payload),i:usize)->bool {
-    (e.1 matches Payload::Reference(_,k) && k==i) && (e.0.parent() matches Some(k) ==> k<i)
-}
-spec fn earlier(b:Batch,i:usize)->bool {
-    exists |j:int| 0<=j<b.len() && #[trigger] link(b[j],i)
-}
 spec fn introduced(b:Batch,n:nat)->bool {
-    forall |i:usize| i<n ==> #[trigger] earlier(b,i)
+    forall |i:usize,z:Batch| i<n && b.is_prefix_of(z) ==> #[trigger] crate::law::reachable(edges(z),i)
 }
 spec fn edges(b:Batch) -> crate::law::Rule<usize> {
     |i:usize, from:Option<usize>| exists |j:int| 0<=j<b.len() && {
@@ -127,24 +122,17 @@ spec fn edges(b:Batch) -> crate::law::Rule<usize> {
         port.parent()==from && (x matches Payload::Reference(_,k) && k==i)
     }
 }
-proof fn trace(b:Batch,i:usize)
-    requires introduced(b,(i+1) as nat)
-    ensures crate::law::reachable(edges(b),i)
-    decreases i
-{
-    assert(earlier(b,i));
-    let j=choose |j:int| 0<=j<b.len() && link(b[j],i);
-    let p=b[j].0.parent();
-    if let Some(k)=p {trace(b,k);}
-    crate::law::follow(edges(b),p,i);
-}
-
 impl Interface {
     /// Every object in the request has a finite path from an actual argument.
     pub(super) closed spec fn rooted(self,n:nat)->bool {
         forall |i:usize| i<n ==> #[trigger] crate::law::reachable(edges(self.0@),i)
     }
 
+    pub(super) open spec fn observed(self,t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {
+        &&& t.steady(z) && t.ready==z.ready && owned(t,z,r) && subscribed(z,a,a.len(),r)
+        &&& x.valid() && self.fits(returns(a),x.objects@.len())
+        &&& self.captures(z,x,a,m,r) && Self::dependencies(t,z,x,a,m,r)
+    }
     pub(super) closed spec fn dependencies(t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {
         Query::args(t.history(),a).scan(t.history(),x.objects@,m).tracks(t,z,r)
     }
@@ -156,10 +144,6 @@ impl Interface {
         Query::args(t.history(),a).scan(t.history(),x.objects@,m).seen(self.0@,x,t,r)
     }
 }
-}
-
-verus! {
-proof fn distinct(a:Datum,b:Datum) ensures (a.atom()==b.atom())==(a==b) {}
 }
 
 verus! {
@@ -244,9 +228,10 @@ impl Store {
     }
     pub(super) closed spec fn full(self)->bool {self.atoms@.len()>u32::MAX}
     proof fn separates(self,a:Datum,b:Datum)
-        requires self.valid(),self.atoms@.contains_key(a.atom()),self.atoms@.contains_key(b.atom()),a!=b
-        ensures self.atoms@[a.atom()]!=self.atoms@[b.atom()]
-    {distinct(a,b);}
+        ensures (a.atom()==b.atom())==(a==b),
+            self.valid() && self.atoms@.contains_key(a.atom()) && self.atoms@.contains_key(b.atom()) ==>
+                (self.atoms@[a.atom()]==self.atoms@[b.atom()])==(a==b)
+    {}
 }
 impl Datum {
     spec fn posted(self,i:Slot)->Fact {
@@ -272,31 +257,6 @@ impl Interface {
     }
 }
 impl Target {
-    proof fn linked(self,b:Batch,i:int,m:Atoms,n:Atoms,names:Objects)
-        requires 0<=i<b.len(),m.submap_of(n),self.delivered(b.take(i),m,ISet::full())
-        ensures field_links(b.take(i+1),names,self.x,n)==match binding(b[i],names,self.x,n) {
-            Some(x)=>field_links(b.take(i),names,self.x,m).push(x),None=>field_links(b.take(i),names,self.x,m),
-        }
-    {
-        broadcast use Seq::<_>::lemma_push_map_commute,Seq::<_>::lemma_filter_push;
-        let f=|e:Item|binding(e,names,self.x,n);
-        let g=|e:Item|binding(e,names,self.x,m);
-        let u=b.take(i);
-        assert(u.map_values(f) =~= u.map_values(g)) by {
-            assert forall |j:int| 0<=j<i implies f(#[trigger] u[j])==g(u[j]) by {
-                let d=u[j].1.read(self.x);
-                assert(self.sends(u[j].0,d,m,ISet::full()));
-                if u[j].0 is Field {assert(m.contains_key(d.atom()));assert(n.dom().contains(d.atom()));assert(n[d.atom()]==m[d.atom()]);}
-            }
-        }
-        assert(b.take(i+1)==u.push(b[i]));
-    }
-    spec fn legal(self,p:PortId)->bool {
-        match p {
-            PortId::Register(r)=>self.exits is None || r<3,
-            PortId::Field(i,_)=>i<self.x.len(),
-        }
-    }
     spec fn sends(self,p:PortId,d:Datum,m:Atoms,z:Facts)->bool {
         match p {
             PortId::Register(r)=>z.contains(d.posted(match self.exits {Some(e)=>e@[r as int],None=>self.frame.at(r)})),
@@ -310,24 +270,6 @@ impl Target {
     spec fn delivered(self,b:Batch,m:Atoms,z:Facts)->bool {
         forall |i:int| 0<=i<b.len() ==> {let (p,v)=#[trigger] b[i];self.sends(p,v.read(self.x),m,z)}
     }
-    proof fn append(self,b:Batch,i:int,m:Atoms,n:Atoms,z:Facts)
-        requires 0<=i<b.len(),m.submap_of(n),self.delivered(b.take(i),m,ISet::full())
-        ensures self.delivered(b.take(i+1),n,z)==(self.delivered(b.take(i),m,z) &&
-            self.sends(b[i].0,b[i].1.read(self.x),n,z))
-    {
-        assert(self.delivered(b.take(i),m,z)==self.delivered(b.take(i),n,z)) by {
-            assert forall |j:int| 0<=j<i implies {
-                let (p,v)=#[trigger] b[j];let d=v.read(self.x);
-                self.sends(p,d,n,z)==self.sends(p,d,m,z)
-            } by {
-                assert(b.take(i)[j]==b[j]);
-                let d=b[j].1.read(self.x);
-                assert(self.sends(b[j].0,d,m,ISet::full()));
-                if b[j].0 is Field {assert(m.contains_key(d.atom()));assert(n.dom().contains(d.atom()));assert(n[d.atom()]==m[d.atom()]);}
-            }
-        }
-        assert(b.take(i+1)[i]==b[i]);
-    }
 }
 impl Interface {
     pub(super) closed spec fn fits(self,out:bool,n:nat)->bool {
@@ -337,12 +279,8 @@ impl Interface {
             PortId::Field(k,_)=>k<n,
         }
     }
-    pub(super) proof fn empty(self)
-        requires self.0@.len()==0
-        ensures forall |n:nat| #[trigger] self.fits(true,n)
-    {}
     pub(super) proof fn widen(self,exit:bool,n:nat,m:nat)
-        requires self.fits(exit,n),n<=m ensures self.fits(exit,m),self.fits(false,m)
+        requires self.0@.len()==0 || self.fits(exit,n),n<=m ensures self.fits(exit,m),self.fits(false,m)
     {}
     pub(super) closed spec fn sent(self,dst:InstanceId,exits:Return,x:Objects,m:Store,q:Facts,y:Facts)->bool {
         let t=Target{frame:dst,exits,x};

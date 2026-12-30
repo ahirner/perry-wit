@@ -56,7 +56,7 @@ impl Fact {
 }
 
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self!=other,crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
     pub(super) fn interact(
         self,
         other: Self,
@@ -75,9 +75,6 @@ impl Fact {
             (Site(a), Site(b)) => {
                 let edge = a.connect(b, t)?;
                 Some(Consume(edge.source, Use::Copy(edge.target)))
-            }
-            (Declare(i, p, k), Declare(j, q, w)) if i == j && p == q && k == w => {
-                Some(Publish(i, Datum::Descriptor(p, k.unresolved())))
             }
             _ => None,
         }

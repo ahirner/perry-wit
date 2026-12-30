@@ -1,4 +1,4 @@
-use crate::{domain::Values,law::Order};
+use crate::domain::Values;
 verus! {
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_push_map_commute, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl Need {
@@ -66,38 +66,23 @@ impl TypeTable {
     pub(crate) open spec fn authorizes(self,s:Seq<Ty>,need:Need,a:Access)->bool {
         exists |v:Values| #[trigger] self.permits_access(s,need,v,a) && self.envelope(s,v)
     }
-    pub(crate) proof fn recheck(self,s:Seq<Ty>,r:Seq<Ty>,old:Need,d:Decision,n:Need,a:Access)
-        requires self.decided(s,old,d),s.to_set()==r.to_set(),self.authorizes(r,n,a)
-        ensures self.decided(s,n,Decision{access:a,..d})
-    {
-        broadcast use Seq::<_>::to_set_ensures;
-        let x=choose |v:Values| #[trigger] self.picks(s,old,v,d);
-        let y=choose |v:Values| #[trigger] self.permits_access(r,n,v,a) && self.envelope(r,v);
-        x.ordered(y,x);
-        y.ordered(x,y);
-        s.to_set_ensures();r.to_set_ensures();
-        assert forall |t:Ty| #[trigger] s.contains(t) implies r.contains(t) by {assert(s.to_set().contains(t));}
-        assert forall |t:Ty| #[trigger] r.contains(t) implies s.contains(t) by {assert(r.to_set().contains(t));}
-        assert(x.le(y));assert(y.le(x));
-        assert(x==y);
-        assert(self.picks(s,n,x,Decision{access:a,..d}));
-    }
     pub(crate) open spec fn decided(self,s:Seq<Ty>,need:Need,out:Decision)->bool {
-        &&& exists |v:Values| #[trigger] self.picks(s,need,v,out)
-        &&& need.boundary(out.access)
-        &&& !(out.storage.present matches Storage::Composite(_,Some(_)))
+        self.stores(s,out.storage) && need.boundary(out.access) && self.authorizes(s,need,out.access)
     }
-    pub(crate) closed spec fn picks(self,s:Seq<Ty>,need:Need,v:Values,out:Decision)->bool {
+    pub(crate) open spec fn stores(self,s:Seq<Ty>,d:crate::Carrier<Storage>)->bool {
+        &&& !(d.present matches Storage::Composite(_,Some(_)))
+        &&& exists |v:Values| #[trigger] self.coverage(s,v,d)
+    }
+    pub(crate) closed spec fn coverage(self,s:Seq<Ty>,v:Values,d:crate::Carrier<Storage>)->bool {
         let b=v.present.unwrap();
         let c=b.class;
         let r=b.refinement;
         let single=c !is Scalar && c !is Dynamic && c !is Open && c !is Callable && c !is Tagged && r.is_some();
         &&& self.envelope(s,v)
-        &&& self.permits_access(s,need,v,out.access)
-        &&& v.reads(Values{present:v.present,absent:out.storage.absent,missing:false})
+        &&& v.reads(Values{present:v.present,absent:d.absent,missing:false})
         &&& if v.present is Some && single {
             let m=self.registers;
-            let stored=out.storage.present;
+            let stored=d.present;
             match self.form(Ty(r.unwrap())) {
                 TyKind::Fixed(shape)=>stored==Storage::Fixed(shape),
                 TyKind::Promise(t,e)=>stored==Storage::Promise(t,e),
@@ -106,11 +91,11 @@ impl TypeTable {
                 TyKind::BoxedReason=>stored==Storage::Typed(m.exception),
                 _=>stored==Storage::Typed(m.dynamic),
             }
-        } else if let Storage::Composite(body,None)=out.storage.present {
+        } else if let Storage::Composite(body,None)=d.present {
             v.present.is_some() && self.combination(c,s,*body)
         } else {
             let m=self.registers;
-            out.storage.present matches Storage::Typed(h) && (
+            d.present matches Storage::Typed(h) && (
                 if v.present is None {h==m.never} else if let Class::Scalar(p)=c {
                     h==self.scalar(p)
                 } else {!self.supported(c,s) && h==m.dynamic}
