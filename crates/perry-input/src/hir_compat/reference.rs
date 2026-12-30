@@ -73,20 +73,23 @@ impl<'h, T> Reference<'h, T> {
     pub fn bind<E, F: FnMut(&'h Expr) -> Result<T, E>>(
         expr: &'h Expr,
         mut visit: F,
-    ) -> Result<Option<Self>, E> {
+    ) -> Result<Option<(Self, Option<&'h Expr>)>, E> {
         use Access::*;
         use MemberKey::*;
         let (object, key, access): (&Expr, MemberKey<'h>, Access<'h>) = match expr {
             Expr::In { property, object } => {
-                let key = match MemberKey::computed(property, 0) {
-                    Named(s, at) => Named(s, at),
-                    Computed(x, at) => Computed(visit(x)?, at),
+                let (key, source) = match MemberKey::computed(property, 0) {
+                    Named(s, at) => (Named(s, at), None),
+                    Computed(x, at) => (Computed(visit(x)?, at), Some(x)),
                 };
-                return Ok(Some(Reference {
-                    key,
-                    object: visit(object)?,
-                    access: Has,
-                }));
+                return Ok(Some((
+                    Reference {
+                        key,
+                        object: visit(object)?,
+                        access: Has,
+                    },
+                    source,
+                )));
             }
             Expr::ReflectGet {
                 target,
@@ -196,9 +199,9 @@ impl<'h, T> Reference<'h, T> {
             }
         };
         let object = visit(object)?;
-        let key = match key {
-            Named(n, at) => Named(n, at),
-            Computed(expr, at) => Computed(visit(expr)?, at),
+        let (key, source) = match key {
+            Named(n, at) => (Named(n, at), None),
+            Computed(expr, at) => (Computed(visit(expr)?, at), Some(expr)),
         };
         let access = match access {
             Read => Read,
@@ -218,10 +221,13 @@ impl<'h, T> Reference<'h, T> {
             Delete => Delete,
             Has => Has,
         };
-        Ok(Some(Reference {
-            object,
-            key,
-            access,
-        }))
+        Ok(Some((
+            Reference {
+                object,
+                key,
+                access,
+            },
+            source,
+        )))
     }
 }

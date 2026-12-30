@@ -129,6 +129,7 @@ impl Kernel {
             &&& z.installed(*old(self)) && z.places(code@,active@,active@.len() as usize,0)
         }
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn place<I: Interner>(
         &mut self,
         code: &[Summary],

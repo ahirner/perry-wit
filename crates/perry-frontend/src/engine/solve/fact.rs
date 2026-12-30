@@ -103,11 +103,13 @@ impl Fact {
                     return None;
                 }
                 Some(match write.property {
-                    Selector::Member(Part::Redefined, _)
-                        if !matches!(
-                            read.property,
-                            Selector::Member(Part::Getter | Part::Setter, _)
-                        ) =>
+                    _ if matches!(
+                        write.property,
+                        Selector::Member(Part::Redefined | Part::Descriptor, _)
+                    ) && !matches!(
+                        read.property,
+                        Selector::Member(Part::Getter | Part::Setter, _)
+                    ) =>
                     {
                         Publish(target, Datum::Value(Value::dynamic(Provenance::Open)))
                     }

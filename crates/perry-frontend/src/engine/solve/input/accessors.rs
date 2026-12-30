@@ -13,53 +13,130 @@ enum Operation {
 #[derive(Default)]
 pub(super) struct Accessors<'h> {
     keys: std::collections::HashSet<&'h str>,
-    elements: bool,
+    elements: std::collections::HashSet<u32>,
     any: bool,
     helpers: HashMap<Operation, TemplateId>,
-    list: Option<TemplateId>,
+}
+
+pub(super) fn may_define_accessor(
+    descriptor: &Expr,
+    literals: &perry_input::LiteralShapes<'_>,
+) -> bool {
+    if let Expr::New {
+        class_name, args, ..
+    } = descriptor
+        && let Some(fields) = literals.fields(class_name, args.len())
+    {
+        return fields
+            .iter()
+            .any(|f| matches!(f.name.as_str(), "get" | "set"));
+    }
+    true
 }
 
 impl<'h> Accessors<'h> {
-    pub(super) fn new(
-        hir: &'h super::super::Bodies,
-        literals: &perry_input::LiteralShapes<'h>,
-    ) -> Self {
+    fn reachable(index: &ModuleIndex<'h>) -> Self {
+        use perry_hir::tdz_check::{
+            for_each_class_expr, for_each_function_expr, for_each_stmts_expr,
+        };
+        use std::collections::HashSet;
+        #[derive(Clone, Copy, Hash, PartialEq, Eq)]
+        enum Root<'a> {
+            Init,
+            Function(FuncId),
+            Class(&'a str),
+        }
+        let mut roots = vec![Root::Init];
+        roots.extend(
+            index
+                .functions
+                .iter()
+                .filter_map(|(&id, (_, tag))| tag.map(|_| Root::Function(id))),
+        );
+        let mut seen = HashSet::new();
         let mut keys = Self::default();
-        hir.source_expressions(|e| {
-            if let Expr::ObjectDefineProperty(_, key, descriptor) = e {
-                if let Expr::New {
-                    class_name, args, ..
-                } = &**descriptor
-                    && let Some(fields) = literals.fields(class_name, args.len())
-                    && fields
-                        .iter()
-                        .all(|f| !matches!(f.name.as_str(), "get" | "set"))
-                {
-                    return;
+        while let Some(root) = roots.pop() {
+            if !seen.insert(root) {
+                continue;
+            }
+            let mut visit = |e: &'h Expr| match e {
+                Expr::FuncRef(id) => roots.push(Root::Function(*id)),
+                Expr::ClassRef(name)
+                | Expr::New {
+                    class_name: name, ..
                 }
-                match &**key {
-                    Expr::String(s) if perry_mir::array_index(s.as_bytes()).is_some() => {
-                        keys.elements = true
-                    }
-                    Expr::String(s) => {
+                | Expr::StaticMethodCall {
+                    class_name: name, ..
+                }
+                | Expr::StaticFieldGet {
+                    class_name: name, ..
+                }
+                | Expr::StaticFieldSet {
+                    class_name: name, ..
+                }
+                | Expr::ClassMethodHome {
+                    class_name: name, ..
+                } => roots.push(Root::Class(name)),
+                Expr::ObjectDefineProperty(_, key, d)
+                    if may_define_accessor(d, &index.literals) =>
+                {
+                    if let Some(position) = index_key(key) {
+                        keys.elements.insert(position);
+                    } else if let Expr::String(s) = &**key {
                         keys.keys.insert(s);
+                    } else {
+                        keys.any = true;
                     }
-                    Expr::Number(_) | Expr::Integer(_) => keys.elements = true,
-                    _ => keys.any = true,
+                }
+                _ => {}
+            };
+            match root {
+                Root::Init => for_each_stmts_expr(&index.source.init, &mut visit),
+                Root::Function(id) => {
+                    if let Some((f, _)) = index.functions.get(&id) {
+                        for_each_function_expr(f, &mut visit);
+                    }
+                }
+                Root::Class(name) => {
+                    if let Ok(c) = index.classes.get(name) {
+                        for_each_class_expr(c, &mut visit);
+                        if let Some(parent) = index.classes.parent(c) {
+                            roots.push(Root::Class(&parent.name));
+                        }
+                    }
                 }
             }
-        });
+        }
         keys
     }
-    pub(super) fn observes(&self, key: &MemberKey<'_, Register>) -> bool {
+    pub(super) fn observes(&self, key: &MemberKey<'_, Register>, source: Option<&Expr>) -> bool {
         self.any
-            || match key {
-                MemberKey::Named(n, _) => {
+            || match (key, source) {
+                (MemberKey::Named(n, _), _) => {
                     self.keys.contains(n)
-                        || self.elements && perry_mir::array_index(n.as_bytes()).is_some()
+                        || perry_mir::array_index(n.as_bytes())
+                            .is_some_and(|i| self.elements.contains(&i))
                 }
-                MemberKey::Computed(..) => self.elements || !self.keys.is_empty(),
+                (_, Some(e)) => {
+                    if let Some(i) = index_key(e) {
+                        self.elements.contains(&i)
+                    } else if let Expr::String(n) = e {
+                        self.keys.contains(n.as_str())
+                    } else {
+                        !self.elements.is_empty() || !self.keys.is_empty()
+                    }
+                }
+                _ => true,
             }
+    }
+}
+
+fn index_key(e: &Expr) -> Option<u32> {
+    match e {
+        Expr::String(s) => perry_mir::array_index(s.as_bytes()),
+        Expr::Integer(n) => u32::try_from(*n).ok().filter(|&n| n < u32::MAX),
+        Expr::Number(n) if *n >= 0.0 && *n < u32::MAX as f64 && n.fract() == 0.0 => Some(*n as u32),
+        _ => None,
     }
 }
 
@@ -171,21 +248,16 @@ impl Input<'_, '_> {
     }
 }
 
-pub(in super::super) fn list_observer(
+pub(in super::super) fn prepare(
     index: &mut ModuleIndex<'_>,
     ctx: &Context,
     types: &mut TypeTable,
-    ty: Ty,
+    lists: bool,
 ) -> Result<Option<TemplateId>> {
-    use crate::engine::types::Aggregate;
     use perry_mir::site::Sequence;
-    if !matches!(types.kind(ty), TyKind::Fixed(Aggregate::Array(_)))
-        || !(index.accessors.any || index.accessors.elements)
-    {
+    index.accessors = Accessors::reachable(index);
+    if !lists || !index.accessors.any && index.accessors.elements.is_empty() {
         return Ok(None);
-    }
-    if index.accessors.list.is_some() {
-        return Ok(index.accessors.list);
     }
     let mut input = Input::new(ctx, types, index);
     input.signature(1, false);
@@ -224,6 +296,5 @@ pub(in super::super) fn list_observer(
     input.body.boundary(Branch::End);
     let body = input.finish();
     let id = index.prepare("<list observation>", body);
-    index.accessors.list = Some(id);
     Ok(Some(id))
 }

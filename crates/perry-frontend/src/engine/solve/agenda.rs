@@ -164,12 +164,27 @@ impl Effect {
                             }
                             Resolution::Data(_, x, k) => (x, Key::Computed(b.local(k)), Part::Data),
                         };
-                        q.push(Fact::Consume(
-                            b.local(base),
-                            Use::Select(0, key, part, read),
-                        ));
+                        let lookup = match (key, part) {
+                            (Key::Computed(k), Part::Getter | Part::Setter) => {
+                                Use::Capability(0, OriginId::module(0), k, part, read)
+                            }
+                            _ => Use::Select(0, key, part, read),
+                        };
+                        q.push(Fact::Consume(b.local(base), lookup));
                     }
                     Expression::Run(Routine::DefineProperty, x, Some(k), Some(d)) => {
+                        q.push(Fact::Consume(
+                            b.local(x),
+                            Use::Capability(
+                                group,
+                                OriginId::module(0),
+                                b.local(k),
+                                Part::Descriptor,
+                                Port::Write(b.local(d)),
+                            ),
+                        ));
+                    }
+                    Expression::Run(Routine::DefineData, x, Some(k), Some(d)) => {
                         q.push(Fact::Consume(
                             b.local(x),
                             Use::Select(

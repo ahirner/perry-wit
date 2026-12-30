@@ -21,17 +21,18 @@ pub(crate) open spec fn read(e:&Expr,out:Option<(&Expr,MemberKey)>) -> bool {
 }
 #[verifier::prophetic]
 pub closed spec fn binds<'h,T,E,F:FnMut(&'h Expr)->Result<T,E>>(
-    e:&'h Expr,f:F,out:Result<Option<Reference<'h,T>>,E>
+    e:&'h Expr,f:F,out:Result<Option<(Reference<'h,T>,Option<&'h Expr>)>,E>
 )->bool {
     let at=|e:&'h Expr,i:T| f.ensures((e,),Ok(i));
     let recv=|a:Option<Box<Expr>>,b:Option<T>| match a {Some(x)=>b matches Some(i) && at(&*x,i),None=>b is None};
+    let source=(out->Ok_0->Some_0).1;
     let address=|o:&'h Expr,k:MemberKey<'h>,r:Reference<'h,T>| at(o,r.object) && match k {
-        MemberKey::Named(n,i)=>r.key==MemberKey::Named(n,i),
-        MemberKey::Computed(t,i)=>r.key matches MemberKey::Computed(x,j) && i==j && at(t,x),
+        MemberKey::Named(n,i)=>r.key==MemberKey::Named(n,i) && source is None,
+        MemberKey::Computed(t,i)=>r.key matches MemberKey::Computed(x,j) && i==j && at(t,x) && source==Some(t),
     };
     let v=out->Ok_0;
-    let r=v->Some_0;
-    let named=|o:&'h Expr,n:&String,i:u32| at(o,r.object) && (r.key matches MemberKey::Named(s,j) && i==j && s@==n@);
+    let r=(v->Some_0).0;
+    let named=|o:&'h Expr,n:&String,i:u32| source is None && at(o,r.object) && (r.key matches MemberKey::Named(s,j) && i==j && s@==n@);
     let indexed=|o:&'h Expr,x:&'h Expr,i:u32| exists |k:MemberKey<'h>| #[trigger] computed(x,i,k) && address(o,k,r);
     let sets=|x:&'h Expr| r.access matches Access::Assign(y) && at(x,y);
     let load=|o:&'h Expr| if v is None {read(o,None)} else {

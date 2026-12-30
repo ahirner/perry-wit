@@ -73,7 +73,6 @@ impl<'h> ModuleIndex<'h> {
             body: &hir.init,
         };
         let literals = perry_input::LiteralShapes::new(&hir.classes);
-        let accessors = accessors::Accessors::new(hir, &literals);
         Self {
             source: hir,
             realm: false,
@@ -85,7 +84,7 @@ impl<'h> ModuleIndex<'h> {
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
             literals,
             classes: Classes::new(&hir.classes),
-            accessors,
+            accessors: Default::default(),
         }
     }
 
@@ -741,7 +740,9 @@ impl<'a, 'h> Input<'a, 'h> {
         };
         let reg = if let Some(reg) = self.access(e, rhs, head) {
             reg
-        } else if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
+        } else if let Some((reference, key_source)) =
+            perry_input::Reference::bind(e, |child| self.expr(child))?
+        {
             use perry_input::{Access, Invocation, MemberKey};
             match (&reference.key, &reference.access) {
                 (MemberKey::Named(name, _), Access::Read)
@@ -767,7 +768,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     | Access::ReflectSet(..)
                     | Access::ReflectGet(..)
                     | Access::Update { .. },
-                ) if self.index.accessors.observes(key) => {
+                ) if self.index.accessors.observes(key, key_source) => {
                     let index = match *key {
                         MemberKey::Named(n, _) => self.literal(&Expr::String(n.into()))?,
                         MemberKey::Computed(r, _) => r,
@@ -1874,9 +1875,14 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::ObjectDefineProperty(x, k, d) => {
                 let obj = self.expr(x)?;
                 let k = self.expr(k)?;
+                let define = if accessors::may_define_accessor(d, &self.index.literals) {
+                    DefineProperty
+                } else {
+                    DefineData
+                };
                 let d = self.expr(d)?;
                 self.body
-                    .compute(Expression::Run(DefineProperty, obj, Some(k), Some(d)));
+                    .compute(Expression::Run(define, obj, Some(k), Some(d)));
                 return Ok(obj);
             }
             Expr::ObjectDefineProperties(x, d) | Expr::ObjectSetPrototypeOf(x, d) => {

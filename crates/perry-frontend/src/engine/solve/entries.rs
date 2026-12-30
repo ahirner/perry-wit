@@ -12,36 +12,39 @@ impl Program<'_, '_> {
         if !resources.is_empty() {
             unimplemented!("bind resource lifetime and receiver")
         }
+        use crate::engine::types::{Aggregate, TyKind};
+        let mut lists = false;
         let roots = roots
             .into_iter()
             .map(|w| {
                 w.try_map(|decl, t| {
                     let contract = self.contract(decl);
-                    let observer = if let Some(c) = contract {
-                        super::input::accessors::list_observer(
-                            &mut self.index,
-                            self.ctx,
-                            self.types,
-                            c.result,
-                        )?
-                    } else {
-                        None
-                    };
+                    let list = contract.is_some_and(|c| {
+                        matches!(
+                            self.types.kind(c.result),
+                            TyKind::Fixed(Aggregate::Array(_))
+                        )
+                    });
+                    lists |= list;
                     t.try_map(|id| {
                         self.index
                             .template_of_func(id)
-                            .map(|id| (id, contract, observer))
+                            .map(|id| (id, contract, list))
                             .ok_or_else(|| Diagnostic::internal("missing export template"))
                     })
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let observer =
+            super::input::accessors::prepare(&mut self.index, self.ctx, self.types, lists)?;
         self.enter(graph, TemplateId::INIT)?;
         roots
             .into_iter()
             .map(|w| {
                 w.try_map(|_, t| {
-                    t.try_map(|(id, contract, observer)| self.entry(graph, contract, id, observer))
+                    t.try_map(|(id, contract, list)| {
+                        self.entry(graph, contract, id, if list { observer } else { None })
+                    })
                 })
             })
             .collect()
