@@ -48,7 +48,10 @@ commands. Update it with each law.
 - Node is the reference for observable behavior.
 - After a solver or lowering change, run `scripts/check.sh upstream`. These
   programs have failed on trees whose proofs and tests all passed.
-- CI runs Test262 in 16 parts. `SHARD=3/16 scripts/check.sh test262` runs one.
+- Test262 is held out. CI runs it on each push and reports lost and gained cases.
+  Take defects from the laws, the language specification and our own programs,
+  not from its cases or its list of failures. Before a push, state for each
+  commit how many cases it will gain. Look up a case only after it was lost.
 - On a pull request, let the Verus job report a failing law before pushing the
   repair. A new push cancels the run.
 - Report compile time and component size besides the general measures.

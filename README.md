@@ -57,7 +57,7 @@ It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT
 | `mutants` | Defects that the proofs must reject |
 | `suites` | Clippy, compiler and runtime tests, benchmark record and conformance contracts |
 | `upstream` | jq-ts and Zod test suites against the release compiler |
-| `test262` | Every Test262 case outside `tests/upstream/test262/failing.txt`. `SHARD=0/16` selects a sixteenth. |
+| `test262` | Every Test262 case. Fails if one outside `tests/upstream/test262/failing.txt` is lost, and drops gained ones from that list. `SHARD=0/16` selects a sixteenth. |
 
 Narrower commands while editing:
 

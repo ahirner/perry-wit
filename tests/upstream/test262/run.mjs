@@ -93,7 +93,7 @@ await Promise.all(Array.from({ length: Number(options.jobs) }, async () => {
     const reason = await failure(path)
     if (reason === null) {
       passed++
-      failing.delete(path)
+      if (failing.delete(path)) console.log(`gained ${path}`)
     } else if (!failing.has(path)) lost.push(`${path}: ${reason.trim().split("\n")[0]}`)
   }
 }))

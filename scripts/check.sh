@@ -56,8 +56,13 @@ UPSTREAM
 test262() {
   release_compiler
   checkout test262 tc39/test262 6eace5bb56f720c62bfdbd0c20dc11d9739e4deb
-  nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 -c \
-    node tests/upstream/test262/run.mjs target/upstream/test262 --shard "${SHARD:-0/1}"
+  nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 -c bash -euo pipefail <<'TEST262'
+    run=(node tests/upstream/test262/run.mjs target/upstream/test262 --shard "${SHARD:-0/1}")
+    status=0
+    "${run[@]}" || status=$?
+    "${run[@]}" --known-failures
+    exit "$status"
+TEST262
 }
 
 if (( $# == 0 )); then set -- proofs mutants suites upstream; fi
