@@ -30,6 +30,7 @@ impl Fact {
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
             }
+            Registry => Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open))),
             Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op))),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
             Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
@@ -66,7 +67,7 @@ impl Effect {
     fn instantiate(self, b: InstanceId, i: usize, q: &mut Agenda) {
         use super::member::Edit;
         let fact = match self {
-            Self::Control(super::body::Branch::Catch(r)) => {
+            Self::Control(super::body::Branch::Protect(r)) => {
                 Fact::Publish(b.local(r), Datum::Value(Value::dynamic(Provenance::Open)))
             }
             Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => return,
@@ -349,7 +350,7 @@ impl Invocation<'_> {
             ));
             [outside; 3]
         } else {
-            [result, c.resolve(Place::Exception(None)), outside]
+            [result, c.resolve(Place::Exception(s.handler)), outside]
         }
     }
 }

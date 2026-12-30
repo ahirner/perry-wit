@@ -54,8 +54,8 @@ pub(super) enum ArgumentPart {
 
 #[derive(Clone, Copy)]
 pub(super) enum Branch {
-    Protect,
-    Catch(Register),
+    Protect(Register),
+    Catch,
     If(Register),
     Nullish(Register),
     Else,

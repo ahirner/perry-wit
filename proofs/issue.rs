@@ -31,7 +31,7 @@ impl Assignment {
         match out {
             Some(Landing::Local(k,y))=>self.place==Place::Local(k) && transfer(y),
             Some(Landing::Return(y))=>self.place is Result && transfer(y),
-            Some(Landing::Throw(y))=>self.place is Exception && transfer(y),
+            Some(Landing::Throw(h,y))=>self.place==Place::Exception(h) && transfer(y),
             None=>!(self.place is Exception) && (self.packing.is_none() ||
                 !(self.place is Local || self.place is Result)),
         }
@@ -56,7 +56,7 @@ impl Calculation {
                 _=>false,
             },
             Magnitude(_)=>self.domain is BigInt,
-            Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,

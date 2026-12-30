@@ -181,12 +181,26 @@ impl Code<'_> {
     }
     fn binary(self, ctx: &mut Context, op: BinaryOp, d: Domain, x: Value, y: Value) -> Value {
         use BinaryOp::*;
+        if matches!(d, Domain::Dynamic) {
+            let service = match op {
+                Add => I::JsonAdd,
+                Sub => I::JsonSub,
+                Mul => I::JsonMul,
+                Div => I::JsonDiv,
+                Mod => I::JsonRem,
+                Pow => I::JsonPow,
+                BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
+                    let x = self.operand(ctx, x, Domain::Int32);
+                    let y = self.operand(ctx, y, Domain::Int32);
+                    let word = self.binary(ctx, op, Domain::Int32, x, y);
+                    return self.json(ctx, word);
+                }
+            };
+            return self.service(ctx, service, vec![x, y]);
+        }
         let kind = match op {
             Add if matches!(d, Domain::String) => {
                 return put(self.block, mir::ConcatOp::new(ctx, x, y), ctx);
-            }
-            Add if matches!(d, Domain::Dynamic) => {
-                return self.service(ctx, I::JsonAdd, vec![x, y]);
             }
             Add => B::Add,
             Sub => B::Sub,
@@ -273,6 +287,7 @@ impl Code<'_> {
             Position => position.ok_or_else(|| {
                 perry_wit_diagnostics::Diagnostic::internal("index outside traversal")
             })?,
+            Registry => self.service(ctx, I::JsonObject, vec![]),
             DateNow => self.service(ctx, I::DateNow, vec![]),
             Inspect(r) => {
                 let v = read(ctx, r)?;

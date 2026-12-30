@@ -20,6 +20,7 @@ pub(super) enum Expression {
     Compare(CompareOp, Register, Register),
     Magnitude(crate::TypeName),
     Position,
+    Registry,
     DateNow,
     Run(
         perry_input::Routine,
@@ -126,7 +127,7 @@ pub(super) fn result_of(op: perry_input::Routine) -> Value {
         Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => Value::scalar(Ty::NUMBER),
         StartsWith | EndsWith | Includes | Boolean | ArrayIsArray => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
-        NewError | JsonParse | ObjectCreate | ObjectKeys | ForInKeys => {
+        InstallPrototypes | NewError | JsonParse | ObjectCreate | ObjectKeys | ForInKeys => {
             Value::dynamic(Provenance::Open)
         }
         JsonStringify => Value::scalar(Ty::DYNAMIC),

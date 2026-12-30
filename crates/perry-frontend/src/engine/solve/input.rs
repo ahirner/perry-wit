@@ -20,11 +20,18 @@ use perry_hir::{ir::Param, types::FuncId};
 
 pub(super) struct ModuleIndex<'h> {
     source: &'h super::Bodies,
+    realm: bool,
     prepared: HashMap<TemplateId, Summary>,
     methods: HashMap<(crate::engine::types::NameId, usize), Callee>,
     literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
+}
+
+enum ModuleBinding {
+    Prototypes,
+    Global,
+    Function(TemplateId),
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +54,7 @@ impl<'h> ModuleIndex<'h> {
         };
         Self {
             source: hir,
+            realm: false,
             prepared: HashMap::default(),
             methods: HashMap::default(),
             bodies: vec![init],
@@ -69,24 +77,44 @@ impl<'h> ModuleIndex<'h> {
         id
     }
 
-    fn function_slot(&self, id: TemplateId) -> Result<Address> {
-        let n = self.source.declarations().len() + id.index();
+    fn module_slot(&self, binding: ModuleBinding) -> Result<Address> {
+        let n = self.source.declarations().len()
+            + match binding {
+                ModuleBinding::Prototypes => 0,
+                ModuleBinding::Global => 1,
+                ModuleBinding::Function(id) => 2 + id.index(),
+            };
         let id = u32::try_from(n).map_err(|_| Diagnostic::internal("too many module bindings"))?;
         Ok(Address::Module(id))
     }
 
     pub(super) fn initialize(&self, body: &mut Summary, types: &TypeTable) -> Result<()> {
         let old = body.effects.len();
-        for (f, ty) in types.named_functions() {
-            let at = body.fresh(ty);
+        let publish = |body: &mut Summary, binding, at| -> Result<()> {
             let local = body.register();
             body.links.push(Link {
-                address: self.function_slot(f)?,
+                address: self.module_slot(binding)?,
                 local,
                 read: false,
                 write: true,
             });
             body.effects.push(Effect::Copy(at, Place::Local(local)));
+            Ok(())
+        };
+        if self.realm {
+            let registry = body.compute(Expression::Registry);
+            publish(body, ModuleBinding::Prototypes, registry)?;
+            let global = body.compute(Expression::Run(
+                perry_input::Routine::InstallPrototypes,
+                registry,
+                None,
+                None,
+            ));
+            publish(body, ModuleBinding::Global, global)?;
+        }
+        for (f, ty) in types.named_functions() {
+            let at = body.fresh(ty);
+            publish(body, ModuleBinding::Function(f), at)?;
         }
         let prefix = body.effects.len() - old;
         if prefix == 0 {
@@ -351,11 +379,12 @@ impl<'a, 'h> Input<'a, 'h> {
                     ..
                 } => {
                     let r = self.body.register();
-                    self.body.boundary(Branch::Protect);
+                    self.index.realm |= catch.param.is_some();
+                    self.body.boundary(Branch::Protect(r));
                     let enclosing = self.handler.replace(r);
                     let completed = self.block(body)?;
                     self.handler = enclosing;
-                    self.body.boundary(Branch::Catch(r));
+                    self.body.boundary(Branch::Catch);
                     if let Some((id, _)) = &catch.param {
                         let local = Local::resolve(&mut self.locals, &mut self.body, *id);
                         local.binding.record(Event::Declare {
@@ -922,7 +951,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .func(crate::engine::types::FuncIdentity::Static(template));
                 let local = self.body.register();
                 self.body.links.push(Link {
-                    address: self.index.function_slot(template)?,
+                    address: self.index.module_slot(ModuleBinding::Function(template))?,
                     local,
                     read: true,
                     write: false,
@@ -1088,6 +1117,7 @@ impl<'a, 'h> Input<'a, 'h> {
             } => Expression::Binary(*op, self.expr(left)?, self.expr(right)?),
             Expr::Unary { op, operand } => Expression::Unary(*op, self.expr(operand)?),
             Expr::ErrorNew(message, _) => {
+                self.index.realm = true;
                 let message = message.as_deref().map(|x| self.expr(x)).transpose()?;
                 self.error("Error", message, None)?
             }
@@ -1095,6 +1125,7 @@ impl<'a, 'h> Input<'a, 'h> {
             | Expr::RangeErrorNew(m, _)
             | Expr::ReferenceErrorNew(m, _)
             | Expr::SyntaxErrorNew(m, _) => {
+                self.index.realm = true;
                 let name = match e {
                     Expr::TypeErrorNew(..) => "TypeError",
                     Expr::RangeErrorNew(..) => "RangeError",

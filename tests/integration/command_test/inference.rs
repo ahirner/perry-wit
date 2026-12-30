@@ -346,6 +346,29 @@ console.log(result.length, 1 in result, result[2], list.length, custom);
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn catches_observe_mutations_through_their_own_thrown_alias() -> Result<()> {
+    let run = execute(
+        r#"
+function fail(item: { n: number }) {
+    item.n += 1;
+    throw item;
+}
+const a = { n: 1 }, b = { n: 2 };
+try {
+    try { fail(a) } catch (e: any) { e.n += 3; fail(b); }
+} catch (e: any) { e.n += 4; }
+try { JSON.parse("{"); } catch (e: any) {
+    console.log(a.n * 10 + b.n, e.name);
+}
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "57 SyntaxError\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn capturing_an_uninitialized_binding_does_not_read_it() -> Result<()> {
     for (action, output) in [("", "rhs\n15\n"), ("read();", ""), ("write();", "rhs\n")] {
         let run = execute(&format!(

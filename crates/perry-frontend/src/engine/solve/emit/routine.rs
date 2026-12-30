@@ -20,6 +20,7 @@ impl Code<'_> {
             None => self.literal(ctx, default),
         };
         Ok(match op {
+            InstallPrototypes => self.service(ctx, I::JsonInstallPrototypes, vec![x]),
             NewError => {
                 let name = self.display(ctx, x);
                 let mut input = |v| match v {

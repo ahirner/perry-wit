@@ -23,7 +23,7 @@ pub(super) struct Assignment {
 pub(super) enum Landing<V> {
     Local(Register, V),
     Return(V),
-    Throw(V),
+    Throw(Option<Register>, V),
 }
 
 impl Assignment {
@@ -36,7 +36,7 @@ impl Assignment {
         match self.place {
             Place::Local(k) => Some(Landing::Local(k, v)),
             Place::Result => Some(Landing::Return(v)),
-            Place::Exception(_) => Some(Landing::Throw(v)),
+            Place::Exception(handler) => Some(Landing::Throw(handler, v)),
             _ => None,
         }
     }
@@ -186,7 +186,7 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
+            Registry | Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number

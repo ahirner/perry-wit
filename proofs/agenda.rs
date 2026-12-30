@@ -34,6 +34,7 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
     let signed=Datum::Value(Value::scalar(Ty::INT32));
     match e {
         DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        Registry=>Datum::Value(Value::dynamic(Provenance::Open)),
         Run(op,..)=>Datum::Value(crate::arithmetic::result_of(op)),
         Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
         Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
@@ -56,7 +57,7 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
         Expression::Run(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
-        Expression::DateNow|Expression::Position|Expression::Magnitude(_)=>true,
+        Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
     }
 }
 spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value)->Fact {
@@ -121,7 +122,7 @@ proof fn evaluate(b:InstanceId,e:Expression,r:Register)
 impl Effect {
     pub(super) open spec fn defined(self,n:nat)->bool {
         match self {
-            Effect::Control(crate::body::Branch::Catch(r))=>r<n,
+            Effect::Control(crate::body::Branch::Protect(r))=>r<n,
             Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::CheckBinding(r)=>r<n,
             Effect::Compute(e,r)=>r<n && match e {
@@ -129,7 +130,7 @@ impl Effect {
                 Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
                 Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
-                Expression::DateNow|Expression::Position|Expression::Magnitude(_)=>true,
+                Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
             },
             Effect::Callable(x,y)|Effect::Gather(_,x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
@@ -172,7 +173,7 @@ impl Effect {
     }
     pub(super) open spec fn primary(self,b:InstanceId,i:int)->Option<Fact> {
         match self {
-            Effect::Control(crate::body::Branch::Catch(r))=>Some(Fact::Publish(b.at(r),Datum::Value(Value::dynamic(Provenance::Open)))),
+            Effect::Control(crate::body::Branch::Protect(r))=>Some(Fact::Publish(b.at(r),Datum::Value(Value::dynamic(Provenance::Open)))),
             Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>None,
             Effect::Callable(x,y)=>Some(Fact::Consume(b.at(x),Use::Callable(b.at(y)))),
             Effect::Compute(e,r)=>Some(Fact::calculate(b,e,r)),

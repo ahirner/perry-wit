@@ -82,6 +82,7 @@ pub enum Routine {
     Substring,
     FromCodePoint,
     FromCharCode,
+    InstallPrototypes,
     NewError,
     JsonParse,
     JsonStringify,

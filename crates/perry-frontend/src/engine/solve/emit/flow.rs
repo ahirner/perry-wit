@@ -20,6 +20,7 @@ enum Scope {
     Protected {
         start: Block,
         handler: Block,
+        binding: Register,
     },
     Conditional {
         alternate: Option<Block>,
@@ -233,8 +234,8 @@ impl Flow {
                 Scope::Label(_, exit) => self.join(ctx, exit),
                 Scope::Unreachable => {}
             },
-            Catch(_) => match self.stack.last_mut().ok_or_else(invalid)? {
-                Scope::Protected { start, handler } => {
+            Catch => match self.stack.last_mut().ok_or_else(invalid)? {
+                Scope::Protected { start, handler, .. } => {
                     let exit = self.current.replace(*handler).map(|from| {
                         let after = fresh(ctx, self.region);
                         jump(ctx, from, after);
@@ -271,20 +272,24 @@ impl Flow {
             }
             _ => {
                 let Some(b) = self.current else {
-                    if matches!(branch, Protect | Loop(_) | If(_) | Nullish(_) | Label(_)) {
+                    if matches!(branch, Protect(_) | Loop(_) | If(_) | Nullish(_) | Label(_)) {
                         self.stack.push(Scope::Unreachable);
                     }
                     return Ok(());
                 };
                 match branch {
-                    Protect => {
+                    Protect(binding) => {
                         let status = perry_mir::SignatureType::Status.canonical(ctx);
                         let handler = BasicBlock::new(ctx, None, vec![status]);
                         handler.insert_at_back(self.region, ctx);
                         let start = fresh(ctx, self.region);
                         jump(ctx, b, start);
                         self.current = Some(start);
-                        self.stack.push(Scope::Protected { start, handler });
+                        self.stack.push(Scope::Protected {
+                            start,
+                            handler,
+                            binding,
+                        });
                     }
                     Loop(_) => {
                         let repeat = fresh(ctx, self.region);
@@ -326,7 +331,7 @@ impl Flow {
                         split(ctx, b, condition, yes, no);
                         self.current = Some(yes);
                     }
-                    End | Else | Catch(_) | Advance(_) => unreachable!(),
+                    End | Else | Catch | Advance(_) => unreachable!(),
                 }
             }
         }
@@ -345,13 +350,29 @@ impl Flow {
             .insert_at_back(block, ctx);
         Ok(())
     }
+    pub(super) fn handler(&self) -> Option<(Register, Block)> {
+        self.stack.iter().rev().find_map(|scope| match scope {
+            Scope::Protected {
+                handler, binding, ..
+            } => Some((*binding, *handler)),
+            _ => None,
+        })
+    }
+
+    pub(super) fn check_handler(&self, destination: Option<Register>) -> Result<()> {
+        if self.handler().map(|(r, _)| r) == destination {
+            Ok(())
+        } else {
+            Err(Diagnostic::internal(
+                "exception destination differs from the active handler",
+            ))
+        }
+    }
+
     pub(super) fn raise(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
         let block = self.current.take().ok_or_else(invalid)?;
         let status = super::value::put(block, perry_mir::RaiseOp::new(ctx, value), ctx);
-        let exit = match self.stack.iter().rev().find_map(|scope| match scope {
-            Scope::Protected { handler, .. } => Some(*handler),
-            _ => None,
-        }) {
+        let exit = match self.handler().map(|(_, target)| target) {
             Some(target) => perry_mir::BrOp::new(ctx, target, vec![status]).get_operation(),
             None => perry_mir::RethrowOp::new(ctx, status).get_operation(),
         };

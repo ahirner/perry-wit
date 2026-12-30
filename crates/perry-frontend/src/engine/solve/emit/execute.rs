@@ -58,6 +58,7 @@ fn invoke(
     call: Applied<'_>,
     functions: &Symbols,
 ) -> Result<()> {
+    flow.check_handler(call.call.site.handler)?;
     if call.call.body.rest.is_some() {
         unimplemented!("collect remaining arguments")
     }
@@ -148,10 +149,15 @@ pub(super) fn body(
             {
                 regs.carry(code.block, ctx, plan, branch)?;
             }
+            let caught = if matches!(branch, Branch::Catch) {
+                flow.handler()
+            } else {
+                None
+            };
             flow.transfer(ctx, branch, dispatch.types.registers(), |b, c, r| {
                 regs.read(b, c, r)
             })?;
-            if let Branch::Catch(r) = branch
+            if let Some((r, _)) = caught
                 && let Some(code) = flow.code(dispatch.types.registers())
             {
                 let status = code.block.deref(ctx).get_argument(0);
@@ -248,7 +254,8 @@ pub(super) fn body(
                         };
                         flow.reply(ctx, function.result.map(|_| reply))?;
                     }
-                    Landing::Throw(v) => {
+                    Landing::Throw(handler, v) => {
+                        flow.check_handler(handler)?;
                         flow.raise(ctx, checked(ctx, v?, dest.movement.target)?)?
                     }
                 }
