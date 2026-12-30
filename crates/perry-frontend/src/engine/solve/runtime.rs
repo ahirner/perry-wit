@@ -305,6 +305,10 @@ impl<'h> Solver<'h, '_> {
         if source.is_nullish_or_never() {
             return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
+        if let Some(reason) = self.caught_reason(source) {
+            self.observe_exception(reason);
+            return self.iteration_of(caller, Ty::DYNAMIC, operand);
+        }
         let view = self.types.kind(source).iterator_view();
         let sparse = matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
             && self.facts.has_source(caller, DynamicSource::SparseArrays);
@@ -331,9 +335,10 @@ impl<'h> Solver<'h, '_> {
             || (self.types.alternatives(source).iter())
                 .any(|&arm| self.types.kind(arm).dynamic_view().is_some())
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
-                && (self
-                    .facts
-                    .has_source(caller, DynamicSource::CallableProperty)
+                && (self.reads_iterators(caller)
+                    || self
+                        .facts
+                        .has_source(caller, DynamicSource::CallableProperty)
                     || self
                         .facts
                         .has_source(caller, DynamicSource::DynamicIterable)
@@ -349,6 +354,23 @@ impl<'h> Solver<'h, '_> {
             return Ok(Iteration::Native(element));
         }
         Ok(Iteration::Protocol)
+    }
+
+    /// Reads the protocol of the built-in iterators that dynamic code can hold, if any.
+    fn reads_iterators(&mut self, caller: InstanceId) -> bool {
+        let mut reads = false;
+        for home in [
+            Home::ArrayIteratorPrototype,
+            Home::StringIteratorPrototype,
+            Home::MapIteratorPrototype,
+            Home::SetIteratorPrototype,
+        ] {
+            if self.facts.reaches(caller, Homes::of(&[home])) {
+                self.read_home(caller, home);
+                reads = true;
+            }
+        }
+        reads
     }
 
     /// The type of the items that the native iteration of `source` yields.

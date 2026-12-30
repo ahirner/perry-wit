@@ -172,6 +172,9 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Subscriptions::announce` | Leave the readers out of the pending ones | Notifications |
 | `Solver::override_builtin` | Record no member of a class that extends a built-in class | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `Solver::closed_object` | Create another object for an empty literal that has one | `object_test::property_reads_preserve_identity_effects_and_absence` |
+| `TypeTable::receivers` | Name only the thrown value and not the object that it carries | Named receivers |
+| `Solver::box_parts` | Leave a regular expression that dynamic code holds unexposed | `ecma.command.prototypes` |
+| `Solver::iteration_of` | Iterate a caught value natively, or read no protocol of an iterator that dynamic code holds | `ecma.command.protocols` |
 | `Solver::plan_gained` | Drop a field that an edit added before the value leaves the component | `component_test::properties_outside_a_layout_reach_the_host` |
 | `FunctionBuilder::timer` | Reject a signal of unknown type | `ecma.command.web` |
 | `TypeTable::can_be_thrown_as_is` | Leave out tuples | Observed throws |

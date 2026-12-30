@@ -42,3 +42,13 @@ export {};
   try { throw table; } catch (failure: any) { Object.defineProperty(failure, "b", { value: 2 }); }
   console.log("thrown-aggregates", Object.keys(pair).join(), pair[1], 0 in sparse, sparse.length, table.b, Object.keys(table).join());
 }
+
+{
+  function* numbers() { yield 3; }
+  const first = (value: object): any => {
+    try { throw value; } catch (failure: any) { for (const item of failure) return item; }
+  };
+  const held: any = { list: [1].values(), map: new Map([[2, 4]]).keys(), set: new Set([5]).values() };
+  const items = Object.keys(held).map((name) => { const [item] = held[name]; return item; });
+  console.log("held-iterators", first(numbers()), first(new Set([4])), first([6].values()), items.join());
+}
