@@ -2,7 +2,7 @@ use super::transfer::Emission;
 use super::{
     Idx,
     agenda::{Actual, Invocation},
-    body::{Branch, Effect, Summary},
+    body::{Effect, Summary},
     root::{FramePlan, MemberInstruction},
 };
 
@@ -11,7 +11,7 @@ use crate::engine::relation::{InstanceId, OriginId, Place, Register};
 use crate::engine::types::{FuncIdentity, TyKind};
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
 use perry_mir::BinaryKind;
-use perry_mir::capture::{self, Capture, Edge};
+use perry_mir::capture;
 use perry_mir::movement::{Layouts, Movement, Use, Write};
 use pliron::r#type::TypeHandle;
 
@@ -349,21 +349,6 @@ impl FramePlan {
             expression: e,
             domain,
             result,
-        }
-    }
-}
-
-impl Branch {
-    pub(super) fn carry(self, c: Capture, escaped: bool) -> Option<capture::Instruction<()>> {
-        let action = capture::Access::Cross(match self {
-            Self::Loop(Some(k)) => Edge::First(k),
-            Self::Advance(Some(k)) => Edge::Back(k),
-            _ => return None,
-        });
-        let inst = c.command(action, escaped);
-        match inst.op {
-            capture::Operation::Carry(_) => Some(inst),
-            _ => None,
         }
     }
 }

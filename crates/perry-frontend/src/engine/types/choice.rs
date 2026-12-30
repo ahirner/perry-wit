@@ -1,6 +1,10 @@
 use super::{Aggregate, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch};
 use crate::engine::{HashMap, types::Child};
-use perry_mir::{Primitive, domain::Class, site};
+use perry_mir::{
+    Primitive,
+    domain::{Class, Values},
+    site,
+};
 pub(crate) type Decision = site::Decision<Ty, perry_mir::Carrier<Storage>>;
 pub(crate) type Site = site::Decision<Ty>;
 pub(crate) type Access = site::Access<Ty>;
@@ -33,6 +37,7 @@ pub(crate) enum Body {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Need {
     Store,
     Guest(Ty),
@@ -73,21 +78,33 @@ impl TypeTable {
         }
     }
 
-    fn permission(&self, arms: &[Ty], seen: perry_mir::domain::Values, need: Need) -> Access {
-        match need {
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>ensures
+        self.envelope(arms@,arms@.len() as int,out.0),
+        out.1==match need {
+            Need::Wit(t)=>Access::Validate(t),
+            _ if forall |i:int| 0<=i<arms@.len() ==> self.bound(#[trigger] arms@[i])==Values::EMPTY => Access::Pending,
+            Need::Guest(t) if !self.includes(t,arms@,arms@.len() as int)=>Access::Guard(t),
+            _=>Access::Direct,
+        }
+    ))]
+    pub(crate) fn authorization(&self, arms: &[Ty], need: Need) -> (Values, Access) {
+        let seen = self.enclose(arms);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            crate::domain::bottom();
+            assert(crate::join::Order::le(seen,Values::EMPTY)==(seen==Values::EMPTY));
+        }
+        let access = match need {
             Need::Wit(t) => Access::Validate(t),
-            _ if seen == perry_mir::domain::Values::EMPTY => Access::Pending,
+            _ if seen == Values::EMPTY => Access::Pending,
             Need::Guest(t) if !self.covers(t, arms) => Access::Guard(t),
             _ => Access::Direct,
-        }
-    }
-
-    pub(crate) fn authorization(&self, arms: &[Ty], need: Need) -> Access {
-        self.permission(arms, self.enclose(arms), need)
+        };
+        (seen, access)
     }
 
     pub(crate) fn decide(&self, arms: &[Ty], need: Need) -> Decision {
-        let seen = self.enclose(arms);
+        let (seen, access) = self.authorization(arms, need);
         let read = seen.read();
         let types = self.registers;
         let present = match read.present {
@@ -116,7 +133,6 @@ impl TypeTable {
             present,
             absent: read.absent,
         };
-        let access = self.permission(arms, seen, need);
         Decision { storage, access }
     }
 

@@ -134,12 +134,8 @@ fn map_value(
 ) -> Result<Carriers<Value>> {
     let source = v.get_type(ctx);
     let value = body.mapped_value(ctx, v)?;
-    let states =
-        absence(ctx, source).ok_or_else(|| Diagnostic::internal("mapping a required value"))?;
     let outputs = crate::values::carriers(ctx, target)?;
     let join = body.cursor.new_block(ctx, outputs.iter().collect());
-    let from = perry_mir::present_type(ctx, source);
-    let into = perry_mir::present_type(ctx, target);
     let writer = Mapping {
         body,
         ctx,
@@ -147,7 +143,9 @@ fn map_value(
         join,
         outputs,
     };
-    payload.emit_optional(writer, Ok(value), states, from, into, target)
+    payload
+        .emit_optional(writer, Ok(value), source, target)
+        .ok_or_else(|| Diagnostic::internal("mapping a required value"))?
 }
 
 struct Mapping<'a, 's, 'e> {
@@ -159,18 +157,12 @@ struct Mapping<'a, 's, 'e> {
 }
 
 impl Control for Mapping<'_, '_, '_> {
-    fn guard(
-        &mut self,
-        v: Self::Value,
-        test: Absent,
-        translated: Absent,
-        target: TypeHandle,
-    ) -> Self::Value {
+    fn guard(&mut self, v: Self::Value, test: Absent, target: TypeHandle) -> Self::Value {
         let v = v?;
         let cursor = &mut self.body.cursor;
-        let test = crate::sentinel::is_sentinel(cursor, self.ctx, v, self.source, test)?;
-        let marker = crate::sentinel::absent_value(cursor, self.ctx, target, translated)?;
-        cursor.br_if(self.ctx, test, (self.join, marker.iter().collect()));
+        let matched = crate::sentinel::is_sentinel(cursor, self.ctx, v, self.source, test)?;
+        let marker = crate::sentinel::absent_value(cursor, self.ctx, target, test)?;
+        cursor.br_if(self.ctx, matched, (self.join, marker.iter().collect()));
         Ok(v)
     }
 
@@ -229,7 +221,7 @@ impl Write for Mapping<'_, '_, '_> {
             }
             Movement::Apply(Payload::Empty | Payload::Keep, _)
             | Movement::Open(..)
-            | Movement::Map(_) => Err(Diagnostic::internal("invalid optional payload movement")),
+            | Movement::Map(..) => Err(Diagnostic::internal("invalid optional payload movement")),
         }
     }
 }

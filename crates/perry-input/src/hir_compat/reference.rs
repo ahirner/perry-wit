@@ -1,11 +1,9 @@
 use perry_hir::ir::Expr;
 
-pub enum MemberKey<'h, T = &'h Expr> {
-    Named(&'h str, u32),
-    Computed(T, u32),
-}
+mod terms;
+pub use terms::{Access, MemberKey, Reference};
 
-impl<'h> MemberKey<'h> {
+impl<'h> MemberKey<'h, &'h Expr> {
     pub(crate) fn computed(expr: &'h Expr, offset: u32) -> Self {
         match expr {
             Expr::String(name) if perry_mir::array_index(name.as_str().as_bytes()).is_none() => {
@@ -16,7 +14,7 @@ impl<'h> MemberKey<'h> {
     }
 }
 
-pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
+pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_, &Expr>)> {
     match callee {
         Expr::TextDecoderEncoding(value) => Some((value, MemberKey::Named("encoding", 0))),
         Expr::UrlGetSearchParams(value) => Some((value, MemberKey::Named("searchParams", 0))),
@@ -43,26 +41,6 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     }
 }
 
-pub enum Access<'h, T = &'h Expr> {
-    Read,
-    Assign(T),
-    ReflectGet(Option<T>),
-    ReflectSet(T, Option<T>),
-    Update {
-        op: &'h perry_hir::ir::BinaryOp,
-        prefix: bool,
-        strict: bool,
-    },
-    Delete,
-    Has,
-}
-
-pub struct Reference<'h, T> {
-    pub object: T,
-    pub key: MemberKey<'h, T>,
-    pub access: Access<'h, T>,
-}
-
 impl<'h, T> Reference<'h, T> {
     pub fn bind<E, F: FnMut(&'h Expr) -> Result<T, E>>(
         expr: &'h Expr,
@@ -70,7 +48,7 @@ impl<'h, T> Reference<'h, T> {
     ) -> Result<Option<(Self, Option<&'h Expr>)>, E> {
         use Access::*;
         use MemberKey::*;
-        let (object, key, access): (&Expr, MemberKey<'h>, Access<'h>) = match expr {
+        let (object, key, access): (&Expr, MemberKey<'h, &'h Expr>, Access<&'h Expr>) = match expr {
             Expr::In { property, object } => {
                 let (key, source) = match MemberKey::computed(property, 0) {
                     Named(s, at) => (Named(s, at), None),
@@ -157,7 +135,10 @@ impl<'h, T> Reference<'h, T> {
                 object,
                 Named(property, *byte_offset),
                 Update {
-                    op,
+                    op: match terms::step(op) {
+                        Some(step) => step,
+                        None => return Ok(None),
+                    },
                     prefix: *prefix,
                     strict: *strict,
                 },
@@ -174,7 +155,10 @@ impl<'h, T> Reference<'h, T> {
                 object,
                 MemberKey::computed(index, *byte_offset),
                 Update {
-                    op,
+                    op: match terms::step(op) {
+                        Some(step) => step,
+                        None => return Ok(None),
+                    },
                     prefix: *prefix,
                     strict: *strict,
                 },

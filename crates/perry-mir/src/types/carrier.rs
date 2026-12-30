@@ -5,6 +5,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Carrier<T> {
     pub present: T,
     pub absent: Option<Absence>,

@@ -3,6 +3,10 @@ use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::BTreeMap;
 
+macro_rules! proof_decl {
+    ($($ghost:tt)*) => {};
+}
+
 mod engine;
 use perry_input::wit;
 type TypeName = pliron::uniqued_any::Uniqued<String>;

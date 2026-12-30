@@ -21,6 +21,8 @@ use perry_mir::worklist::Worklist;
 use super::member::Access;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Reader(pub(super) InstanceId, pub(super) usize);
 
 #[derive(Clone, Copy)]
@@ -41,6 +43,7 @@ impl Bodies {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct Transfer {
     pub(super) readers: HashMap<Bucket, Postings<Reader>>,
     pub(super) index: Index,
@@ -51,9 +54,12 @@ pub(super) struct Transfer {
     pub(super) probes: usize,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Default for Transfer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
     fn default() -> Self {
         let index = Index::empty();
+        proof_decl! {assert(index@ =~= Seq::<Fact>::empty());}
         Self {
             readers: HashMap::default(),
             index,
@@ -66,11 +72,26 @@ impl Default for Transfer {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Transfer {
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        requires old(self).start(types),
+        ensures old(self).saturated(*final(self),*old(q),types),final(q)@.len()==0
+    ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
-        let mut i = self.index.seed(&q.pending, types);
-        q.pending.clear();
+        let mut i = self.index.seed(q, types);
+        q.clear();
+        proof_decl! {
+            let ghost batch=old(q)@;
+            assert(self.history().take(i as int) =~= old(self).history());
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(
+            invariant self.ready.sound(),i<=self.history().len(),
+                old(self).index.frontier(types,batch,self.index,i as int),old(self).notified(*self,self.history().take(i as int)),
+            decreases usize::MAX-i
+        ))]
         while i < self.index.len() {
+            proof_decl! { let ghost h=*self; }
             let (a, _visited) = self.index.record(i, types);
             #[cfg(test)]
             if matches!(a, Fact::Site(_)) {
@@ -81,16 +102,23 @@ impl Transfer {
                     notify(&mut self.ready, readers.as_slice());
                 }
             }
+            proof_decl! {
+                old(self).index.advance(types,batch,h.index,self.index,i as int,_visited as int);
+                let ghost p=h.history().take(i as int);
+                let ghost z=self.history().take(i+1);
+                assert(z =~= p.push(a));
+                assert(old(self).history().is_prefix_of(z));
+                assert forall |r:Reader| #[trigger] self.ready@.contains(r) ==
+                    (old(self).ready@.contains(r)||old(self).heard(z,r)) by {
+                    assert(crate::index::owner(z[i as int])==crate::index::owner(a));
+                }
+            }
             i += 1;
         }
         #[cfg(test)]
         {
             self.offers = self.index.offers;
         }
-    }
-
-    pub(super) fn take(&mut self) -> Option<Reader> {
-        self.ready.take()
     }
 }
 
@@ -287,13 +315,19 @@ impl Transfer {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(requires old(ready).sound(),ensures final(ready)@==old(ready)@.union(readers@.to_iset()),final(ready).sound()))]
 fn notify(ready: &mut Worklist<Reader>, readers: &[Reader]) {
+    #[cfg_attr(verus_keep_ghost,verus_spec(invariant ready@==old(ready)@.union(readers@.take(i as int).to_iset()),ready.sound()))]
     for i in 0..readers.len() {
         ready.insert(readers[i]);
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Transfer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(_t),ensures
+        final(self).valid(_t),old(self).index==final(self).index,old(self).ready==final(self).ready,
+        final(self).watchers()==old(self).watchers().insert((slot,r))))]
     pub(super) fn subscribe(&mut self, slot: Node, r: Reader, _t: &TypeTable) {
         let readers = self
             .readers
@@ -302,7 +336,12 @@ impl Transfer {
         if !readers.as_slice().contains(&r) {
             readers.push(r);
         }
+        proof_decl! {
+            assert(self.watchers() =~= old(self).watchers().insert((slot,r)));
+        }
     }
+}
+impl Transfer {
     pub(super) fn lookup(&mut self, slot: Slot, t: &TypeTable) -> Evidence {
         self.index.elements(slot, t)
     }

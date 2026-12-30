@@ -8,11 +8,14 @@ pub(super) enum Postings<T> {
     Many(Vec<T>),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Copy> Postings<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==Seq::<T>::empty()))]
     pub(super) fn empty() -> Self {
         Self::Empty
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self@))]
     pub(super) fn as_slice(&self) -> &[T] {
         match self {
             Self::Empty => &[],
@@ -22,6 +25,7 @@ impl<T: Copy> Postings<T> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@==old(self)@.push(i)))]
     pub(super) fn push(&mut self, i: T) {
         match self {
             Self::Empty => *self = Self::One(i),
@@ -35,5 +39,6 @@ impl<T: Copy> Postings<T> {
             }
             Self::Many(v) => v.push(i),
         }
+        proof_decl! { assert(self@ =~= old(self)@.push(i)); }
     }
 }

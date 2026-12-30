@@ -1,3 +1,4 @@
+#[cfg(not(verus_keep_ghost))]
 use core::cmp::Eq as Order;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,13 +21,23 @@ pub fn consensus<T: Eq + Copy>(
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Monotone: Copy + PartialEq + Order {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures least(self,other,out)))]
     fn join(self, other: Self) -> Self;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(other)))]
     fn is_subset_of(self, other: Self) -> bool {
-        self.join(other) == other
+        let joined = self.join(other);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            other.order(joined,joined);
+            joined.order(other,other);
+        }
+        joined == other
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures least(*old(self),incoming,*final(self)),out==(*old(self)!=*final(self))))]
     fn advance(&mut self, incoming: Self) -> bool {
         let next = self.join(incoming);
         if *self == next {
@@ -37,8 +48,14 @@ pub trait Monotone: Copy + PartialEq + Order {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Monotone> Monotone for Option<T> {
     fn join(self, other: Self) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            self.order(other,other);
+            other.order(self,self);
+        }
         match (self, other) {
             (Some(a), Some(b)) => Some(a.join(b)),
             (Some(_), None) => self,

@@ -11,7 +11,7 @@ use crate::engine::{
 };
 use perry_mir::{
     self as mir, PlironResultExt, RecordType,
-    capture::{Home, Installation, Scope},
+    capture::{Field, Installation, Scope},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -58,7 +58,7 @@ impl State {
         if let State::Checked(_) = self {
             let ready = put(
                 b,
-                mir::FieldGetOp::new(ctx, p, "initialized".into()).to_diag(ctx)?,
+                mir::FieldGetOp::new(ctx, p, Field::Initialized.name().into()).to_diag(ctx)?,
                 ctx,
             );
             mir::RequireInitializedOp::new(ctx, ready)
@@ -76,19 +76,22 @@ pub(super) struct Registers {
 
 impl Captured {
     pub(super) fn cell(&self, ctx: &Context) -> Result<Option<(TypedHandle<RecordType>, State)>> {
-        let mut fields = Vec::new();
-        let state = match self.installation {
-            Installation::Snapshot => return Ok(None),
-            Installation::AtEntry(_) => {
-                fields.push((
-                    "initialized".into(),
-                    mir::SignatureType::Predicate.canonical(ctx),
-                ));
-                State::Checked(None)
-            }
-            Installation::AtDeclaration => State::Ready,
-        };
-        fields.push(("value".into(), self.storage));
+        let parts = self.installation.fields();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let mut state = State::Ready;
+        let mut fields = Vec::with_capacity(parts.len());
+        for &field in parts {
+            let ty = match field {
+                Field::Initialized => {
+                    state = State::Checked(None);
+                    mir::SignatureType::Predicate.canonical(ctx)
+                }
+                Field::Value => self.storage,
+            };
+            fields.push((field.name().into(), ty));
+        }
         let name = super::symbol(format!("binding_{}_{}", self.owner.0, self.slot))?;
         Ok(Some((
             RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?,
@@ -161,7 +164,7 @@ impl Registers {
                 state.check(block, ctx, ptr)?;
                 Ok(put(
                     block,
-                    mir::FieldGetOp::new(ctx, ptr, "value".into()).to_diag(ctx)?,
+                    mir::FieldGetOp::new(ctx, ptr, Field::Value.name().into()).to_diag(ctx)?,
                     ctx,
                 ))
             }
@@ -271,13 +274,13 @@ impl Registers {
                 let ptr = loc.load(b, ctx)?;
                 if matches!(state, State::Checked(Some(k)) if k==pc) {
                     let flag = put(b, mir::integer_constant(ctx, 1, 1), ctx);
-                    mir::FieldSetOp::new(ctx, ptr, "initialized".into(), flag)
+                    mir::FieldSetOp::new(ctx, ptr, Field::Initialized.name().into(), flag)
                         .get_operation()
                         .insert_at_back(b, ctx);
                 } else {
                     state.check(b, ctx, ptr)?;
                 }
-                mir::FieldSetOp::new(ctx, ptr, "value".into(), v)
+                mir::FieldSetOp::new(ctx, ptr, Field::Value.name().into(), v)
                     .get_operation()
                     .insert_at_back(b, ctx);
             }
@@ -294,33 +297,27 @@ impl Registers {
         branch: Branch,
     ) -> Result<()> {
         for &c in &plan.captures {
-            let Some(copy) = branch.carry(c, false) else {
+            let Some((slot, parts)) = branch.carry(c) else {
                 continue;
             };
-            if copy.home == Home::Value {
+            if parts.is_empty() {
                 continue;
             }
-            let Cell::Binding(loc @ Pointer::Generation(s), state) = self.cells[copy.slot as usize]
-            else {
+            let Cell::Binding(loc @ Pointer::Generation(s), _) = self.cells[slot as usize] else {
                 return Err(Diagnostic::internal(
                     "loop binding has no current generation",
                 ));
             };
             let ptr = loc.load(b, ctx)?;
             let ty = TypedHandle::<RecordType>::from_handle(ptr.get_type(ctx), ctx).to_diag(ctx)?;
-            let mut fields = Vec::new();
-            if matches!(state, State::Checked(_)) {
+            let mut fields = Vec::with_capacity(parts.len());
+            for &field in parts {
                 fields.push(put(
                     b,
-                    mir::FieldGetOp::new(ctx, ptr, "initialized".into()).to_diag(ctx)?,
+                    mir::FieldGetOp::new(ctx, ptr, field.name().into()).to_diag(ctx)?,
                     ctx,
                 ));
             }
-            fields.push(put(
-                b,
-                mir::FieldGetOp::new(ctx, ptr, "value".into()).to_diag(ctx)?,
-                ctx,
-            ));
             let fresh = put(b, mir::AllocOp::capture_cell(ctx, ty, fields), ctx);
             mir::StoreOp::new(ctx, s, fresh)
                 .get_operation()

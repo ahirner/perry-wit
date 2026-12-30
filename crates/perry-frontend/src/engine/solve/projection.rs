@@ -9,7 +9,7 @@ use super::{
     body::Effect,
 };
 use crate::engine::relation::{LOCAL_LIMIT, Place, Register};
-use perry_hir::ir::{ArrayElement, BinaryOp, UpdateOp};
+use perry_hir::ir::{ArrayElement, UpdateOp};
 use perry_input::{Access, MemberKey, Reference};
 use perry_mir::site::{Extent, Sequence};
 
@@ -124,6 +124,9 @@ impl Summary {
         }));
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(p=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
+        ensures p.0==old(self).requests@.len(),p.1==p.0+1,
+            old(self).appends(*final(self),2,seq![Effect::Compute(Expression::Update(op,src,p.0),p.1)])))]
     pub(super) fn advance(&mut self, src: Register, op: UpdateOp) -> (Register, Register) {
         let before = self.register();
         let after = self.compute(Expression::Update(op, src, before));
@@ -148,6 +151,8 @@ impl Summary {
         (pair, callback)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(i=>requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures i==old(self).requests@.len(),old(self).appends(*final(self),1,seq![Effect::Compute(e,i)])))]
     pub(super) fn compute(&mut self, e: Expression) -> Register {
         let result = self.register();
         self.effects.push(Effect::Compute(e, result));
@@ -204,6 +209,8 @@ impl Summary {
         id
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(ensures old(self).appends(*final(self),0,
+        seq![Effect::Access(Member{base:object,receiver:object,key,edit:Edit::Data(port)})])))]
     pub(super) fn member(&mut self, object: Register, key: Key<Register>, port: Port<Register>) {
         self.effects.push(Effect::Access(Member {
             base: object,
@@ -217,6 +224,8 @@ impl Summary {
         self.compute(Expression::Constant(Value::scalar(ty)))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(i=>requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures i==old(self).requests@.len(),old(self).appends(*final(self),1,seq![])))]
     pub(super) fn register(&mut self) -> Register {
         let i = self.requests.len();
         assert!(
@@ -227,6 +236,8 @@ impl Summary {
         i as Register
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>requires old(self).requests@.len()<=LOCAL_LIMIT-3,
+        ensures old(self).projected(*final(self),r,final(types),out)))]
     pub(super) fn project(
         &mut self,
         r: Reference<'_, Register>,
@@ -260,11 +271,7 @@ impl Summary {
             ),
             Access::Update { op, prefix, .. } => {
                 self.member(base, key, Port::Read(result));
-                let step = match op {
-                    BinaryOp::Add => UpdateOp::Increment,
-                    _ => UpdateOp::Decrement,
-                };
-                let (before, after) = self.advance(result, step);
+                let (before, after) = self.advance(result, op);
                 self.member(base, key, Port::Write(after));
                 return if prefix { after } else { before };
             }

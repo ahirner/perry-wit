@@ -173,7 +173,7 @@ impl Kernel {
     fn capability(&mut self, base: Slot, key: Slot, part: Part, port: Port<Slot>) {
         self.agenda.push(fact::Fact::Consume(
             base,
-            fact::Use::Capability(0, OriginId::module(0), key, part, port),
+            fact::Use::Capability(0, key, part, port),
         ));
         self.flush();
     }
@@ -1388,7 +1388,7 @@ fn repeated_calls_preserve_each_binding_without_expanding_the_call_tree() {
 
     let s = inspect("function rec(x: number[]): number[] { return rec([1]); } const y=rec([2]);");
     assert!(s.status.is_some());
-    assert!(s.graph.agenda.pending.is_empty());
+    assert!(s.graph.agenda.is_empty());
     assert!(s.graph.rows.offers > 0);
     assert!(
         s.locals["y"].is_empty(),

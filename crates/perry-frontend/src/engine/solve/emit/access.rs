@@ -144,6 +144,7 @@ pub(super) fn execute(
     };
     let read = |ctx: &mut Context, s: Slot| regs.read(block, ctx, local(s));
     let r = c.value;
+    let action = r.edit.action();
     let receiver = acquire(block, ctx, regs, &m)?;
     let Some(base) = flow.resume(ctx, code.types, receiver)? else {
         return Ok(());
@@ -232,7 +233,7 @@ pub(super) fn execute(
                         mir::ArraySetOp::new(ctx, base, index, value)
                             .get_operation()
                             .insert_at_back(block, ctx);
-                        if let Some(at) = r.edit.status() {
+                        if let Some(at) = action.status {
                             regs.store(local(at), code.flag(ctx, true));
                         }
                         return Ok(());
@@ -266,7 +267,7 @@ pub(super) fn execute(
                         mir::FieldSetOp::new(ctx, base, name, value)
                             .get_operation()
                             .insert_at_back(block, ctx);
-                        if let Some(at) = r.edit.status() {
+                        if let Some(at) = action.status {
                             regs.store(local(at), code.flag(ctx, true));
                         }
                         return Ok(());
@@ -276,11 +277,10 @@ pub(super) fn execute(
             }
         }
     };
-    let dst = match r.edit.port() {
+    let dst = match action.port {
         Port::Read(r) => r,
-        Port::Write(_) => r
-            .edit
-            .status()
+        Port::Write(_) => action
+            .status
             .ok_or_else(|| Diagnostic::internal("missing edit result"))?,
     };
     store(code, ctx, plan, regs, local(dst), out)

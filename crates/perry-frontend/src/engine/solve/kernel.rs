@@ -11,6 +11,7 @@ use crate::engine::relation::FORMAL;
 use crate::engine::construction::Interner;
 
 #[derive(Default)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct Kernel {
     #[cfg(test)]
     pub(super) fixture: u32,
@@ -37,19 +38,26 @@ impl Kernel {
             stamp: Vec::new(),
         };
         let mut tables = Tables {
-            roots,
             store: Store::new(),
             cells: Vec::with_capacity(roots),
             memo: HashMap::default(),
         };
         self.agenda
             .push(Fact::Publish(UNDEFINED, Value::scalar(Ty::VOID)));
-        for _root in 0..roots {
-            self.start(code, types, &mut tables, 0, Names::new());
+        for i in 0..roots {
+            let id = InstanceId(i as u32);
+            let template = self.frames.items[i];
+            tables.memo.insert((template.0, false, 0, Vec::new()), id.0);
+            tables.cells.push(Application {
+                group: 0,
+                formals: 0,
+                names: Names::new(),
+            });
+            self.start(&code[template.index()], types, id, 0);
         }
         self.rows.finish(&mut self.agenda, types);
         loop {
-            let Some(site) = self.rows.take() else {
+            let Some(site) = self.rows.ready.take() else {
                 break;
             };
             self.apply(code, types, &mut tables, groups, site, &mut scratch)
@@ -137,36 +145,31 @@ use crate::engine::{
     types::{Aggregate, TyKind},
 };
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Application {
     group: usize,
     formals: usize,
     names: Names,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Scratch {
     args: Vec<(u32, Slot)>,
     packet: Interface,
     stamp: Vec<super::packet::Word>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Tables {
-    roots: usize,
     store: Store,
     cells: Vec<Application>,
     memo: HashMap<(u32, bool, usize, Vec<super::packet::Word>), u32>,
 }
 
 impl Kernel {
-    fn start(
-        &mut self,
-        code: &[Summary],
-        types: &TypeTable,
-        tables: &mut Tables,
-        group: usize,
-        names: Names,
-    ) {
-        let owner = InstanceId(tables.cells.len() as u32);
-        let b = &code[self.frames.items[owner.index()].index()];
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(requires b.defined(),old(self).rows.ready.sound(),
+        ensures final(self).frames==old(self).frames,old(self).fired(*final(self),owner,*b,types,group,old(self).agenda@)))]
+    fn start(&mut self, b: &Summary, types: &TypeTable, owner: InstanceId, group: usize) {
         b.instantiate(owner, OriginId::module(group), &mut self.agenda);
         if matches!(b.contract,Some(c) if matches!(types.kind(c.result),TyKind::Fixed(Aggregate::Array(_))))
         {
@@ -180,25 +183,19 @@ impl Kernel {
                 ),
             ));
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            self.rows.ready.sound(),self.rows.ready@==old(self).rows.ready@.union(tasks(owner,j as nat))))]
         for j in 0..b.calls.len() {
             self.rows.ready.insert(Reader(owner, j));
         }
-        if owner.index() < tables.roots {
-            let key = (
-                self.frames.items[owner.index()].0,
-                false,
-                0usize,
-                Vec::new(),
-            );
-            tables.memo.insert(key, owner.0);
-        }
-        tables.cells.push(Application {
-            group,
-            formals: names.objects.len(),
-            names,
-        });
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>requires old(tables).valid(old(self).frames.items@),old(self).rows.ready.sound(),
+        template.0<code@.len(),code@[template.0 as int].defined(),
+        parent matches Some(i) ==> i.0<old(self).frames.items@.len(),parent is None ==> key.fits(*x,false),
+        ensures out is None ==> old(tables).cells@.len()==FORMAL || x.objects@.len()>=u32::MAX || final(tables).store.atoms@.len()>u32::MAX,
+            out matches Some(d) ==> old(self).entered(*final(self),*old(tables),*final(tables),code@[template.0 as int],
+            types,old(tables).ask(template,parent,*x,*key),*x,*key,d)))]
     fn enter(
         &mut self,
         code: &[Summary],
@@ -217,8 +214,11 @@ impl Kernel {
             }
             (template.0, false, group, Vec::new())
         } else {
-            (template.0, true, x.objects.len(), key.signature(x, spare))
+            (template.0, true, x.objects.len(), key.signature(spare))
         };
+        proof_decl! {
+            assert(lookup.deep_view().3 =~= tables.ask(template,parent,*x,*key).3);
+        }
         if let Some(&id) = tables.memo.get(&lookup) {
             if parent.is_none() {
                 *spare = lookup.3;
@@ -243,8 +243,21 @@ impl Kernel {
             )?;
             (id.index(), names)
         };
-        self.start(code, types, tables, group, names);
+        tables.cells.push(Application {
+            group,
+            formals: names.objects.len(),
+            names,
+        });
+        self.start(&code[template.index()], types, id, group);
         tables.memo.insert(lookup, id.0);
+        proof_decl! {
+            if parent is Some {assert(names.objects@ =~= seq![]);}
+            assert forall |g:u32|old(tables).index().values().contains(g) implies
+                tables.index().values().contains(g) by {
+                let v=choose |v:Request| old(tables).index().contains_key(v) && old(tables).index()[v]==g;
+                assert(tables.index().contains_key(v));
+            }
+        }
         Some(id)
     }
 
@@ -276,6 +289,32 @@ impl Kernel {
                 t
             }
         };
+        self.respond(code, types, tables, groups, job, template, address, scratch)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>requires old(self).frames.wired(code@),old(self).frames.site(code@,(job.0.0,job.1)),address<FORMAL,
+        old(self).frames.edges.address((job.0.0,job.1))==Some(address as nat),groups@.len()==code@.len(),
+        forall |i:int|0<=i<code@.len() ==> (#[trigger] code@[i]).defined(),
+        old(tables).valid(old(self).frames.items@),old(self).rows.valid(types),
+        ensures out is None ==> template.0>=code@.len() || old(tables).cells@.len()==FORMAL || final(tables).store.atoms@.len()>u32::MAX
+            || final(scratch).packet.0@.len()>=u32::MAX || exists |i:int|0<=i<final(tables).cells@.len() && (#[trigger] final(tables).cells@[i]).names.objects@.len()>u32::MAX,
+            out is Some ==> final(self).frames.wired(code@) && final(tables).valid(final(self).frames.items@)
+            && final(self).rows.valid(types) && exists |p:Step|
+            #[trigger] old(self).done(*final(self),*old(tables),*final(tables),code@,groups@,job,types,template,p)))]
+    fn respond(
+        &mut self,
+        code: &[Summary],
+        types: &TypeTable,
+        tables: &mut Tables,
+        groups: &[usize],
+        job: Reader,
+        template: TemplateId,
+        address: u32,
+        scratch: &mut Scratch,
+    ) -> Option<()> {
+        let Reader(owner, j) = job;
+        let here = self.frames.items[owner.index()];
+        let site = &code[here.index()].calls[j];
         let b = code.get(template.index())?;
         let call = Invocation {
             caller: owner,
@@ -284,13 +323,15 @@ impl Kernel {
             body: b,
         };
         let exits = call.bind(&mut scratch.args, &mut self.agenda);
+        proof_decl! {assert(exits =~= array(call.exits()));}
         let recursive = groups[template.index()] == groups[here.index()];
         let mut actuals = Names::new();
         if !recursive {
             scratch
                 .packet
-                .observe(&mut self.rows, &scratch.args, &mut actuals, 0, job, types);
+                .observe(&mut self.rows, &scratch.args, &mut actuals, 0, job, types)?;
         }
+        proof_decl! {let ghost before=*self; let ghost request=scratch.packet;let ghost input=actuals;}
         let id = self.enter(
             code,
             types,
@@ -301,6 +342,7 @@ impl Kernel {
             &actuals,
             &mut scratch.stamp,
         )?;
+        proof_decl! {let ghost after=*self;let ghost started=*tables;}
         let edge = if recursive {
             feedback(&mut self.agenda, id, &scratch.args, exits);
             Edge {
@@ -318,16 +360,14 @@ impl Kernel {
                 callee.formals,
                 job,
                 types,
-            );
-            let count = callee.names.objects.len();
-            if count > u32::MAX as usize {
+            )?;
+            if callee.names.objects.len() > u32::MAX as usize {
                 return None;
             }
             let binding = Binding::Reply {
                 actuals: &actuals.objects,
                 group,
                 site: address,
-                _count: count,
             };
             let fields = scratch.packet.send(
                 owner,
@@ -345,6 +385,10 @@ impl Kernel {
             edge
         };
         self.frames.edges.link(owner, j, address, Some(edge));
+        proof_decl! {
+            let ghost p=Step{before,request,input,after,started,reply:scratch.packet};
+            assert(old(self).done(*self,*old(tables),*tables,code@,groups@,job,types,template,p));
+        }
         Some(())
     }
 }
@@ -357,27 +401,46 @@ fn sources(cells: Vec<Application>) -> Vec<Vec<OriginId>> {
     out
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Tables {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires f.wired(code@),roots<=f.items@.len(),
+        ensures (Walk{f:*f,c:code@,roots}).final_state(out.0,out.1)))]
     fn activate(f: &Frames, code: &[Summary], roots: usize) -> (Activity, bool) {
         let mut active = Activity(vec![Ingress::Dormant; f.items.len()]);
         let mut queue = Vec::with_capacity(f.items.len());
         let mut complete = true;
+        proof_decl! {
+            let ghost w=Walk{f:*f,c:code@,roots};
+            broadcast use Seq::<_>::lemma_index_contains,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_take_succ_push;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            queue@.no_duplicates(),forall |k:u32|#[trigger] queue@.contains(k)==(k<i),
+            active.0@.len()==f.items@.len(),forall |k:int|0<=k<active.0@.len() ==>
+                #[trigger] active.0@[k]==if k<i{Ingress::Local}else{Ingress::Dormant}))]
         for i in 0..roots {
             active.0[i] = Ingress::Local;
             queue.push(i as u32);
         }
         let mut cursor = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant w.reached(active,queue@,cursor as int,0,complete),
+            decreases usize::MAX-cursor))]
         while cursor < queue.len() {
             let from = queue[cursor];
             let n = code[f.items[from as usize].index()].calls.len();
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+                cursor<queue@.len() && queue@[cursor as int]==from,
+                w.reached(active,queue@,cursor as int,j as int,complete)))]
             for j in 0..n {
                 if let Some(edge) = f.edges.at(InstanceId(from), j) {
                     let target = edge.target.index();
                     let prior = active.0[target];
                     if matches!(prior, Ingress::Dormant) {
+                        proof_decl! {let ghost done=queue@.take(cursor as int);}
                         queue.push(edge.target.0);
+                        proof_decl! {assert(done =~= queue@.take(cursor as int));}
                     }
                     active.0[target] = if !edge.inputs.is_empty() {
+                        proof_decl! {assert(w.incoming(target as int,(from,j))) by {reveal(Walk::incoming);}}
                         Ingress::Via(InstanceId(from), j)
                     } else if matches!(prior, Ingress::Dormant) {
                         Ingress::Local
@@ -390,29 +453,40 @@ impl Tables {
             }
             cursor += 1;
         }
+        proof_decl! {assert(w.final_state(active,complete));}
         (active, complete)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>requires id.0<FORMAL, ensures (out is None)==(n>=u32::MAX),out matches Some(y) ==> y.valid() &&
+    y.objects@==positions(id,n as nat).push(OriginId((id.0,u32::MAX)))))]
 fn inputs(n: usize, id: InstanceId) -> Option<Names> {
     if n >= u32::MAX as usize {
         return None;
     }
     let mut names = Names::new();
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant names.valid(),names.objects@==positions(id,i as nat)))]
     for i in 0..n {
-        let o = OriginId::input(id, i as u32);
+        let o = OriginId((FORMAL + id.0, i as u32));
         names.bind(o);
+        proof_decl! {assert(names.objects@ =~= positions(id,(i+1) as nat));}
     }
     names.bind(OriginId::module(id.index()));
     Some(names)
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(ensures final(q)@==wire(id,args@,exits@,old(q)@)))]
 fn feedback(q: &mut Agenda, id: InstanceId, args: &[(u32, Slot)], exits: [Slot; 3]) {
+    proof_decl! {broadcast use crate::instances::previous;}
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant q@==wire(id,args@.take(k as int),seq![],old(q)@)))]
     for k in 0..args.len() {
         let (r, src) = args[k];
         q.push(Fact::Consume(src, Use::Copy(id.local(r))));
     }
     let sources = id.outputs();
+    proof_decl! {let ghost initial=q@.len();}
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant q@.len()==initial+k,
+        q@==wire(id,args@,exits@.take(k as int),old(q)@)))]
     for k in 0..3usize {
         q.push(Fact::Consume(sources[k].1, Use::Copy(exits[k])));
     }

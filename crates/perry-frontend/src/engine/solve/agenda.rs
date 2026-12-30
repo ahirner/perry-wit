@@ -14,6 +14,7 @@ use crate::engine::{
 };
 
 impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst,site)))]
     pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register, site: OriginId) -> Self {
         use Expression::*;
         use perry_contract::types::Integer;
@@ -85,9 +86,113 @@ impl Fact {
     }
 }
 
-impl Effect {
-    fn instantiate(self, b: InstanceId, i: usize, group: u32, q: &mut Agenda) {
+impl Expression {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(out=>ensures out==self.companion(b,group,r),
+        self matches Self::Property(Resolution::Read(x,k)|Resolution::Write(x,k,..)) ==>
+            out==Some(Fact::Consume(b.at(x),Use::Capability(0,b.at(k),
+                if self matches Self::Property(Resolution::Read(..)) {Part::Getter} else {Part::Setter},Port::Read(b.at(r))))),
+        self matches Self::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d)) ==>
+            out==Some(Fact::Consume(b.at(x),Use::Capability(group,b.at(k),Part::Descriptor,Port::Write(b.at(d)))))))]
+    fn companion(self, b: InstanceId, group: u32, r: Register) -> Option<Fact> {
+        use perry_input::Routine;
+        let dst = b.local(r);
+        let read = Port::Read(dst);
+        let any = Key::Fixed(Property::Any);
+        match self {
+            Self::Update(_, x, y) => Some(Fact::Consume(
+                b.local(x),
+                Use::Unary(Apply::Numeric, b.local(y)),
+            )),
+            Self::Property(Resolution::Read(x, k)) => Some(Fact::Consume(
+                b.local(x),
+                Use::Capability(0, b.local(k), Part::Getter, read),
+            )),
+            Self::Property(Resolution::Write(x, k, ..)) => Some(Fact::Consume(
+                b.local(x),
+                Use::Capability(0, b.local(k), Part::Setter, read),
+            )),
+            Self::Property(Resolution::Extract(pair, name, _)) => Some(Fact::Consume(
+                b.local(pair),
+                Use::Select(0, Key::Fixed(Property::Field(name)), Part::Data, read),
+            )),
+            Self::Property(Resolution::Data(_, x, k)) => Some(Fact::Consume(
+                b.local(x),
+                Use::Select(0, Key::Computed(b.local(k)), Part::Data, read),
+            )),
+            Self::Realm(_, key) => Some(Fact::Consume(
+                dst,
+                Use::Select(
+                    group,
+                    Key::Fixed(Property::Field(key)),
+                    Part::Data,
+                    Port::Write(dst),
+                ),
+            )),
+            Self::Run(Routine::DefineProperty, x, Some(k), Some(d)) => Some(Fact::Consume(
+                b.local(x),
+                Use::Capability(group, b.local(k), Part::Descriptor, Port::Write(b.local(d))),
+            )),
+            Self::Run(op, x, arg, desc) => {
+                let edit = match (op, arg, desc) {
+                    (Routine::DefineMethod, Some(k), Some(d)) => {
+                        Some((Key::Computed(b.local(k)), Part::Data, d))
+                    }
+                    (Routine::DefineData, Some(k), Some(d)) => {
+                        Some((Key::Computed(b.local(k)), Part::Redefined, d))
+                    }
+                    (Routine::DefineProperties | Routine::SetPrototype, Some(d), _) => {
+                        Some((any, Part::Redefined, d))
+                    }
+                    (Routine::SetIntegrity(_), ..) => Some((any, Part::Restricted, x)),
+                    (Routine::ToObject, ..) => Some((any, Part::Redefined, r)),
+                    _ => None,
+                };
+                match edit {
+                    Some((k, p, v)) => Some(Fact::Consume(
+                        b.local(x),
+                        Use::Select(group, k, p, Port::Write(b.local(v))),
+                    )),
+                    None => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+impl super::member::Reference {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.companion(group)))]
+    fn companion(self, group: u32) -> Option<Fact> {
         use super::member::Edit;
+        let index = Property::Index;
+        match (self.edit, self.key) {
+            (Edit::Sequence(perry_mir::site::Sequence::Each(_), dst), _) => {
+                Some(Fact::Consume(self.base, Use::Builtin(index, dst)))
+            }
+            (
+                Edit::ReflectGet(dst) | Edit::Data(Port::Read(dst)),
+                Key::Fixed(k @ (Property::Field(_) | Property::Item(_))),
+            ) => Some(Fact::Consume(self.base, Use::Builtin(k, dst))),
+            (Edit::ReflectGet(dst) | Edit::Data(Port::Read(dst)), Key::Computed(_)) => {
+                Some(Fact::Consume(self.base, Use::Builtin(index, dst)))
+            }
+            (Edit::ReflectSet(..) | Edit::Data(Port::Write(_)), Key::Computed(_)) => {
+                Some(Fact::Consume(
+                    self.receiver,
+                    Use::Select(group, self.key, Part::Gap, Port::Write(UNDEFINED)),
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Effect {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires i<crate::relation::INPUT_BASE,
+        self matches Effect::Allocate(r,_) ==> r<LOCAL_LIMIT,
+        ensures final(q)@==old(q)@+self.batch(b,i as int,group),
+        final(q)@.len()<=old(q)@.len()+4))]
+    fn instantiate(self, b: InstanceId, i: usize, group: u32, q: &mut Agenda) {
         let fact = match self {
             Self::Control(super::body::Branch::Protect(r)) => {
                 Fact::Publish(b.local(r), Value::dynamic(Provenance::Open))
@@ -144,136 +249,54 @@ impl Effect {
                 Fact::Consume(b.local(x), Use::Callable(b.local(y), test))
             }
             Self::Compute(e, r) => {
-                use perry_input::Routine;
-                match e {
-                    Expression::Update(_, src, before) => q.push(Fact::Consume(
-                        b.local(src),
-                        Use::Unary(Apply::Numeric, b.local(before)),
-                    )),
-                    Expression::Property(p) => {
-                        let read = Port::Read(b.local(r));
-                        let (base, key, part) = match p {
-                            Resolution::Read(x, k) => (x, Key::Computed(b.local(k)), Part::Getter),
-                            Resolution::Write(x, k, v, receiver) => {
-                                let key = Key::Computed(b.local(k));
-                                let owner = b.local(receiver.unwrap_or(x));
-                                q.push(Fact::Consume(
-                                    owner,
-                                    Use::Select(group, key, Part::Data, Port::Write(b.local(v))),
-                                ));
-                                q.push(Fact::Consume(
-                                    owner,
-                                    Use::Select(group, key, Part::Gap, Port::Write(UNDEFINED)),
-                                ));
-                                (x, key, Part::Setter)
-                            }
-                            Resolution::Extract(pair, name, _) => {
-                                (pair, Key::Fixed(Property::Field(name)), Part::Data)
-                            }
-                            Resolution::Data(_, x, k) => (x, Key::Computed(b.local(k)), Part::Data),
-                        };
-                        let lookup = match (key, part) {
-                            (Key::Computed(k), Part::Getter | Part::Setter) => {
-                                Use::Capability(0, OriginId::module(0), k, part, read)
-                            }
-                            _ => Use::Select(0, key, part, read),
-                        };
-                        q.push(Fact::Consume(b.local(base), lookup));
-                    }
-                    Expression::Realm(_, name) => q.push(Fact::Consume(
-                        b.local(r),
-                        Use::Select(
-                            group,
-                            Key::Fixed(Property::Field(name)),
-                            Part::Data,
-                            Port::Write(b.local(r)),
-                        ),
-                    )),
-                    Expression::Run(Routine::DefineProperty, x, Some(k), Some(d)) => {
-                        q.push(Fact::Consume(
-                            b.local(x),
-                            Use::Capability(
-                                group,
-                                OriginId::module(0),
-                                b.local(k),
-                                Part::Descriptor,
-                                Port::Write(b.local(d)),
-                            ),
-                        ));
-                    }
-                    Expression::Run(Routine::DefineMethod, x, Some(k), Some(d)) => {
-                        q.push(Fact::Consume(
-                            b.local(x),
-                            Use::Select(
-                                group,
-                                Key::Computed(b.local(k)),
-                                Part::Data,
-                                Port::Write(b.local(d)),
-                            ),
-                        ))
-                    }
-                    Expression::Run(op, x, argument, descriptor) => {
-                        let any = Key::Fixed(Property::Any);
-                        let edit = match (op, argument, descriptor) {
-                            (Routine::DefineData, Some(k), Some(d)) => {
-                                Some((Key::Computed(b.local(k)), Part::Redefined, d))
-                            }
-                            (Routine::DefineProperties | Routine::SetPrototype, Some(d), _) => {
-                                Some((any, Part::Redefined, d))
-                            }
-                            (Routine::SetIntegrity(_), ..) => Some((any, Part::Restricted, x)),
-                            (Routine::ToObject, ..) => Some((any, Part::Redefined, r)),
-                            _ => None,
-                        };
-                        if let Some((key, part, v)) = edit {
-                            q.push(Fact::Consume(
-                                b.local(x),
-                                Use::Select(group, key, part, Port::Write(b.local(v))),
-                            ));
-                        }
-                    }
-                    _ => {}
+                if let Expression::Property(Resolution::Write(x, k, v, receiver)) = e {
+                    let owner = b.local(receiver.unwrap_or(x));
+                    let key = Key::Computed(b.local(k));
+                    q.push(Fact::Consume(
+                        owner,
+                        Use::Select(group, key, Part::Data, Port::Write(b.local(v))),
+                    ));
+                    q.push(Fact::Consume(
+                        owner,
+                        Use::Select(group, key, Part::Gap, Port::Write(UNDEFINED)),
+                    ));
                 }
-                let site = OriginId((b.0, i as u32));
-                Fact::calculate(b, e, r, site)
+                if let Some(prior) = e.companion(b, group, r) {
+                    q.push(prior);
+                }
+                Fact::calculate(b, e, r, OriginId((b.0, i as u32)))
             }
-            Self::Copy(x, y) => {
-                let edge = b.compose(Place::Local(x), b, y);
-                Fact::Consume(edge.source, Use::Copy(edge.target))
-            }
+            Self::Copy(x, y) => Fact::Consume(b.local(x), Use::Copy(b.resolve(y))),
             Self::Access(m) => {
                 let r = m.bind(b);
-                if let Some(dst) = r.edit.status() {
+                let action = r.edit.action();
+                if let Some(dst) = action.status {
                     q.push(Fact::Publish(dst, Value::scalar(Ty::BOOLEAN)));
                 }
-                match r.edit {
-                    Edit::Sequence(perry_mir::site::Sequence::Each(_), dst) => {
-                        q.push(Fact::Consume(r.base, Use::Builtin(Property::Index, dst)))
-                    }
-                    Edit::ReflectGet(dst) | Edit::Data(Port::Read(dst)) => {
-                        let key = match r.key {
-                            Key::Fixed(k @ (Property::Field(_) | Property::Item(_))) => Some(k),
-                            Key::Computed(_) => Some(Property::Index),
-                            _ => None,
-                        };
-                        if let Some(k) = key {
-                            q.push(Fact::Consume(r.base, Use::Builtin(k, dst)));
-                        }
-                    }
-                    Edit::ReflectSet(..) | Edit::Data(Port::Write(_)) => {
-                        if matches!(r.key, Key::Computed(_)) {
-                            q.push(Fact::Consume(
-                                r.receiver,
-                                Use::Select(group, r.key, Part::Gap, Port::Write(UNDEFINED)),
-                            ));
-                        }
-                    }
-                    _ => {}
+                if let Some(prior) = r.companion(group) {
+                    q.push(prior);
                 }
-                Fact::member(group, r)
+                match (action.part, action.port) {
+                    (Part::Presence, Port::Read(at)) => {
+                        Fact::Publish(at, Value::scalar(Ty::BOOLEAN))
+                    }
+                    (part, port) => {
+                        let group = if matches!(port, Port::Write(_)) {
+                            group
+                        } else {
+                            0
+                        };
+                        Fact::Consume(r.storage(), Use::Select(group, r.key, part, port))
+                    }
+                }
             }
             Self::Allocate(r, ty) => {
-                let origin = Provenance::Object(OriginId::allocation(b, i as u32, r, group));
+                let site = if group == 0 && b.0 != 0 {
+                    crate::engine::relation::INPUT_BASE + r
+                } else {
+                    i as u32
+                };
+                let origin = Provenance::Object(OriginId((b.0, site)));
                 Fact::Publish(b.local(r), Value { ty, origin })
             }
         };
@@ -281,44 +304,51 @@ impl Effect {
     }
 }
 
-pub(super) struct Agenda {
-    pub(super) pending: Vec<Fact>,
-}
-
-impl Default for Agenda {
-    fn default() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
-    }
-}
-
-impl Agenda {
-    pub(super) fn push(&mut self, f: Fact) {
-        self.pending.push(f);
-    }
-}
+pub(super) type Agenda = Vec<Fact>;
 
 impl Link {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT, returns self.location(owner)))]
     pub(super) fn cell(self, owner: InstanceId) -> Slot {
         match self.address {
-            Address::Module(id) => Slot::module_storage(id),
-            _ => owner.binding(self.local),
+            // The last column belongs to module declarations. Its final entry holds undefined.
+            Address::Module(id) => Slot((id, u32::MAX)),
+            _ => owner.local(crate::engine::relation::LOCAL_LIMIT + self.local),
         }
     }
-    fn connect(self, owner: InstanceId, group: u32, q: &mut Agenda) {
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires self.local<LOCAL_LIMIT,ensures
+        final(q)@==old(q)@+self.edges(owner,world),
+        final(q)@.len()<=old(q)@.len()+4))]
+    fn connect(self, owner: InstanceId, world: OriginId, q: &mut Agenda) {
+        use super::{
+            member::{Access, Object},
+            property::Selector,
+        };
         let cell = self.cell(owner);
-        let (r, key, port) = match self.address {
+        let value = owner.local(self.local);
+        let group = world.0.0;
+        let (base, key, port) = match self.address {
             Address::Module(id) => {
-                q.push(Fact::Site(super::member::Access {
+                let property = Selector::Capture(super::LocalIdx(id));
+                q.push(Fact::Site(Access {
                     group: 0,
-                    object: super::member::Object::Local(OriginId::module(0)),
-                    property: super::property::Selector::Capture(super::LocalIdx(id)),
+                    object: Object::Local(OriginId::module(0)),
+                    property,
                     port: Port::Read(cell),
                 }));
+                if self.read {
+                    q.push(Fact::Consume(cell, Use::Copy(value)));
+                }
+                if self.write {
+                    q.push(Fact::Site(Access {
+                        group: 0,
+                        object: Object::Local(world),
+                        property,
+                        port: Port::Write(value),
+                    }));
+                }
                 return;
             }
-            Address::Captured(r, key) => (r, key, Port::Read(cell)),
+            Address::Captured(r, key) => (r, Key::Capture(key), Port::Read(cell)),
             Address::Enclose(r, key, forward) => {
                 if !forward {
                     q.push(Fact::Publish(
@@ -326,51 +356,44 @@ impl Link {
                         Value::dynamic(Provenance::Object(OriginId(cell.0))),
                     ));
                 }
-                (r, key, Port::Write(cell))
+                (r, Key::Capture(key), Port::Write(cell))
             }
         };
         q.push(Fact::Consume(
-            owner.local(r),
-            Use::Select(group, Key::Capture(key), Part::Data, port),
+            owner.local(base),
+            Use::Select(group, key, Part::Data, port),
         ));
-    }
-    fn bind(self, owner: InstanceId, world: OriginId, read: bool) -> Fact {
-        let reg = owner.local(self.local);
-        let port = if read {
-            Port::Read(reg)
-        } else {
-            Port::Write(reg)
-        };
-        match self.address {
-            Address::Module(_) if read => Fact::Consume(self.cell(owner), Use::Copy(reg)),
-            Address::Module(id) => Fact::Site(super::member::Access {
-                group: 0,
-                object: super::member::Object::Local(world),
-                property: super::property::Selector::Capture(super::LocalIdx(id)),
-                port,
-            }),
-            Address::Captured(_, id) | Address::Enclose(_, id, _) => Fact::Consume(
-                self.cell(owner),
-                Use::Select(world.0.0, Key::Capture(id), Part::Data, port),
-            ),
+        if self.read {
+            q.push(Fact::Consume(
+                cell,
+                Use::Select(group, key, Part::Data, Port::Read(value)),
+            ));
+        }
+        if self.write {
+            q.push(Fact::Consume(
+                cell,
+                Use::Select(group, key, Part::Data, Port::Write(value)),
+            ));
         }
     }
 }
 
 impl Summary {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(),
+        ensures final(q)@==old(q)@+self.seeds(owner,world),
+        final(q)@.len()<=old(q)@.len()+4*(self.effects@.len()+self.links@.len())))]
     pub(super) fn instantiate(&self, owner: InstanceId, world: OriginId, q: &mut Agenda) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            q@==old(q)@+self.prefix(owner,world,i as int,0),
+            q@.len()<=old(q)@.len()+4*i))]
         for i in 0..self.effects.len() {
             self.effects[i].instantiate(owner, i, world.0.0, q);
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            q@==old(q)@+self.prefix(owner,world,self.effects@.len() as int,i as int),
+            q@.len()<=old(q)@.len()+4*(self.effects@.len()+i)))]
         for i in 0..self.links.len() {
-            let link = self.links[i];
-            link.connect(owner, world.0.0, q);
-            if link.read {
-                q.push(link.bind(owner, world, true));
-            }
-            if link.write {
-                q.push(link.bind(owner, world, false));
-            }
+            self.links[i].connect(owner, world, q);
         }
     }
 }
@@ -390,6 +413,7 @@ pub(super) enum Actual {
 }
 
 impl Invocation<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.user()))]
     fn arguments(&self) -> &[Register] {
         let args = self.site.arguments.as_slice();
         if matches!(self.site.callee, super::body::Callee::Callback(..))
@@ -403,16 +427,19 @@ impl Invocation<'_> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.pending()))]
     pub(super) fn returns_promise(&self) -> bool {
         self.body.asynchronous
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.supplied()))]
     pub(super) fn prefix(&self) -> usize {
         let bound = matches!(self.site.callee, super::body::Callee::Callback(..))
             && self.body.receives_this;
         self.arguments().len().saturating_add(bound as usize)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.length()))]
     pub(super) fn arity(&self) -> usize {
         let n = self.body.arity as usize;
         if self.body.rest.is_some() && self.prefix() > n {
@@ -422,6 +449,7 @@ impl Invocation<'_> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires i<self.length(),returns self.position(i)))]
     pub(super) fn argument(&self, i: usize) -> (Register, Actual) {
         let param = if i < self.body.arity as usize {
             i as u32
@@ -454,6 +482,7 @@ impl Invocation<'_> {
         (param, actual)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.site.result<LOCAL_LIMIT,returns self.exits()[0]))]
     pub(super) fn success(&self) -> Slot {
         let r = self.site.result;
         self.caller.local(if self.returns_promise() {
@@ -463,6 +492,9 @@ impl Invocation<'_> {
         })
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.site.result<LOCAL_LIMIT,
+        ensures out@==self.exits(),final(args)@==self.inputs(self.length()),
+        final(q)@==self.channels(old(q)@), self.pending() ==> out@.no_duplicates()))]
     pub(super) fn bind(&self, args: &mut Vec<(Register, Slot)>, q: &mut Agenda) -> [Slot; 3] {
         let c = self.caller;
         let s = self.site;
@@ -482,7 +514,9 @@ impl Invocation<'_> {
                 args.push((rest, items));
             }
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant args@==self.inputs(i as nat)))]
         for i in 0..self.arity() {
+            proof_decl! {reveal_with_fuel(Invocation::inputs,2);}
             let (r, arg) = self.argument(i);
             let slot = match arg {
                 Actual::Value(k) => c.local(k),
@@ -537,6 +571,7 @@ impl Invocation<'_> {
 }
 
 impl InstanceId {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.ports()))]
     pub(super) fn outputs(self) -> [(Register, Slot); 3] {
         [
             (0, self.resolve(Place::Result)),
@@ -554,6 +589,9 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.frames.wired(self.code@),self.frames.site(self.code@,(owner.0,j)),
+        self.frames.edges.read((owner.0,j)) is Some,
+        ensures out.0==self.frames.edges.read((owner.0,j)).unwrap().target, out.1==self.at((owner.0,j))))]
     pub(super) fn invoke(&self, owner: InstanceId, j: usize) -> (InstanceId, Invocation<'a>) {
         let target = self
             .frames

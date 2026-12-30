@@ -8,11 +8,12 @@ use perry_hir::ir::{CompareOp, UpdateOp};
 use perry_mir::site::{Extent, Sequence};
 use perry_mir::{
     Carrier,
-    movement::Projection,
-    site::{Crossing, Instruction, Wire},
+    movement::{Decoder, Layouts, Movement, Projection, Use},
+    site::{Crossing, Instruction, Route, Wire},
 };
 use std::rc::Rc;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) enum Addressing {
     Fields(Rc<Columns>),
     Tuple(usize),
@@ -75,6 +76,7 @@ impl Addressing {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct RegisterPlan {
     pub(super) source: Slot,
     pub(super) kept: bool,
@@ -92,6 +94,7 @@ pub(super) enum Address {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) enum Getter {
     BufferLength,
     Buffer,
@@ -101,7 +104,9 @@ pub(super) enum Getter {
     Width,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Getter {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==getter(t,h,n)))]
     pub(super) fn select(
         t: &TypeTable,
         h: pliron::r#type::TypeHandle,
@@ -131,6 +136,9 @@ impl Getter {
             return None;
         };
         let views = t.ty_slice(t.views);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            forall |j:int| 0<=j<i ==> t.form(#[trigger] views[j])!=Native(h)
+        ))]
         for i in 0..views.len() {
             if matches!(t.kind(views[i]),Native(k) if k==h) {
                 return Some(getter);
@@ -208,16 +216,19 @@ impl MemberInstruction {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct Contract {
     pub(super) params: TypeListId,
     pub(super) result: Ty,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) enum Conversion {
     Identity,
     Adapt,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct FramePlan {
     pub(super) template: super::TemplateId,
     pub(super) calls: Vec<usize>,
@@ -243,11 +254,18 @@ impl FramePlan {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(out=>requires self.registers@.len()<=u32::MAX,
+        self.port(port) matches Some(c) ==> c.source==actual ==>
+            c.movement().accepts(writer.table(),*types,Use::Store,v.image()),
+        ensures match self.port(port) {
+            Some(c) if c.source==actual=>out matches Some((h,y)) && h==c.target && c.delivers::<W>(writer,*types,v,y),
+            _=>out==None,
+        }))]
     pub(super) fn transmit<W: Projection>(
         &self,
         port: Wire,
         actual: pliron::r#type::TypeHandle,
-        w: W,
+        mut writer: W,
         v: W::Value,
         types: &perry_mir::RegisterTypes,
     ) -> Option<(pliron::r#type::TypeHandle, W::Value)> {
@@ -255,26 +273,57 @@ impl FramePlan {
         if c.source != actual {
             return None;
         }
-        Some((c.target, c.send(w, v, types)?))
+        let target = c.target;
+        let input = matches!(port, Wire::Parameter(_) | Wire::Reply);
+        if input
+            && actual != target
+            && (target == types.dynamic
+                || writer.layouts().carrier(target).present == types.dynamic)
+        {
+            return Some((target, writer.import(v, target)));
+        }
+        let edge = Movement {
+            source: actual,
+            target,
+        };
+        let out = match edge.transfer(&mut writer, v, types, Use::Store) {
+            Ok(out) => out,
+            Err(v) if input => writer.import(v, target),
+            Err(v) => {
+                let graph = writer.graph(v);
+                writer.decode(graph, target, Decoder::Wire)
+            }
+        };
+        Some((target, out))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(requires self.registers@.len()<=u32::MAX,returns self.port(port)))]
     pub(super) fn crossing(&self, port: Wire) -> Option<Crossing<Ty, Slot>> {
-        match &self.boundary {
-            Some((s, _)) => match port {
-                Wire::Parameter(i) | Wire::Argument(i) => {
-                    if i >= s.params.len() || i >= self.registers.len() {
-                        return None;
-                    }
-                    let slot = self.owner.local(i as u32);
-                    self.registers[i]
-                        .site
-                        .command(slot, true)
-                        .cross(port, s.params[i])
+        let (s, _) = self.boundary.as_ref()?;
+        let (instruction, wire) = match port {
+            Wire::Parameter(i) | Wire::Argument(i) => {
+                if i >= s.params.len() || i >= self.registers.len() {
+                    return None;
                 }
-                Wire::Result | Wire::Reply => self.result.cross(port, s.result),
-            },
-            None => None,
-        }
+                let slot = self.owner.local(i as u32);
+                (self.registers[i].site.command(slot, true), s.params[i])
+            }
+            Wire::Result | Wire::Reply => (self.result, s.result),
+        };
+        let Route::Validate(contract) = instruction.route else {
+            return None;
+        };
+        let (source, target) = match port {
+            Wire::Parameter(_) | Wire::Reply => (wire, instruction.storage),
+            Wire::Argument(_) | Wire::Result => (instruction.storage, wire),
+        };
+        Some(Crossing {
+            port,
+            value: instruction.value,
+            contract,
+            source,
+            target,
+        })
     }
 
     pub(super) fn member(&self, t: &TypeTable, m: Member) -> MemberInstruction {
@@ -293,7 +342,7 @@ impl FramePlan {
             }
             Key::Fixed(Property::Field(name))
                 if matches!(m.edit, Edit::Data(_) | Edit::ReflectGet(_))
-                    && matches!(m.edit.port(),Port::Read(r) if matches!(self.registers.get(r as usize),Some(k) if k.site.storage!=types.dynamic)) =>
+                    && matches!(m.edit.action().port,Port::Read(r) if matches!(self.registers.get(r as usize),Some(k) if k.site.storage!=types.dynamic)) =>
             {
                 match receiver.addressing {
                     Addressing::Native(h) => match Getter::select(t, h, name) {
@@ -327,7 +376,7 @@ impl FramePlan {
             access => access,
         };
         let local = Site::at(receiver.site.storage, access);
-        let native = if r.edit.sequence().is_some() {
+        let native = if matches!(r.edit, Edit::Sequence(..)) {
             list
         } else {
             direct

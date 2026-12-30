@@ -180,7 +180,7 @@ impl Input<'_, '_> {
         &mut self,
         target: Register,
         key: Register,
-        action: Access<'_, Register>,
+        action: Access<Register>,
     ) -> Result<Register> {
         use Operation::*;
         let (operation, arguments) = match action {
@@ -190,13 +190,7 @@ impl Input<'_, '_> {
             Access::ReflectSet(x, r) => (ReflectSet, vec![target, key, x, r.unwrap_or(target)]),
             Access::Update { op, prefix, .. } => {
                 let prior = self.accessor(target, key, Access::Read)?;
-                use perry_hir::ir::{BinaryOp, UpdateOp};
-                let step = if matches!(op, BinaryOp::Add) {
-                    UpdateOp::Increment
-                } else {
-                    UpdateOp::Decrement
-                };
-                let (before, after) = self.body.advance(prior, step);
+                let (before, after) = self.body.advance(prior, op);
                 self.accessor(target, key, Access::Assign(after))?;
                 return Ok(if prefix { after } else { before });
             }

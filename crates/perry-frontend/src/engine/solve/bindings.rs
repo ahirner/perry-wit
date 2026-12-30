@@ -1,5 +1,6 @@
+use super::body::Branch;
 use crate::engine::relation::Register;
-use perry_mir::capture::{Edge, Reservation, Scope};
+use perry_mir::capture::{Capture, Field, Reservation, Scope};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Uses {
@@ -67,7 +68,7 @@ impl Binding {
             Event::Update(head) => {
                 self.uses.reads = true;
                 let fresh = match head {
-                    Some(k) => self.scope.advances(Edge::Back(k)),
+                    Some(k) => matches!(self.scope, Scope::Iteration(i) if i == k),
                     None => false,
                 };
                 self.uses.writes |= !fresh;
@@ -82,5 +83,21 @@ impl Binding {
             }
         }
         self.slot
+    }
+}
+
+impl Branch {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.renews(c,out)))]
+    pub(super) fn carry(self, c: Capture) -> Option<(Register, &'static [Field])> {
+        match self {
+            Self::Loop(Some(k)) | Self::Advance(Some(k)) => {
+                if matches!(c.scope, Scope::Iteration(i) if i == k) {
+                    Some((c.slot, c.installation().fields()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 }

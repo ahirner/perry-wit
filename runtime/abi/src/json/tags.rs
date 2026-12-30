@@ -31,6 +31,7 @@ pub mod kind {
 
 /// A native slot distinguishes a present `undefined` from a deleted property.
 #[derive(Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Absent {
     Undefined,
     Null,
@@ -47,10 +48,12 @@ impl Absent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(returns value==Some(Self::Undefined) || value==Some(Self::Omitted)))]
     pub fn reads_undefined(value: Option<Self>) -> bool {
         matches!(value, Some(Self::Undefined | Self::Omitted))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(returns if self is Null {ValueClass::Null}else{ValueClass::Undefined}))]
     pub fn class(self) -> ValueClass {
         if Self::reads_undefined(Some(self)) {
             ValueClass::Undefined
@@ -92,6 +95,7 @@ macro_rules! type_names {
         /// What value tests can observe without inspecting the payload. Only null
         /// shares its type name with a different truth value.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
         pub enum ValueClass { Null, $($name),+ }
 
         impl ValueClass {
@@ -110,6 +114,7 @@ macro_rules! type_names {
                 match self { $(Self::$name => $text),+ }
             }
 
+            #[cfg(not(verus_keep_ghost))]
             pub fn text(self) -> crate::utf8::StaticText {
                 match self { $(Self::$name => crate::static_text!($text)),+ }
             }

@@ -56,7 +56,7 @@ impl Kernel {
     }
 
     pub(super) fn wave(&mut self) -> VecDeque<Reader> {
-        std::iter::from_fn(|| self.rows.take()).collect()
+        std::iter::from_fn(|| self.rows.ready.take()).collect()
     }
 
     pub(super) fn access(

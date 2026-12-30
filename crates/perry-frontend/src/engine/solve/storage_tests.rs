@@ -689,9 +689,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     while let Some((_, instruction)) = steps.next() {
         use body::{Branch, Effect};
         match instruction {
-            Effect::Control(branch) if branch.carry(counter, false).is_some() => {
-                order.push("carry")
-            }
+            Effect::Control(branch) if branch.carry(counter).is_some() => order.push("carry"),
             Effect::Control(Branch::Continue(_)) => order.push("continue"),
             Effect::Invoke(invocation) => {
                 let target = invocation.callee.owner;
@@ -716,8 +714,8 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         carried.extend(
             [*i, *j]
                 .into_iter()
-                .filter_map(|c| branch.carry(c, false))
-                .map(|inst| inst.slot),
+                .filter_map(|c| branch.carry(c))
+                .map(|(slot, _)| slot),
         );
     }
     assert_eq!(carried, [i.slot, j.slot, i.slot, j.slot]);
@@ -829,7 +827,7 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
 #[test]
 fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     use crate::engine::relation::Place;
-    use perry_mir::movement::{Machine, Operation, OptionalMap, Payload, Write};
+    use perry_mir::movement::{Machine, Operation, Payload, Write};
     struct Sink<'a>(&'a Context);
     impl Machine for Sink<'_> {
         type Table = Context;
@@ -966,12 +964,17 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
                     frame.registers[r as usize].site.storage
                 );
                 assert_eq!(assignment.movement.target, frame.result.storage);
-                returned.push(
-                    assignment
-                        .deliver(Sink(&ctx), Vec::new(), types.registers())
-                        .unwrap()
-                        .1,
-                );
+                let trace = assignment
+                    .deliver(Sink(&ctx), Vec::new(), types.registers())
+                    .unwrap()
+                    .1;
+                if matches!(trace.as_slice(), [Operation::Map(Payload::Empty, _)]) {
+                    assert_eq!(
+                        perry_mir::absence(&ctx, assignment.movement.source),
+                        Some(perry_mir::Absence::Undefined)
+                    );
+                }
+                returned.push(trace);
             }
         }
         returned
@@ -986,14 +989,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
             Wrap(t),
         ],
         [Apply(Payload::Inject { case: b, .. }, q), Wrap(u)],
-        [
-            Map(OptionalMap {
-                states: perry_mir::Absence::Undefined,
-                target: h,
-                payload: Payload::Empty,
-                ..
-            }),
-        ],
+        [Map(Payload::Empty, h)],
     ] = traces.as_slice()
     else {
         panic!("{choice:?}")

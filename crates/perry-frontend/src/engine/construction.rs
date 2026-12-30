@@ -187,6 +187,7 @@ enum Visit {
     Done(TypeHandle),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) struct Signature {
     pub(super) params: Vec<TypeHandle>,
     pub(super) result: TypeHandle,

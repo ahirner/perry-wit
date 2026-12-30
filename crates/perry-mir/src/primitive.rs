@@ -1,4 +1,5 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Primitive {
     Boolean,
     Int32,

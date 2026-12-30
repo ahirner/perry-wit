@@ -6,6 +6,7 @@ use perry_mir::{
 };
 
 impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.meaning(id)))]
     pub(crate) fn observation(self, id: Ty) -> Values {
         use TyKind::*;
         let (class, refinement) = match self {
@@ -60,6 +61,7 @@ impl TyKind {
 }
 
 impl Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns Ty(id)))]
     pub(crate) fn from_refinement(id: u32) -> Self {
         Self(id)
     }

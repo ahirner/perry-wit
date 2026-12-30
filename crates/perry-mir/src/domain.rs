@@ -1,8 +1,11 @@
 use crate::{Absence, join::Monotone};
 
 use crate::Primitive;
+#[cfg(verus_keep_ghost)]
+use crate::join::{Order, least};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Class {
     Scalar(Primitive),
     Record,
@@ -17,6 +20,7 @@ pub enum Class {
 }
 
 impl Class {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Tagged)))]
     fn taggable(self) -> bool {
         matches!(self, Self::Scalar(_) | Self::Record | Self::Tagged)
     }
@@ -40,6 +44,7 @@ impl Monotone for Class {
 /// A refinement names a literal or layout in the producer's immutable table.
 /// Object identity belongs to the access relation, independent of layout.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub struct Bound {
     pub class: Class,
     pub refinement: Option<u32>,
@@ -61,6 +66,7 @@ impl Monotone for Bound {
 /// A missing property is observable through membership even when reading it
 /// produces the same value as reading an explicit undefined.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub struct Values {
     pub present: Option<Bound>,
     pub absent: Option<Absence>,
@@ -92,6 +98,10 @@ impl Values {
         missing: true,
     };
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r=>ensures
+        !r.missing,r.present==self.present,
+        forall |u:Option<Absence>| #[trigger] r.absent.le(u) <==>
+            self.absent.le(u) && (self.missing ==> Some(Absence::Undefined).le(u))))]
     pub fn read(self) -> Self {
         let absent = if self.missing {
             self.absent.join(Some(Absence::Undefined))
@@ -105,6 +115,8 @@ impl Values {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r=>ensures self.le(r),incoming.le(r),
+        growing ==> r==Self::UNKNOWN,!growing ==> least(self,incoming,r)))]
     pub fn extend(self, incoming: Self, growing: bool) -> Self {
         if growing {
             Self::UNKNOWN
@@ -116,8 +128,15 @@ impl Values {
 
 /// IEEE binary64 can use an i32 register exactly when its significand has no
 /// fractional bits at this exponent. Negative zero must retain its sign.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == integral(bits)))]
 pub fn fits_i32(bits: u64) -> bool {
     let exponent = (bits >> 52) & 0x7ff;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        assert(1023 <= exponent < 1054 ==> (
+            (bits >> ((1075u64-exponent) as u64)) << ((1075u64-exponent) as u64) == bits
+            <==> (bits & (((1u64 << ((1075u64-exponent) as u64))-1u64) as u64)) == 0)) by(bit_vector);
+    }
     bits == 0
         || bits == 0xc1e0_0000_0000_0000
         || (exponent >= 1023

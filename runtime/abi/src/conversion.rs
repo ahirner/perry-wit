@@ -1,9 +1,12 @@
 // Project one guest value onto a finite wire shape. Children are addressed
 // in contract order, independently of the source's physical field order.
+#[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as Input;
+#[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as Output;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Scalar {
     Boolean,
     Number,
@@ -80,6 +83,8 @@ pub enum Key {
 pub struct Invalid;
 
 impl Node {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires c.src().shaped(),c.src().node==self,
+        ensures r.ok()==c.src().head()))]
     fn checked(self, c: &impl Cursor) -> Result<Cell, Invalid> {
         if self.optional && matches!(self.data, Data::Null | Data::Undefined | Data::Missing) {
             return Ok(Cell::None);
@@ -109,6 +114,7 @@ impl Node {
             (Shape::List | Shape::Atom(Scalar::Bytes), Data::Array(_)) => Cell::List,
             (Shape::Variant, Data::Object) => {
                 let name = c.label();
+                #[cfg_attr(verus_keep_ghost, verus_spec(invariant c.src().arm matches Some(a) ==> index<=a.index))]
                 for index in 0..self.width {
                     if let Some(payload) = c.case(name, index) {
                         return Ok(Cell::Case(Arm { index, payload }));
@@ -124,14 +130,23 @@ impl Node {
 /// A cursor pairs a source observation with a destination descriptor.
 pub trait Cursor: Input + Sized {
     type Built: Output;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.src().node))]
     fn inspect(&self) -> Node;
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.src().node.shape is Variant,self.src().node.data is Object,returns self.src().label))]
     fn label(&self) -> u32;
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires name==self.src().label,i<self.src().node.width,
+        returns match self.src().arm {Some(a) if a.index==i=>Some(a.payload),_=>None}))]
     fn case(&self, name: u32, i: u32) -> Option<bool>;
+    #[cfg_attr(verus_keep_ghost, verus_spec(x=>requires self.src().locates(key,key.index()),ensures x.src()==self.src().items[key.index()]))]
     fn child(&self, key: Key) -> Self;
+    #[cfg_attr(verus_keep_ghost, verus_spec(x=>requires len==self.src().items.len(),ensures x.tree()==(Tree{cell:h,items:seq![]})))]
     fn start(&self, h: Cell, len: u32) -> Self::Built;
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(dst).tree().items.len()==i,ensures
+        final(dst).tree()==(Tree{items:old(dst).tree().items.push(value.tree()),..old(dst).tree()})))]
     fn store(&self, dst: &mut Self::Built, i: u32, value: Self::Built);
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r=>requires c.src().shaped(),ensures c.src().delivered(r),decreases c.src()))]
 pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
     let n = c.inspect();
     let h = n.checked(c)?;
@@ -151,6 +166,7 @@ pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
         Cell::Record | Cell::Tuple => n.width,
     };
     let mut dst = c.start(h, len);
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant len==c.src().items.len(),c.src().reads(dst.tree(),i as int)))]
     for i in 0..len {
         let key = match h {
             Cell::Record => Key::Field(i),

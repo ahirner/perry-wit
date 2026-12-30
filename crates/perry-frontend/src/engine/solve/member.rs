@@ -31,36 +31,27 @@ pub(super) enum Edit<I> {
     Sequence(Sequence, I),
 }
 
+pub(super) struct Action<I> {
+    pub(super) part: Part,
+    pub(super) port: Port<I>,
+    pub(super) status: Option<I>,
+}
+
 impl<I: Copy> Edit<I> {
-    pub(super) fn sequence(self) -> Option<Sequence> {
-        match self {
-            Self::Sequence(step, _) => Some(step),
-            _ => None,
-        }
-    }
-
-    pub(super) fn part(self) -> Part {
-        match self {
-            Self::Sequence(Sequence::Hole, _) | Self::Delete(..) => Part::Absent,
-            Self::Has(_) => Part::Presence,
-            _ => Part::Data,
-        }
-    }
-
-    pub(super) fn port(self) -> Port<I> {
-        match self {
-            Self::Data(p) => p,
-            Self::ReflectGet(r) | Self::Has(r) => Port::Read(r),
-            Self::Sequence(Sequence::Each(_), r) => Port::Read(r),
-            Self::Sequence(_, w) | Self::Delete(w, _) | Self::ReflectSet(w, _) => Port::Write(w),
-        }
-    }
-
-    pub(super) fn status(self) -> Option<I> {
-        match self {
-            Self::Delete(_, r) | Self::ReflectSet(_, r) => Some(r),
-            _ => None,
-        }
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.action()))]
+    pub(super) fn action(self) -> Action<I> {
+        use Part::{Absent, Data, Presence};
+        use Port::{Read, Write};
+        let (part, port, status) = match self {
+            Self::Data(p) => (Data, p, None),
+            Self::ReflectGet(r) | Self::Sequence(Sequence::Each(_), r) => (Data, Read(r), None),
+            Self::Has(r) => (Presence, Read(r), None),
+            Self::ReflectSet(w, r) => (Data, Write(w), Some(r)),
+            Self::Delete(w, r) => (Absent, Write(w), Some(r)),
+            Self::Sequence(Sequence::Hole, w) => (Absent, Write(w), None),
+            Self::Sequence(Sequence::Append, w) => (Data, Write(w), None),
+        };
+        Action { part, port, status }
     }
 }
 
@@ -73,6 +64,7 @@ pub(super) struct Member<I = Register, K = Key<I>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Object {
     Local(OriginId),
     Exposed,
@@ -87,6 +79,7 @@ pub(super) struct Access {
 }
 
 impl Access {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out==self.destination()))]
     pub(super) fn writeback(self) -> Option<OriginId> {
         match (self.object, self.port) {
             (Object::Local(o), Port::Write(_)) if self.group != 0 && o.shared() => Some(o),
@@ -94,6 +87,8 @@ impl Access {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out==self.owner(),
+        out==if self.destination() is Some {Object::Local(OriginId::module(self.group as usize))} else {self.object}))]
     pub(super) fn owner(self) -> Object {
         if self.writeback().is_some() {
             Object::Local(OriginId::module(self.group as usize))
@@ -104,6 +99,7 @@ impl Access {
 }
 
 impl Member {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out => ensures self.faithful(frame,out),out==self.bind(frame)))]
     pub(super) fn bind(self, frame: InstanceId) -> Reference {
         Reference {
             base: frame.local(self.base),
@@ -127,14 +123,18 @@ impl Member {
 }
 
 impl<I: Copy, K> Member<I, K> {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.storage()))]
     pub(super) fn storage(self) -> I {
-        match self.edit.port() {
+        match self.edit.action().port {
             Port::Read(_) => self.base,
             Port::Write(_) => self.receiver,
         }
     }
 }
 impl Value {
+    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open), verus_spec(out=>ensures out==self.identity(),
+        (out==Some(Object::Exposed))==(self.origin is Open || self.origin is Inherited),
+        forall |id:OriginId| out==Some(Object::Local(id)) <==> self.origin==Provenance::Object(id)))]
     pub(super) fn identity(self) -> Option<Object> {
         match self.origin {
             Provenance::Object(id) => Some(Object::Local(id)),

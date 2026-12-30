@@ -7,22 +7,6 @@ pub enum Scope {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Edge {
-    First(u32),
-    Back(u32),
-    Exit,
-}
-
-impl Scope {
-    pub fn advances(self, edge: Edge) -> bool {
-        match (self, edge) {
-            (Self::Iteration(id), Edge::First(k) | Edge::Back(k)) => id == k,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Snapshot,
     Frame,
@@ -40,42 +24,6 @@ pub struct Capture {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Home {
-    Value,
-    Local,
-    Closure(u32),
-    Environment,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Access<T> {
-    Read,
-    Initialize(T),
-    Assign(T),
-    Expose,
-    Cross(Edge),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Operation<T> {
-    Load,
-    Init(T),
-    Store(T),
-    Retain,
-    Promote,
-    Carry(Home),
-    Stay,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Instruction<T> {
-    pub slot: u32,
-    pub scope: Scope,
-    pub home: Home,
-    pub op: Operation<T>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reservation {
     pub enter: usize,
     pub initialize: Option<usize>,
@@ -89,42 +37,47 @@ pub enum Installation {
 }
 
 impl Capture {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
+        (out is Snapshot)==(self.mode is Snapshot),
+        !(self.mode is Snapshot) ==> match self.reservation {
+            Some(w)=>out==Installation::AtEntry(w),None=>out is AtDeclaration,
+        }))]
     pub fn installation(self) -> Installation {
-        match self.home(false) {
-            Home::Value => Installation::Snapshot,
-            _ => match self.reservation {
-                Some(window) => Installation::AtEntry(window),
-                None => Installation::AtDeclaration,
-            },
+        match (self.mode, self.reservation) {
+            (Mode::Snapshot, _) => Installation::Snapshot,
+            (_, Some(window)) => Installation::AtEntry(window),
+            (_, None) => Installation::AtDeclaration,
         }
     }
+}
 
-    pub fn home(self, exposed: bool) -> Home {
-        match self.mode {
-            Mode::Snapshot => Home::Value,
-            Mode::Frame => Home::Local,
-            Mode::Owner(id) => Home::Closure(id),
-            Mode::OnEscape if !exposed => Home::Local,
-            Mode::Shared | Mode::OnEscape => Home::Environment,
+#[derive(Clone, Copy)]
+pub enum Field {
+    Initialized,
+    Value,
+}
+
+impl Field {
+    #[cfg_attr(verus_keep_ghost, verus_spec(s=>ensures s@==if self is Value {"value"@}else{"initialized"@}))]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Initialized => "initialized",
+            Self::Value => "value",
         }
     }
+}
 
-    /// The exposure bit belongs to the common handle, never to an individual observer.
-    pub fn command<T>(self, a: Access<T>, exposed: bool) -> Instruction<T> {
-        let op = match a {
-            Access::Cross(e) if self.scope.advances(e) => Operation::Carry(self.home(false)),
-            Access::Cross(_) => Operation::Stay,
-            Access::Read => Operation::Load,
-            Access::Initialize(v) => Operation::Init(v),
-            Access::Assign(v) => Operation::Store(v),
-            Access::Expose if !exposed && matches!(self.mode, Mode::OnEscape) => Operation::Promote,
-            Access::Expose => Operation::Retain,
-        };
-        Instruction {
-            slot: self.slot,
-            scope: self.scope,
-            home: self.home(exposed),
-            op,
+impl Installation {
+    #[cfg_attr(verus_keep_ghost, verus_spec(s=>ensures s@==match self {
+        Self::Snapshot=>seq![],
+        Self::AtDeclaration=>seq![Field::Value],
+        Self::AtEntry(_)=>seq![Field::Initialized,Field::Value],
+    }))]
+    pub fn fields(self) -> &'static [Field] {
+        match self {
+            Self::Snapshot => &[],
+            Self::AtDeclaration => &[Field::Value],
+            Self::AtEntry(_) => &[Field::Initialized, Field::Value],
         }
     }
 }

@@ -1,14 +1,20 @@
 use crate::{Absent, join::Monotone};
 
 /// Absence states admitted by a statically typed value.
-#[pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")
+)]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Absence {
     Undefined,
     Null,
     Both,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Monotone for Absence {
     fn join(self, other: Self) -> Self {
         if self == other { self } else { Self::Both }
@@ -16,6 +22,7 @@ impl Monotone for Absence {
 }
 
 impl Absence {
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(returns if loose { Self::Both } else if value is Null { Self::Null } else { Self::Undefined }))]
     pub fn matching(value: Absent, loose: bool) -> Self {
         match (value.class(), loose) {
             (_, true) => Self::Both,
@@ -33,6 +40,7 @@ impl Absence {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(returns if self is Undefined {Absent::Undefined} else {Absent::Null}))]
     pub fn prefer_null(self) -> Absent {
         if self.admits(Absent::Null) {
             Absent::Null
@@ -41,6 +49,7 @@ impl Absence {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(returns self is Both || (self is Null)==(value is Null)))]
     pub fn admits(self, value: Absent) -> bool {
         Self::matching(value, false).is_subset_of(self)
     }

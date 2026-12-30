@@ -84,6 +84,7 @@ pub(super) enum Apply {
 }
 
 impl Operand {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::of(k)))]
     pub(super) fn of(k: TyKind) -> Self {
         match k {
             TyKind::Scalar(Primitive::BigInt) => Self::Big,
@@ -99,6 +100,7 @@ impl Operand {
 }
 
 impl Apply {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns self.result(k,input)))]
     pub(super) fn result(self, k: TyKind, input: Value) -> Value {
         if let Self::View = self {
             Value {
@@ -154,6 +156,7 @@ impl Apply {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns result_of(op,site)))]
 pub(super) fn result_of(
     op: perry_input::Routine,
     site: crate::engine::relation::OriginId,

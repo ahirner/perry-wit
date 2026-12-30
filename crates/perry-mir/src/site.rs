@@ -59,28 +59,8 @@ pub struct Crossing<T, V> {
     pub target: TypeHandle,
 }
 
-impl<T: Copy, V: Copy> Instruction<T, V> {
-    pub fn cross(&self, port: Wire, wire: TypeHandle) -> Option<Crossing<T, V>> {
-        match self.route {
-            Route::Validate(contract) => {
-                let (source, target) = match port {
-                    Wire::Parameter(_) | Wire::Reply => (wire, self.storage),
-                    Wire::Argument(_) | Wire::Result => (self.storage, wire),
-                };
-                Some(Crossing {
-                    port,
-                    value: self.value,
-                    contract,
-                    source,
-                    target,
-                })
-            }
-            _ => None,
-        }
-    }
-}
-
 /// Both arms of a guard use the same evaluated operands.
+#[derive(Clone, Copy)]
 pub struct Instruction<T, V> {
     pub storage: TypeHandle,
     pub value: V,
@@ -89,10 +69,10 @@ pub struct Instruction<T, V> {
 
 impl<T: Copy> Decision<T> {
     pub fn at(storage: TypeHandle, access: Access<T>) -> Self {
-        let site = Self { storage, access };
-        site
+        Self { storage, access }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns self.command(value,native)))]
     pub fn command<V>(&self, value: V, native: bool) -> Instruction<T, V> {
         let route = match self.access {
             Access::Validate(t) => Route::Validate(t),

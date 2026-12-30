@@ -1,7 +1,7 @@
 use super::{
     Slot,
     arithmetic::{Apply, Binary, Operand},
-    member::{Access, Key, Object, Port, Reference},
+    member::{Access, Key, Object, Port},
     property::{Part, Property, Provenance, Selector, Value},
 };
 use crate::engine::types::{Aggregate, Fields, TyKind, TypeTable};
@@ -16,13 +16,7 @@ pub(super) enum Use {
     Unary(Apply, Slot),
     Binary(Binary, Slot, Slot),
     Select(u32, Key, Part, Port<Slot>),
-    Capability(
-        u32,
-        crate::engine::relation::OriginId,
-        Slot,
-        Part,
-        Port<Slot>,
-    ),
+    Capability(u32, Slot, Part, Port<Slot>),
     Name(u32, Object, Part, Port<Slot>),
 }
 
@@ -34,31 +28,10 @@ pub(super) enum Fact {
 }
 
 impl Fact {
-    pub(super) fn member(group: u32, r: Reference) -> Self {
-        match (r.edit.part(), r.edit.port()) {
-            (Part::Presence, Port::Read(at)) => {
-                Self::Publish(at, Value::scalar(crate::engine::types::Ty::BOOLEAN))
-            }
-            _ => Self::Consume(
-                r.storage(),
-                Use::Select(
-                    if matches!(r.edit.port(), Port::Write(_)) {
-                        group
-                    } else {
-                        0
-                    },
-                    r.key,
-                    r.edit.part(),
-                    r.edit.port(),
-                ),
-            ),
-        }
-    }
-}
-
-impl Fact {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(dirs).ready(t),ensures final(dirs).ready(t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
     pub(super) fn interact(self, other: Self, t: &TypeTable, dirs: &mut Fields) -> Option<Self> {
         use Fact::*;
+        proof_decl! {reveal(interaction);}
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {
@@ -99,23 +72,7 @@ impl Fact {
     }
 }
 
-impl Use {
-    pub(super) fn output(self) -> Slot {
-        match self {
-            Self::Copy(i)
-            | Self::Resume(_, i)
-            | Self::Resolve(_, i)
-            | Self::Callable(i, _)
-            | Self::Builtin(_, i)
-            | Self::Unary(_, i)
-            | Self::Binary(_, _, i)
-            | Self::Select(_, _, _, Port::Read(i) | Port::Write(i))
-            | Self::Capability(_, _, _, _, Port::Read(i) | Port::Write(i))
-            | Self::Name(_, _, _, Port::Read(i) | Port::Write(i)) => i,
-        }
-    }
-}
-
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==access(site)))]
 fn observe(site: Access) -> Fact {
     match (site.object, site.port) {
         (Object::Exposed, Port::Read(r)) => Fact::Publish(r, Value::dynamic(Provenance::Open)),
@@ -123,27 +80,28 @@ fn observe(site: Access) -> Fact {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(dirs).ready(t),ensures final(dirs).ready(t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,v,f)))]
 fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact> {
     use crate::engine::types::Ty;
     use Fact::*;
-    let out = rule.output();
-    let value = match rule {
-        Use::Copy(_) => v,
-        Use::Resolve(id, _) if v.ty != Ty::PENDING => Value {
-            ty: Ty::PENDING,
-            origin: Provenance::Object(id),
-        },
-        Use::Resolve(..) => v,
-        Use::Resume(property, _) if v.ty == Ty::PENDING => {
-            return Some(observe(Access {
-                group: 0,
-                object: v.identity()?,
-                property,
-                port: Port::Read(out),
-            }));
-        }
-        Use::Resume(Selector::Fulfilled, _) => v,
-        Use::Callable(_, test) => {
+    Some(match rule {
+        Use::Copy(out) => Publish(out, v),
+        Use::Resolve(id, out) if v.ty != Ty::PENDING => Publish(
+            out,
+            Value {
+                ty: Ty::PENDING,
+                origin: Provenance::Object(id),
+            },
+        ),
+        Use::Resolve(_, out) => Publish(out, v),
+        Use::Resume(property, out) if v.ty == Ty::PENDING => observe(Access {
+            group: 0,
+            object: v.identity()?,
+            property,
+            port: Port::Read(out),
+        }),
+        Use::Resume(Selector::Fulfilled, out) => Publish(out, v),
+        Use::Callable(out, test) => {
             use crate::engine::types::FuncIdentity::*;
             let TyKind::Func(Static(f) | Fresh(f) | Capturing(f)) = t.kind(v.ty) else {
                 return None;
@@ -153,15 +111,16 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact
                     return None;
                 }
             }
-            v
+            Publish(out, v)
         }
         Use::Resume(..) => return None,
-        Use::Unary(op, _) => op.result(t.kind(v.ty), v),
-        Use::Binary(op, r, _) => {
+        Use::Unary(op, out) => Publish(out, op.result(t.kind(v.ty), v)),
+        Use::Binary(op, r, out) => {
             let lhs = Operand::of(t.kind(v.ty));
-            return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
+            Consume(r, Use::Unary(Apply::Right(op, lhs), out))
         }
-        Use::Builtin(key, _) => {
+        Use::Builtin(key, out) => {
+            proof_decl! { reveal(builtin); }
             let k = t.kind(v.ty);
             if matches!(
                 k,
@@ -205,7 +164,7 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact
                     return Some(Publish(out, value));
                 }
             }
-            match key {
+            let value = match key {
                 Property::Field(n)
                     if (list
                         || matches!(
@@ -220,14 +179,15 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact
                     Value::scalar(Ty::VOID)
                 }
                 _ => Value::dynamic(Provenance::Open),
-            }
+            };
+            Publish(out, value)
         }
-        Use::Capability(group, registry, key, part, port) => {
+        Use::Capability(group, key, part, port) => {
             let object = match v.identity()? {
-                Object::Exposed => Object::Local(registry),
+                Object::Exposed => Object::Local(crate::engine::relation::OriginId::module(0)),
                 local => local,
             };
-            return Some(Consume(key, Use::Name(group, object, part, port)));
+            Consume(key, Use::Name(group, object, part, port))
         }
         Use::Select(group, key, part, port) => {
             let object = v.identity()?;
@@ -244,12 +204,12 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact
                 Key::Capture(id) => Selector::Capture(id),
                 Key::Computed(i) => return Some(Consume(i, Use::Name(group, object, part, port))),
             };
-            return Some(observe(Access {
+            observe(Access {
                 group,
                 object,
                 property,
                 port,
-            }));
+            })
         }
         Use::Name(group, object, part, port) => {
             let k = match v.origin {
@@ -271,13 +231,12 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact
             {
                 return None;
             }
-            return Some(observe(Access {
+            observe(Access {
                 group,
                 object,
                 property: part.selector(k),
                 port,
-            }));
+            })
         }
-    };
-    Some(Publish(out, value))
+    })
 }

@@ -1,8 +1,4 @@
-use crate::{
-    Carrier, RegisterTypes,
-    join::Monotone,
-    site::{Crossing, Wire},
-};
+use crate::{Carrier, RegisterTypes, join::Monotone};
 use pliron::r#type::TypeHandle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -11,7 +7,10 @@ pub struct Movement {
     pub target: TypeHandle,
 }
 
-#[pliron::derive::pliron_attr(name = "perry.payload", format, verifier = "succ")]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    pliron::derive::pliron_attr(name = "perry.payload", format, verifier = "succ")
+)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Payload {
     Empty,
@@ -28,7 +27,9 @@ pub enum Use {
     Read { direct: bool },
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Use {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Use::Read{direct:access is Direct})))]
     pub fn read<T>(access: &crate::site::Access<T>) -> Self {
         Self::Read {
             direct: matches!(access, crate::site::Access::Direct),
@@ -36,16 +37,24 @@ impl Use {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Description;
 
 pub trait Layouts: Description {
     fn promise(&self, h: TypeHandle) -> TypeHandle;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shape(h)))]
     fn carrier(&self, h: TypeHandle) -> Carrier<TypeHandle>;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shared(a,b)))]
     fn compatible(&self, a: TypeHandle, b: TypeHandle) -> bool;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.variant(a,b)))]
     fn member(&self, a: TypeHandle, b: TypeHandle) -> Option<usize>;
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Movement {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
+        out matches Some(p) ==> p.carries(*layouts,*types,from,into),
+        out is None ==> forall |p:Payload| !#[trigger] p.carries(*layouts,*types,from,into)))]
     pub fn payload(
         layouts: &impl Layouts,
         types: &RegisterTypes,
@@ -75,6 +84,10 @@ impl Movement {
         })
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.accepts(old(w).table(),*types,mode,v.image()),
+        ensures out.is_ok()==(self.possible(old(w).table(),*types) || (mode is Read && self.target!=types.never)),
+            out matches Ok(y) ==> self.preserved(old(w).table(),*types,mode,v.image(),y.image()),
+            out matches Err(y) ==> y==v && *final(w)==*old(w)))]
     pub fn transfer<W: Write>(
         self,
         w: &mut W,
@@ -83,6 +96,8 @@ impl Movement {
         mode: Use,
     ) -> Result<W::Value, W::Value> {
         use Operation::*;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {reveal_with_fuel(Bits::value,3);}
         let target = self.target;
         let source = self.source;
         if source == target {
@@ -123,15 +138,10 @@ impl Movement {
             return Ok(w.apply(Open(target, number), v));
         };
         let source = from.present;
-        if let Some(states) = from.absent {
+        if from.absent.is_some() {
             let op = match payload {
                 Payload::Keep => Extend(target),
-                _ => Map(OptionalMap {
-                    states,
-                    source,
-                    target,
-                    payload,
-                }),
+                _ => Map(payload, target),
             };
             return Ok(w.apply(op, v));
         }
@@ -147,19 +157,13 @@ impl Movement {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub trait Machine {
     type Table: Layouts;
 }
 
+#[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Operand;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct OptionalMap {
-    pub states: crate::Absence,
-    pub source: TypeHandle,
-    pub target: TypeHandle,
-    pub payload: Payload,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Operation {
@@ -168,27 +172,33 @@ pub enum Operation {
     Integer(TypeHandle),
     Wrap(TypeHandle),
     Extend(TypeHandle),
-    Map(OptionalMap),
+    Map(Payload, TypeHandle),
 }
 
 pub trait Write: Machine {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures *out==self.table()))]
     fn layouts(&self) -> &Self::Table;
     type Value: Operand;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image()==op.run(v.image(),old(self).table().shape(v.image().ty))))]
     fn apply(&mut self, op: Operation, v: Self::Value) -> Self::Value;
 }
 
 pub trait Control: Write {
-    fn guard(
-        &mut self,
-        v: Self::Value,
-        test: crate::Absent,
-        translated: crate::Absent,
-        target: TypeHandle,
-    ) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image()==if v.image().bits==Bits::Missing(test) {
+        Image{ty:target,bits:Bits::Bypass(test),..v.image()}
+    } else {v.image()}))]
+    fn guard(&mut self, v: Self::Value, test: crate::Absent, target: TypeHandle) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.image().ty==target,
+        out.image().bits==match v.image().bits {
+            Bits::Bypass(a)=>Bits::Missing(a),x if present=>x,_=>Bits::Fault,
+        }))]
     fn close(self, v: Self::Value, target: TypeHandle, present: bool) -> Self::Value;
 }
 
 impl Payload {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires v.image().ty==source || v.image().bits is Bypass,ensures
+        out.1==!(self is Empty),out.0.image()==if self is Empty || self is Keep || v.image().bits is Bypass {v.image()}
+        else {Image{ty:target,bits:self.map(source,v.image().bits),last:Some(Operation::Apply(self,target))}}))]
     fn emit<W: Write>(
         self,
         w: &mut W,
@@ -207,25 +217,31 @@ impl Payload {
         (w.apply(Operation::Apply(self, target), v), true)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires v.image().ty==w.table().shape(source).present,
+        v.image().bits.compatible(w.table().shape(source)),
+        ensures out.is_some()==w.table().shape(source).absent.is_some(),
+            out matches Some(y) ==> y.image().ty==target
+                && y.image().bits==Operation::Map(self,target).run(v.image(),w.table().shape(source)).bits))]
     pub fn emit_optional<W: Control>(
         self,
         mut w: W,
         mut v: W::Value,
-        states: crate::Absence,
         source: TypeHandle,
-        into: TypeHandle,
         target: TypeHandle,
-    ) -> W::Value {
+    ) -> Option<W::Value> {
+        let f = w.layouts().carrier(source);
+        let states = f.absent?;
+        let into = w.layouts().carrier(target);
         use crate::Absent::*;
         if states.admits(Undefined) {
-            v = w.guard(v, Undefined, Undefined, target);
-            v = w.guard(v, Omitted, Omitted, target);
+            v = w.guard(v, Undefined, target);
+            v = w.guard(v, Omitted, target);
         }
         if states.admits(Null) {
-            v = w.guard(v, Null, Null, target);
+            v = w.guard(v, Null, target);
         }
-        let (p, present) = self.emit(&mut w, v, source, into);
-        w.close(p, target, present)
+        let (p, present) = self.emit(&mut w, v, f.present, into.present);
+        Some(w.close(p, target, present))
     }
 }
 
@@ -235,40 +251,10 @@ pub enum Decoder {
 }
 
 pub trait Projection: Write {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.port()==Port::Import(v.origin(),ty)))]
     fn import(self, v: Self::Value, ty: TypeHandle) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.port()==Port::Graph(v.origin())))]
     fn graph(&mut self, v: Self::Value) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires v.port() is Graph,ensures v.port() matches Port::Graph(id) && out.port()==Port::Decode(id,ty,decoder)))]
     fn decode(self, v: Self::Value, ty: TypeHandle, decoder: Decoder) -> Self::Value;
-}
-
-impl<T, V> Crossing<T, V> {
-    pub fn send<W: Projection>(
-        &self,
-        mut writer: W,
-        v: W::Value,
-        types: &RegisterTypes,
-    ) -> Option<W::Value> {
-        let input = matches!(self.port, Wire::Parameter(_) | Wire::Reply);
-        let layouts = writer.layouts();
-        if input
-            && self.source != self.target
-            && (self.target == types.dynamic
-                || layouts.carrier(self.target).present == types.dynamic)
-        {
-            return Some(writer.import(v, self.target));
-        }
-        let edge = Movement {
-            source: self.source,
-            target: self.target,
-        };
-        let v = match edge.transfer(&mut writer, v, types, Use::Store) {
-            Ok(out) => return Some(out),
-            Err(v) => v,
-        };
-        Some(if input {
-            writer.import(v, self.target)
-        } else {
-            let graph = writer.graph(v);
-            writer.decode(graph, self.target, Decoder::Wire)
-        })
-    }
 }

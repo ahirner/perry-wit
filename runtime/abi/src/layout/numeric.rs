@@ -45,6 +45,8 @@ macro_rules! tags {
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         pub enum Integer { $($unsigned = $u, $int = $s,)+ }
 
         impl Integer {
@@ -69,6 +71,7 @@ macro_rules! tags {
                 matches!(self.kind().integer_signed(), Some(true))
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(returns self.range()))]
             pub fn limits(self) -> Interval {
                 match self {
                     $(Self::$unsigned => Interval { lower: 0, upper: $ud::MAX as i128 },
@@ -89,6 +92,7 @@ macro_rules! tags {
 
         impl Interval {
             /// The narrowest matching integer and the largest interval preserving all matches.
+            #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(r=>ensures self.fits(r.0)))]
             pub fn coverage(self) -> (Option<Integer>, Self) {
                 $(
                     let unsigned = Integer::$unsigned.limits();
@@ -119,12 +123,15 @@ tags! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Interval {
     pub lower: i128,
     pub upper: i128,
 }
 
 impl Interval {
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub const FULL: Self = Self {
         lower: i128::MIN,
         upper: i128::MAX,
@@ -135,6 +142,8 @@ impl Interval {
         upper: 9_007_199_254_740_992,
     };
 
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(r=>ensures
+        (exists |u:Integer| #[trigger] u.range()==self) ==> common(self,domain.range(),r)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         self.join(domain.limits()).coverage().0
     }
@@ -163,6 +172,7 @@ impl Interval {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Monotone for Interval {
     fn join(self, other: Self) -> Self {
         Self {
@@ -174,6 +184,7 @@ impl Monotone for Interval {
 
 /// Wrapping arithmetic may carry the bits of a negative value in U64.
 /// Use exact_common for observed values.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl crate::join::Monotone for Integer {
     fn join(self, other: Self) -> Self {
         self.exact_common(other).unwrap_or(Self::U64)
@@ -194,6 +205,7 @@ impl Integer {
             high >> shift
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_verify, verus_spec(r=>ensures common(self.range(),other.range(),r)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
     }

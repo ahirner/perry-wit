@@ -13,6 +13,7 @@ pub(crate) enum Filter<'a> {
 
 pub(crate) type Columns = HashMap<usize, usize>;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Declaration {
     key: NameId,
     required: bool,
@@ -20,20 +21,27 @@ struct Declaration {
 }
 
 /// One directory per declaration. Only the name index survives into addressing.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Directory {
     keys: Rc<Columns>,
     groups: Vec<Declaration>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Fields(HashMap<u32, Directory>);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Fields {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |t:&TypeTable| #[trigger] out.ready(t)))]
     pub(crate) fn new() -> Self {
         Self(HashMap::default())
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(self),
+        ensures final(dirs).ready(self),out.represents(self.data.props(p))))]
     fn directory<'a>(&self, dirs: &'a mut Fields, p: PropertiesId) -> &'a Directory {
         let id = p.0;
         if !dirs.0.contains_key(&id) {
@@ -41,8 +49,11 @@ impl TypeTable {
             let mut keys = Columns::default();
             keys.reserve(fields.len());
             let mut groups = Vec::<Declaration>::with_capacity(fields.len());
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant hash_map_inv(&keys),
+                indexed(keys@,groups@,fields@.take(j as int))))]
             for j in 0..fields.len() {
                 let key = fields[j].name;
+                proof_decl! { let ghost m=keys@; let ghost g=groups@; }
                 let id = *keys.entry(key.index()).or_insert(groups.len());
                 if id == groups.len() {
                     groups.push(Declaration {
@@ -54,6 +65,11 @@ impl TypeTable {
                 let slot = &mut groups[id];
                 slot.required |= !fields[j].optional;
                 slot.rows.push(j);
+                proof_decl! {
+                    assert forall |k:NameId| #[trigger] positions(keys@,groups@,k)==if key==k {
+                        positions(m,g,k).push(j)
+                    } else { positions(m,g,k) } by {}
+                }
             }
             dirs.0.insert(
                 p.0,
@@ -66,6 +82,8 @@ impl TypeTable {
         dirs.0.get(&id).unwrap()
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(self),
+        ensures final(dirs).ready(self),out==needed(self.data.props(p),key)))]
     pub(crate) fn required(&self, dirs: &mut Fields, p: PropertiesId, key: NameId) -> bool {
         let d = self.directory(dirs, p);
         match d.keys.get(&key.index()) {
@@ -73,7 +91,9 @@ impl TypeTable {
             None => false,
         }
     }
+}
 
+impl TypeTable {
     pub(crate) fn field_index(&self, dirs: &mut Fields, p: PropertiesId) -> Rc<Columns> {
         self.directory(dirs, p).keys.clone()
     }

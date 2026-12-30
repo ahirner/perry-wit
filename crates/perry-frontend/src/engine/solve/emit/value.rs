@@ -160,10 +160,10 @@ impl Write for Builder<'_> {
             Operation::Apply(Payload::Empty | Payload::Keep, _) => {
                 return Err(Diagnostic::internal("invalid payload operation"));
             }
-            Operation::Map(m) => {
+            Operation::Map(payload, target) => {
                 return Ok(put(
                     block,
-                    mir::OptionalMapOp::new(ctx, v, m.target, m.payload),
+                    mir::OptionalMapOp::new(ctx, v, target, payload),
                     ctx,
                 ));
             }
