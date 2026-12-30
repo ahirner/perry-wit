@@ -33,7 +33,7 @@ pub fn lower_world<'r>(
     world: Option<(&'r wit_parser::Resolve, wit_parser::WorldId)>,
 ) -> Result<LoweredProgram<'r>> {
     let input = perry_input::prepare(source, identity, sources, types, world)?;
-    engine::solve::analyze(ctx, input.source, input.exports)
+    engine::solve::analyze(ctx, input.source, input.exports, types)
 }
 
 use pliron::builtin::ops::{FuncOp, ModuleOp};

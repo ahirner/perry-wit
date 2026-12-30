@@ -187,6 +187,24 @@ pub struct Bodies {
 }
 
 impl SourceModule<'_> {
+    pub fn functions<'a>(
+        &'a self,
+        world: &'a crate::wit::WorldTypes,
+    ) -> impl Iterator<Item = (&'a str, crate::wit::ImportedFunction<'a>)> {
+        self.declarations.imports.iter().flat_map(move |import| {
+            let path = import.source.strip_prefix("wit:").unwrap_or(&import.source);
+            import.specifiers.iter().filter_map(move |item| {
+                let ImportSpecifier::Named { local, imported } = item else {
+                    return None;
+                };
+                Some((
+                    local.as_str(),
+                    world.callable(&format!("{path}#{imported}"))?,
+                ))
+            })
+        })
+    }
+
     pub(crate) fn resolve_integers(&mut self, world: &crate::wit::WorldTypes) {
         use crate::wit::Foreign;
         let widths = &mut self.bodies.integers;

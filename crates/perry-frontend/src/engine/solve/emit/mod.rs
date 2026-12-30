@@ -186,7 +186,18 @@ pub(super) fn module<'r>(
         entries: functions,
     };
     for plan in emitted {
-        execute::body(ctx, d, plan, &functions)?;
+        let f = &functions[plan.owner];
+        if matches!(f.entry, Entry::Guest) && plan.boundary.is_some() {
+            let declaration = index.view(plan.template);
+            boundary::Boundary::new(plan, d.types).invoke(
+                ctx,
+                &f.op,
+                declaration.name,
+                declaration.asynchronous,
+            )?;
+        } else {
+            execute::body(ctx, d, plan, &functions)?;
+        }
     }
     let mut exports = Vec::with_capacity(roots.len());
     for root in roots {

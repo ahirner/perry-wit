@@ -51,11 +51,26 @@ impl Addressing {
 }
 impl FramePlan {
     pub(super) open spec fn at_wire(self, port:Wire)->Option<Crossing<Ty,Slot>> {
-        match (self.boundary,port) {
-            (Some((s,_)),Wire::Parameter(i)) if i<s.params@.len() && i<self.registers@.len() =>
-                self.registers@[i as int].site.command(self.owner.at(i as u32),true).cross(port,s.params@[i as int]),
-            (Some((s,_)),Wire::Result)=>self.result.cross(port,s.result),
+        let endpoints=match (self.boundary,port) {
+            (Some((s,_)),Wire::Parameter(i)|Wire::Argument(i))=>if i<s.params@.len() && i<self.registers@.len(){
+                let site=self.registers@[i as int].site;
+                match site.access {
+                    crate::site::Access::Validate(c)=>Some((c,self.owner.at(i as u32),s.params@[i as int],site.storage)),
+                    _=>None,
+                }
+            } else {None},
+            (Some((s,_)),Wire::Result|Wire::Reply)=>match self.result.route {
+                crate::site::Route::Validate(c)=>Some((c,self.result.value,s.result,self.result.storage)),
+                _=>None,
+            },
             _=>None,
+        };
+        match endpoints {
+            Some((contract,value,wire,guest))=>{
+                let inbound=port is Parameter || port is Reply;
+                Some(Crossing{port,value,contract,source:if inbound {wire}else{guest},target:if inbound {guest}else{wire}})
+            },
+            None=>None,
         }
     }
     pub(super) closed spec fn addresses(self,t:&TypeTable,m:Member,q:MemberInstruction)->bool {

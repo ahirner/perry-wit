@@ -12,14 +12,67 @@ impl Code<'_> {
         x: Value,
         y: Option<Value>,
         z: Option<Value>,
-    ) -> Result<Value> {
+    ) -> Result<Option<Value>> {
         use Routine::*;
         let t = x.get_type(ctx);
         let numeric = |ctx: &mut Context, v: Option<Value>, default: f64| match v {
             Some(val) => self.number(ctx, val),
             None => self.literal(ctx, default),
         };
-        Ok(match op {
+        Ok(Some(match op {
+            HeaderGet | HeaderHas | HeaderSet | HeaderAppend | HeaderDelete => {
+                let text = |ctx: &mut Context, v: Option<Value>| match v {
+                    Some(v) => self.display(ctx, v),
+                    None => self.text(ctx, "undefined"),
+                };
+                let k = text(ctx, y);
+                match op {
+                    HeaderGet => self.service(ctx, I::HeadersGet, vec![x, k]),
+                    HeaderHas => self.service(ctx, I::HeadersHas, vec![x, k]),
+                    _ => {
+                        if matches!(op, HeaderDelete) {
+                            self.effect(ctx, I::HeadersDelete, vec![x, k]);
+                        } else {
+                            let s = text(ctx, z);
+                            let operation = if matches!(op, HeaderAppend) {
+                                I::HeadersAppend
+                            } else {
+                                I::HeadersSet
+                            };
+                            self.effect(ctx, operation, vec![x, k, s]);
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+            Define | CopyProperties | DefineProperty | PropertyKey | OwnNames | OwnSymbols
+            | OwnDescriptor | GetPrototype | Join => {
+                let mut args = vec![self.json(ctx, x)];
+                for v in [y, z].into_iter().flatten() {
+                    args.push(self.json(ctx, v));
+                }
+                if op == Join && y.is_none() {
+                    args.push(self.service(ctx, I::JsonUndefined, vec![]));
+                }
+                match op {
+                    Define | CopyProperties => {
+                        let kind = if matches!(op, Define) {
+                            I::JsonSet
+                        } else {
+                            I::JsonSpreadProperties
+                        };
+                        self.effect(ctx, kind, args);
+                        return Ok(None);
+                    }
+                    DefineProperty => self.service(ctx, I::JsonDefineProperty, args),
+                    PropertyKey => self.service(ctx, I::JsonPropertyKey, args),
+                    OwnNames => self.service(ctx, I::JsonNames, args),
+                    OwnSymbols => self.service(ctx, I::JsonSymbols, args),
+                    OwnDescriptor => self.service(ctx, I::JsonDescriptor, args),
+                    GetPrototype => self.service(ctx, I::JsonGetPrototype, args),
+                    _ => self.service(ctx, I::JsonArrayJoin, args),
+                }
+            }
             InstallPrototypes => self.service(ctx, I::JsonInstallPrototypes, vec![x]),
             NewError => {
                 let name = self.display(ctx, x);
@@ -155,6 +208,6 @@ impl Code<'_> {
                     result
                 }
             }
-        })
+        }))
     }
 }

@@ -281,8 +281,12 @@ impl Code<'_> {
                 let x = read(ctx, r)?;
                 let y = a.map(|i| read(ctx, i)).transpose()?;
                 let z = b.map(|i| read(ctx, i)).transpose()?;
-                let value = self.run(ctx, op, x, y, z)?;
-                self.adapt(ctx, value, calc.result)?
+                match self.run(ctx, op, x, y, z)? {
+                    Some(value) => self.adapt(ctx, value, calc.result)?,
+                    None => {
+                        super::value::absent(self.block, ctx, mir::Absent::Undefined, calc.result)
+                    }
+                }
             }
             Position => position.ok_or_else(|| {
                 perry_wit_diagnostics::Diagnostic::internal("index outside traversal")

@@ -3,7 +3,7 @@ use super::{
     agenda::Dispatch,
     index::{Evidence, Index},
     property::{Provenance, Value},
-    root::{FramePlan, RegisterPlan},
+    root::RegisterPlan,
 };
 use crate::engine::{
     relation::{OriginId, Place},
@@ -144,29 +144,29 @@ impl Contexts {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),old(index).valid(d.types),d.ready(),d.resolved(),
-        derived(old(index)@,d,old(self).nodes@),i<old(self).nodes@.len(),
-        plan.registers@.len()==d.summary(old(self).nodes@[i as int].actor.0 as int).requests@.len(),
+        derived::<I>(old(index)@,d,old(self).nodes@),i<old(self).nodes@.len(),
+        forall |a:RegisterPlan| #[trigger] registers@.contains(a) ==> a.authorized::<I>(old(index)@,d.types),
+        registers@.len()==d.summary(old(self).nodes@[i as int].actor.0 as int).requests@.len(),
         d.frames.valid_site(d.code@,old(self).nodes@[i as int].actor.0 as int,j as int),
         ensures out matches Some(id) ==> {
             let w=final(self).nodes@;
             let x=w[i as int].actor;
             &&& old(index).same(*final(index)) && final(self).valid() && old(self).nodes@.is_prefix_of(w)
-            &&& derived(old(index)@,d,w)
-            &&& id.0<w.len() && w[id.0 as int].key(old(index)@,d)==d.request(old(index)@,x,j,plan.registers@)
-            &&& forall |h:int| old(self).nodes@.len()<=h<w.len() ==> (#[trigger] w[h]).via==Some((x,j,plan.registers))
+            &&& derived::<I>(old(index)@,d,w)
+            &&& id.0<w.len() && w[id.0 as int].key(old(index)@,d)==d.request(old(index)@,x,j,crate::instances::handles(registers@))
         }))]
-    pub(super) fn require(
+    pub(super) fn require<I: crate::engine::construction::Interner>(
         &mut self,
         d: &Dispatch<'_>,
         index: &mut Index,
-        plan: &FramePlan,
+        registers: &Rc<Vec<RegisterPlan>>,
         i: usize,
         j: usize,
     ) -> Option<InstanceId> {
         let (actor, c) = d.invoke(self.nodes[i].actor, j);
         let mut request = Context {
             actor,
-            via: Some((self.nodes[i].actor, j, plan.registers.clone())),
+            via: Some((self.nodes[i].actor, j, registers.clone())),
             aliases: HashMap::default(),
         };
         proof_decl! {
@@ -212,14 +212,14 @@ impl Contexts {
         }
         proof_decl! {let ghost base=request.aliases@;}
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant hash_map_inv(&request.aliases),old(index).same(*index),
-                request.aliases@==w[i as int].bound(p,d,j,plan.registers@,base,k as nat)))]
+                request.aliases@==w[i as int].bound(p,d,j,registers@,base,k as nat)))]
         for k in 0..c.body.arity as u64 + 1 {
             let k = k as u32;
             if let Some((o, r)) = index.crossing(d, &request, k) {
                 let s = if k == c.body.arity && c.returns_promise() {
                     index.projected(d, &self.nodes[i], c.success())
                 } else {
-                    plan.registers[r as usize].source
+                    registers[r as usize].source
                 };
                 request.aliases.insert(o.0, s);
             }
@@ -228,19 +228,12 @@ impl Contexts {
         proof_decl! {
             let ghost z=self.nodes@;
             reveal(Context::applies);
-            assert(w[i as int].applies(p,d,request,j,plan.registers@));
-            assert forall |k:int| 0<=k<z.len() implies {
-                let x=#[trigger] z[k];
-                &&& x.basis(d)
-                &&& match x.via {None=>x.initial(),Some((o,l,v))=>exists |h:int| 0<=h<k && z[h].actor==o && #[trigger] z[h].applies(p,d,x,l,v@)}
-            } by {
-                if k<w.len() {
-                    if let Some((o,l,v))=w[k].via {
-                        let h=choose |h:int| 0<=h<k && w[h].actor==o && #[trigger] w[h].applies(p,d,w[k],l,v@);
-                        assert(z[h]==w[h]);
-                    }
-                } else {assert(z[i as int]==w[i as int]);}
+            assert(w[i as int].applies(p,d,request,j,registers@));
+            assert(w.contains(w[i as int]));
+            assert forall |k:int| 0<=k<=w.len() implies #[trigger] z.take(k)==w.take(k) by {
+                assert(z.take(k) =~= w.take(k));
             }
+            assert(z.take(w.len() as int) =~= w);
         }
         Some(id)
     }

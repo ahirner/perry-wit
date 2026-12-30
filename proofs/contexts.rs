@@ -54,15 +54,15 @@ impl Dispatch<'_> {
         if (output || k<c.operands().len()) && heap(p,x.at(r),self.types) is Some
         {match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None}}else{None}
     }
-    pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<RegisterPlan>)->Key {
+    pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<TypeHandle>)->Key {
         let y=self.frames.edges@[(x.0,j)].target;
-        (y.0,Seq::new(self.width(y),|k:int|match self.pair(p,x,j,k){Some((_,r))=>Some(v[r as int].site.storage),None=>None}))
+        (y.0,Seq::new(self.width(y),|k:int|match self.pair(p,x,j,k){Some((_,r))=>Some(v[r as int]),None=>None}))
     }
 }
 impl Context {
     pub(super) open spec fn key(self,p:History,d:&Dispatch)->Key {
         match self.via {
-            Some((x,j,v))=>d.request(p,x,j,v@),
+            Some((x,j,v))=>d.request(p,x,j,crate::instances::handles(v@)),
             None=>(self.actor.0,Seq::new(d.width(self.actor),|_:int| None)),
         }
     }
@@ -115,13 +115,20 @@ pub(super) open spec fn located(w:Seq<Context>,m:Groups)->bool {
         m.contains_key(k) && m[k]@[0].0<=u
     }
 }
-pub(super) open spec fn derived(p:History,d:&Dispatch,w:Seq<Context>)->bool {
+use crate::engine::construction::Interner;
+impl Context {
+    pub(super) open spec fn supports<I:Interner>(self,p:History,t:&TypeTable)->bool {
+        self.via matches Some((_,_,v)) ==> forall |a:RegisterPlan| #[trigger] v@.contains(a) ==> a.authorized::<I>(p,t)
+    }
+}
+pub(super) open spec fn derived<I:Interner>(p:History,d:&Dispatch,w:Seq<Context>)->bool {
     forall |i:int| 0<=i<w.len() ==> {
         let x=#[trigger] w[i];
-        &&& x.basis(d)
+        &&& x.basis(d) && x.supports::<I>(p,d.types)
         &&& match x.via {
             None=>x.initial(),
-            Some((o,j,v))=>exists |h:int| 0<=h<i && w[h].actor==o && #[trigger] w[h].applies(p,d,x,j,v@)
+            Some((o,j,v))=>exists |parent:Context| w.take(i).contains(parent) && parent.actor==o &&
+                #[trigger] parent.applies(p,d,x,j,v@)
         }
     }
 }

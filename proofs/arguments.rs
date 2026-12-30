@@ -28,9 +28,9 @@ spec fn descend(init:Tree,base:Register,s:Seq<Child>,n:nat)->Tree decreases n {
         }))
     }
 }
-spec fn expansion(t:&TypeTable,p:Seq<Ty>,n:nat)->Tree decreases n {
-    if n==0 {(p,seq![])} else {
-        let (xs,prev)=expansion(t,p,(n-1) as nat);
+spec fn expansion(t:&TypeTable,p:Seq<Ty>,start:nat,n:nat)->Tree decreases n {
+    if n<=start {(p,seq![])} else {
+        let (xs,prev)=expansion(t,p,start,(n-1) as nat);
         let id=(n-1) as Register;
         let x=xs[n-1];
         let k=t.form(x);
@@ -41,27 +41,39 @@ spec fn expansion(t:&TypeTable,p:Seq<Ty>,n:nat)->Tree decreases n {
         descend((xs,e),id,kids,kids.len())
     }
 }
-spec fn positions(count:nat,n:nat)->Seq<Register> {
-    Seq::new(if n<count {n} else {count},|i:int|i as Register)
+spec fn positions(n:nat)->Seq<Register> {
+    Seq::new(n,|i:int|i as Register)
+}
+spec fn overflow(t:&TypeTable,p:Seq<Ty>,first:nat,reserved:nat)->bool {
+    exists |i:nat| i<=LOCAL_LIMIT && {
+        let xs=(#[trigger] expansion(t,p,first,i)).0;
+        xs.len()+reserved>=LOCAL_LIMIT || (i<xs.len() && xs.len()+children(t,xs[i as int]).len()>=LOCAL_LIMIT)
+    }
 }
 impl Summary {
+    pub(super) open spec fn blank(self)->bool {self.requests@.len()==0 && self.effects@.len()==0 && self.calls@.len()==0}
+    pub(super) closed spec fn external(self,t:&TypeTable,c:Contract,wait:bool)->bool {
+        let p=t.members(c.params);
+        let (r,e)=expansion(t,p.push(c.result),p.len(),self.requests@.len());
+        &&& self.contract==Some(c) && self.arity==p.len() && self.asynchronous==wait && self.calls@.len()==0
+        &&& self.requests@==r && self.effects@==e.push(Effect::Copy(self.arity,Place::Result))
+    }
+
     pub(super) closed spec fn adapter(self,t:&TypeTable,callee:TemplateId,p:Seq<Ty>,asynchronous:bool,ok:bool)->bool {
         if ok {
             let last=self.requests@.len()-1;
             let r=(last-asynchronous as int) as Register;
-            let (xs,es)=expansion(t,p,r as nat);
+            let (xs,es)=expansion(t,p,0,r as nat);
             &&& last<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==if asynchronous {xs.push(Ty::OPEN).push(Ty::OPEN)} else {xs.push(Ty::OPEN)}
-            &&& self.calls@.len()==1 && self.calls@[0].arguments@==positions(p.len(),p.len())
+            &&& self.calls@.len()==1 && self.calls@[0].arguments@==positions(p.len())
             &&& self.calls@[0]==(Call{callee:crate::body::Callee::Direct(callee),spread:None,handler:None,result:r,..self.calls@[0]})
             &&& self.effects@=={
                 let invoke=es.push(Effect::Invoke(0));
                 (if asynchronous {invoke.push(Effect::Resume(r,crate::body::Suspension::Forward,last as u32))} else {invoke}).push(Effect::Copy(last as u32,Place::Result))
             }
         } else {
-            exists |i:nat| i<=LOCAL_LIMIT && {
-                let xs=(#[trigger] expansion(t,p,i)).0;
-                xs.len()+asynchronous as int>=LOCAL_LIMIT || (i<xs.len() && xs.len()+children(t,xs[i as int]).len()>=LOCAL_LIMIT)
-            }
+            overflow(t,p,0,asynchronous as nat)
+
         }
     }
 }

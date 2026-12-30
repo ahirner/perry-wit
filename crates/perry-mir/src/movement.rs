@@ -323,7 +323,7 @@ impl<T, V> Crossing<T, V> {
             source: self.source,
             target: self.target,
         };
-        if matches!(self.port, Wire::Parameter(_))
+        if matches!(self.port, Wire::Parameter(_) | Wire::Reply)
             && self.source != self.target
             && (self.target == types.dynamic
                 || layouts.carrier(self.target).present == types.dynamic)
@@ -333,8 +333,8 @@ impl<T, V> Crossing<T, V> {
         match edge.packing(layouts, types) {
             Some(p) => Transport::Direct(p),
             None => match self.port {
-                Wire::Parameter(_) => Transport::Import,
-                Wire::Result => Transport::Export,
+                Wire::Parameter(_) | Wire::Reply => Transport::Import,
+                Wire::Result | Wire::Argument(_) => Transport::Export,
             },
         }
     }

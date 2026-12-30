@@ -25,10 +25,17 @@ pub(super) struct ModuleIndex<'h> {
     source: &'h super::Bodies,
     realm: bool,
     prepared: HashMap<TemplateId, Summary>,
+    imports: HashMap<&'h str, (perry_input::wit::ImportedFunction<'h>, Option<TemplateId>)>,
     methods: HashMap<(crate::engine::types::NameId, usize), Callee>,
     literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
+}
+
+enum Enumeration {
+    Headers,
+    Entries,
+    Values,
 }
 
 enum ModuleBinding {
@@ -59,6 +66,7 @@ impl<'h> ModuleIndex<'h> {
             source: hir,
             realm: false,
             prepared: HashMap::default(),
+            imports: HashMap::default(),
             methods: HashMap::default(),
             bodies: vec![init],
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
@@ -66,12 +74,56 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
+    pub(super) fn bind(
+        &mut self,
+        declarations: impl Iterator<Item = (&'h str, perry_input::wit::ImportedFunction<'h>)>,
+    ) {
+        self.imports
+            .extend(declarations.map(|(name, f)| (name, (f, None))));
+    }
+
+    fn import(
+        &mut self,
+        name: &str,
+        ctx: &Context,
+        types: &mut TypeTable,
+    ) -> Result<Option<TemplateId>> {
+        let Some(&(declaration, current)) = self.imports.get(name) else {
+            return Ok(None);
+        };
+        if current.is_some() {
+            return Ok(current);
+        }
+        let params = declaration
+            .params
+            .iter()
+            .map(|&v| types.wit_type(ctx, v))
+            .collect::<Vec<_>>();
+        let contract = super::root::Contract {
+            params: types.type_list(&params),
+            result: declaration
+                .result
+                .map(|v| types.wit_type(ctx, v))
+                .unwrap_or(Ty::VOID),
+        };
+        let mut body = Summary::default();
+        if !body.import(types, contract, declaration.asynchronous) {
+            return Err(Diagnostic::internal("import exceeds register limit"));
+        }
+        let id = self.prepare(declaration.binding, body);
+        self.imports.get_mut(name).unwrap().1 = Some(id);
+        Ok(Some(id))
+    }
+
     fn prepared_method(&mut self, mut body: Summary, result: Register) -> TemplateId {
         body.effects.push(Effect::Copy(result, Place::Result));
+        self.prepare("<method>", body)
+    }
+    fn prepare(&mut self, name: &'h str, body: Summary) -> TemplateId {
         let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
         self.bodies.push(Definition {
-            asynchronous: false,
-            name: "<method>",
+            asynchronous: body.asynchronous,
+            name,
             width: None,
             body: &[],
             params: &[],
@@ -615,7 +667,12 @@ impl<'a, 'h> Input<'a, 'h> {
         out
     }
 
-    fn method(&mut self, op: perry_input::ArrayVisit, name: &str, arity: usize) -> Result<Callee> {
+    fn method(
+        &mut self,
+        method: perry_input::Method<'_>,
+        name: &str,
+        arity: usize,
+    ) -> Result<Callee> {
         let key = self.types.intern_name(name);
         if let Some(t) = self.index.methods.get(&(key, arity)) {
             return Ok(*t);
@@ -635,15 +692,38 @@ impl<'a, 'h> Input<'a, 'h> {
         let property = self.index.prepared_method(own, result);
         let mut visitor = Input::new(self.ctx, self.types, self.index);
         visitor.body = signature();
-        let f = if count > 1 {
-            1
-        } else {
-            visitor.body.constant(Ty::VOID, Provenance::Scalar)
+        use super::body::Receiver;
+        let (receiver, value) = match method {
+            perry_input::Method::Visit(op, ..) => {
+                let f = if count > 1 {
+                    1
+                } else {
+                    visitor.body.constant(Ty::VOID, Provenance::Scalar)
+                };
+                (
+                    Receiver::Array,
+                    visitor.visit(op, 0, f, (count > 2).then_some(2))?,
+                )
+            }
+            perry_input::Method::Headers(op, ..) => {
+                let ty = visitor.types.headers(visitor.ctx);
+                let value = visitor.body.compute(Expression::Run(
+                    op,
+                    0,
+                    (count > 1).then_some(1),
+                    (count > 2).then_some(2),
+                ));
+                (Receiver::Native(ty), value)
+            }
+            _ => return Err(Diagnostic::internal("method has no receiver selector")),
         };
-        let value = visitor.visit(op, 0, f, (count > 2).then_some(2))?;
         let visit = visitor.finish();
-        let array = self.index.prepared_method(visit, value);
-        let target = Callee::Member { array, property };
+        let builtin = self.index.prepared_method(visit, value);
+        let target = Callee::Member {
+            receiver,
+            builtin,
+            property,
+        };
         self.index.methods.insert((key, arity), target);
         Ok(target)
     }
@@ -804,7 +884,7 @@ impl<'a, 'h> Input<'a, 'h> {
         use perry_hir::ir::BinaryOp::Add;
         use perry_input::Method;
         match perry_input::method(callee) {
-            Some(Method::Visit(op, name, source)) => {
+            Some(method @ (Method::Visit(_, name, source) | Method::Headers(_, name, source))) => {
                 let mut operands = Vec::with_capacity(args.len() + 1);
                 operands.push(self.expr(source)?);
                 let mut tail = None;
@@ -812,7 +892,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     let r = self.argument(arg, spread)?;
                     self.body.argument(&mut operands, &mut tail, r, spread);
                 }
-                let target = self.method(op, name, operands.len())?;
+                let target = self.method(method, name, operands.len())?;
                 return Ok(self.body.call(target, operands, tail, self.handler));
             }
             Some(Method::Text(f, obj)) => {
@@ -876,6 +956,9 @@ impl<'a, 'h> Input<'a, 'h> {
         }
         let mut arguments = Vec::with_capacity(args.len() + 1);
         let callee = match callee {
+            Expr::ExternFuncRef { name, .. } if self.index.imports.contains_key(name.as_str()) => {
+                self.index.import(name, self.ctx, self.types)?
+            }
             Expr::FuncRef(id) => Some(
                 self.index
                     .template_of_func(*id)
@@ -938,6 +1021,74 @@ impl<'a, 'h> Input<'a, 'h> {
             values.push(self.expecting(value, request, None)?);
         }
         Ok(self.body.construct(ty, &keys, &values))
+    }
+
+    fn object_parts(&mut self, parts: &'h [perry_hir::ir::ObjectPart]) -> Result<Register> {
+        use perry_hir::ir::ObjectPart;
+        use perry_input::Routine;
+        let object = self.body.compute(Expression::Registry);
+        for part in parts {
+            let (op, key, value) = match part {
+                ObjectPart::Spread(src) => (Routine::CopyProperties, self.expr(src)?, None),
+                ObjectPart::Define(name, value) => {
+                    let key = self
+                        .body
+                        .constant(self.types.literal(self.ctx, name), Provenance::Scalar);
+                    (Routine::Define, key, Some(self.expr(value)?))
+                }
+                ObjectPart::Computed { key, value } => {
+                    let raw = self.expr(key)?;
+                    let key =
+                        self.body
+                            .compute(Expression::Run(Routine::PropertyKey, raw, None, None));
+                    (Routine::Define, key, Some(self.expr(value)?))
+                }
+            };
+            self.body
+                .compute(Expression::Run(op, object, Some(key), value));
+        }
+        Ok(object)
+    }
+
+    fn enumerate(&mut self, src: Register, output: Enumeration) -> Register {
+        use perry_input::Routine;
+        use perry_mir::site::{Extent, Sequence};
+        let result = match output {
+            Enumeration::Headers => self.body.fresh(self.types.headers(self.ctx)),
+            _ => self.body.fresh(self.types.list_literal()),
+        };
+        let keys = self
+            .body
+            .compute(Expression::Run(Routine::ObjectKeys, src, None, None));
+        let key = self.body.iterate(keys, Sequence::Each(Extent::Snapshot));
+        let value = self.body.register();
+        self.body.member(src, Key::Computed(key), Port::Read(value));
+        match output {
+            Enumeration::Headers => {
+                self.body.compute(Expression::Run(
+                    Routine::HeaderAppend,
+                    result,
+                    Some(key),
+                    Some(value),
+                ));
+            }
+            Enumeration::Entries | Enumeration::Values => {
+                let item = if matches!(output, Enumeration::Entries) {
+                    let pair = self.body.fresh(self.types.list_literal());
+                    self.body
+                        .sequence(pair, Property::item(0), Sequence::Append, key);
+                    self.body
+                        .sequence(pair, Property::item(1), Sequence::Append, value);
+                    pair
+                } else {
+                    value
+                };
+                self.body
+                    .sequence(result, Property::Element, Sequence::Append, item);
+            }
+        }
+        self.body.boundary(Branch::End);
+        result
     }
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
@@ -1020,6 +1171,33 @@ impl<'a, 'h> Input<'a, 'h> {
                     }),
                 );
             }
+            Expr::ObjectSpread { parts } => return self.object_parts(parts),
+            Expr::ObjectValues(src) | Expr::ObjectEntries(src) => {
+                let src = self.expr(src)?;
+                let output = if matches!(e, Expr::ObjectEntries(_)) {
+                    Enumeration::Entries
+                } else {
+                    Enumeration::Values
+                };
+                return Ok(self.enumerate(src, output));
+            }
+            Expr::ObjectFromEntries(src) => {
+                use perry_mir::site::{Extent, Sequence};
+                let source = self.expr(src)?;
+                let result = self.body.compute(Expression::Registry);
+                let pair = self.body.iterate(source, Sequence::Each(Extent::Snapshot));
+                let key = self.body.register();
+                self.body
+                    .member(pair, Key::Fixed(Property::item(0)), Port::Read(key));
+                let value = self.body.register();
+                self.body
+                    .member(pair, Key::Fixed(Property::item(1)), Port::Read(value));
+                let name = self.body.compute(run(PropertyKey, key));
+                self.body
+                    .compute(Expression::Run(Define, result, Some(name), Some(value)));
+                self.body.boundary(Branch::End);
+                return Ok(result);
+            }
             Expr::Object(entries) => {
                 return self.object(target, entries.iter().map(|(n, e)| (n.as_str(), e)));
             }
@@ -1034,6 +1212,18 @@ impl<'a, 'h> Input<'a, 'h> {
                         target,
                         fields.iter().zip(args).map(|(f, e)| (f.name.as_str(), e)),
                     );
+                }
+                if class_name.as_str() == "Headers" {
+                    let init = args.first().map(|arg| self.expr(arg)).transpose()?;
+                    for extra in args.iter().skip(1) {
+                        self.expr(extra)?;
+                    }
+                    return Ok(match init {
+                        Some(r) if !matches!(args.first(), Some(Expr::Undefined)) => {
+                            self.enumerate(r, Enumeration::Headers)
+                        }
+                        _ => self.body.fresh(self.types.headers(self.ctx)),
+                    });
                 }
                 unimplemented!("project a constructor call")
             }
@@ -1184,6 +1374,28 @@ impl<'a, 'h> Input<'a, 'h> {
                 run(JsonStringify, self.expr(x)?)
             }
             Expr::ArrayIsArray(x) => run(ArrayIsArray, self.expr(x)?),
+            Expr::Void(x) => {
+                self.expr(x)?;
+                return self.optional(None);
+            }
+            Expr::ArrayJoin { array, separator } => Expression::Run(
+                Join,
+                self.expr(array)?,
+                separator.as_deref().map(|s| self.expr(s)).transpose()?,
+                None,
+            ),
+            Expr::ObjectGetOwnPropertyNames(x) => run(OwnNames, self.expr(x)?),
+            Expr::ObjectGetOwnPropertySymbols(x) => run(OwnSymbols, self.expr(x)?),
+            Expr::ObjectGetOwnPropertyDescriptor(x, k) => {
+                Expression::Run(OwnDescriptor, self.expr(x)?, Some(self.expr(k)?), None)
+            }
+            Expr::ObjectDefineProperty(x, k, d) => Expression::Run(
+                DefineProperty,
+                self.expr(x)?,
+                Some(self.expr(k)?),
+                Some(self.expr(d)?),
+            ),
+            Expr::ObjectGetPrototypeOf(x) => run(GetPrototype, self.expr(x)?),
             Expr::ObjectKeys(x) => run(ObjectKeys, self.expr(x)?),
             Expr::ForInKeys(x) => run(ForInKeys, self.expr(x)?),
             Expr::ObjectCreate(x, y) => Expression::Run(

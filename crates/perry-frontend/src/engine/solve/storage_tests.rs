@@ -127,7 +127,7 @@ fn list_validation_uses_the_returned_alias_after_wrapper_writes() {
         let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
         let mut graph = Kernel::default();
         let roots = program
-            .seed(&mut graph.frames, input.exports, input.source.resources)
+            .seed(&mut graph.frames, input.exports, &input.source.resources)
             .unwrap();
         let image = program.inspect(&mut graph).unwrap().unwrap();
         let results = &image.plans;
@@ -258,7 +258,7 @@ fn literal_storage_follows_the_writes_on_each_returned_object() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program
-        .seed(&mut graph.frames, input.exports, input.source.resources)
+        .seed(&mut graph.frames, input.exports, &input.source.resources)
         .unwrap();
     let image = program.inspect(&mut graph).unwrap().unwrap();
     let frames = &image.plans;
@@ -358,7 +358,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     let roots = program
-        .seed(&mut graph.frames, input.exports, input.source.resources)
+        .seed(&mut graph.frames, input.exports, &input.source.resources)
         .unwrap();
     let image = program.inspect(&mut graph).unwrap().unwrap();
     let results = &image.plans;

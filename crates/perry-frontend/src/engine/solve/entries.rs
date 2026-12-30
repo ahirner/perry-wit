@@ -7,7 +7,7 @@ impl Program<'_, '_> {
         &mut self,
         graph: &mut Frames,
         roots: Vec<perry_input::SourceWitness<'r>>,
-        resources: ResourceClasses<ClassId>,
+        resources: &ResourceClasses<ClassId>,
     ) -> Result<Witnesses<'r, Target<InstanceId>>> {
         if !resources.is_empty() {
             unimplemented!("bind resource lifetime and receiver")

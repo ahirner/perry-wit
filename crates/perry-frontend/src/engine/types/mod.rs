@@ -107,6 +107,9 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Fixed(Aggregate::Array(element)))
     }
+    pub(crate) fn headers(&mut self, ctx: &pliron::context::Context) -> Ty {
+        self.intern_kind(TyKind::WitCarrier(perry_mir::HeadersType::get(ctx).into()))
+    }
     pub(crate) fn list_literal(&mut self) -> Ty {
         self.intern_kind(TyKind::ListLiteral)
     }

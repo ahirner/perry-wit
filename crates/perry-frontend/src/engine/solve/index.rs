@@ -126,12 +126,21 @@ impl Evidence {
         let kind = t.kind(v.ty);
         match c {
             Callee::Direct(t) => return Some(t),
-            Callee::Member { array, property } => {
-                return Some(match kind {
-                    TyKind::ListLiteral
-                    | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_)) => array,
-                    _ => property,
-                });
+            Callee::Member {
+                receiver,
+                builtin,
+                property,
+            } => {
+                use super::body::Receiver;
+                let matches = match receiver {
+                    Receiver::Array => matches!(
+                        kind,
+                        TyKind::ListLiteral
+                            | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_))
+                    ),
+                    Receiver::Native(ty) => v.ty == ty,
+                };
+                return Some(if matches { builtin } else { property });
             }
             Callee::Callback => {}
         }

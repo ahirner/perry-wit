@@ -78,14 +78,16 @@ use super::root::FramePlan;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl FramePlan {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==(self.layout()==other.layout())))]
-    fn same_layout(&self, other: &Self) -> bool {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.safe(classes@.len()),other.safe(classes@.len()),
+        ensures out==(self.layout()==other.layout() && self.observation(classes@)==other.observation(classes@))))]
+    fn same(&self, other: &Self, classes: &[usize]) -> bool {
         proof_decl! {
-            assert(self.layout().1.len()==self.registers@.len());
-            assert(other.layout().1.len()==other.registers@.len());
+            assert(self.layout().1.len()==self.registers@.len() && other.layout().1.len()==other.registers@.len());
+            assert(self.observation(classes@).len()==self.calls@.len() && other.observation(classes@).len()==other.calls@.len());
         }
         if self.result.storage != other.result.storage
             || self.registers.len() != other.registers.len()
+            || self.calls.len() != other.calls.len()
         {
             return false;
         }
@@ -98,22 +100,6 @@ impl FramePlan {
             }
         }
         proof_decl! {assert(self.layout().1 =~= other.layout().1);}
-        true
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl FramePlan {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.safe(classes@.len()),other.safe(classes@.len()),
-        ensures out==(self.observation(classes@)==other.observation(classes@))))]
-    fn same(&self, other: &Self, classes: &[usize]) -> bool {
-        proof_decl! {
-            assert(self.observation(classes@).len()==self.calls@.len());
-            assert(other.observation(classes@).len()==other.calls@.len());
-        }
-        if self.calls.len() != other.calls.len() {
-            return false;
-        }
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             forall |k:int| 0<=k<j ==> classes@[#[trigger] self.calls@[k] as int]==classes@[other.calls@[k] as int]
         ))]
@@ -146,11 +132,6 @@ impl Candidates {
             proof_decl! {
                 let ghost a=self.items@;let ghost c=prev@;let ghost index=i as int;
                 let ghost choice=self.key(c,index); let ghost before=group@;
-                assert forall |k:usize| group@.contains(k) <==>
-                    k<i && d[k as int]==k && self.group(c,k as int)==key by {
-                    assert(m.contains_key(key) && m[key]@.contains(k) <==>
-                    k<i && d[k as int]==k && self.group(c,k as int)==key);
-                }
             }
             let mut r = i;
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
@@ -159,24 +140,20 @@ impl Candidates {
             for j in 0..group.len() {
                 let k = group[j];
                 proof_decl! {assert(group@.contains(k));assert(live(self.items@,k as int));}
-                if layout.same_layout(&self.items[k]) && layout.same(&self.items[k], prev) {
+                if layout.same(&self.items[k], prev) {
                     r = k;
                     break;
                 }
             }
             proof_decl! {
-                assert(r==i ==> forall |k:usize| group@.contains(k) ==> self.key(c,k as int)!=choice) by {
-                    if r==i {
-                        assert forall |k:usize| group@.contains(k) implies self.key(c,k as int)!=choice by {
-                            assert(group@[group@.index_of(k)]==k);
-                        }
-                    }
-                }
                 assert(r<i ==> d[r as int]==r && self.key(c,r as int)==choice);
                 assert forall |h:int| 0<=h<i && live(a,h) implies (#[trigger] d[h]==r)==(self.key(c,h)==choice) by {
                     let k=d[h];
                     assert(self.key(c,k as int)==self.key(c,h));
-                    if self.key(c,h)==choice {assert(group@.contains(k));}
+                    if self.key(c,h)==choice {
+                        assert(group@.contains(k));
+                        assert(group@[group@.index_of(k)]==k);
+                    }
                 }
             }
             if r == i {
@@ -206,18 +183,16 @@ impl Candidates {
         ensures self.stable(out@)))]
     pub(super) fn partition(&self) -> Vec<usize> {
         let mut classes = vec![0; self.items.len()];
-        proof_decl! {assert(classes@ =~= Seq::new(self.items@.len(),|_:int|0usize));leader_bound(classes@);}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(classes@),leaders(classes@).len()<=classes@.len(),
-            decreases classes@.len()-leaders(classes@).len()
+        proof_decl! {assert(classes@ =~= Seq::new(self.items@.len(),|_:int|0usize));}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.coarse(classes@),decreases followers(classes@).len()
         ))]
         loop {
             let next = self.refine(&classes);
-            proof_decl! {self.distinguish(classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);
-            leader_bound(next@);}
+            proof_decl! {self.distinguish(classes@,next@);assert(vstd::laws_eq::obeys_view_eq::<Vec<usize>>());reveal(vstd::laws_eq::obeys_view_eq);}
             if next == classes {
                 return next;
             }
-            proof_decl! {assert(next@!=classes@);assert(leaders(next@).len()>leaders(classes@).len());}
+            proof_decl! {assert(next@!=classes@);}
             classes = next;
         }
     }

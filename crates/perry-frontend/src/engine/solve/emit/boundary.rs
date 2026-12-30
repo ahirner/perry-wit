@@ -90,6 +90,56 @@ impl<'a> Boundary<'a> {
         }
     }
 
+    pub(super) fn invoke(
+        &mut self,
+        ctx: &mut Context,
+        function: &pliron::builtin::ops::FuncOp,
+        binding: &str,
+        asynchronous: bool,
+    ) -> Result<()> {
+        use mir::{ForeignOp, Phase, PlironResultExt};
+        use pliron::op::Op;
+        let block = function.get_entry_block(ctx);
+        let mut args = Vec::new();
+        let reply = self
+            .plan
+            .crossing(Wire::Reply)
+            .ok_or_else(|| Diagnostic::internal("missing host result contract"))?;
+        let params = block.deref(ctx).arguments().collect::<Vec<_>>();
+        for (i, v) in params.into_iter().enumerate() {
+            args.push(self.cross(block, ctx, v, Wire::Argument(i))?);
+        }
+        let call = |ctx: &mut Context, phase, args, results| {
+            let op = ForeignOp::new(ctx, phase, binding, args, results).get_operation();
+            op.insert_at_back(block, ctx);
+            op
+        };
+        let empty = reply.contract == crate::engine::types::Ty::VOID;
+        let op = if asynchronous {
+            let transfer = mir::TransferType::get(ctx).into();
+            let promise = mir::PromiseType::get(ctx, transfer).into();
+            let op = call(ctx, Phase::Start, args, vec![promise]);
+            let p = op.deref(ctx).get_result(0);
+            let ticket = put(block, mir::AwaitOp::new(ctx, p).to_diag(ctx)?, ctx);
+            call(ctx, Phase::Finish, vec![ticket], vec![reply.source])
+        } else {
+            call(
+                ctx,
+                Phase::Call,
+                args,
+                (!empty).then_some(reply.source).into_iter().collect(),
+            )
+        };
+        let result = if empty {
+            super::value::absent(block, ctx, mir::Absent::Undefined, reply.target)
+        } else {
+            let value = op.deref(ctx).get_result(0);
+            self.cross(block, ctx, value, Wire::Reply)?
+        };
+        super::value::finish(block, ctx, Some(result));
+        Ok(())
+    }
+
     pub(super) fn cross(
         &mut self,
         block: Block,

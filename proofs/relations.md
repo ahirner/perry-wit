@@ -32,6 +32,18 @@ Observe a call by its target, payload layout, normal or exceptional outcome and 
 
 A call produces a value. A synchronous function can return someone else's promise. Await and async return therefore observe the value at their input, including a promise passed through an alias or an ordinary helper. Each promise owns separate fulfillment and rejection channels. A reader sees the corresponding payload in every closed extension of the facts. The request names the promise layout. The producer selects storage for its payload from the fulfillment slot projected through the caller’s aliases. A write through an awaited reference can therefore affect the original allocation even when an intermediate function returns a container holding the promise.
 
+## Calls across the world boundary
+
+The same contract describes both directions. An exported parameter and an imported reply arrive from the wire. An imported argument and an exported reply leave for the wire. Reversing the direction at a port swaps the two representations, preserving the operand and declared contract. The inbound operation snapshots a value that the guest can mutate. The outbound operation rejects invalid observations. In particular a host call cannot observe a partly converted argument vector.
+
+A host call is a leaf summary. Its parameters are actual inputs. The host supplies one new witness tree at the result, with fresh identities for independent invocations. The same witness expansion describes each input to an exported function. A successful asynchronous import resolves only after its transfer completes. The host implementation and the canonical ABI remain outside the guest proof.
+
+## Own properties
+
+An observation of a data object is its ordered sequence of own enumerable entries, with a value or a reference identity at each key. Spreading copies the entries to a fresh receiver in order. A later definition at a key replaces its value and keeps its position. A later rebind of the original field cannot change the copy. A write through an object shared by the two fields must remain observable from both. Computed keys undergo conversion before evaluating the corresponding initializer. Missing keys make no contribution.
+
+Choosing a method requires the receiver, not just its spelling. Two accesses can share a native implementation only when their receivers admit that implementation. A user field of the same name must still resolve to the user's callable. Enumeration, property ordering, the native host operations and their exceptional behavior depend on the runtime. Dispatch uses the receiver fact from the call, including after a late change.
+
 ## Abrupt completion
 
 An observation of a computation includes its completed writes and one completion. Returning and throwing the same value are distinguishable. Composing with an ordinary continuation passes it the normal value only. Composing with a handler passes it the exceptional value only. Either composition preserves writes made before the transfer, in order. A handler cannot handle its own failure. A suspended result belongs to its promise until resumed.

@@ -69,12 +69,14 @@ pub(crate) fn analyze<'r>(
     ctx: &mut Context,
     source: SourceModule<'_>,
     witnesses: Vec<SourceWitness<'r>>,
+    world: &perry_input::wit::WorldTypes,
 ) -> Result<crate::LoweredProgram<'r>> {
-    let resources = source.resources;
+    let imports = source.functions(world);
     let mut types = TypeTable::new(ctx);
     let mut program = Program::new(ctx, &source.bodies, &mut types);
+    program.index.bind(imports);
     let mut graph = Frames::default();
-    let roots = program.seed(&mut graph, witnesses, resources)?;
+    let roots = program.seed(&mut graph, witnesses, &source.resources)?;
     if program
         .code
         .iter()
@@ -128,9 +130,9 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
                 .iter()
                 .flat_map(|c| match c.callee {
                     body::Callee::Direct(t) => [Some(t.index()), None],
-                    body::Callee::Member { array, property } => {
-                        [Some(array.index()), Some(property.index())]
-                    }
+                    body::Callee::Member {
+                        builtin, property, ..
+                    } => [Some(builtin.index()), Some(property.index())],
                     body::Callee::Callback => [None, None],
                 })
                 .flatten()

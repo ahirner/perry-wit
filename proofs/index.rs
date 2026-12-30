@@ -125,9 +125,13 @@ impl Evidence {
                     TyKind::Func(Capturing(f)|Fresh(f)|Static(f))=>Some(f),
                     _=>None,
                 },
-                Callee::Member{array,property} =>
-                    if k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) { Some(array) }
-                    else { Some(property) },
+                Callee::Member{receiver,builtin,property} => {
+                    let applicable = match receiver {
+                        crate::body::Receiver::Array => k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)),
+                        crate::body::Receiver::Native(ty) => v.ty == ty,
+                    };
+                    Some(if applicable {builtin} else {property})
+                },
             }
         } else {None}
     }

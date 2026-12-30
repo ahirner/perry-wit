@@ -120,6 +120,14 @@ pub(crate) enum ImportResult<'r> {
     Resource(perry_mir::ResourceAction, Option<WitValue<'r>>),
 }
 
+#[derive(Clone, Copy)]
+pub struct ImportedFunction<'a> {
+    pub binding: &'a str,
+    pub params: &'a [WitValue<'a>],
+    pub result: Option<WitValue<'a>>,
+    pub asynchronous: bool,
+}
+
 pub(crate) struct ImportSignature<'r> {
     pub(crate) abi_params: Option<Vec<WitValue<'r>>>,
     pub(crate) result: Option<WitValue<'r>>,
@@ -346,6 +354,16 @@ impl<'r> WorldTypes<'r> {
     pub(crate) fn function(&self, name: &str) -> Option<MemberId> {
         let (index, _, signature) = self.imports.get_full(name)?;
         signature.abi_params.as_ref().map(|_| MemberId(index))
+    }
+
+    pub(crate) fn callable(&self, name: &str) -> Option<ImportedFunction<'_>> {
+        let (binding, function) = self.imports.get_key_value(name)?;
+        Some(ImportedFunction {
+            binding,
+            params: function.abi_params.as_deref()?,
+            result: function.result,
+            asynchronous: matches!(function.target, ImportTarget::Async),
+        })
     }
 
     pub(crate) fn signatures(&self) -> impl Iterator<Item = &ImportSignature<'r>> {

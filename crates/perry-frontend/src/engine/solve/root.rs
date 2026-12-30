@@ -241,15 +241,17 @@ impl FramePlan {
     pub(super) fn crossing(&self, port: Wire) -> Option<Crossing<Ty, Slot>> {
         match &self.boundary {
             Some((s, _)) => match port {
-                Wire::Parameter(i) if i < s.params.len() && i < self.registers.len() => {
+                Wire::Parameter(i) | Wire::Argument(i) => {
+                    if i >= s.params.len() || i >= self.registers.len() {
+                        return None;
+                    }
                     let slot = self.owner.local(i as u32);
                     self.registers[i]
                         .site
                         .command(slot, true)
                         .cross(port, s.params[i])
                 }
-                Wire::Result => self.result.cross(port, s.result),
-                _ => None,
+                Wire::Result | Wire::Reply => self.result.cross(port, s.result),
             },
             None => None,
         }

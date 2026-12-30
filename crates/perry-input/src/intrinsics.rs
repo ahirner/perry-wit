@@ -938,6 +938,7 @@ crate::operation::math! { builtins
     ObjectPrototype, Name("propertyIsEnumerable"), 1, Script("objectPropertyIsEnumerable");
 }
 
+#[derive(Clone, Copy)]
 pub enum ArrayVisit {
     Map,
     Filter,
@@ -1014,7 +1015,9 @@ impl<'h> PromiseOperation<'h> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Method<'h> {
+    Headers(crate::Routine, &'h str, &'h perry_hir::ir::Expr),
     Visit(ArrayVisit, &'h str, &'h perry_hir::ir::Expr),
     Text(crate::Routine, &'h perry_hir::ir::Expr),
     Print(crate::Stream),
@@ -1049,8 +1052,20 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
                 return Some(Method::Visit(v, key, obj));
             }
             use crate::Routine::*;
+            let headers = match key {
+                "get" => Some(HeaderGet),
+                "has" => Some(HeaderHas),
+                "append" => Some(HeaderAppend),
+                "set" => Some(HeaderSet),
+                "delete" => Some(HeaderDelete),
+                _ => None,
+            };
+            if let Some(method) = headers {
+                return Some(Method::Headers(method, key, obj));
+            }
             Method::Text(
                 match key {
+                    "join" => Join,
                     "toUpperCase" => Upper,
                     "toLowerCase" => Lower,
                     "trim" => Trim,

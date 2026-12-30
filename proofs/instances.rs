@@ -65,10 +65,13 @@ impl Graph {
 }
 pub(super) type Shapes=Seq<FramePlan>;
 type Rank=Seq<usize>;
-type Ports=(crate::TypeHandle,Seq<crate::TypeHandle>);
+pub(super) type Ports=(crate::TypeHandle,Seq<crate::TypeHandle>);
+pub(super) open spec fn handles(xs:Seq<crate::root::RegisterPlan>)->Seq<crate::TypeHandle> {
+    xs.map_values(|p:crate::root::RegisterPlan|p.site.storage)
+}
 impl FramePlan {
     pub(super) open spec fn layout(self)->Ports {
-        (self.result.storage,self.registers@.map_values(|v:crate::root::RegisterPlan|v.site.storage))
+        (self.result.storage,handles(self.registers@))
     }
 }
 type Partition=(u32,usize);
@@ -83,14 +86,8 @@ impl FramePlan {
         self.calls@.map_values(|k:usize|c[k as int])
     }
 }
-proof fn leader_bound(c:Rank)
-    ensures leaders(c).len()<=c.len()
-{
-    vstd::set_lib::lemma_int_range(0,c.len() as int);
-    vstd::set_lib::lemma_len_subset(leaders(c),vstd::set_lib::set_int_range(0,c.len() as int));
-}
-spec fn leaders(c:Rank)->Set<int>{
-    vstd::set_lib::set_int_range(0,c.len() as int).filter(|i:int| c[i]==i)
+spec fn followers(c:Rank)->Set<int>{
+    vstd::set_lib::set_int_range(0,c.len() as int).filter(|i:int| c[i]!=i)
 }
 pub(super) open spec fn observations(n:nat,at:spec_fn(int)->FramePlan)->crate::law::System<int,int,Option<Label>>{
     crate::law::System {
@@ -132,7 +129,7 @@ impl Candidates {
         &&& c.len()==self.items@.len()
         &&& forall |i:int,j:int| live(self.items@,i) && live(self.items@,j) && self.view_at(i)==self.view_at(j) ==>
             #[trigger] c[i]==#[trigger] c[j]
-        &&& self.canonical(c) || c==Seq::new(c.len(),|_:int|0usize)
+        &&& self.canonical(c)
     }
     pub(super) open spec fn stable(self,c:Rank)->bool {
         &&& self.refines(c,c,self.items@.len())
@@ -144,7 +141,7 @@ impl Candidates {
 impl Candidates {
     proof fn distinguish(self,c:Rank,d:Rank)
         requires self.graph(),self.coarse(c),self.refines(c,d,self.items@.len())
-        ensures self.coarse(d), c!=d ==> leaders(c).len()<leaders(d).len()
+        ensures self.coarse(d), c!=d ==> followers(d).len()<followers(c).len()
     {
         assert forall |i:int,j:int| live(self.items@,i) && live(self.items@,j) && self.view_at(i)==self.view_at(j)
             implies #[trigger] d[i]==#[trigger] d[j] by {
@@ -159,30 +156,15 @@ impl Candidates {
                 }
             }
         }
-        let m=leaders(c);
-        let n=leaders(d);
-        assert(m.subset_of(n)) by {
-            assert forall |i| m.contains(i) implies n.contains(i) by {
-                let r=d[i] as int;
-                if live(self.items@,i) {assert(d[r]==d[i]); assert(c[r]==c[i]);}
-            }
-        }
         if c!=d {
-            assert(m!=n) by {
-                if m==n {
-                    assert(c =~= d) by {
-                        assert forall |i:int| 0<=i<c.len() implies #[trigger] c[i]==d[i] by {
-                            if live(self.items@,i){
-                                let r=d[i] as int;
-                                assert(n.contains(r));
-                                assert(c[r]==c[i]);
-                            }
-                        }
-                    }
-                }
+            assert forall |i:int| followers(d).contains(i) implies followers(c).contains(i) by {
+                if live(self.items@,i) {assert(d[d[i] as int]==d[i]); assert(c[d[i] as int]==c[i]);}
             }
-            assert(exists |i| n.contains(i) && !m.contains(i)) by { if n.subset_of(m) { assert(m =~= n); } }
-            m.lemma_subset_not_in_lt(n,choose|i| n.contains(i) && !m.contains(i));
+            assert(exists |i:int| 0<=i<c.len() && #[trigger] c[i]!=d[i]) by {if c =~= d {assert(false);}}
+            let i=choose |i:int| 0<=i<c.len() && #[trigger] c[i]!=d[i];
+            let j=d[i] as int;
+            assert(c[j]==c[i]);
+            followers(d).lemma_subset_not_in_lt(followers(c),j);
         }
     }
 

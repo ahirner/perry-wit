@@ -39,6 +39,8 @@ pub enum Route<T> {
 pub enum Wire {
     Parameter(usize),
     Result,
+    Argument(usize),
+    Reply,
 }
 
 /// Validation uses the declared WIT port even when the handles coincide.
@@ -58,8 +60,8 @@ impl<T: Copy, V: Copy> Instruction<T, V> {
         match self.route {
             Route::Validate(contract) => {
                 let (source, target) = match port {
-                    Wire::Parameter(_) => (wire, self.storage),
-                    Wire::Result => (self.storage, wire),
+                    Wire::Parameter(_) | Wire::Reply => (wire, self.storage),
+                    Wire::Argument(_) | Wire::Result => (self.storage, wire),
                 };
                 Some(Crossing {
                     port,

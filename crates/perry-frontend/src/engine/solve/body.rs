@@ -3,11 +3,19 @@ use crate::engine::relation::{Place, Register};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Receiver {
+    Array,
+    Native(Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Callee {
     Direct(TemplateId),
     Callback,
     Member {
-        array: TemplateId,
+        receiver: Receiver,
+        builtin: TemplateId,
         property: TemplateId,
     },
 }

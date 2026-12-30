@@ -358,7 +358,15 @@ pub(super) fn body(
                         function,
                     )?,
                     Allocation::Array => super::access::allocate(code, ctx, t)?,
-                    Allocation::Witness(kind) => unimplemented!("allocate {kind:?}"),
+                    Allocation::Witness(crate::engine::types::TyKind::WitCarrier(h))
+                        if h == mir::HeadersType::get(ctx).into() =>
+                    {
+                        let v = code.service(ctx, mir::Intrinsic::HeadersNew, vec![]);
+                        code.adapt(ctx, v, t)?
+                    }
+                    Allocation::Witness(kind) => {
+                        return Err(Diagnostic::unsupported(format!("cannot allocate {kind:?}")));
+                    }
                 };
                 regs.store(r, v);
             }
