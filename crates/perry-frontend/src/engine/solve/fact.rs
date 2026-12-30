@@ -64,7 +64,7 @@ impl Fact {
         dirs: &mut Directories,
     ) -> Option<Self> {
         use Fact::*;
-        proof_decl! {reveal(observes);}
+        proof_decl! {reveal(interaction);}
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {

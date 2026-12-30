@@ -85,6 +85,7 @@ spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
 proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
     ensures bounded(Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r))),b,k,r)
 {
+    reveal(interaction);
     use crate::member::{Access,Object,property};
     let op=Apply::Counter(k.0);
     let at=|value|Fact::Publish(b.at(r),Datum::Value(value));
@@ -107,6 +108,7 @@ spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register)->bool {
 proof fn evaluate(b:InstanceId,e:Expression,r:Register)
     ensures evaluates(Fact::calculate(b,e,r),b,e,r)
 {
+    reveal(interaction);
     let f=Fact::calculate(b,e,r);
     assert forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] inputs(e,b,z,x,y) implies z.contains(outcome(b,t,e,r,x,y)) by {
@@ -246,7 +248,7 @@ proof fn read_channel(facts:Facts,o:OriginId,p:Selector,x:Slot)
         facts.contains(Fact::Site(Access{object:Object::Local(o),property:p,port:Port::Write(x)}))
     ensures channel(facts,o,p,x)
 {
-    reveal(crate::fact::observes);
+    reveal(crate::fact::interaction);
     let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
     assert forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
         #[trigger] observes(z,o,p,y) &&

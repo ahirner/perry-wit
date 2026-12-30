@@ -7,11 +7,13 @@ pub(super) open spec fn rules(t:&TypeTable)->Rules<Fact> {
     Rules{query:|a:Fact,b:Fact|a.candidate(t,b),yields:|a:Fact,b:Fact,f:Fact|interaction(t,a,b,f)}
 }
 pub(super) proof fn legal(t:&TypeTable)
-    ensures rules(t).valid()
+    ensures rules(t).valid(),
+        forall |a:Fact,f:Fact| #[trigger] interaction(t,a,a,f) <==>
+            (a matches Fact::Declare(i,p,k) && f==crate::fact::projection(i,p,k))
 {
     broadcast use crate::adapters::interned;
     reveal(Fact::candidate);
-    reveal(crate::fact::observes);
+    reveal(crate::fact::interaction);
     assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && (x==y || x.candidate(t,y)) by {}
 }
 type Row=Seq<Fact>;

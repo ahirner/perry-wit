@@ -64,7 +64,7 @@ impl Callable {
     pub(super) fn load<W: FunctionReader>(self, mut writer: W) -> W::Value {
         let value = writer.read(self.source, self.optional);
         proof_decl! { reveal_with_fuel(Term::load, 2); }
-        value
+        writer.require(value)
     }
 }
 

@@ -50,7 +50,7 @@ proof fn forward(t:&TypeTable,q:Rename,x:Fact,y:Fact,f:Fact)
     requires interaction(t,x,y,f)
     ensures interaction(t,x.rename(q),y.rename(q),f.rename(q))
 {
-    reveal(crate::fact::observes);
+    reveal(crate::fact::interaction);
 }
 
 spec fn represented(w:Facts,q:Rename,x:Fact,i:Slot)->bool {
@@ -74,7 +74,7 @@ proof fn recover(t:&TypeTable,q:Rename,w:Facts,x:Fact,y:Fact,z:Fact)
     requires closed(t,w),interaction(t,x,y,z),admits(w,q,x),admits(w,q,y)
     ensures copyable(w,q).contains(z)
 {
-    reveal(crate::fact::observes);
+    reveal(crate::fact::interaction);
     let (a,b)=if x is Publish || (x matches Fact::Site(s) && s.port is Write) {(x,y)} else {(y,x)};
     assert(z.sink()==b.sink());
     assert forall |i:Slot| #[trigger] q(i)==z.sink() implies represented(w,q,z,i) by {
