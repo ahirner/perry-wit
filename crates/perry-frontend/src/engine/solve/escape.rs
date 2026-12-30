@@ -247,11 +247,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.reach(Homes::of(&[Home::SymbolPrototype]));
                 return;
             }
-            TyKind::Regex(_) => {
-                self.facts.reach(Homes::of(&[Home::RegExpPrototype]));
-                self.facts.add_source(DynamicSource::PrototypeConversion);
-                return;
-            }
             _ => {}
         }
         if self.dynamic_types.contains(ty.index()) && !(held && self.heap.hides(ty)) {
