@@ -1,8 +1,11 @@
 use super::{
-    InstanceId, Worklist,
+    InstanceId,
     events::{Fact, KINDS},
 };
 use crate::engine::types::{ExprIdx, materialize};
+
+/// The readers to run, in the order in which they became pending.
+pub(super) type Worklist = indexmap::IndexSet<InstanceId, rustc_hash::FxBuildHasher>;
 
 /// The readers of each fact, which run again once it changes.
 #[derive(Default)]

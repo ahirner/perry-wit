@@ -150,21 +150,12 @@ impl Solver {
     ) -> Result<Option<ValueFacts>> {
         let reader = Work::Operation(id, index);
         let operation = op.deref(ctx);
-        self.analysis.has_array_holes |= matches!(
-            kind,
-            OperationKind::Mutate(Mutation::Hole)
-                | OperationKind::Intrinsic(Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete)
-        );
-        self.analysis.has_array_properties |= matches!(
-            kind,
-            OperationKind::Intrinsic(
-                Intrinsic::JsonPropertyWrite
-                    | Intrinsic::JsonDefineProperty
-                    | Intrinsic::JsonDefineProperties
-                    | Intrinsic::JsonReflectDefineProperty
-            )
-        ) || Operation::get_op::<crate::ArraySetOp>(op, ctx)
-            .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
+        let edits = matches!(kind, OperationKind::Intrinsic(call) if call.edits_properties());
+        self.analysis.has_array_holes |=
+            edits || matches!(kind, OperationKind::Mutate(Mutation::Hole));
+        self.analysis.has_array_properties |= edits
+            || Operation::get_op::<crate::ArraySetOp>(op, ctx)
+                .is_some_and(|store| store.keys(ctx) == crate::ArrayKeys::Numbers);
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
             if has_aggregate

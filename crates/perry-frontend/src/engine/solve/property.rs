@@ -1,5 +1,9 @@
 //! The properties of objects, the edits that change them and the questions that edits answer.
-use super::{InstanceId, events::Fact, facts::Subscriptions, scheduling::Worklist};
+use super::{
+    InstanceId,
+    events::Fact,
+    subscriptions::{Subscriptions, Worklist},
+};
 use crate::engine::types::{Layout, NameId, Ty, TyKind, TypeTable, materialize};
 use perry_hir::ir::Expr;
 use pliron::context::Context;

@@ -374,6 +374,22 @@ impl Intrinsic {
         self.throws() && !self.bounded_buffer(ctx, op)
     }
 
+    /// Whether the call can store, define or remove any property of an object that the program
+    /// also holds in a compiled representation.
+    pub fn edits_properties(self) -> bool {
+        matches!(
+            self,
+            Self::JsonPropertyWrite
+                | Self::JsonSpreadProperties
+                | Self::JsonDefine
+                | Self::JsonDefineProperty
+                | Self::JsonDefineProperties
+                | Self::JsonReflectDefineProperty
+                | Self::JsonDelete
+                | Self::JsonReflectDelete
+        )
+    }
+
     /// Whether the service may throw (as an ECMAScript exception).
     pub fn throws(self) -> bool {
         self.policy().effect == ServiceEffect::Throws

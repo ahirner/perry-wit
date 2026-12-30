@@ -8,8 +8,6 @@ pub(super) enum DynamicSource {
     PrototypeConversion,
     DynamicIterable,
     BoxedCall,
-    DynamicArray,
-    DynamicElementWrite,
     SparseArrays,
 }
 

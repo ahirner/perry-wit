@@ -313,9 +313,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ) {
                             self.mark_exception_observed(alternative);
                         }
-                        if matches!(kind, TyKind::Layout(Layout::Array(_))) {
-                            self.facts.add_source(DynamicSource::DynamicArray);
-                        }
                         self.open_entries(alternative);
                         pending.extend(self.types.children(self.types.kind(alternative)));
                         continue;

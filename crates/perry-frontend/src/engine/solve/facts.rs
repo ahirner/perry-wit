@@ -1,5 +1,6 @@
 use super::property::{Edit, Edits, Probe, Reach};
 pub(super) use super::subscriptions::Subscriptions;
+use super::subscriptions::Worklist;
 use super::*;
 use crate::engine::types::Access;
 use std::ops::Index;
@@ -134,20 +135,12 @@ impl Facts {
     }
 
     pub(super) fn add_source(&mut self, source: DynamicSource) {
-        use DynamicSource::*;
         let mask = 1u64 << source.index();
         if (self.flags.sources & mask) != 0 {
             return;
         }
         self.flags.sources |= mask;
-        // A dynamic write can leave a hole only if a compiled array also escaped.
-        if matches!(source, DynamicArray | DynamicElementWrite) {
-            if self.flags.observes(DynamicArray) && self.flags.observes(DynamicElementWrite) {
-                self.add_source(SparseArrays);
-            }
-        } else {
-            self.mark(Fact::Source(source));
-        }
+        self.mark(Fact::Source(source));
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {

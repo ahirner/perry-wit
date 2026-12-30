@@ -69,6 +69,7 @@ use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;
 pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
+use subscriptions::Worklist;
 mod property;
 use writes::Writes;
 
@@ -221,10 +222,6 @@ pub(crate) fn solve<'h, 'r: 'h>(
     let (init_inst, exports) = solver.infer(witnesses, resources)?;
     Ok((solver.finish(init_inst), exports))
 }
-
-mod scheduling;
-
-use scheduling::Worklist;
 
 struct Solver<'h, 'a> {
     exception_displays: ExceptionDisplays,
@@ -673,7 +670,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn run_worklist(&mut self) -> Result<()> {
-        let mut wave = std::collections::VecDeque::new();
         let mut waves = 0usize;
         let mut reached = 0;
         loop {
@@ -686,13 +682,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.refresh_reachability();
                 reached = self.instances.len();
             }
-            if !self.worklist.is_empty() {
-                self.worklist.drain(&mut wave);
+            let wave = if !self.worklist.is_empty() {
+                std::mem::take(&mut self.worklist)
             } else if !self.facts.pending.is_empty() {
-                self.facts.pending.drain(&mut wave);
+                std::mem::take(&mut self.facts.pending)
             } else {
                 return Ok(());
-            }
+            };
             let wave_limit = 1024usize.max(self.instances.len().saturating_mul(8));
             if waves >= wave_limit {
                 return Err(Diagnostic::internal(
@@ -700,7 +696,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             }
             waves += 1;
-            for &reader in &wave {
+            for reader in wave {
                 self.evaluate_reader(reader)?;
             }
             self.activate_builtins()?;
@@ -774,13 +770,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.sync();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
-        let mut readers = Worklist::default();
-        for id in self.instances.ids().filter(|id| live.contains(id.index())) {
-            readers.insert(id);
-        }
-        let mut wave = std::collections::VecDeque::new();
-        readers.drain(&mut wave);
-        for reader in wave {
+        let readers = self.instances.ids().filter(|id| live.contains(id.index()));
+        for reader in readers.collect::<Vec<_>>() {
             self.evaluate_reader(reader)?;
         }
         if self.facts.subscriptions.count() != observed {

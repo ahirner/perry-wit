@@ -526,14 +526,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonGetPrototype {
             self.facts.flags.reads_prototype = true;
         }
-        // A deletion can leave a hole in an array, and a definition holes before an element or
-        // a longer length.
-        if matches!(
-            op,
-            JsonReflectDelete | JsonDefineProperty | JsonDefineProperties
-        ) {
-            self.note_element_write(target.unwrap_or(Ty::DYNAMIC));
-        }
         if matches!(
             op,
             JsonDefineProperty

@@ -71,7 +71,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if native_element || key.name() == Some("length") && self.type_may_be_array(receiver) {
             self.convert_to_primitive(s.inst, ty)?;
-            self.note_element_write(receiver);
             return Ok(ty);
         }
         self.write_member(s.inst, receiver, key_type, ty)?;
@@ -292,9 +291,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let indexed = self.may_index(key);
         if indexed {
             self.infer_element_write(receiver, &[value]);
-        }
-        if indexed || self.may_name(key, |name| name == "length") {
-            self.note_element_write(receiver);
         }
         if self.is_boxed(receiver) || self.types.kind(receiver).is_array() && !self.is_index(key) {
             self.note_dynamic_mutation(reader);

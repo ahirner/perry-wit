@@ -1159,3 +1159,66 @@ fn return_ranges_include_each_converted_branch() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn property_edits_reach_the_lists_that_dynamic_code_holds() -> Result<()> {
+    for (edit, may_edit) in [
+        (
+            "perry.intrinsic JsonPropertyWrite (view, key, key, strict) : perry.json",
+            true,
+        ),
+        (
+            "perry.intrinsic JsonDefineProperty (view, key, key) : perry.json",
+            true,
+        ),
+        (
+            "perry.intrinsic JsonDefineProperties (view, key) : perry.json",
+            true,
+        ),
+        (
+            "perry.intrinsic JsonReflectDefineProperty (view, key, key) : builtin.integer i1",
+            true,
+        ),
+        (
+            "perry.intrinsic JsonDelete (view, key) : builtin.integer i1",
+            true,
+        ),
+        (
+            "perry.intrinsic JsonReflectDelete (view, key) : builtin.integer i1",
+            true,
+        ),
+        (
+            "perry.intrinsic JsonPropertyRead (view, key, strict) : perry.json",
+            false,
+        ),
+    ] {
+        let ctx = &mut Context::new();
+        let source = r#"builtin.module @test {
+  ^entry():
+  builtin.func @run: builtin.function <(perry.array <builtin.fp64>, perry.json, builtin.integer i1) -> ()> {
+    ^entry(items: perry.array <builtin.fp64>, key: perry.json, strict: builtin.integer i1):
+      own = perry.array_new Unassigned () : perry.array <builtin.fp64>;
+      view = perry.json_native items : perry.json;
+      edited = EDIT;
+      held = perry.array_len items : builtin.integer i32;
+      kept = perry.array_len own : builtin.integer i32;
+      perry.return
+  }
+}
+"#;
+        let module = parse(ctx, &source.replace("EDIT", edit));
+        verify_operation(module, ctx)?;
+        let run = function(ctx, module, "run");
+        set_exported(ctx, &run);
+        let lists: Vec<_> = crate::aggregates::operations(ctx, &run)
+            .into_iter()
+            .filter(|&op| Operation::is_op::<ArrayLenOp>(op, ctx))
+            .map(|op| op.deref(ctx).get_operand(0))
+            .collect();
+        let facts = facts(ctx, module)?;
+        assert_eq!(facts.array_is_dense(ctx, lists[0]), !may_edit, "{edit}");
+        assert_eq!(facts.may_hold_properties(ctx, lists[0]), may_edit, "{edit}");
+        assert!(facts.array_is_dense(ctx, lists[1]), "{edit}");
+    }
+    Ok(())
+}

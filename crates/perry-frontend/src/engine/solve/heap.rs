@@ -388,7 +388,12 @@ impl<'h> Solver<'h, '_> {
     fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
         let value = match change {
             Change::Value => value,
-            Change::Absent => Ty::VOID,
+            Change::Absent => {
+                if self.type_may_be_array(object) && key.overlaps(Property::Element, self.types) {
+                    self.facts.add_source(DynamicSource::SparseArrays);
+                }
+                Ty::VOID
+            }
             _ => return,
         };
         if self.types.is_open(value) {
@@ -863,6 +868,27 @@ impl<'h> Solver<'h, '_> {
         );
     }
 
+    /// The property of `target` that a key names changes. A list that gets a value past its end
+    /// or a longer length also gets holes.
+    fn edit_property(
+        &mut self,
+        owner: InstanceId,
+        site: Option<ExprIdx>,
+        target: (&Expr, Ty),
+        (change, key): Edit,
+        value: Option<(&Expr, Ty)>,
+    ) {
+        self.edit(owner, site, target, (change, key), value);
+        let length = Property::Field(self.types.intern_name("length"));
+        if matches!(change, Change::Value | Change::Descriptor)
+            && (key.overlaps(length, self.types) || key.overlaps(Property::Element, self.types))
+            && (self.type_may_be_array(target.1) || self.is_boxed(target.1))
+        {
+            let holes = (Change::Absent, Property::Element);
+            self.edit(owner, site, target, holes, None);
+        }
+    }
+
     fn edit_member(
         &mut self,
         owner: InstanceId,
@@ -876,7 +902,7 @@ impl<'h> Solver<'h, '_> {
         let value = value.map(|value| (value, self.operand(value)));
         let key = hir_compat::MemberKey::computed(key, 0);
         for key in self.property_keys(owner, receiver, key) {
-            self.edit(owner, site, (object, receiver), (change, key), value);
+            self.edit_property(owner, site, (object, receiver), (change, key), value);
         }
     }
 
@@ -916,18 +942,13 @@ impl<'h> Solver<'h, '_> {
             Some(fields) => {
                 for field in fields {
                     let value = (change == Change::Value).then_some((source, field.ty));
-                    self.edit(
-                        owner,
-                        site,
-                        to,
-                        (change, Property::Field(field.name)),
-                        value,
-                    );
+                    let edit = (change, Property::Field(field.name));
+                    self.edit_property(owner, site, to, edit, value);
                 }
             }
             None => {
                 let value = Some((source, Ty::DYNAMIC));
-                self.edit(owner, site, to, (change, Property::Any), value);
+                self.edit_property(owner, site, to, (change, Property::Any), value);
             }
         }
     }
@@ -1059,17 +1080,9 @@ impl<'h> Solver<'h, '_> {
             self.edit(owner, site, (object, receiver), edit, None);
             return;
         }
-        let length = self.types.intern_name("length");
         for key in keys {
-            let target = (object, receiver);
-            self.edit(owner, site, target, (Change::Value, key), Some(value));
-            let resizes = key == Property::Field(length);
-            if (resizes || key.overlaps(Property::Element, self.types))
-                && (self.type_may_be_array(receiver) || self.is_boxed(receiver))
-            {
-                let holes = (Change::Absent, Property::Element);
-                self.edit(owner, site, target, holes, None);
-            }
+            let edit = (Change::Value, key);
+            self.edit_property(owner, site, (object, receiver), edit, Some(value));
         }
     }
 

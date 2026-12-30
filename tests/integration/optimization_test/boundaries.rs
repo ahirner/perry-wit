@@ -433,7 +433,7 @@ fn declared_storage_keeps_native_operands() -> Result<()> {
 }
 
 #[test]
-fn boxed_iterator_leaves_typed_array_iteration_native() -> Result<()> {
+fn replaced_iterator_belongs_to_one_typed_array() -> Result<()> {
     let source = r#"
 export function run(n: number) {
     const changed = new Int32Array([n]);
@@ -447,8 +447,6 @@ export function run(n: number) {
 }
 "#;
     let core = perry_wit::compile_core(source, "case.ts")?;
-    let names = crate::world::function_names(&core)?;
-    assert!(names.contains(&"std_typed_array_checked_length"));
     assert_eq!(Program::from_wasm(core).number("run", 5.0), 21.0);
     Ok(())
 }

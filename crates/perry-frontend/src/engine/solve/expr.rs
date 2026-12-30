@@ -1102,8 +1102,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ObjectAssign { target, sources } => {
                 self.note_dynamic_mutation(s.inst);
-                // The target is dynamic where the sources' keys are written.
-                self.note_element_write(Ty::DYNAMIC);
                 self.eval_coerced(s, target, Ty::DYNAMIC)?;
                 for expr in sources {
                     self.eval_coerced(s, expr, Ty::DYNAMIC)?;

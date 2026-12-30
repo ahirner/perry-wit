@@ -60,7 +60,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.inst_superseded.contains(reader.index()) {
             return Ok(());
         }
-        self.facts.pending.cancel(reader);
+        self.facts.pending.shift_remove(&reader);
         self.facts.subscriptions.active = Some((reader, None));
         self.evaluate_instance(reader)?;
         self.guards.clear();
@@ -930,15 +930,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             present_receivers: self.present_receivers,
             builtins,
             generated_calls: self.generated_calls,
-        }
-    }
-
-    /// Reserve presence bits if a write can leave a hole in a compiled array.
-    pub(super) fn note_element_write(&mut self, receiver: Ty) {
-        if self.type_may_be_array(receiver) {
-            self.facts.add_source(DynamicSource::SparseArrays);
-        } else if receiver == Ty::DYNAMIC {
-            self.facts.add_source(DynamicSource::DynamicElementWrite);
         }
     }
 

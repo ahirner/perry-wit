@@ -980,7 +980,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_boxed(obj_ty) || self.empty_record(obj_ty) {
             self.note_dynamic_mutation(s.inst);
         }
-        self.note_element_write(obj_ty);
         Ok(Ty::BOOLEAN)
     }
 
