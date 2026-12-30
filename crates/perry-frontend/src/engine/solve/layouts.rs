@@ -287,9 +287,14 @@ impl<'h> Solver<'h, '_> {
             for &record in &records[1..] {
                 slots = self.types.join_fields(slots, record);
             }
-            for slot in self.types.object_slice(slots).to_vec() {
-                self.share_slot(slot.ty);
+            let mut fields = self.types.object_slice(slots).to_vec();
+            for field in &mut fields {
+                if arms.iter().any(|&arm| self.grows_field(arm, field.name)) {
+                    field.ty = self.types.grow(field.ty, Ty::DYNAMIC);
+                }
+                self.share_slot(field.ty);
             }
+            let slots = self.types.intern_properties(&fields);
             for arm in arms {
                 shared.insert(arm.index());
                 if self.types.carrier(arm) != Some(slots) {
@@ -300,6 +305,18 @@ impl<'h> Solver<'h, '_> {
                 }
             }
         }
+    }
+
+    /// Whether a write adds a field that the record of the object lacks.
+    fn grows_field(&self, object: Ty, name: crate::engine::types::NameId) -> bool {
+        let lacks =
+            |record| (self.types.object_slice(record).iter()).all(|field| field.name != name);
+        self.types.closed_record(object).is_some_and(lacks)
+            && self.heap.may_add(
+                self.types,
+                self.types.canonical(object),
+                Property::Field(name),
+            )
     }
 
     pub(super) fn write_field(

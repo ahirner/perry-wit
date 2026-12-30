@@ -207,6 +207,19 @@ export function run(n: number): number {
 }
 "#,
         &[("run", &[1.], 3.)],
+    )?;
+    assert_numbers(
+        r#"
+const grown = { size: 1 };
+(grown as { label?: string }).label = "late";
+const named = { label: 5, size: 2 };
+export function run(n: number): number {
+    const held = n ? grown : named;
+    named.label = 6;
+    return held === grown && (held as { label?: unknown }).label === "late" ? 0 : (held as typeof named).label;
+}
+"#,
+        &[("run", &[1.], 0.), ("run", &[0.], 6.)],
     )
 }
 

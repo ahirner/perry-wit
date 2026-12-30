@@ -49,6 +49,20 @@ impl Heap<'_> {
         (self.objects.get(&object)).is_none_or(|history| !history.exposed)
     }
 
+    /// Whether a write can give the object the property.
+    pub(super) fn may_add(&self, types: &TypeTable, object: Ty, key: Property) -> bool {
+        let adds = |&(change, written): &Edit| {
+            matches!(
+                change,
+                Change::Value | Change::Descriptor | Change::Accessor
+            ) && written.overlaps(key, types)
+        };
+        self.objects.get(&object).is_some_and(|history| {
+            history.edits.iter().any(adds)
+                || history.exposed && self.stores.iter().any(|(edit, _)| adds(edit))
+        })
+    }
+
     /// Whether a definition can change the attributes of a property of the object.
     pub(super) fn may_redefine(&self, object: Ty) -> bool {
         self.objects.get(&object).is_some_and(|history| {
