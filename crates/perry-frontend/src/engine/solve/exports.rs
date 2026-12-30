@@ -170,6 +170,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 _ => *result,
             };
+            self.plan_gained(id, returned, host);
             *result = self.outbound(returned, host);
         }
     }

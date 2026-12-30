@@ -56,7 +56,7 @@ impl Runtime {
 
 use super::heap::Inputs;
 use super::protocol::{Sites, at};
-use crate::engine::types::ExprIdx;
+use crate::engine::types::{ChildPairs, ExprIdx};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -64,6 +64,8 @@ pub(crate) struct GeneratedCalls {
     pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
     pub(super) iterations: Sites<IteratorTargets>,
     pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
+    /// The fields that a host type asks for and that only an edit gave to an object.
+    pub(crate) gained: std::collections::BTreeSet<String>,
 }
 
 impl GeneratedCalls {
@@ -172,6 +174,41 @@ impl<'h> Solver<'h, '_> {
             self.require_shared(Runtime::EvaluatedData)?;
         }
         Ok(())
+    }
+
+    /// Finds the fields of `host` that a value has outside its layout.
+    pub(super) fn plan_gained(&mut self, reader: InstanceId, ty: Ty, host: Ty) {
+        let mut pending = vec![(ty, host)];
+        let mut seen = std::collections::HashSet::new();
+        while let Some((ty, host)) = pending.pop() {
+            if !seen.insert((ty, host)) {
+                continue;
+            }
+            for arm in self.types.alternatives(ty).to_vec() {
+                for choice in self.types.alternatives(host).to_vec() {
+                    let (Some(own), Some(wanted)) =
+                        (self.types.layout(arm), self.types.layout(choice))
+                    else {
+                        continue;
+                    };
+                    if let (Layout::Record(own), Layout::Record(wanted)) = (own, wanted) {
+                        for field in self.types.object_slice(wanted).to_vec() {
+                            let shown = (self.types.object_slice(own).iter())
+                                .any(|own| own.name == field.name);
+                            let name = self.types.name_str(field.name).to_owned();
+                            if !shown && self.gains_member(reader, arm, &name) {
+                                self.generated_calls.gained.insert(name);
+                            }
+                        }
+                    }
+                    if let Some(mut pairs) = ChildPairs::new(own, wanted) {
+                        while let Some(pair) = pairs.next_match(self.types) {
+                            pending.push(pair);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {

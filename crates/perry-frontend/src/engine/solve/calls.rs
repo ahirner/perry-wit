@@ -238,7 +238,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map(|(arg, param)| {
                 let declared =
                     param.map(|&param| self.types.import_parameter(self.ctx, param, kind));
-                self.eval_expected(s, arg, declared)
+                let ty = self.eval_expected(s, arg, declared)?;
+                self.plan_decoded(s.inst, ty)?;
+                if let Some(declared) = declared {
+                    self.plan_gained(s.inst, ty, declared);
+                }
+                Ok(ty)
             })
             .collect::<Result<Vec<_>>>()?;
         self.observe_promise_rejections(&types);

@@ -567,6 +567,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let promise = self.coerce_promise(ctx, value, settled, Adoption::Import)?;
             return self.fit(ctx, promise, target);
         }
+        if side == Side::Host && self.gained_field(ctx, ty, wanted) {
+            let boxed = self.box_json(ctx, value)?;
+            return self.boundary_fit(ctx, boxed, target, side);
+        }
         if ty != target
             && let Some(record) = record_projection(ctx, ty, wanted)
         {
@@ -678,6 +682,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.choose(ctx, target, matches, convert, |b, ctx| {
             b.boundary_variant(ctx, value, tag, rest, target, side)
         })
+    }
+
+    /// Whether an edit can have added a field of `wanted` that the layout of `ty` lacks.
+    fn gained_field(&self, ctx: &Context, ty: TypeHandle, wanted: TypeHandle) -> bool {
+        let gained = &self.shapes.specialization.instances.generated_calls.gained;
+        let [Some(own), Some(wanted)] =
+            [ty, wanted].map(|ty| perry_mir::typed::<RecordType>(ctx, ty))
+        else {
+            return false;
+        };
+        let (own, wanted) = (own.deref(ctx), wanted.deref(ctx));
+        !own.is_tuple()
+            && (wanted.fields().into_iter().flatten())
+                .any(|(name, _)| own.field(name).is_none() && gained.contains(name))
     }
 
     fn evaluated(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
