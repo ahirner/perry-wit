@@ -115,8 +115,11 @@ pub(super) fn resume<W: Continuation>(
     x: W::Value,
     never: TypeHandle,
 ) -> Progress<W::Value, W::Exit> {
-    let ty = block.storage(x);
-    Progress::Continue(x)
+    if block.storage(x) == never {
+        Progress::End(block.stop(x))
+    } else {
+        Progress::Continue(x)
+    }
 }
 
 pub(super) trait FunctionReader {

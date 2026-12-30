@@ -1,6 +1,21 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn absent_receivers_end_only_the_uninhabited_path() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        function size(xs?: number[]) { return xs === undefined ? 1 : xs.length; }
+        function fail(): never { throw 7; }
+        export function run(n: number) {
+            if (n > 0) return size([n, n]);
+            try { return n === 0 ? size() : fail(); } catch { return 3; }
+        }
+        "#,
+        &[("run", &[0.], 1.), ("run", &[1.], 2.), ("run", &[-1.], 3.)],
+    )
+}
+
+#[test]
 fn replacing_a_callback_checks_the_value_at_the_call() -> anyhow::Result<()> {
     assert_numbers(
         r#"

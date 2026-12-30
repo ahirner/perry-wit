@@ -17,19 +17,6 @@ use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, r#type::Typed};
 
-impl super::super::issue::Continuation for (&mut super::flow::Flow, &mut Context) {
-    type Value = pliron::value::Value;
-    type Exit = Result<()>;
-
-    fn storage(&self, v: Self::Value) -> pliron::r#type::TypeHandle {
-        v.get_type(self.1)
-    }
-
-    fn stop(self, v: Self::Value) -> Self::Exit {
-        self.0.unreachable(self.1, v)
-    }
-}
-
 impl FunctionReader for (super::scalar::Code<'_>, &mut Context, &Registers) {
     type Value = Result<pliron::value::Value>;
 
@@ -158,16 +145,16 @@ fn invoke(
         functions,
         args,
     })?;
-    let Some(reply) = call.reply(ctx) else {
-        return flow.unreachable(ctx, checked(ctx, result, call.types.registers().never)?);
+    let types = call.types.registers();
+    let reply = call.reply(ctx);
+    let source = reply
+        .as_ref()
+        .map_or(types.never, |assignment| assignment.movement.source);
+    let Some(result) = flow.resume(ctx, types, checked(ctx, result, source)?)? else {
+        return Ok(());
     };
-    let v = pack(
-        block,
-        ctx,
-        checked(ctx, result, reply.movement.source)?,
-        reply.movement.target,
-        reply.packing,
-    )?;
+    let reply = reply.ok_or_else(|| Diagnostic::internal("missing call result"))?;
+    let v = pack(block, ctx, result, reply.movement.target, reply.packing)?;
     let Place::Local(r) = reply.place else {
         return Err(Diagnostic::internal("nonlocal call result"));
     };
@@ -378,9 +365,7 @@ pub(super) fn body(
                 let here = flow
                     .code(code.types)
                     .ok_or_else(|| Diagnostic::internal("missing continuation"))?;
-                if target == code.types.never {
-                    flow.unreachable(ctx, checked(ctx, result, target)?)?;
-                } else {
+                if let Some(result) = flow.resume(ctx, code.types, result)? {
                     let movement = mir::movement::Movement {
                         source: result.get_type(ctx),
                         target,

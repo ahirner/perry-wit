@@ -148,11 +148,9 @@ pub(super) fn execute(
     };
     let read = |ctx: &mut Context, s: Slot| regs.read(block, ctx, local(s));
     let r = c.value;
-    use super::super::issue::{Progress, resume};
     let receiver = acquire(block, ctx, regs, &m)?;
-    let base = match resume((flow, &mut *ctx), receiver, code.types.never) {
-        Progress::Continue(v) => v,
-        Progress::End(done) => return done,
+    let Some(base) = flow.resume(ctx, code.types, receiver)? else {
+        return Ok(());
     };
     let storage = base.get_type(ctx);
     if let Edit::Sequence(Sequence::Append, slot) = r.edit {

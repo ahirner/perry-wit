@@ -10,8 +10,22 @@ use pliron::{
     context::{Context, Ptr},
     op::Op,
     region::Region,
+    r#type::Typed,
     value::Value,
 };
+
+impl super::super::issue::Continuation for (&mut Flow, &mut Context) {
+    type Value = Value;
+    type Exit = Result<()>;
+
+    fn storage(&self, v: Self::Value) -> pliron::r#type::TypeHandle {
+        v.get_type(self.1)
+    }
+
+    fn stop(self, v: Self::Value) -> Self::Exit {
+        self.0.unreachable(self.1, v)
+    }
+}
 
 enum Scope {
     Protected {
@@ -421,7 +435,20 @@ impl Flow {
             types,
         })
     }
-    pub(super) fn unreachable(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
+    pub(super) fn resume(
+        &mut self,
+        ctx: &mut Context,
+        types: &RegisterTypes,
+        value: Value,
+    ) -> Result<Option<Value>> {
+        use super::super::issue::{Progress, resume};
+        match resume((self, ctx), value, types.never) {
+            Progress::Continue(v) => Ok(Some(v)),
+            Progress::End(done) => done.map(|_| None),
+        }
+    }
+
+    fn unreachable(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
         let block = self.current.take().ok_or_else(invalid)?;
         perry_mir::UnreachableOp::new(ctx, value)
             .get_operation()
