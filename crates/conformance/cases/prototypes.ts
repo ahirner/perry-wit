@@ -1104,6 +1104,11 @@ class Scale {
     hi(): string { return "base" + this.n; }
   }
   const makeLocal = (k: number) => class extends LocalBase { hi(): string { return super.hi() + ":" + k; } };
+  const mixin = (Parent: any) => class extends Parent { name() { return super.name() + "+"; } static title = () => super.title() + "+"; };
+  class Red { name() { return "red"; } static title() { return "Red"; } }
+  class Blue { name() { return "blue"; } static title() { return "Blue"; } }
+  const mixed = [mixin(Red), mixin(Blue), mixin(mixin(Red))];
+  console.log("mixin", mixed.map((Mixed) => new Mixed().name() + Mixed.title()).join());
   function declareLocal() {
     class Declared extends LocalBase {}
     return Declared;

@@ -338,6 +338,7 @@ impl<'h> ModuleIndex<'h> {
             Expr::ClassEnvGet { .. }
                 | Expr::ClassEnvSet { .. }
                 | Expr::ClassCaptureValue { fallback: None, .. }
+                | Expr::ClassMethodHome { .. }
         ) || super_member.is_some()
             || hir_compat::PrivateName::of(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.

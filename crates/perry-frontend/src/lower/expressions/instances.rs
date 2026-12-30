@@ -95,6 +95,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
+    /// The evaluation of `class` whose member runs.
+    fn running_class(
+        &mut self,
+        ctx: &mut Context,
+        class: &'s crate::source::InstanceClass<'s>,
+    ) -> Result<Value> {
+        if class.per_evaluation {
+            let env = self.frame.class_env()?;
+            Ok(self.json_get(ctx, env, "class"))
+        } else {
+            self.class_object(ctx, class)
+        }
+    }
+
     pub(in crate::lower) fn instance_value(
         &mut self,
         ctx: &mut Context,
@@ -299,12 +313,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     (self.dynamic_operand(ctx, home)?, receiver)
                 } else if let SuperPlan::Static(id) = home {
                     let class = &self.shapes.specialization.bodies.classes[id];
-                    let constructor = if class.per_evaluation {
-                        let env = self.frame.class_env()?;
-                        self.json_get(ctx, env, "class")
-                    } else {
-                        self.class_object(ctx, class)?
-                    };
+                    let constructor = self.running_class(ctx, class)?;
                     (constructor, constructor)
                 } else {
                     let env = self.frame.class_env()?;
@@ -462,6 +471,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.initialize_statics(ctx, source, class, env, statics)?;
                     self.frame.class_environment = outer;
                     class
+                } else if let Home(_) = op {
+                    self.running_class(ctx, source)?
                 } else {
                     self.class_object(ctx, source)?
                 };
