@@ -33,13 +33,10 @@ pub(super) fn is_strict<'s>(statements: impl IntoIterator<Item = &'s ast::Stmt>)
 /// enclosing function where its declaration stands, unless a parameter or a binding of an
 /// enclosing block has its name (ECMAScript Annex B.3.2 to B.3.4). A statement `eval("text")` is
 /// the block of its text, and its functions are `var`s.
-///
-/// Returns the offsets of the functions that are an arm, which the parser reports.
-pub(super) fn desugar(module: &mut ast::Module, identity: &str) -> HashSet<u32> {
+pub(super) fn desugar(module: &mut ast::Module, identity: &str) {
     GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
-        let mut arms = EncloseArms::default();
-        module.visit_mut_with(&mut arms);
+        module.visit_mut_with(&mut PlaceFunctions);
         module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
         let items = module.body.drain(..);
         let mut body: Vec<_> = items.filter_map(ast::ModuleItem::stmt).collect();
@@ -61,8 +58,7 @@ pub(super) fn desugar(module: &mut ast::Module, identity: &str) -> HashSet<u32> 
         module.body = body.into_iter().map(ast::ModuleItem::Stmt).collect();
         module.visit_mut_with(&mut rename(&script.locals));
         module.visit_mut_with(&mut ClearContexts);
-        arms.functions
-    })
+    });
 }
 
 pub(crate) struct ClearContexts;
@@ -83,16 +79,22 @@ impl VisitMut for Rebase {
     }
 }
 
-#[derive(Default)]
-struct EncloseArms {
-    functions: HashSet<u32>,
-}
-impl VisitMut for EncloseArms {
+/// Puts a function that is an arm into a block and takes a function out of its labels.
+struct PlaceFunctions;
+impl VisitMut for PlaceFunctions {
+    fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
+        statement.visit_mut_children_with(self);
+        if let ast::Stmt::Labeled(labeled) = statement
+            && labeled.body.as_decl().and_then(plain_function).is_some()
+        {
+            *statement = *labeled.body.take();
+        }
+    }
+
     fn visit_mut_if_stmt(&mut self, statement: &mut ast::IfStmt) {
         statement.visit_mut_children_with(self);
         for arm in std::iter::once(&mut statement.cons).chain(&mut statement.alt) {
             if arm.as_decl().and_then(plain_function).is_some() {
-                self.functions.insert(arm.span().lo.0);
                 **arm = ast::Stmt::Block(ast::BlockStmt {
                     span: arm.span(),
                     stmts: vec![*arm.take()],

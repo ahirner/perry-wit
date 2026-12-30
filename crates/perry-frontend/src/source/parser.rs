@@ -2,11 +2,7 @@
 use perry_parser::{Spanned, parse_typescript_with_cache, swc_ecma_ast as ast};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{Diagnostic, SourceSpan, codes};
-use swc_ecma_parser::{
-    Parser, Syntax, TsSyntax,
-    error::{Error, SyntaxError},
-    lexer::Lexer,
-};
+use swc_ecma_parser::{Parser, Syntax, TsSyntax, error::SyntaxError, lexer::Lexer};
 use swc_ecma_visit::VisitMutWith;
 
 fn parser(source: &str, syntax: Syntax) -> Parser<Lexer<'_>> {
@@ -15,11 +11,27 @@ fn parser(source: &str, syntax: Syntax) -> Parser<Lexer<'_>> {
     Parser::new_from(Lexer::new(syntax, Default::default(), input, None))
 }
 
+/// The parser reports these in sloppy code too, where some of them are allowed.
+const JUDGED_BY_EARLY_ERRORS: [&str; 2] = [
+    "Declaration is not allowed",
+    "Function cannot be labelled in strict mode",
+];
+
 pub(super) fn is_script(source: &str) -> bool {
     let mut parser = parser(source, Syntax::default());
-    // SWC also reports a function as an arm of an `if`, which a sloppy script can have.
-    let allowed = |error: &Error| matches!(error.kind(), SyntaxError::DeclNotAllowed);
-    parser.parse_script().is_ok() && parser.take_errors().iter().all(allowed)
+    let Ok(script) = parser.parse_script() else {
+        return false;
+    };
+    let sloppy = !super::scripts::is_strict(&script.body);
+    let module = ast::Module {
+        span: script.span,
+        body: script.body.into_iter().map(ast::ModuleItem::Stmt).collect(),
+        shebang: None,
+    };
+    let left_to_early_errors =
+        |error: &swc_ecma_parser::error::Error| matches!(error.kind(), SyntaxError::DeclNotAllowed);
+    parser.take_errors().iter().all(left_to_early_errors)
+        && super::early_errors::first(&module, sloppy).is_none()
 }
 
 pub(crate) fn parse(source: &str, identity: &str) -> Result<ast::Module> {
@@ -46,13 +58,12 @@ pub(crate) fn parse(source: &str, identity: &str) -> Result<ast::Module> {
     parsed
         .module
         .visit_mut_with(&mut super::switches::DeclareAhead);
-    let arms = match sloppy {
-        true => super::scripts::desugar(&mut parsed.module, identity),
-        false => Default::default(),
-    };
-    let rejected = parsed.diagnostics.iter().find(|diagnostic| {
-        diagnostic.message != "Declaration is not allowed" || !arms.contains(&diagnostic.span.start)
-    });
+    if sloppy {
+        super::scripts::desugar(&mut parsed.module, identity);
+    }
+    let mut reported = parsed.diagnostics.iter();
+    let rejected = reported
+        .find(|diagnostic| !(sloppy && JUDGED_BY_EARLY_ERRORS.contains(&&*diagnostic.message)));
     let error = rejected
         .map(|error| (error.message.clone(), error.span.start, error.span.end))
         .or_else(|| early.map(|(span, message)| (message, span.lo.0, span.hi.0)));

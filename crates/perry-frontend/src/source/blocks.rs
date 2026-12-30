@@ -13,7 +13,13 @@ pub(super) fn names(pattern: &impl VisitWith<DestructuringFinder<ast::Ident>>) -
 }
 
 pub(super) fn declarations(statements: &[ast::Stmt]) -> impl Iterator<Item = &ast::Decl> + Clone {
-    statements.iter().filter_map(ast::Stmt::as_decl)
+    statements.iter().filter_map(|statement| {
+        let mut statement = statement;
+        while let ast::Stmt::Labeled(labeled) = statement {
+            statement = &labeled.body;
+        }
+        statement.as_decl()
+    })
 }
 
 /// The name of a function that Annex B lets a block share with a `var`.

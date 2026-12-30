@@ -172,7 +172,6 @@ annexB/language/statements/for-in/nonstrict-initializer.js
 annexB/language/statements/for-of/
 annexB/language/statements/function/
 annexB/language/statements/if/
-annexB/language/statements/labeled/
 annexB/language/statements/switch/
 built-ins/AbstractModuleSource/
 built-ins/AggregateError/
@@ -8735,8 +8734,6 @@ language/statements/const/static-init-await-binding-valid.js
 language/statements/continue/S12.7_A7.js
 language/statements/continue/labeled-continue-label-set-nested.js
 language/statements/continue/labeled-continue-label-set.js
-language/statements/do-while/decl-async-fun.js
-language/statements/do-while/decl-async-gen.js
 language/statements/do-while/tco-body.js
 language/statements/expression/S12.4_A2_T2.js
 language/statements/for-await-of/async-from-sync-iterator-continuation-abrupt-completion-get-constructor.js
@@ -8769,8 +8766,6 @@ language/statements/for-await-of/let-identifier-with-newline.js
 language/statements/for-await-of/ticks-with-async-iter-resolved-promise-and-constructor-lookup-two.js
 language/statements/for-await-of/ticks-with-async-iter-resolved-promise-and-constructor-lookup.js
 language/statements/for-await-of/ticks-with-sync-iter-resolved-promise-and-constructor-lookup.js
-language/statements/for-in/decl-async-fun.js
-language/statements/for-in/decl-async-gen.js
 language/statements/for-in/head-let-destructuring.js
 language/statements/for-in/head-lhs-let.js
 language/statements/for-in/head-var-bound-names-dup.js
@@ -8785,8 +8780,6 @@ language/statements/for-in/scope-body-var-none.js
 language/statements/for-in/scope-head-lex-close.js
 language/statements/for-in/scope-head-var-none.js
 language/statements/for-of/arguments-mapped-aliasing.js
-language/statements/for-of/decl-async-fun.js
-language/statements/for-of/decl-async-gen.js
 language/statements/for-of/dstr/array-elem-init-simple-no-strict.js
 language/statements/for-of/dstr/array-elem-init-yield-ident-valid.js
 language/statements/for-of/dstr/array-elem-iter-thrw-close-skip.js
@@ -8850,8 +8843,6 @@ language/statements/for-of/typedarray-backed-by-resizable-buffer-shrink-to-zero-
 language/statements/for-of/typedarray-backed-by-resizable-buffer.js
 language/statements/for/S12.6.3_A10.1_T1.js
 language/statements/for/S12.6.3_A10_T1.js
-language/statements/for/decl-async-fun.js
-language/statements/for/decl-async-gen.js
 language/statements/for/dstr/const-ary-init-iter-get-err-array-prototype.js
 language/statements/for/dstr/const-ary-ptrn-elem-id-iter-val-array-prototype.js
 language/statements/for/dstr/let-ary-init-iter-get-err-array-prototype.js
@@ -8949,21 +8940,11 @@ language/statements/generators/yield-as-generator-declaration-binding-identifier
 language/statements/generators/yield-as-identifier-in-nested-function.js
 language/statements/generators/yield-identifier-non-strict.js
 language/statements/generators/yield-identifier-spread-non-strict.js
-language/statements/if/if-async-fun-else-async-fun.js
-language/statements/if/if-async-fun-else-stmt.js
-language/statements/if/if-async-fun-no-else.js
-language/statements/if/if-async-gen-else-async-gen.js
-language/statements/if/if-async-gen-else-stmt.js
-language/statements/if/if-async-gen-no-else.js
-language/statements/if/if-stmt-else-async-fun.js
-language/statements/if/if-stmt-else-async-gen.js
 language/statements/if/let-block-with-newline.js
 language/statements/if/let-identifier-with-newline.js
 language/statements/if/tco-else-body.js
 language/statements/if/tco-if-body.js
 language/statements/labeled/continue.js
-language/statements/labeled/decl-async-function.js
-language/statements/labeled/decl-async-generator.js
 language/statements/labeled/let-block-with-newline.js
 language/statements/labeled/let-identifier-with-newline.js
 language/statements/labeled/tco.js
@@ -9061,8 +9042,6 @@ language/statements/variable/dstr/ary-ptrn-elem-id-static-init-await-valid.js
 language/statements/variable/dstr/obj-ptrn-elem-id-static-init-await-valid.js
 language/statements/variable/eval-non-strict.js
 language/statements/variable/static-init-await-binding-valid.js
-language/statements/while/decl-async-fun.js
-language/statements/while/decl-async-gen.js
 language/statements/while/let-block-with-newline.js
 language/statements/while/let-identifier-with-newline.js
 language/statements/while/tco-body.js
@@ -9807,7 +9786,6 @@ staging/sm/class/newTargetProxyNative.js
 staging/sm/class/parenExprToString.js
 staging/sm/class/superCallBadNewTargetPrototype.js
 staging/sm/class/superCallBaseInvoked.js
-staging/sm/class/superCallIllegal.js
 staging/sm/class/superCallOrder.js
 staging/sm/class/superPropBasicGetter.js
 staging/sm/class/superPropDelete.js

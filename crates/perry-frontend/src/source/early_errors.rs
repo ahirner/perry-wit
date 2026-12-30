@@ -1,13 +1,13 @@
 //! Early errors that the parser accepts.
 use super::{
-    blocks::{Blocks, declarations, names},
+    blocks::{Blocks, declarations, names, plain_function},
     scopes::Declarer,
     scripts::is_strict,
 };
 use perry_parser::swc_ecma_ast as ast;
 use std::collections::HashMap;
 use swc_atoms::Atom;
-use swc_common::Span;
+use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitWith};
 
 /// The uses of `super` that a function allows.
@@ -62,6 +62,7 @@ impl EarlyErrors {
         &mut self,
         params: Vec<ast::Ident>,
         unique: bool,
+        sloppy: bool,
         home: Super,
         node: &impl VisitWith<Self>,
     ) {
@@ -74,17 +75,40 @@ impl EarlyErrors {
             );
         }
         let blocks = std::mem::take(&mut self.blocks);
-        let outer = std::mem::replace(&mut self.home, home);
+        let outer = (self.home, self.sloppy);
+        (self.home, self.sloppy) = (home, sloppy);
         self.blocks.declare(params, Declarer::Parameter);
         node.visit_children_with(self);
-        (self.blocks, self.home) = (blocks, outer);
+        self.blocks = blocks;
+        (self.home, self.sloppy) = outer;
     }
 
     fn function(&mut self, function: &ast::Function, home: Super) {
         let strict = (function.body.iter()).any(|body| is_strict(&body.stmts));
+        let sloppy = self.sloppy && !strict;
         let simple = function.params.iter().all(|param| param.pat.is_ident());
-        let unique = !self.sloppy || strict || !simple || home != Super::None;
-        self.activation(names(&function.params), unique, home, function);
+        let unique = !sloppy || !simple || home != Super::None;
+        self.activation(names(&function.params), unique, sloppy, home, function);
+    }
+
+    /// Only `var` declares in the body of another statement, and in sloppy code a plain function
+    /// does under an `if` or a label (ECMAScript Annex B.3.1 and B.3.3).
+    fn body(&mut self, statement: &ast::Stmt, holds_function: bool) {
+        let mut inner = statement;
+        while let ast::Stmt::Labeled(labeled) = inner {
+            inner = &labeled.body;
+        }
+        let allowed = match inner {
+            ast::Stmt::Decl(ast::Decl::Var(var)) => var.kind == ast::VarDeclKind::Var,
+            ast::Stmt::Decl(declaration) => {
+                let direct = std::ptr::eq(inner, statement);
+                self.sloppy && holds_function && direct && plain_function(declaration).is_some()
+            }
+            _ => true,
+        };
+        if !allowed {
+            self.report(inner.span(), "Declaration is not allowed");
+        }
     }
 }
 
@@ -95,6 +119,22 @@ impl Visit for EarlyErrors {
     }
 
     fn visit_stmt(&mut self, statement: &ast::Stmt) {
+        match statement {
+            ast::Stmt::If(choice) => {
+                self.body(&choice.cons, true);
+                choice.alt.iter().for_each(|arm| self.body(arm, true));
+            }
+            ast::Stmt::Labeled(labeled) if !labeled.body.is_labeled() => {
+                self.body(&labeled.body, true);
+            }
+            ast::Stmt::For(each) => self.body(&each.body, false),
+            ast::Stmt::ForIn(each) => self.body(&each.body, false),
+            ast::Stmt::ForOf(each) => self.body(&each.body, false),
+            ast::Stmt::While(each) => self.body(&each.body, false),
+            ast::Stmt::DoWhile(each) => self.body(&each.body, false),
+            ast::Stmt::With(with) => self.body(&with.body, false),
+            _ => {}
+        }
         let outer = self.blocks.block();
         statement.visit_children_with(self);
         self.blocks.leave(outer);
@@ -143,7 +183,9 @@ impl Visit for EarlyErrors {
     }
 
     fn visit_arrow_expr(&mut self, arrow: &ast::ArrowExpr) {
-        self.activation(names(&arrow.params), true, self.home, arrow);
+        let strict = (arrow.body.as_function_body()).is_some_and(|body| is_strict(&body.stmts));
+        let sloppy = self.sloppy && !strict;
+        self.activation(names(&arrow.params), true, sloppy, self.home, arrow);
     }
 
     fn visit_prop(&mut self, prop: &ast::Prop) {
@@ -158,9 +200,10 @@ impl Visit for EarlyErrors {
     }
 
     fn visit_class(&mut self, class: &ast::Class) {
-        let derived = std::mem::replace(&mut self.derived, class.super_class.is_some());
+        let outer = (self.derived, self.sloppy);
+        (self.derived, self.sloppy) = (class.super_class.is_some(), false);
         class.visit_children_with(self);
-        self.derived = derived;
+        (self.derived, self.sloppy) = outer;
     }
 
     fn visit_class_member(&mut self, member: &ast::ClassMember) {
@@ -171,7 +214,7 @@ impl Visit for EarlyErrors {
                 } else {
                     Super::Property
                 };
-                self.activation(names(&constructor.params), true, home, constructor);
+                self.activation(names(&constructor.params), true, false, home, constructor);
             }
             ast::ClassMember::Method(method) => {
                 method.key.visit_with(self);
@@ -180,7 +223,7 @@ impl Visit for EarlyErrors {
             ast::ClassMember::PrivateMethod(method) => {
                 self.function(&method.function, Super::Property);
             }
-            _ => self.activation(Vec::new(), false, Super::Property, member),
+            _ => self.activation(Vec::new(), false, false, Super::Property, member),
         }
     }
 

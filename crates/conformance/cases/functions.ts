@@ -218,3 +218,17 @@ export {};
   function shared() { return "outer"; }
   { function shared() { return "inner"; } console.log("block-functions", pick(1), pick(4), shared.name, shared()); }
 }
+
+{
+  const outcome = (make: () => unknown) => {
+    try {
+      make();
+      return "accepted";
+    } catch (error) {
+      return (error as Error).name;
+    }
+  };
+  console.log("function-text", outcome(() => Function("if (1) function f() {}")), outcome(() => Function("a: b: function f() {}")),
+    outcome(() => Function("a: let x;")), outcome(() => Function("while (0) function f() {}")),
+    outcome(() => Function("'use strict'; if (1) function f() {}")), outcome(() => Function("if (1) a: function f() {}")));
+}
