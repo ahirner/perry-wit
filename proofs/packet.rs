@@ -50,8 +50,11 @@ spec fn loads(p:PortId,r:Log)->Entries {
     r.map_values(|f:Fact|(p,datum(f)))
 }
 
+/// Initializer allocations are stable across activations and call bindings.
+pub(super) open spec fn singleton(o:OriginId)->bool {(o.0.0==0 && o.0.1<u32::MAX) || o.0.0==u32::MAX-1}
 spec fn transport(s:Entries,n:Names,x:Objects)->Entries {
     s.map_values(|e:(PortId,Datum)| (e.0, match e.1.object() {
+        Some(id) if singleton(id)=>e.1,
         Some(id)=>e.1.on(x[n.ids@[id.0] as int]),
         None=>e.1,
     }))
@@ -121,8 +124,9 @@ spec fn edges(b:Batch,base:nat) -> crate::law::Rule<usize> {
 }
 impl Interface {
     /// Every new identity has a finite path from a root or a previously named object.
-    pub(super) closed spec fn rooted(self,base:nat,n:nat)->bool {
-        forall |i:usize| base<=i<n ==> #[trigger] crate::law::reachable(edges(self.0@,base),i)
+    pub(super) closed spec fn rooted(self,base:nat,x:Objects)->bool {
+        forall |i:usize| base<=i<x.len() ==> !singleton(x[i as int]) &&
+            #[trigger] crate::law::reachable(edges(self.0@,base),i)
     }
 
     pub(super) open spec fn observed(self,t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {

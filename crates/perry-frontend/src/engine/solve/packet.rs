@@ -184,7 +184,7 @@ impl Interface {
         ensures old(names).objects@.is_prefix_of(final(names).objects@),
             final(self).observed(*old(rows),*final(rows),*final(names),roots@,formals,reader),
             final(self).fits(false,final(names).objects@.len()),
-            final(self).rooted(old(names).objects@.len(),final(names).objects@.len())))]
+            final(self).rooted(old(names).objects@.len(),final(names).objects@)))]
     pub(super) fn observe(
         &mut self,
         rows: &mut Transfer,

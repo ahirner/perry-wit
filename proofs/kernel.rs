@@ -200,7 +200,7 @@ impl Read {
         let x=self.from.objects@;
         &&& link.address matches crate::body::Address::Module(id) &&
             self.data.observed(h,t,self.from,seq![(link.local,Slot::module_input(id))],0,r)
-        &&& self.data.rooted(0,x.len()) && self.to.len()==x.len()
+        &&& self.data.rooted(0,x) && self.to.len()==x.len()
         &&& forall |j:int| 0<=j<x.len() ==> b.module.names(b.store,b.cells@,a.cells@[i].group,x[j],#[trigger] self.to[j])
         &&& self.data.sent(r.0,None,self.to,b.store,q,self.posted)
         &&& z==if x.len()==0 {self.posted} else {
@@ -462,7 +462,8 @@ spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,a:Modu
         match a.source@.get(from[j].0) {
             Some(root)=>b.names(s,c,g,root,v),
             None=>m.get((r.0.0,r.1,(j-args.len()) as usize))==Some(v)
-                && points(s,v,from[j]) && s.same_producer(v,from[j]),
+                && points(s,v,from[j]) && s.same_producer(v,from[j])
+                && (crate::packet::singleton(v)==(g==0)),
         }
     }
 }
@@ -547,13 +548,13 @@ impl ApplicationStep {
         let k=id.0 as int;
         let c=b.cells@[k];
         &&& self.key.captures(rows,self.names,v.inputs(v.length()),0,r)
-        &&& self.key.rooted(0,f.len())
+        &&& self.key.rooted(0,f)
         &&& edge.target==id && edge.inputs@==f
         &&& w.uses(v.template,f.len(),self.key,id)
         &&& entered(a,w,id,t,*v.body,self.key,f,start,self.q)
         &&& c.formals==f.len()+1 && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)
         &&& self.reply.captures(rows,c.names,id.ports(),c.formals,r)
-        &&& self.reply.rooted(w.cells@[k].names.objects@.len(),c.names.objects@.len())
+        &&& self.reply.rooted(w.cells@[k].names.objects@.len(),c.names.objects@)
         &&& binds(f,b.created@,a.cells@[r.0.0 as int].group,r,c.names.objects@,w.module,b.module,b.store,b.cells@,self.actual) && self.actual.len()==c.names.objects@.len()
         &&& edge.fields@==self.reply.links(c.names.objects@,self.actual,b.store)
         &&& self.exits@==v.exits() && self.reply.sent(r.0,Some(self.exits),self.actual,b.store,self.q,y)
