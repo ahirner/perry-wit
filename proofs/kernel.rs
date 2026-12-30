@@ -8,42 +8,29 @@ impl Kernel {
     }
 }
 type Site = (u32,usize);
-type Receipt=(u32,Seq<OriginId>);
 type EntryView = (TemplateId,Seq<Option<crate::Ty>>);
 impl Kernel {
-    spec fn formal(self, owner:u32, reg:u32) -> Option<crate::Ty> {
-        match self.rows.at(InstanceId(owner).at(reg)) {
-            crate::index::Evidence::One(v) => Some(v.ty),
-            _ => None,
-        }
+    spec fn entry(self,v:Invocation)->EntryView {
+        (v.template,Seq::new(v.body.arity as nat,|r:int|match v.position(r as usize).1 {
+            crate::agenda::Actual::Value(x)=>match self.rows.at(v.caller.at(x)) {
+                crate::index::Evidence::One(y)=>Some(y.ty),
+                _=>None,
+            },
+            crate::agenda::Actual::Omitted=>Some(crate::Ty::VOID),
+            crate::agenda::Actual::Spread(..)=>None,
+        }))
     }
-
-    spec fn request(self,d:Dispatch,s:Site) -> Option<EntryView> {
-        let (i,j)=s;
-        let b=d.summary(i as int);
-        let a=b.calls@[j as int];
-        match self.rows.target(d.types,InstanceId(i),b.calls@[j as int]) {
+    spec fn request(self,d:Dispatch,s:Site)->Option<EntryView> {
+        let caller=InstanceId(s.0);
+        let b=d.summary(s.0 as int);
+        let site=&b.calls@[s.1 as int];
+        match self.rows.target(d.types,caller,*site) {
             None=>None,
-            Some(k)=>Some((k,Seq::new(d.code@[k.0 as int].arity as nat,|r:int|{
-                match a.input(d.code@[k.0 as int],r as usize) {
-                    crate::agenda::Actual::Value(x)=>self.formal(i,x),
-                    crate::agenda::Actual::Omitted=>Some(crate::Ty::VOID),
-                    crate::agenda::Actual::Spread(..)=>None,
-                }})))
+            Some(template)=>Some(self.entry(Invocation{caller,site,template,body:&d.code@[template.0 as int]})),
         }
     }
-
-    spec fn issued_body(self,d:Dispatch,s:Site) -> Option<EntryView> {
-        let (i,j)=s;
-        if !d.assigned(i,j) {None} else {
-            let call=d.at(i as int,j as int);
-            Some((call.template,Seq::new(call.body.arity as nat,|r:int|
-                match call.position(r as usize).1 {
-                    crate::agenda::Actual::Value(k)=>self.formal(call.caller.0,k),
-                    crate::agenda::Actual::Omitted=>Some(crate::Ty::VOID),
-                    crate::agenda::Actual::Spread(..)=>None,
-                })))
-        }
+    spec fn issued_body(self,d:Dispatch,s:Site)->Option<EntryView> {
+        if d.assigned(s.0,s.1) {Some(self.entry(d.at(s.0 as int,s.1 as int)))} else {None}
     }
 
     /// On the least root-closed graph every existing edge has a visible
@@ -76,7 +63,6 @@ impl Kernel {
             if self.frames.edges@.contains_key(s) {
                 assert(g.site(s) && g.edges.contains_key(s));
                 assert(d.assigned(i,j));
-                assert(self.issued_body(d,s).unwrap().1 =~= self.request(d,s).unwrap().1);
             }
         }
         if !d.resolved() {
@@ -87,26 +73,66 @@ impl Kernel {
         assert(b.exact());
     }
 
-    /// The last declaration of each active slot fixes its module storage.
-    spec fn places(self,c:Code,active:Seq<bool>,n:usize,count:usize)->bool {
-        forall |i:u32,j:int| #![trigger c[self.frames.items@[i as int].0 as int].links@[j]] i<active.len() && active[i as int] && (i<n || (i==n && j<count)) ==> {
-            let links=c[self.frames.items@[i as int].0 as int].links@;
-            let l=links[j];
-            0<=j<links.len() && (forall |k:int| j<k<links.len() ==> (#[trigger] links[k]).local!=l.local)
-                ==> match l.address {
-                    crate::body::Address::Module(id)=>self.frames.homes@.get((i,l.local))==Some(Slot::module_storage(id)),
-                    _=>true,
-                }
+}
+use crate::{instances::Links,index::{evidence,published},body::{Address,Link}};
+type Log=Seq<Fact>;
+struct Placement { slots:Map<(u32,u32),Slot>, log:Log }
+impl Placement {
+    spec fn home(self,o:InstanceId,l:Link,p:Links)->Option<Slot> {
+        match l.address {
+            Address::Module(id)=>Some(Slot::module_storage(id)),
+            _=>match evidence(published(self.log,l.location(o))) {
+                crate::index::Evidence::One(Value{origin:crate::Provenance::Object(x),..})=>{
+                    let (a,r)=crate::instances::owner(p,x).unwrap().0;
+                    Some(Slot((a,(r+crate::relation::LOCAL_LIMIT) as u32)))
+                },
+                _=>None,
+            },
         }
     }
-
+    spec fn transfer(self,p:Links,home:Slot,row:Log)->Log {
+        row.fold_left(self.log,|h:Log,f:Fact| match f {
+            Fact::Publish(_,x)=>{
+                let d=match x.object() {Some(y)=>x.on(crate::instances::owner(p,y).unwrap()),_=>x};
+                let a=Fact::Publish(home,d);
+                if h.contains(a) {h} else {h.push(a)}
+            },
+            _=>h,
+        })
+    }
+    spec fn assign(self,o:InstanceId,l:Link,p:Links)->Self {
+        match self.home(o,l,p) {
+            None=>self,
+            Some(dst)=>Self{
+                slots:self.slots.insert((o.0,l.local),dst),
+                log:if l.address is Module {self.log}else{self.transfer(p,dst,published(self.log,o.at(l.local)))},
+            }
+        }
+    }
+    spec fn after(self,c:Code,ids:Templates,live:Seq<bool>,p:Links,n:usize,k:usize)->Self
+        decreases n,k
+    {
+        if k>0 {
+            self.after(c,ids,live,p,n,(k-1) as usize).assign(InstanceId(n as u32),c[ids[n as int].0 as int].links@[k-1],p)
+        } else if n>0 {
+            let count=if live[n-1] {c[ids[n-1].0 as int].links@.len()}else{0nat};
+            self.after(c,ids,live,p,(n-1) as usize,count as usize)
+        } else {self}
+    }
+}
+impl Kernel {
+    spec fn placement(self)->Placement { Placement{slots:self.frames.homes@,log:self.rows.history()} }
+    spec fn places(self,start:Self,c:Code,n:usize,k:usize)->bool {
+        self.placement()==start.placement().after(c,self.frames.items@,self.frames.active@,self.frames.parents(),n,k)
+    }
     pub(super) closed spec fn independent<I:Interner>(self,base:Self,code:&[Summary],types:&TypeTable,g:Seq<usize>,out:Option<Bodies>) -> bool {
         let d=Dispatch { frames:&self.frames,code,types };
         let roots=base.frames.items@.len() as usize;
         &&& exists |p:Self,b:Tables| #[trigger] p.sealed(base,b,code@,g,types) && self.installed(p)
-            && (out matches Some(image) ==> b.selected(Tables::receipts(p.frames,
-                ISet::new(|s:Site|p.frames.graph(code@).site(s) && self.frames.active@[s.0 as int])),image.origins@))
-        &&& self.places(code@,self.frames.active@,self.frames.items@.len() as usize,0)
+            && self.frames.source@==b.cells@.map_values(|c:Application|c.names.objects) && Tables::selected(p.frames,
+                ISet::new(|s:Site|p.frames.graph(code@).site(s) && self.frames.active@[s.0 as int]),self.frames.active)
+        && self.places(p,code@,self.frames.items@.len() as usize,0)
+        &&& self.frames.routed()
         &&& d.ready() && self.observations(d,out is Some).exact() && (out matches Some(v) ==> {
             let e=crate::transfer::Emission { frames:&v,code,types };
             &&& e.ready() && v.compact()
@@ -147,12 +173,13 @@ spec fn instance(s:Summary,t:&TypeTable,id:InstanceId,group:usize,z:Facts)->bool
             && ((s.contract matches Some(w) && t.form(w.result) matches TyKind::Fixed(Aggregate::Array(_))) ==>
                 z.contains(Fact::Consume((id.env())(Place::Result),Use::Select(0,Key::Fixed(Property::Element),Part::Data,Port::Read(id.at((u32::MAX-5) as u32))))))
 }
-spec fn entered(a:Tables,b:Tables,id:InstanceId,t:&TypeTable,s:Summary,key:Interface,x:Seq<OriginId>,q:Facts,z:Facts)->bool {
+#[verifier::opaque]
+spec fn entered(a:Tables,b:Tables,id:InstanceId,t:&TypeTable,s:Summary,key:Interface,x:Names,q:Facts,z:Facts)->bool {
     if id.0<a.cells@.len() {q==z && a==b}
     else {
         let vs=b.cells@[id.0 as int].names.objects@;
-        &&& id.0==a.cells@.len() && vs.len()==x.len()+1 && renamed(a.store,b.store,x,vs,id)
-        &&& exists |y:Facts| #[trigger] key.sent(id,None,vs,b.store,q,y) &&
+        &&& id.0==a.cells@.len() && vs.len()==x.objects@.len()+1 && renamed(x.objects@.len(),vs,id)
+        &&& exists |y:Facts| #[trigger] key.sent(id,None,x,vs,b.store,q,y) &&
             generated(y,z,|w:Facts|instance(s,t,id,id.0 as usize,w))
     }
 }
@@ -160,9 +187,8 @@ spec fn entered(a:Tables,b:Tables,id:InstanceId,t:&TypeTable,s:Summary,key:Inter
 type Templates=Seq<TemplateId>;
 type Roots=Seq<(u32,Slot)>;
 type Cache=(u32,bool,usize,Seq<crate::packet::Word>);
-type Signature=(u32,usize,crate::packet::Batch);
 type Memo=Map<Cache,u32>;
-broadcast use {vstd::std_specs::vec::lemma_vec_obeys_deep_eq,vstd::std_specs::vec::lemma_vec_obeys_view_eq};
+broadcast use {crate::instances::activity,vstd::std_specs::vec::lemma_vec_obeys_deep_eq,vstd::std_specs::vec::lemma_vec_obeys_view_eq};
 spec fn task(r:Reader,c:Code,ids:Templates)->bool {
     let b=c[candidate(ids,r.0)];
     r.0.0<ids.len() && tasks(r.0,b.calls@.len()).contains(r)
@@ -178,30 +204,15 @@ spec fn usable(c:Code)->bool {
 }
 impl Application {
     spec fn width(self)->nat {if self.formals==0 {0} else {(self.formals-1) as nat}}
-    spec fn lower(self)->int {self.limit-self.width()}
-    spec fn precedes(self,b:Self)->bool { self.limit<=b.lower() }
     spec fn legal(self,ids:Templates)->bool {
         &&& self.group<ids.len()
         &&& self.formals<=self.names.objects@.len() && self.names.valid()
     }
 }
 impl Tables {
-    spec fn partition(self)->bool {Self::ranges(self.cells@,self.store.source@.len())}
-    #[verifier::opaque]
-    spec fn ranges(v:Seq<Application>,n:nat)->bool {
-        &&& forall |i:int| 0<=i<v.len() ==> {
-            let c=#[trigger] v[i];
-            &&& 0<=c.lower() && c.limit<=n
-            &&& forall |k:int| 0<=k<c.width() ==> (#[trigger] c.names.objects@[k]).0.0==u32::MAX && c.names.objects@[k].0.1==c.lower()+k
-        }
-        &&& forall |i:int,j:int| 0<=i<j<v.len() ==> #[trigger] v[i].precedes(v[j])
-    }
     spec fn index(self)->Memo { self.memo.deep_view() }
-    spec fn cached(m:Memo,s:Signature,g:usize)->bool {
-        g<=u32::MAX && m.get((s.0,true,s.1,crate::packet::stamp(s.2)))==Some(g as u32)
-    }
-    spec fn uses(self,t:TemplateId,n:nat,q:Interface,i:InstanceId)->bool {
-        Self::cached(self.index(),(t.0,n as usize,q.0@),i.0 as usize)
+    spec fn uses(self,t:TemplateId,n:Names,q:Interface,i:InstanceId)->bool {
+        self.index().get((t.0,true,n.objects@.len() as usize,q.stamp(n)))==Some(i.0)
     }
     spec fn member(self,ids:Templates,g:usize,t:TemplateId)->Option<u32> {
         if g>0 && ids[g as int]==t {Some(g as u32)} else {self.index().get((t.0,false,g,seq![]))}
@@ -211,74 +222,59 @@ impl Tables {
         &&& forall |i:int| 0<=i<self.cells@.len() ==> (#[trigger] b.cells@[i]).group==self.cells@[i].group
     }
     #[verifier::opaque]
-    spec fn charged(self,ids:Templates,i:int)->bool {
-        let g=self.cells@[i].group;
-        &&& self.cells@[g as int].group==g && self.member(ids,g,ids[i])==Some(i as u32)
-        &&& g>0 ==> exists |s:Signature| #[trigger] Self::cached(self.index(),s,g)
+    spec fn charged(m:Memo,ids:Templates,g:usize,i:int)->bool {
+        &&& g>0 ==> m.values().contains(g as u32)
+        &&& if g>0 && ids[g as int]==ids[i] {g==i}
+            else {m.get((ids[i].0,false,g,seq![]))==Some(i as u32)}
     }
-    proof fn carry(self,b:Self,x:Templates,y:Templates)
-        requires self.valid(x),self.keeps(b),x.is_prefix_of(y)
-        ensures forall |i:int| self.roots<=i<self.cells@.len() ==> #[trigger] b.charged(y,i)
-    {
-        reveal(Tables::charged);
-        assert forall |i:int| self.roots<=i<self.cells@.len() implies #[trigger] b.charged(y,i) by {
-            assert(self.charged(x,i));
-            let g=self.cells@[i].group;
-            if g>0 {
-                let s=self.ticket(g).unwrap();
-                assert(Self::cached(self.index(),s,g) && Self::cached(b.index(),s,g));
-            }
-        }
+    proof fn extend(self,z:Self,ids:Templates,k:int)
+        requires self.valid(ids),0<=k<self.cells@.len(),self.memo==z.memo && self.roots==z.roots,
+            z.store.valid(),z.cells@==self.cells@.update(k,z.cells@[k]),
+            z.cells@[k].group==self.cells@[k].group,z.cells@[k].formals==self.cells@[k].formals,
+            z.cells@[k].names.valid(),self.cells@[k].names.objects@.is_prefix_of(z.cells@[k].names.objects@)
+        ensures z.valid(ids),self.keeps(z)
+    {}
+    spec fn issued(self,ids:Templates,r:nat)->Seq<(u32,Option<Cache>)> {
+        Seq::new((ids.len()-r) as nat,|j:int| {
+            let g=self.cells@[r+j].group;
+            (ids[r+j].0,if g==0 {None}else{self.index().invert().get(g as u32)})
+        })
     }
-    spec fn ticket(self,g:usize)->Option<Signature> {
-        if g==0 {None} else {Some(choose |s:Signature| #[trigger] Self::cached(self.index(),s,g))}
-    }
-    spec fn issued(self,ids:Templates,r:nat)->Seq<(u32,Option<Signature>)> {
-        Seq::new((ids.len()-r) as nat,|j:int| (ids[r+j].0,self.ticket(self.cells@[r+j].group)))
-    }
-    /// Charge every non-root frame once to its template and its group's
-    /// normalized request. Recursive members inherit the same request.
+    /// Inverting the memo charges recursive bodies to their group's entry.
     proof fn budget(self,ids:Templates)
         requires self.valid(ids),self.roots<=self.cells@.len()==ids.len()<=u32::MAX
         ensures crate::requests::linear(self.issued(ids,self.roots as nat))
     {
         reveal(Tables::charged);
+        self.index().lemma_invert_is_injective();
         let r=self.roots;
         let xs=self.issued(ids,r as nat);
         assert forall |i:int,j:int| 0<=i<xs.len() && 0<=j<xs.len() && i!=j implies #[trigger] xs[i]!=#[trigger] xs[j] by {
-            assert(self.charged(ids,r+i) && self.charged(ids,r+j));
-            let a=self.cells@[r+i].group;
-            let b=self.cells@[r+j].group;
-            if self.ticket(a)==self.ticket(b) {
-                if a>0 {
-                    let s=self.ticket(a).unwrap();
-                    assert(Self::cached(self.index(),s,a) && Self::cached(self.index(),s,b));
-                }
-                assert(a==b);
-            }
+            assert(self.cells@[r+i].group<=r+i && self.cells@[r+j].group<=r+j);
         }
         crate::requests::charge_once(xs);
     }
-    spec fn has(self,t:TemplateId,n:nat,q:Interface)->bool {
+    spec fn has(self,t:TemplateId,n:Names,q:Interface)->bool {
         exists |i:InstanceId| #[trigger] self.uses(t,n,q,i)
     }
     spec fn valid(self,ids:Templates)->bool {
         let n=self.cells@.len();
-        &&& self.partition() && n<=ids.len() && self.store.valid()
-        &&& self.separate() && hash_map_inv(&self.memo)
+        &&& n<=ids.len()<=FORMAL && self.store.valid()
+        &&& hash_map_inv(&self.memo)
         &&& forall |i:int| 0<=i<n ==> {
             let c=#[trigger] self.cells@[i];
             let g=c.group;
             &&& c.legal(ids) && g<=i
             &&& i<self.roots ==> g==0
+            &&& i>=self.roots ==> Self::charged(self.index(),ids,g,i)
+            &&& g>0 ==> self.cells@[g as int].group==g
         }
-        &&& forall |i:int| self.roots<=i<n ==> #[trigger] self.charged(ids,i)
         &&& forall |k:Cache| self.index().contains_key(k) ==> {
             let i=#[trigger] self.index()[k] as int;
             &&& i<n && ids[i].0==k.0
             &&& if k.1 {
-                self.cells@[i].group==i && self.cells@[i].formals==k.2+1 && exists |q:Interface| #[trigger] crate::packet::stamp(q.0@)==k.3 && q.fits(false,k.2 as nat)
-            } else {self.cells@[i].group==k.2 && k.3.len()==0}
+                self.cells@[i].group==i && self.cells@[i].formals==k.2+1 && exists |q:Interface,n:Names| #[trigger] q.stamp(n)==k.3 && n.objects@.len()==k.2 && q.fits(false,n)
+            } else {self.cells@[i].group==k.2 && (k.2==0 || k.2<i) && k.3.len()==0}
         }
     }
 }
@@ -325,7 +321,7 @@ impl Kernel {
     }
     spec fn retained(self,z:Self,r:Reader)->bool {
         let k=(r.0.0,r.1);
-        &&& self.frames.items@.is_prefix_of(z.frames.items@) && self.agenda@<=z.rows.facts()
+        &&& self.frames.items@.is_prefix_of(z.frames.items@) && self.agenda@<=z.rows.facts() && self.frames.edges.extends(z.frames.edges)
         &&& self.frames.edges@.get(k)==z.frames.edges@.get(k)
         &&& forall |n:crate::index::Node| #[trigger] self.rows.listens(n,r) ==>
             z.rows.listens(n,r) && crate::index::history(self.rows.history(),n)==crate::index::history(z.rows.history(),n)
@@ -368,7 +364,7 @@ impl Kernel {
             self.rows.ready@.contains(s) || n<=s.0.0 && task(s,c,z.frames.items@)
     }
     spec fn progress(self,z:Self,r:Reader,c:Code)->bool {
-        &&& self.grows(z,c)
+        &&& self.grows(z,c) && self.frames.edges.extends(z.frames.edges)
         &&& forall |s:Site| s!=(r.0.0,r.1) ==>
             #[trigger] z.frames.edges@.get(s)==self.frames.edges@.get(s)
         &&& self.rows.watchers()<=z.rows.watchers()
@@ -388,12 +384,9 @@ impl Kernel {
 
 verus! {
 #[verifier::inline]
-spec fn renamed(a:Store,b:Store,x:Seq<OriginId>,y:Seq<OriginId>,id:InstanceId)->bool {
-    forall |i:int| 0<=i<y.len() ==> {
-        let o=#[trigger] y[i];
-        if i==x.len() {o==OriginId::module(id.0 as usize)}
-        else { o.0.0==u32::MAX && o.0.1==a.source@.len()+i && !a.knows(o) && b.knows(o) && b.knows(x[i]) && b.source@[o.0.1 as int]==x[i] && b.home(o)==b.home(x[i]) }
-    }
+spec fn renamed(n:nat,y:Seq<OriginId>,id:InstanceId)->bool {
+    forall |i:int| 0<=i<y.len() ==> #[trigger] y[i]==if i==n {OriginId::module(id.0 as usize)}
+        else {OriginId(((FORMAL+id.0) as u32,i as u32))}
 }
 }
 
@@ -405,41 +398,9 @@ spec fn connects(id:InstanceId,a:Roots,out:Seq<Slot>,n:int,k:int,z:Facts)->bool 
     }
     &&& forall |j:int| 0<=j<k ==> z.contains(Fact::Consume(id.ports()[j].1,Use::Copy(#[trigger] out[j])))
 }
-type Allocation=(u32,usize,usize);
-type Fresh=Map<Allocation,OriginId>;
-impl Tables {
-    spec fn separate(self)->bool {
-        let m=self.created@;
-        &&& hash_map_inv(&self.created)
-        &&& forall |i:Allocation,j:Allocation| m.contains_key(i) && m.contains_key(j) &&
-            (#[trigger] m[i]).0.1==(#[trigger] m[j]).0.1 ==> i==j
-        &&& forall |k:Allocation| m.contains_key(k) ==> (#[trigger] m[k]).forwarded() &&
-            k.0<self.cells@.len() && (crate::packet::singleton(m[k])==(self.cells@[k.0 as int].group==0)) && self.store.knows(m[k])
-    }
-}
-spec fn points(s:Store,v:OriginId,o:OriginId)->bool {
-    v.forwarded() && s.knows(v) && s.source@[v.0.1 as int]==o
-}
-spec fn relayed(s:Store,m:Fresh,r:Reader,c:Application,start:int,end:int)->bool {
-    forall |i:int| start<=i<end ==> {
-        let k=(r.0.0,r.1,(i-c.formals) as usize);
-        let o=#[trigger] c.names.objects@[i];
-        m.contains_key(k) ==> points(s,m[k],o)
-    }
-}
-spec fn binds(x:Seq<OriginId>,m:Fresh,g:usize,r:Reader,from:Seq<OriginId>,s:Store,y:Seq<OriginId>)->bool {
-    let args=x.push(OriginId::module(g));
-    &&& args.is_prefix_of(y)
-    &&& forall |j:int| args.len()<=j<y.len() ==> {
-        let v=#[trigger] y[j];
-        m.get((r.0.0,r.1,(j-args.len()) as usize))==Some(v)
-            && points(s,v,from[j]) && s.same_producer(v,from[j])
-            && (crate::packet::singleton(v)==(g==0))
-    }
-}
 struct ApplicationStep {
     key:Interface, names:Names, entered:Tables, q:Facts,
-    reply:Interface, exits:[Slot;3], actual:Seq<OriginId>,
+    reply:Interface, exits:[Slot;3],
 }
 impl Tables {
     spec fn bound(self,f:Frames)->bool {
@@ -451,14 +412,28 @@ impl Tables {
     spec fn scanned(f:Frames,c:Code,x:Seq<u32>,i:u32,n:int)->ISet<Site>{
         ISet::new(|s:Site|f.graph(c).site(s) && (x.contains(s.0) || (s.0==i && s.1<n)))
     }
-    spec fn receipt(f:Frames,s:Site)->Receipt {
-        match f.edges@.get(s) {Some(e)=>(e.target.0,e.inputs@),None=>(0,seq![])}
+    #[verifier::opaque]
+    spec fn selected(f:Frames,sites:ISet<Site>,a:Activity)->bool {
+        &&& forall |s:Site| #[trigger] sites.contains(s) && f.edges@.contains_key(s) &&
+            f.edges@[s].inputs@.len()>0 ==> a.0@[f.edges@[s].target.0 as int] is Via
+        &&& forall |i:int| 0<=i<a.0@.len() ==> ((#[trigger] a.0@[i]) matches Ingress::Via(from,j) ==> {
+            let key=(from.0,j);
+            sites.contains(key) && f.edges@.contains_key(key) && f.edges@[key].target.0==i && f.edges@[key].inputs@.len()>0
+        })
     }
-    spec fn receipts(f:Frames,sites:ISet<Site>)->ISet<Receipt> {
-        sites.map(|s:Site|Self::receipt(f,s))
-    }
-    spec fn frontier(self,f:Frames,c:Code,r:usize,x:Seq<bool>,q:Seq<u32>,scanned:ISet<Site>,ok:bool,v:Seq<OriginId>)->bool {
-        &&& x.len()==f.items@.len() && v.len()==self.store.source@.len() && q.no_duplicates()
+    proof fn observe(f:Frames,seen:ISet<Site>,s:Site,a:Activity,b:Activity)
+        requires Self::selected(f,seen,a),
+            match f.edges@.get(s) {
+                None=>a==b,
+                Some(e)=>e.target.0<a.0@.len() && b.0@==a.0@.update(e.target.0 as int,
+                    if e.inputs@.len()>0 {Ingress::Via(InstanceId(s.0),s.1)}
+                    else {let prior=a.0@[e.target.0 as int]; if prior is Dormant {Ingress::Local} else {prior}})
+            }
+        ensures Self::selected(f,seen.insert(s),b)
+    { reveal(Tables::selected); }
+    spec fn frontier(f:Frames,c:Code,r:usize,a:Activity,q:Seq<u32>,scanned:ISet<Site>,ok:bool)->bool {
+        let x=a@;
+        &&& x.len()==f.items@.len() && q.no_duplicates()
         &&& forall |j:int| 0<=j<q.len() ==> #[trigger] q[j]<x.len()
         &&& forall |i:u32| i<x.len() ==> (#[trigger] q.contains(i) == x[i as int])
         &&& forall |i:u32| i<r ==> #[trigger] x[i as int]
@@ -466,68 +441,28 @@ impl Tables {
         &&& forall |s:Site| #[trigger] scanned.contains(s) && f.edges@.contains_key(s)
             ==> x[f.edges@[s].target.0 as int]
         &&& ok == scanned.subset_of(f.edges@.dom())
-        &&& self.selected(Self::receipts(f,scanned),v)
-    }
-    spec fn slice(self,k:u32,v:Seq<OriginId>)->Receipt {
-        let c=self.cells@[k as int];
-        (k,v.subrange(c.lower(),c.limit as int))
-    }
-    spec fn intact(self,b:ISet<Receipt>,i:int)->bool {
-        b.all(|p:Receipt|p.1.len()==0 || {
-            let c=self.cells@[p.0 as int];
-            !(c.lower()<=i<c.limit)
-        })
-    }
-    #[verifier::opaque]
-    spec fn selected(self,b:ISet<Receipt>,v:Seq<OriginId>)->bool {
-        &&& v.len()==self.store.source@.len()
-        &&& forall |p:Receipt| #[trigger] b.contains(p) && p.1.len()>0 ==> p.0<self.cells@.len() && b.contains(self.slice(p.0,v))
-        &&& forall |i:int| 0<=i<v.len() && #[trigger] self.intact(b,i) ==> v[i]==self.store.source@[i]
-    }
-    proof fn install(self,b:ISet<Receipt>,p:Receipt,u:Seq<OriginId>,v:Seq<OriginId>)
-        requires self.partition(),self.selected(b,u),v.len()==u.len(),
-            if p.1.len()==0 {u==v} else {
-                let c=self.cells@[p.0 as int];
-                &&& p.0<self.cells@.len() && self.slice(p.0,v)==p
-                &&& forall |i:int| 0<=i<v.len() && !(c.lower()<=i<c.limit) ==> #[trigger] v[i]==u[i]
-            }
-        ensures self.selected(b.insert(p),v)
-    {
-        reveal(Tables::ranges);
-        reveal(Tables::selected);
-        broadcast use ISet::<_>::lemma_iset_all_subset;
-        let a=b.insert(p);
-        assert(b<=a);
-        assert forall |i:int| 0<=i<v.len() && #[trigger] self.intact(a,i) implies v[i]==self.store.source@[i] by {
-            assert(a.contains(p));assert(self.intact(b,i));
-        }
-        assert forall |k:Receipt| #[trigger] a.contains(k) && k.1.len()>0 implies k.0<self.cells@.len() && a.contains(self.slice(k.0,v)) by {
-            if k.0!=p.0 {
-                let c=self.cells@[p.0 as int];
-                let z=self.cells@[k.0 as int];
-                if u!=v {assert(c.precedes(z) || z.precedes(c));}
-                assert(self.slice(k.0,v).1=~=self.slice(k.0,u).1);
-            }
-        }
+        &&& Self::selected(f,scanned,a)
     }
 }
 impl ApplicationStep {
-    spec fn sends(self,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,start:Facts,rows:Transfer,y:Facts,edge:Edge)->bool {
+    #[verifier::opaque]
+    spec fn sends(self,address:u32,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,start:Facts,rows:Transfer,y:Facts,edge:Edge)->bool {
         let w=self.entered;
         let f=self.names.objects@;
         let k=id.0 as int;
         let c=b.cells@[k];
+        let x=crate::packet::reply(f,a.cells@[r.0.0 as int].group,c.names.objects@.len(),address);
         &&& self.key.captures(rows,self.names,v.inputs(v.length()),0,r)
         &&& self.key.rooted(0,f)
         &&& edge.target==id && edge.inputs@==f
-        &&& w.uses(v.template,f.len(),self.key,id)
-        &&& entered(a,w,id,t,*v.body,self.key,f,start,self.q)
+        &&& w.uses(v.template,self.names,self.key,id)
+        &&& entered(a,w,id,t,*v.body,self.key,self.names,start,self.q)
         &&& c.formals==f.len()+1 && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)
         &&& self.reply.captures(rows,c.names,id.ports(),c.formals,r)
         &&& self.reply.rooted(w.cells@[k].names.objects@.len(),c.names.objects@)
-        &&& binds(f,b.created@,a.cells@[r.0.0 as int].group,r,c.names.objects@,b.store,self.actual) && self.actual.len()==c.names.objects@.len()
-        &&& edge.fields@==self.reply.links(c.names.objects@,self.actual,b.store)
-        &&& self.exits@==v.exits() && self.reply.sent(r.0,Some(self.exits),self.actual,b.store,self.q,y)
+        &&& address<FORMAL && x.len()<=u32::MAX
+        &&& edge.fields@==self.reply.links(c.names,x,b.store)
+        &&& self.exits@==v.exits() && self.reply.sent(r.0,Some(self.exits),c.names,x,b.store,self.q,y)
     }
 }
 impl Kernel {
@@ -548,8 +483,8 @@ impl Kernel {
         Invocation{caller:r.0,site:&b.calls@[r.1 as int],template:k,body:&c[k.0 as int]}
     }
     #[verifier::opaque]
-    spec fn exchange(rows:Transfer,y:Facts,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,q:Facts,edge:Edge)->bool {
-        exists |e:ApplicationStep| #[trigger] e.sends(a,b,r,id,v,t,q,rows,y,edge)
+    spec fn exchange(rows:Transfer,y:Facts,address:u32,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,q:Facts,edge:Edge)->bool {
+        exists |e:ApplicationStep| #[trigger] e.sends(address,a,b,r,id,v,t,q,rows,y,edge)
     }
     spec fn delivered(self,h:Self,a:Tables,b:Tables,c:Code,g:Seq<usize>,r:Reader,t:&TypeTable)->bool {
         &&& match self.frames.edges@.get((r.0.0,r.1)) {
@@ -561,7 +496,7 @@ impl Kernel {
                 if self.recursive(r,g,id) {
                     e.inputs@.len()==0 && e.fields@.len()==0 && self.recurrence(a,r,id,v,t,q) && b.member(self.frames.items@,a.cells@[r.0.0 as int].group,v.template)==Some(id.0)
                 } else {
-                    Self::exchange(self.rows,self.agenda@,a,b,r,id,v,t,q,e)
+                    self.frames.edges.offset((r.0.0,r.1)) matches Some(address) && Self::exchange(self.rows,self.agenda@,address,a,b,r,id,v,t,q,e)
                 }
             }
         }

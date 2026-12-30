@@ -1,11 +1,10 @@
 //! Immutable type IDs, alternative sets and projections.
 mod choice;
 mod context;
-pub(crate) use context::{Fields, Filter};
 mod idx;
 mod literals;
 mod records;
-pub(crate) use records::{Cell, Child, Columns, Record};
+pub(crate) use records::{Cell, Child, Columns, Fields, Filter, Record};
 mod representation;
 pub(crate) use choice::{Body, Checked, Need, Recipes, Site, Storage};
 pub(crate) use representation::{Label, same};

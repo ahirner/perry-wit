@@ -1,10 +1,33 @@
 verus! {
+impl Calls {
+    pub(super) closed spec fn offset(self,k:(u32,usize))->Option<u32> {
+        let (i,j)=k;
+        if i>=self.rows@.len() {None} else {
+            let (base,n)=self.rows@[i as int];
+            if j<n && base+j<=u32::MAX {Some((base+j) as u32)} else {None}
+        }
+    }
+    pub(super) closed spec fn valid(self)->bool {
+        &&& self.entries@.len()<=FORMAL
+        &&& forall |i:int| 0<=i<self.rows@.len() ==> {
+            let (b,n)=#[trigger] self.rows@[i]; b+n<=self.entries@.len()
+        }
+        &&& forall |i:int,j:int| 0<=i<self.rows@.len() && 0<=j<self.rows@.len() && i!=j ==> {
+            let (b,n)=#[trigger] self.rows@[i]; let (c,m)=#[trigger] self.rows@[j];
+            n==0 || m==0 || b+n<=c || c+m<=b
+        }
+    }
+    pub(super) open spec fn extends(self,z:Self)->bool {
+        forall |k:(u32,usize)| #[trigger] self.offset(k) is Some ==> z.offset(k)==self.offset(k)
+    }
+    spec fn answer(self,k:(u32,usize))->Option<Edge>{
+        match self.offset(k) {Some(n) if n<self.entries@.len()=>self.entries@[n as int],_=>None}
+    }
+}
 impl View for Calls {
     type V=IMap<(u32,usize),Edge>;
     closed spec fn view(&self)->Self::V {
-        IMap::new(|k:(u32,usize)| k.0<self.0@.len() && k.1<self.0@[k.0 as int]@.len()
-            && self.0@[k.0 as int]@[k.1 as int] is Some,
-            |k:(u32,usize)| self.0@[k.0 as int]@[k.1 as int].unwrap())
+        IMap::new(|k:(u32,usize)|self.answer(k) is Some,|k:(u32,usize)|self.answer(k).unwrap())
     }
 }
 
@@ -23,7 +46,7 @@ impl Frames {
 
 
     pub(super) open spec fn wired(self,c:Code)->bool {
-        &&& self.items@.len()<=u32::MAX && self.known(c)
+        &&& self.items@.len()<=u32::MAX && self.known(c) && self.edges.valid()
         &&& forall |s:(u32,usize)| self.edges@.contains_key(s) ==> (#[trigger] self.edges@[s].target).0<self.items@.len()
     }
     #[verifier::inline]
@@ -168,5 +191,155 @@ impl Candidates {
         }
     }
 
+}
+}
+
+verus! {
+impl View for Activity {
+    type V=Seq<bool>;
+    closed spec fn view(&self)->Seq<bool> { self.0@.map_values(|v:Ingress| v !is Dormant) }
+}
+pub(super) broadcast proof fn activity(a:Activity)
+    ensures #[trigger] a@ == a.0@.map_values(|v:Ingress|v !is Dormant)
+{}
+
+pub(super) type Links=spec_fn(OriginId)->Option<OriginId>;
+impl Frames {
+    pub(super) closed spec fn follow_from(edges:Calls,active:Activity,source:Vec<Vec<OriginId>>,x:OriginId)->Option<OriginId> {
+        let (actor,k)=x.0;
+        if actor<FORMAL {None}
+        else if actor<RETURNED {
+            let i=actor-FORMAL;
+            if i>=active.0@.len() {None} else {
+                match active.0@[i] {
+                    Ingress::Via(from,site)=>match edges@.get((from.0,site)) {
+                        Some(e) if k<e.inputs@.len()=>Some(e.inputs@[k as int]),
+                        _=>None,
+                    },
+                    _=>None,
+                }
+            }
+        } else {
+            let h=actor-(if actor>=GLOBAL {GLOBAL}else{RETURNED});
+            if h>=edges.entries@.len() {None} else {
+                match edges.entries@[h] {
+                    Some(e) if e.target.0<source@.len()=>{
+                        let row=source@[e.target.0 as int]@;
+                        let j=e.inputs@.len()+1+k;
+                        if j<row.len() {Some(row[j])} else {None}
+                    },
+                    _=>None,
+                }
+            }
+        }
+    }
+    pub(super) open spec fn parent(self,x:OriginId)->Option<OriginId> {Self::follow_from(self.edges,self.active,self.source,x)}
+    pub(super) open spec fn parents(self)->Links {
+        let c=self.edges;let a=self.active;let s=self.source;|x:OriginId|Self::follow_from(c,a,s,x)
+    }
+    pub(super) open spec fn owner(self,x:OriginId)->Option<OriginId> {owner(self.parents(),x)}
+}
+type Answer=Option<(OriginId,nat)>;
+spec fn next(a:Answer)->Answer {
+    match a {Some((x,n))=>Some((x,n+1)),None=>None}
+}
+spec fn step(p:Links,x:OriginId,n:nat)->Answer decreases n {
+    if !x.forwarded() {Some((x,0))}
+    else if n==0 || p(x) is None {None}
+    else {next(step(p,p(x).unwrap(),(n-1) as nat))}
+}
+spec fn stamp(x:OriginId)->int { (x.0.0-FORMAL)*4294967296+x.0.1 }
+spec fn resolved(p:Links,n:nat)->Set<int>{
+    vstd::set_lib::set_int_range(0,u64::MAX as int).filter(|i:int|
+        exists |x:OriginId| x.forwarded() && #[trigger] stamp(x)==i && step(p,x,n) is Some)
+}
+proof fn stable(p:Links,n:nat,x:OriginId)
+    ensures step(p,x,n) is Some ==> step(p,x,n+1)==step(p,x,n) && step(p,x,n).unwrap().1<=n
+    decreases n
+{
+    if n>0 && x.forwarded() && p(x) is Some {stable(p,(n-1) as nat,p(x).unwrap());}
+}
+proof fn gain(p:Links,n:nat,x:OriginId)
+    requires step(p,x,n)!=step(p,x,n+1)
+    ensures resolved(p,n+1).len()>n
+    decreases n
+{
+    stable(p,n,x);
+    let i=stamp(x);
+    let a=resolved(p,n);
+    let b=resolved(p,n+1);
+    assert(x.forwarded() && p(x) is Some);
+    if n>0 {gain(p,(n-1) as nat,p(x).unwrap());}
+    assert(!a.contains(i)) by {
+        if a.contains(i) {
+            let y=choose |y:OriginId| y.forwarded() && #[trigger] stamp(y)==i && step(p,y,n) is Some;
+            assert(x==y);
+        }
+    }
+    assert(0<=i<u64::MAX);
+    assert(step(p,x,n+1) is Some);
+    assert(b.contains(i));
+    assert(a.insert(i)<=b) by {
+        assert forall |j:int| a.contains(j) implies b.contains(j) by {
+            let y=choose |y:OriginId| y.forwarded() && #[trigger] stamp(y)==j && step(p,y,n) is Some;
+            stable(p,n,y);
+        }
+    }
+    vstd::set_lib::lemma_len_subset(a.insert(i),b);
+}
+pub(super) closed spec fn owner(p:Links,x:OriginId)->Option<OriginId> {
+    match step(p,x,u64::MAX as nat) {Some((v,_))=>Some(v),_=>None}
+}
+proof fn relay(p:Links,x:OriginId)
+    requires x.forwarded()
+    ensures step(p,x,u64::MAX as nat)==if p(x) is Some {next(step(p,p(x).unwrap(),u64::MAX as nat))}else{None},
+        p(x) is Some ==> owner(p,x)==owner(p,p(x).unwrap())
+{
+    let n=u64::MAX as nat;
+    if step(p,x,n)!=step(p,x,n+1) {
+        gain(p,n,x);
+        vstd::set_lib::lemma_int_range(0,n as int);
+        let all=vstd::set_lib::set_int_range(0,n as int);
+        assert(resolved(p,n+1)<=all);
+        vstd::set_lib::lemma_len_subset(resolved(p,n+1),all);
+    }
+}
+}
+
+verus! {
+type Site=(u32,usize);
+impl Frames {
+    pub(super) closed spec fn routed(self)->bool {
+        let c=self.edges;
+        &&& forall |s:Site,t:Site| #[trigger] c.offset(s) is Some && c.offset(s)==#[trigger] c.offset(t) ==> s==t
+        &&& forall |s:Site,i:u32,b:bool| c@.contains_key(s) ==> {
+            let e=c@[s];
+            let j=e.inputs@.len()+1+i;
+            let x=#[trigger] OriginId::returned(c.offset(s).unwrap(),i,b);
+            let k=e.target.0 as int;
+            &&& c.offset(s) is Some && c.offset(s).unwrap()<FORMAL
+            &&& k<self.source@.len() && j<self.source@[k]@.len() ==> {
+                let v=self.source@[k]@[j];
+                self.parent(x)==Some(v) && self.owner(x)==self.owner(v)
+            }
+        }
+        &&& forall |a:InstanceId,i:u32| a.0<FORMAL && a.0<self.active.0@.len() ==> {
+            let x=#[trigger] OriginId::input(a,i);
+            match self.active.0@[a.0 as int] {
+                Ingress::Via(o,j)=>match c@.get((o.0,j)) {
+                    Some(e) if i<e.inputs@.len()=>self.parent(x)==Some(e.inputs@[i as int]) && self.owner(x)==self.owner(e.inputs@[i as int]),
+                    _=>true,
+                },
+                _=>true,
+            }
+        }
+    }
+    pub(super) proof fn certify(self)
+        requires self.edges.valid()
+        ensures self.routed()
+    {
+        assert forall |x:OriginId| x.forwarded() && #[trigger] self.parent(x) is Some implies
+            self.owner(x)==self.owner(self.parent(x).unwrap()) by { relay(self.parents(),x); }
+    }
 }
 }

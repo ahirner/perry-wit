@@ -1,14 +1,10 @@
 use super::{
-    Idx,
-    root::{Addressing, Directories},
-};
-use super::{
     Slot,
     arithmetic::{Apply, Binary, Operand},
     member::{Access, Key, Object, Port, Reference},
     property::{Part, Property, Provenance, Selector, Value},
 };
-use crate::engine::types::{Aggregate, TyKind, TypeTable};
+use crate::engine::types::{Aggregate, Fields, TyKind, TypeTable};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Use {
@@ -63,13 +59,8 @@ impl Fact {
 }
 
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self!=other,crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
-    pub(super) fn interact(
-        self,
-        other: Self,
-        t: &TypeTable,
-        dirs: &mut Directories,
-    ) -> Option<Self> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self!=other,old(dirs).ready(t),ensures final(dirs).ready(t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
+    pub(super) fn interact(self, other: Self, t: &TypeTable, dirs: &mut Fields) -> Option<Self> {
         use Fact::*;
         proof_decl! {reveal(interaction);}
         match (self, other) {
@@ -139,8 +130,8 @@ fn observe(site: Access) -> Fact {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,v,f)))]
-fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Directories) -> Option<Fact> {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(dirs).ready(t),ensures final(dirs).ready(t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,v,f)))]
+fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact> {
     use crate::engine::types::Ty;
     use Fact::*;
     let out = rule.output();
@@ -198,8 +189,7 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Directories) -> Option
                 | TyKind::Fixed(Aggregate::Record(id)),
             ) = (key, k)
             {
-                let fields = Addressing::declared(t, id, dirs);
-                let known = fields.get(&(n.index() as u32)) == Some(&true);
+                let known = t.required(dirs, id, n);
                 let fallback = match k {
                     TyKind::Instance(owner, _) if !known => {
                         Value::dynamic(Provenance::Inherited(owner, n))

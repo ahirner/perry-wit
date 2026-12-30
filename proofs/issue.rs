@@ -106,7 +106,7 @@ impl Bodies {
 impl<'a> Emission<'a> {
     pub(super) open spec fn ready(self)->bool {
         let v=*self.frames;
-        &&& v.positions@.len()<=u32::MAX && vstd::std_specs::hash::hash_map_inv(&v.groups)
+        &&& v.positions@.len()<=u32::MAX
         &&& forall |i:int| 0<=i<v.plans@.len() ==> {
             let b=#[trigger] v.plans@[i];
             let j=b.owner.0 as int;
@@ -215,11 +215,11 @@ impl<'a> Instructions<'a> {
     spec fn body(self)->Summary { self.dispatch.code@[self.plan.template.index() as int] }
     pub(super) closed spec fn factory(self)->Option<(OriginId,crate::TemplateId,Self)> {
         let f=*self.dispatch.frames;
-        let home=match self.plan.receiver {Some(o)=>crate::relation::owner(f.origins@,o),None=>None};
+        let home=self.plan.receiver;
         match home {
-            Some(OriginId((i,pc))) if self.body().environment@.len()>0 && f.groups@.contains_key(i)
-                && f.groups@[i]@.len()>0 && f.has(f.groups@[i]@[0])=>{
-                let p=Self{dispatch:self.dispatch,plan:&f.chosen(f.groups@[i]@[0]),pc:0};
+            Some(OriginId((i,pc))) if self.body().environment@.len()>0 && i<f.groups@.len()
+                && f.groups@[i as int]@.len()>0 && f.has(f.groups@[i as int]@[0])=>{
+                let p=Self{dispatch:self.dispatch,plan:&f.chosen(f.groups@[i as int]@[0]),pc:0};
                 let t=self.plan.template;
                 let es=p.body().effects@;
                 if pc<es.len() && (es[pc as int] matches Effect::Allocate(_,k) &&

@@ -23,14 +23,6 @@ pub(super) closed spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Prop
         _=>false,
     }
 }
-pub(super) open spec fn table(m:&HashMap<u32,bool>,xs:Seq<crate::ObjectProp>)->bool {
-    hash_map_inv(m) && forall |n:crate::NameId| #[trigger] m@.contains_key(n.at() as u32)==xs.any(|f:crate::ObjectProp|f.name==n) &&
-        ((m@.contains_key(n.at() as u32) && m@[n.at() as u32])==xs.any(|f:crate::ObjectProp|f.name==n && !f.optional))
-}
-pub(super) closed spec fn current(m:&Directories,t:&TypeTable)->bool {
-    hash_map_inv(m) && forall |p:PropertiesId| #[trigger] m@.contains_key(p.0) ==>
-        table(&*m@[p.0],t.data.props(p))
-}
 pub(super) closed spec fn getter(t:&TypeTable,h:pliron::r#type::TypeHandle,n:crate::NameId)->Option<Getter>{
     let s=t.spelling(n);
     if t.form(t.buffer)==crate::TyKind::Native(h) {
@@ -50,7 +42,7 @@ impl Addressing {
     }
     pub(super) closed spec fn permits(self,k:Property)->bool {
         match (self,k) {
-            (Addressing::Fields(m),Property::Field(n))=>(*m)@.contains_key(n.at() as u32),
+            (Addressing::Fields(m),Property::Field(n))=>(*m)@.contains_key(n.at()),
             (Addressing::Tuple(len),Property::Item(i))=>i<len,
             (Addressing::Array,Property::Item(_))=>true,
             _=>false,

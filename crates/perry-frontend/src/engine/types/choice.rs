@@ -97,7 +97,8 @@ impl TypeTable {
         self.permission(arms, self.enclose(arms), need)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,out)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,out),
+        out.storage.present matches Storage::Composite(b) ==> *b matches Body::Values(_,r) ==> r.keyed()))]
     pub(crate) fn decide(&self, arms: &[Ty], need: Need) -> Decision {
         let seen = self.enclose(arms);
         let read = seen.read();
@@ -135,6 +136,7 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out matches Some(body) ==> self.combination(payload,arms@,body),
+        out matches Some(Body::Values(_,r)) ==> r.keyed(),
         self.supported(payload,arms@) ==> out.is_some()
     ))]
     fn combined(&self, payload: Class, arms: &[Ty]) -> Option<Body> {

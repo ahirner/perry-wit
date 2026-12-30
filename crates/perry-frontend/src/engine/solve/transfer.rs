@@ -32,8 +32,7 @@ pub(super) struct Emission<'a> {
 }
 
 pub(super) struct Bodies {
-    pub(super) origins: Vec<crate::engine::relation::OriginId>,
-    pub(super) groups: HashMap<u32, Postings<InstanceId>>,
+    pub(super) groups: Vec<Postings<InstanceId>>,
     pub(super) plans: Vec<FramePlan>,
     pub(super) positions: Vec<usize>,
 }
@@ -145,17 +144,16 @@ struct Layouts<I> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires d.ready(),d.resolved(),
-    old(work).valid(),derived::<I>(old(index)@,d,old(work).nodes@),i<old(work).nodes@.len(),
+    old(work).valid(d.frames.items@.len()),derived::<I>(old(index)@,d,old(work).nodes@),i<old(work).nodes@.len(),
     old(index).valid(d.types),old(layouts).current(old(index)@,d.types),
     ensures out matches Ok(p) ==> {
         let w=final(work).nodes@;
-        &&& final(work).valid() && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(index)@,d,w)
-        &&& Observations(old(index)@,origins@).arranges::<I>(d,w,i as int,p)
+        &&& final(work).valid(d.frames.items@.len()) && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(index)@,d,w)
+        &&& Observations(old(index)@).arranges::<I>(d,w,i as int,p)
         &&& old(index).same(*final(index)) && final(layouts).current(final(index)@,d.types)
     }
 ))]
 fn frame<I: Interner>(
-    origins: &[crate::engine::relation::OriginId],
     index: &mut Index,
     d: &Dispatch<'_>,
     work: &mut Contexts,
@@ -165,7 +163,7 @@ fn frame<I: Interner>(
     let id = InstanceId(i as u32);
     let node = &work.nodes[i];
     let owner = node.actor;
-    proof_decl! {reveal(Observations::delivered);let ghost obs=Observations(old(index)@,origins@);let ghost x=*node;}
+    proof_decl! {reveal(Observations::delivered);let ghost obs=Observations(old(index)@);let ghost x=*node;}
     let t = d.types;
     let summary = &d.code[d.frames.items[owner.index()].index()];
     let original = owner.resolve(Place::Result);
@@ -209,9 +207,9 @@ fn frame<I: Interner>(
                 Evidence::One(Value {
                     origin: Provenance::Object(id),
                     ..
-                }) => Some(id),
+                }) => d.frames.original(id),
                 Evidence::Mixed if !summary.environment.is_empty() => {
-                    index.factory(at, t, origins, &d.frames.active)
+                    index.factory(at, t, d.frames)
                 }
                 _ => None,
             };
@@ -304,7 +302,7 @@ fn frame<I: Interner>(
         }
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-        work.valid(),derived::<I>(old(index)@,d,work.nodes@),
+        work.valid(d.frames.items@.len()),derived::<I>(old(index)@,d,work.nodes@),
         old(work).nodes@.is_prefix_of(work.nodes@),calls@.len()==j,
         layouts.current(index@,t),
         old(index).same(*index),obs.routes(d,work.nodes@,owner,registers@,calls@)
@@ -337,7 +335,7 @@ impl Transfer {
         roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.graph(d.code@).reachable(roots,d.frames.active@),
         ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
         out matches Ok(v) ==> {
-            &&& v.origins==origins && d.resolved() && v.compact()
+            &&& d.resolved() && v.compact()
             &&& (Emission{frames:&v,code:d.code,types:d.types}).ready()
             &&& final(self).valid(d.types) && old(self).handoff::<I>(d,v,roots)
         }
@@ -348,7 +346,6 @@ impl Transfer {
         d: &Dispatch<'_>,
         native: I,
         roots: usize,
-        origins: Vec<crate::engine::relation::OriginId>,
     ) -> Result<Bodies, I::Error> {
         let t = d.types;
         let mut layouts = Layouts {
@@ -359,7 +356,7 @@ impl Transfer {
         let n = d.frames.items.len();
         let mut plans = Vec::with_capacity(n);
 
-        let mut work = Contexts::new(roots);
+        let mut work = Contexts::new(roots, n);
         let mut i = 0;
         proof_decl! {
             assert(derived::<I>(old(self).index@,d,work.nodes@)) by {
@@ -374,11 +371,11 @@ impl Transfer {
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self.valid(t),self.index@==old(self).index@,self.readers==old(self).readers,self.ready==old(self).ready,
             layouts.current(self.index@,t),
-            work.valid(),derived::<I>(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@,origins@),
+            work.valid(d.frames.items@.len()),derived::<I>(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@),
             decreases u32::MAX-i))]
         while i < work.nodes.len() {
             proof_decl! {let ghost before=work.nodes@;}
-            let plan = frame::<I>(&origins, &mut self.index, d, &mut work, i, &mut layouts)?;
+            let plan = frame::<I>(&mut self.index, d, &mut work, i, &mut layouts)?;
             plans.push(plan);
             proof_decl! {
                 assert forall |u:int| 0<=u<roots implies (#[trigger] work.nodes@[u]).actor==InstanceId(u as u32) && work.nodes@[u].initial()
@@ -391,7 +388,7 @@ impl Transfer {
             let ghost ps=plans@;
         }
         let candidates = Candidates { items: plans };
-        let out = candidates.pack(origins, work.groups);
+        let out = candidates.pack(work.groups);
         proof_decl! {old(self).realize::<I>(d,w,ps,out,roots);}
         Ok(out)
     }
@@ -447,12 +444,8 @@ impl Transfer {
 impl Candidates {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.graph(),self.items@.len()<=u32::MAX,
         forall |i:int| live(self.items@,i) ==> (#[trigger] self.items@[i]).owner.0==i,
-        ensures out.origins==origins, out.groups==groups,out.represents(self.items@),out.compact()))]
-    fn pack(
-        self,
-        origins: Vec<crate::engine::relation::OriginId>,
-        groups: HashMap<u32, Postings<InstanceId>>,
-    ) -> Bodies {
+        ensures out.groups==groups,out.represents(self.items@),out.compact()))]
+    fn pack(self, groups: Vec<Postings<InstanceId>>) -> Bodies {
         let mut positions = self.partition();
         proof_decl! { let ghost leaders=positions@; }
         let plans = self.items;
@@ -475,7 +468,6 @@ impl Candidates {
             i += 1;
         }
         let out = Bodies {
-            origins,
             groups,
             plans: unique,
             positions,

@@ -452,8 +452,8 @@ impl<'a> Instructions<'a> {
             return None;
         }
         let frames = self.dispatch.frames;
-        let (owner, pc) = self.plan.receiver?.original(&frames.origins)?.0;
-        let actor = *frames.groups.get(&owner)?.as_slice().first()?;
+        let (owner, pc) = self.plan.receiver?.0;
+        let actor = *frames.groups.get(owner as usize)?.as_slice().first()?;
         let i = *frames.positions.get(actor.index())?;
         let plan = frames.plans.get(i)?;
         let parent = Self::new(self.dispatch, plan.owner);

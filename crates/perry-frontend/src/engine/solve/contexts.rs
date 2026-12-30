@@ -20,7 +20,7 @@ pub(super) struct Context {
 
 pub(super) struct Contexts {
     pub(super) nodes: Vec<Context>,
-    pub(super) groups: HashMap<u32, Postings<InstanceId>>,
+    pub(super) groups: Vec<Postings<InstanceId>>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -130,15 +130,15 @@ impl Index {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Contexts {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires roots<=u32::MAX,ensures
-        out.valid(),out.nodes@.len()==roots,starts(out.nodes@,roots)))]
-    pub(super) fn new(roots: usize) -> Self {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires roots<=total<=u32::MAX,ensures
+        out.valid(total as nat),out.nodes@.len()==roots,starts(out.nodes@,roots)))]
+    pub(super) fn new(roots: usize, total: usize) -> Self {
         proof_decl! {reveal(located);}
         let mut work = Self {
-            nodes: Vec::with_capacity(roots),
-            groups: HashMap::default(),
+            nodes: Vec::with_capacity(total),
+            groups: Vec::with_capacity(total),
         };
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant work.valid(),work.nodes@.len()==i,starts(work.nodes@,i)))]
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant work.valid(i as nat),work.nodes@.len()==i,starts(work.nodes@,i)))]
         for i in 0..roots {
             let actor = InstanceId(i as u32);
             work.nodes.push(Context {
@@ -148,12 +148,16 @@ impl Contexts {
             });
             let mut ids = Postings::empty();
             ids.push(actor);
-            work.groups.insert(actor.0, ids);
+            work.groups.push(ids);
+        }
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant work.valid(_i as nat),work.nodes@.len()==roots,starts(work.nodes@,roots)))]
+        for _i in roots..total {
+            work.groups.push(Postings::empty());
         }
         work
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),old(index).valid(d.types),d.ready(),d.resolved(),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.frames.items@.len()),old(index).valid(d.types),d.ready(),d.resolved(),
         derived::<I>(old(index)@,d,old(self).nodes@),i<old(self).nodes@.len(),
         forall |a:RegisterPlan| #[trigger] registers@.contains(a) ==> a.authorized::<I>(old(index)@,d.types),
         registers@.len()==d.summary(old(self).nodes@[i as int].actor.0 as int).requests@.len(),
@@ -161,7 +165,7 @@ impl Contexts {
         ensures out matches Some(id) ==> {
             let w=final(self).nodes@;
             let x=w[i as int].actor;
-            &&& old(index).same(*final(index)) && final(self).valid() && old(self).nodes@.is_prefix_of(w)
+            &&& old(index).same(*final(index)) && final(self).valid(d.frames.items@.len()) && old(self).nodes@.is_prefix_of(w)
             &&& derived::<I>(old(index)@,d,w)
             &&& id.0<w.len() && w[id.0 as int].key(old(index)@,d)==d.request(old(index)@,x,j,crate::instances::handles(registers@))
         }))]
@@ -181,20 +185,20 @@ impl Contexts {
             aliases: HashMap::default(),
         };
         proof_decl! {
-            reveal(located);
             let ghost w=self.nodes@;
             let ghost p=index@;
             let ghost g=self.groups@;
-            let ghost owner=w[i as int].actor;
             assert(request.basis(d));
         }
-        let group = self.groups.entry(actor.0).or_insert(Postings::empty());
+        let group = self.groups[actor.index()].as_slice();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(index).same(*index)))]
-        for h in 0..group.as_slice().len() {
-            let id = group.as_slice()[h];
-            let seen = &self.nodes[id.index()];
-            proof_decl! {assert(g.contains_key(actor.0));assert(g[actor.0]@[h as int]==id);}
-            if index.matches(d, &request, seen) {
+        for h in 0..group.len() {
+            let id = group[h];
+            proof_decl! {assert(id.0<w.len() && w[id.0 as int].actor==actor) by {
+                reveal(located);
+                assert(g[actor.0 as int]@[h as int]==id);
+            }}
+            if index.matches(d, &request, &self.nodes[id.index()]) {
                 return Some(id);
             }
         }
@@ -202,7 +206,7 @@ impl Contexts {
             return None;
         }
         let id = InstanceId(self.nodes.len() as u32);
-        group.push(id);
+        self.groups[actor.index()].push(id);
         let owner = self.nodes[i].actor;
         let result = index.crossing(d, &request, c.body.arity);
         if let (Some(_), Some(edge)) = (result, d.frames.edges.at(owner, j)) {
@@ -238,8 +242,8 @@ impl Contexts {
         self.nodes.push(request);
         proof_decl! {
             let ghost z=self.nodes@;
-            reveal(Context::applies);
-            assert(w[i as int].applies(p,d,request,j,registers@));
+            assert(located(z,self.groups@)) by {reveal(located);}
+            assert(w[i as int].applies(p,d,request,j,registers@)) by {reveal(Context::applies);}
             assert(w.contains(w[i as int]));
             assert(request.follows(p,d,w)) by {reveal(Context::follows);}
             assert forall |k:int| 0<=k<=w.len() implies #[trigger] z.take(k)==w.take(k) by {

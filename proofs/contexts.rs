@@ -5,7 +5,7 @@ use crate::index::{published,evidence};
 pub(super) type Key=(u32,Seq<Option<TypeHandle>>);
 type History=Seq<crate::fact::Fact>;
 type Aliases=Map<(u32,u32),Slot>;
-type Groups=Map<u32,Postings<InstanceId>>;
+type Groups=Seq<Postings<InstanceId>>;
 pub(super) open spec fn heap(p:History,s:Slot,t:&TypeTable)->Option<OriginId> {
     match evidence(published(p,s)) {
         Evidence::One(Value {ty,origin:Provenance::Object(id)}) if t.form(ty) is Fixed || t.form(ty) is RecordLiteral || t.form(ty) is Instance || t.form(ty) is ListLiteral || t.form(ty) is PromiseView=>Some(id),
@@ -108,14 +108,13 @@ pub(super) open spec fn starts(w:Seq<Context>,roots:usize)->bool {
 }
 #[verifier::opaque]
 pub(super) open spec fn located(w:Seq<Context>,m:Groups)->bool {
-    &&& forall |i:u32| m.contains_key(i) ==> (#[trigger] m[i])@.len()>0
-    &&& forall |i:u32,j:int| m.contains_key(i) && 0<=j<m[i]@.len() ==> {
+    &&& forall |i:int,j:int| 0<=i<m.len() && 0<=j<m[i]@.len() ==> {
         let k=(#[trigger] m[i]@[j]).0 as int;
         k<w.len() && w[k].actor.0==i
     }
     &&& forall |u:int| 0<=u<w.len() ==> {
-        let k=(#[trigger] w[u]).actor.0;
-        m.contains_key(k) && m[k]@[0].0<=u
+        let k=(#[trigger] w[u]).actor.0 as int;
+        k<m.len() && m[k]@.len()>0 && m[k]@[0].0<=u
     }
 }
 use crate::engine::construction::Interner;
@@ -141,8 +140,8 @@ pub(super) open spec fn derived<I:Interner>(p:History,d:&Dispatch,w:Seq<Context>
     }
 }
 impl Contexts {
-    pub(super) open spec fn valid(self)->bool {
-        hash_map_inv(&self.groups) && located(self.nodes@,self.groups@) && self.nodes@.len()<=u32::MAX
+    pub(super) open spec fn valid(self,n:nat)->bool {
+        self.groups@.len()==n && located(self.nodes@,self.groups@) && self.nodes@.len()<=u32::MAX
     }
 }
 }

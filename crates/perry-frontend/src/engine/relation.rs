@@ -37,19 +37,25 @@ impl OriginId {
         Self((owner.0, site))
     }
 
-    /// The final two frame ids distinguish returned module allocations from local aliases.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.shared()))]
     pub(crate) fn shared(self) -> bool {
         (self.0.0 == 0 && self.0.1 != u32::MAX)
-            || self.0.0 == u32::MAX - 1
-            || (self.0.0 < u32::MAX - 2
-                && INPUT_BASE <= self.0.1
-                && self.0.1 < u32::MAX - LOCAL_LIMIT)
+            || self.0.0 >= GLOBAL
+            || (self.0.0 < FORMAL && INPUT_BASE <= self.0.1 && self.0.1 < u32::MAX - LOCAL_LIMIT)
     }
-
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.forwarded()))]
     pub(crate) fn forwarded(self) -> bool {
-        self.0.0 >= u32::MAX - 1
+        self.0.0 >= FORMAL
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(requires actor.0<FORMAL,returns Self::input(actor,k)))]
+    pub(crate) fn input(actor: InstanceId, k: u32) -> Self {
+        Self((FORMAL + actor.0, k))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(requires site<FORMAL,returns Self::returned(site,k,global)))]
+    pub(crate) fn returned(site: u32, k: u32, global: bool) -> Self {
+        Self(((if global { GLOBAL } else { RETURNED }) + site, k))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::module(group)))]
@@ -73,6 +79,15 @@ pub(crate) const LOCAL_LIMIT: Register = 0x2000_0000;
 /// Adapter parameter origins sit between allocation sites and async call results.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const INPUT_BASE: Register = u32::MAX - 2 * LOCAL_LIMIT;
+
+/// The first word identifies an actor, a formal of that actor, or a call site
+/// returning a local or module object. The second word is its relative position.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const FORMAL: u32 = 0x4000_0000;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const RETURNED: u32 = 2 * FORMAL;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const GLOBAL: u32 = 3 * FORMAL;
 
 impl InstanceId {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires r<LOCAL_LIMIT,returns self.at((LOCAL_LIMIT+r) as u32)))]
@@ -114,20 +129,5 @@ impl InstanceId {
             source: self.resolve(source),
             target: to.resolve(target),
         }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl OriginId {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==owner(refs@,self)))]
-    pub(crate) fn original(self, refs: &[Self]) -> Option<Self> {
-        let mut x = self;
-        let mut left = refs.len();
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant step(refs@,x,left as nat)==owner(refs@,self),decreases left))]
-        while x.forwarded() {
-            left = left.checked_sub(1)?;
-            x = *refs.get(x.0.1 as usize)?;
-        }
-        Some(x)
     }
 }

@@ -1,8 +1,23 @@
 use super::{Idx, InstanceId, TemplateId};
+use crate::engine::relation::OriginId;
+
+use crate::engine::relation::{FORMAL, GLOBAL, RETURNED};
+
+#[derive(Clone, Copy)]
+pub(super) enum Ingress {
+    Dormant,
+    Local,
+    Via(InstanceId, usize),
+}
+
+#[derive(Default)]
+pub(super) struct Activity(pub(super) Vec<Ingress>);
+
 #[derive(Default)]
 pub(super) struct Frames {
     pub(super) items: Vec<TemplateId>,
-    pub(super) active: Vec<bool>,
+    pub(super) active: Activity,
+    pub(super) source: Vec<Vec<OriginId>>,
     pub(super) homes: super::HashMap<(u32, u32), super::Slot>,
     pub(super) edges: Calls,
 }
@@ -14,46 +29,73 @@ pub(super) struct Edge {
 }
 
 #[derive(Default)]
-pub(super) struct Calls(Vec<Vec<Option<Edge>>>);
+pub(super) struct Calls {
+    rows: Vec<(u32, u32)>,
+    entries: Vec<Option<Edge>>,
+}
 
 impl Calls {
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires site<width,
-        ensures final(self)@==match edge{Some(x)=>old(self)@.insert((owner.0,site),x),None=>old(self)@.remove((owner.0,site))}))]
-    pub(super) fn link(
-        &mut self,
-        owner: InstanceId,
-        site: usize,
-        width: usize,
-        edge: Option<Edge>,
-    ) {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),site<width,
+        ensures out matches Some(k) ==> {
+            &&& final(self).valid() && old(self)@==final(self)@
+            &&& final(self).offset((owner.0,site))==Some(k) && k<FORMAL
+            &&& old(self).extends(*final(self))
+        }))]
+    pub(super) fn reserve(&mut self, owner: InstanceId, site: usize, width: usize) -> Option<u32> {
         let i = owner.index();
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self@==old(self)@,decreases i+1-self.0@.len()))]
-        while self.0.len() <= i {
-            self.0.push(Vec::new());
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.valid(),old(self).extends(*self),self@==old(self)@,decreases i+1-self.rows@.len()))]
+        while self.rows.len() <= i {
+            self.rows.push((0, 0));
             proof_decl! {assert(self@ =~= old(self)@);}
         }
-        let row = &mut self.0[i];
-        if row.is_empty() {
-            row.reserve(width);
+        let (base, n) = self.rows[i];
+        if n > 0 {
+            return if site < n as usize {
+                Some(base + site as u32)
+            } else {
+                None
+            };
         }
-        proof_decl! {let ghost before=row@;}
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant before.is_prefix_of(row@),
-           forall |j:int| before.len()<=j<row@.len() ==> (#[trigger] row@[j]) is None,
-           decreases site+1-row@.len()))]
-        while row.len() <= site {
-            row.push(None);
+        let start = self.entries.len();
+        if width > FORMAL as usize - start {
+            return None;
         }
-        row[site] = edge;
-        proof_decl! {assert(self@ =~= match edge{Some(x)=>old(self)@.insert((owner.0,site),x),None=>old(self)@.remove((owner.0,site))});}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.entries@.len()==start+_j,
+            old(self).entries@.is_prefix_of(self.entries@),old(self).entries@.len()==start,
+            forall |k:int| start<=k<start+_j ==> (#[trigger] self.entries@[k]) is None,
+            self.valid(),self@==old(self)@,old(self).extends(*self)))]
+        for _j in 0..width {
+            self.entries.push(None);
+            proof_decl! {assert(self@ =~= old(self)@);}
+        }
+        self.rows[i] = (start as u32, width as u32);
+        proof_decl! {assert(self@ =~= old(self)@);}
+        Some((start + site) as u32)
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).valid(),old(self).offset((_owner.0,_site))==Some(k),
+        ensures final(self).valid(),old(self).extends(*final(self)),final(self).offset((_owner.0,_site))==Some(k),
+            final(self)@==match edge{Some(x)=>old(self)@.insert((_owner.0,_site),x),None=>old(self)@.remove((_owner.0,_site))}))]
+    pub(super) fn link(&mut self, _owner: InstanceId, _site: usize, k: u32, edge: Option<Edge>) {
+        self.entries[k as usize] = edge;
+        proof_decl! {
+            assert(self@ =~= match edge{Some(x)=>old(self)@.insert((_owner.0,_site),x),None=>old(self)@.remove((_owner.0,_site))});
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self@.get((owner.0,site))==match out {Some(e)=>Some(*e),None=>None}))]
     pub(super) fn at(&self, owner: InstanceId, site: usize) -> Option<&Edge> {
-        self.0.get(owner.index())?.get(site)?.as_ref()
+        let (base, n) = *self.rows.get(owner.index())?;
+        if site >= n as usize {
+            return None;
+        }
+        self.entries
+            .get(base.checked_add(site as u32)? as usize)?
+            .as_ref()
     }
     #[cfg(test)]
     pub(super) fn count(&self) -> usize {
-        self.0.iter().flatten().filter(|e| e.is_some()).count()
+        self.entries.iter().filter(|e| e.is_some()).count()
     }
 }
 
@@ -198,5 +240,62 @@ impl Candidates {
             proof_decl! {assert(next@!=classes@);}
             classes = next;
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Frames {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires x.forwarded(),ensures out==self.parent(x)))]
+    fn follow(&self, x: OriginId) -> Option<OriginId> {
+        let (actor, k) = x.0;
+        if actor < RETURNED {
+            let Ingress::Via(caller, site) = *self.active.0.get((actor - FORMAL) as usize)? else {
+                return None;
+            };
+            let edge = self.edges.at(caller, site)?;
+            Some(*edge.inputs.get(k as usize)?)
+        } else {
+            let site = if actor >= GLOBAL {
+                actor - GLOBAL
+            } else {
+                actor - RETURNED
+            };
+            let edge = self.edges.entries.get(site as usize)?.as_ref()?;
+            let row = self.source.get(edge.target.index())?;
+            if edge.inputs.len() >= row.len() {
+                return None;
+            }
+            let pos = (edge.inputs.len() + 1).checked_add(k as usize)?;
+            Some(*row.get(pos)?)
+        }
+    }
+
+    /// Checkpoints at powers of two detect cycles without a visited set.
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.owner(id)))]
+    pub(super) fn original(&self, id: OriginId) -> Option<OriginId> {
+        let mut x = id;
+        let mut checkpoint = x;
+        let mut n = 0u64;
+        proof_decl! {let ghost p=self.parents();let ghost answer=step(p,id,u64::MAX as nat); stable(p,u64::MAX as nat,id);}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            answer.is_some()==step(p,x,u64::MAX as nat).is_some(),
+            answer is Some ==> {
+                let r=step(p,x,u64::MAX as nat).unwrap();
+                &&& answer.unwrap().0==r.0 && answer.unwrap().1==n+r.1<=u64::MAX
+                &&& step(p,checkpoint,u64::MAX as nat) is Some && step(p,checkpoint,u64::MAX as nat).unwrap().1>=r.1
+            },
+            decreases u64::MAX-n))]
+        while x.forwarded() {
+            proof_decl! {relay(p,x);}
+            n = n.checked_add(1)?;
+            if n & (n - 1) == 0 {
+                checkpoint = x;
+            }
+            x = self.follow(x)?;
+            if x == checkpoint {
+                return None;
+            }
+        }
+        Some(x)
     }
 }

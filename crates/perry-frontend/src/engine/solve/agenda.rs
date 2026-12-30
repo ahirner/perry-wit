@@ -92,7 +92,7 @@ impl Effect {
         final(q).pending@==old(q).pending@+self.batch(b,i as int,group),
         generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,group,z)),
         self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int,group).last(),b,e,r,OriginId((b.0,i as u32))),
-        (self is Allocate && b.0<u32::MAX-2 && (b.0!=0 || group==0)) ==> (
+        (self is Allocate && b.0<crate::engine::relation::FORMAL && (b.0!=0 || group==0)) ==> (
             final(q).pending@.last() matches Fact::Publish(_,Value{origin:Provenance::Object(o),..})
             && (crate::packet::singleton(o)==(group==0))),
         final(q).size()==old(q).size()+self.weight()))]

@@ -530,7 +530,6 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
             &dispatch,
             crate::engine::layout::Layouts::new(&ctx),
             roots.len() + 1,
-            Vec::new(),
         )
         .unwrap()
         .plans;
@@ -743,12 +742,11 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             panic!()
         };
         let owner = InstanceId(
-            *image
+            image
                 .groups
                 .iter()
-                .find(|(_, ids)| ids.as_slice().contains(&owner))
-                .unwrap()
-                .0,
+                .position(|ids| ids.as_slice().contains(&owner))
+                .unwrap() as u32,
         );
         let retained = member::Port::Write(owner.local(read));
         graph.access(program.types, member::Object::Exposed, property, retained);
@@ -763,11 +761,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
         code: &program.code,
     };
     let layouts = crate::engine::layout::Layouts::new(&ctx);
-    let updated = graph
-        .rows
-        .plan(&dispatch, layouts, 1, Vec::new())
-        .unwrap()
-        .plans;
+    let updated = graph.rows.plan(&dispatch, layouts, 1).unwrap().plans;
     for (i, (a, b)) in frames.iter().zip(&updated).enumerate() {
         if changed.contains(&i) {
             assert_eq!(b.captures[0].mode, Mode::Shared);

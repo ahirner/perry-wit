@@ -1,6 +1,157 @@
 use super::Idx;
+use super::TyKind;
 use super::{NameId, ObjectProp, PropertiesId, Ty, TypeTable, unions};
+use crate::engine::postings::Offsets;
 use crate::engine::{HashMap, relation::OriginId};
+use std::rc::Rc;
+
+pub(crate) enum Filter<'a> {
+    Any,
+    Literal(Ty),
+    Writes(&'a [Ty]),
+}
+
+pub(crate) type Columns = HashMap<usize, usize>;
+
+struct Declaration {
+    key: NameId,
+    required: bool,
+    rows: Offsets,
+}
+
+/// One directory per declaration. Only the name index survives into addressing.
+struct Directory {
+    keys: Rc<Columns>,
+    groups: Vec<Declaration>,
+}
+
+pub(crate) struct Fields(HashMap<u32, Directory>);
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Fields {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |t| #[trigger] out.ready(t)))]
+    pub(crate) fn new() -> Self {
+        Self(HashMap::default())
+    }
+}
+
+impl TypeTable {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(self),ensures
+        final(dirs).ready(self),out.represents(self.data.props(p))))]
+    fn directory<'a>(&self, dirs: &'a mut Fields, p: PropertiesId) -> &'a Directory {
+        let id = p.0;
+        if !dirs.0.contains_key(&id) {
+            let fields = self.object_slice(p);
+            let mut keys = Columns::default();
+            keys.reserve(fields.len());
+            let mut groups = Vec::<Declaration>::with_capacity(fields.len());
+            #[cfg_attr(verus_keep_ghost,verus_spec(invariant hash_map_inv(&keys),
+                grouped(keys@,groups@,fields@.take(j as int))))]
+            for j in 0..fields.len() {
+                let key = fields[j].name;
+                proof_decl! { let ghost m=keys@; let ghost g=groups@; }
+                let id = *keys.entry(key.index()).or_insert(groups.len());
+                if id == groups.len() {
+                    groups.push(Declaration {
+                        key,
+                        required: false,
+                        rows: Offsets::empty(),
+                    });
+                }
+                let slot = &mut groups[id];
+                slot.required |= !fields[j].optional;
+                slot.rows.push(j);
+                proof_decl! {
+                    assert forall |n:NameId| #[trigger] positions(keys@,groups@,n)==if key==n{positions(m,g,n).push(j)}else{positions(m,g,n)} by {}
+                }
+            }
+            dirs.0.insert(
+                p.0,
+                Directory {
+                    keys: Rc::new(keys),
+                    groups,
+                },
+            );
+        }
+        dirs.0.get(&id).unwrap()
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(self),ensures final(dirs).ready(self),
+        out==needed(self.data.props(p),key)))]
+    pub(crate) fn required(&self, dirs: &mut Fields, p: PropertiesId, key: NameId) -> bool {
+        let d = self.directory(dirs, p);
+        match d.keys.get(&key.index()) {
+            Some(&i) => d.groups[i].required,
+            None => false,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(self),ensures final(dirs).ready(self),
+        hash_map_inv(&*out),forall |key:NameId| #[trigger] (*out)@.contains_key(key.at())==present(self.data.props(p),key)))]
+    pub(crate) fn field_index(&self, dirs: &mut Fields, p: PropertiesId) -> Rc<Columns> {
+        self.directory(dirs, p).keys.clone()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns test.accepts(self,ty)))]
+    fn allows(&self, test: &Filter<'_>, ty: Ty) -> bool {
+        match test {
+            Filter::Any => true,
+            Filter::Writes(values) => self.covers(ty, values),
+            Filter::Literal(value) => {
+                value.is_empty()
+                    || *value == ty
+                    || !matches!(
+                        self.kind(ty),
+                        TyKind::Literal(_) | TyKind::BooleanLiteral(_) | TyKind::NumberLiteral(_)
+                    )
+            }
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(names).ready(self),
+        ensures final(names).ready(self),
+            out matches Some(x) ==> self.data.props(p).contains(x) && x.name==name && test.accepts(self,x.ty),
+            out.is_some()==(exists |f:ObjectProp| #[trigger] self.data.props(p).contains(f) && f.name==name && test.accepts(self,f.ty))))]
+    pub(crate) fn find_field(
+        &self,
+        names: &mut Fields,
+        p: PropertiesId,
+        pos: usize,
+        name: NameId,
+        test: Filter<'_>,
+    ) -> Option<ObjectProp> {
+        let fields = self.object_slice(p);
+        if pos < fields.len() && fields[pos].name == name && self.allows(&test, fields[pos].ty) {
+            return Some(fields[pos]);
+        }
+        let dir = self.directory(names, p);
+        let offsets = match dir.keys.get(&name.index()) {
+            Some(&id) => dir.groups[id].rows.as_slice(),
+            None => &[],
+        };
+        proof_decl! {
+            assert(offsets@==positions((*dir.keys)@,dir.groups@,name));
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            forall |j:int| 0<=j<i ==> !test.accepts(self,fields@[#[trigger] offsets@[j] as int].ty)
+        ))]
+        for i in 0..offsets.len() {
+            proof_decl! { assert(offsets@.contains(offsets@[i as int])); }
+            let f = fields[offsets[i]];
+            if self.allows(&test, f.ty) {
+                return Some(f);
+            }
+        }
+        proof_decl! {
+            assert forall |f:ObjectProp| #[trigger] fields@.contains(f) && f.name==name implies !test.accepts(self,f.ty) by {
+                let j=fields@.index_of(f);
+                assert(offsets@.contains(j as usize));
+                assert(offsets@[offsets@.index_of(j as usize)]==j);
+            }
+        }
+        None
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
@@ -69,6 +220,7 @@ impl Column {
     pub(crate) fn cell(&self) -> &Cell {
         &self.data
     }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.key()))]
     pub(crate) fn name(&self) -> NameId {
         self.name
@@ -78,41 +230,34 @@ impl Column {
 pub(crate) struct Record {
     pub(crate) fields: Vec<Column>,
     pub(crate) rows: usize,
-}
-
-pub(crate) type Columns = HashMap<usize, usize>;
-
-#[derive(Clone, Copy)]
-enum Input {
-    Keys,
-    Types,
+    pub(crate) keys: Rc<Columns>,
 }
 
 impl Record {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).building(keys),terms@.len()>0,
-        ensures ok==old(self).column(keys,key).0,final(self).building(keys),
-        forall |n| #[trigger] final(self).column(keys,n)==if n==key && ok {
-            (true,join(old(self).column(keys,n).1,terms@.to_set(),child))
-        }else{old(self).column(keys,n)}
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.keyed(),ensures hash_map_inv(&*out),
+        forall |n:NameId| #[trigger] (*out)@.contains_key(n.at())==self.has(n)))]
+    pub(crate) fn columns(&self) -> Rc<Columns> {
+        self.keys.clone()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).building(),terms@.len()>0,
+        ensures ok==old(self).column(key).0,final(self).building(),
+        forall |n| #[trigger] final(self).column(n)==if n==key && ok {
+            (true,join(old(self).column(n).1,terms@.to_set(),child))
+        }else{old(self).column(n)}
     ))]
-    pub(crate) fn write(
-        &mut self,
-        keys: &Columns,
-        key: NameId,
-        terms: &[Ty],
-        child: Option<Child>,
-    ) -> bool {
-        let Some(&j) = keys.get(&key.index()) else {
+    pub(crate) fn write(&mut self, key: NameId, terms: &[Ty], child: Option<Child>) -> bool {
+        let Some(&j) = self.keys.get(&key.index()) else {
             return false;
         };
         self.fields[j].data.include(terms, child);
         true
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.building(_keys),
-        ensures out==(forall |n| (#[trigger] self.column(_keys,n)).0 ==> self.column(_keys,n).1.0.len()>0)
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.building(),
+        ensures out==(forall |n| (#[trigger] self.column(n)).0 ==> self.column(n).1.0.len()>0)
     ))]
-    pub(crate) fn complete(&self, _keys: &Columns) -> bool {
+    pub(crate) fn complete(&self) -> bool {
         let gap = self.fields.iter().position(
             #[cfg_attr(verus_keep_ghost, verus_spec(missing=>ensures missing==(c.data.alternatives@.len()==0)))]
             |c:&Column| ->bool {c.data.alternatives.is_empty()}
@@ -121,7 +266,7 @@ impl Record {
             assert forall |i:int| 0<=i<self.width() implies
                 ((#[trigger] self.fields@[i]).profile().0.len()==0) == (self.fields@[i].data.alternatives@.len()==0)
                 by { self.fields@[i].data.alternatives@.lemma_cardinality_of_empty_set_is_0(); }
-            if let Some(i)=gap {assert(self.column(_keys,self.fields@[i as int].name).0);}
+            if let Some(i)=gap {assert(self.column(self.fields@[i as int].name).0);}
         }
         gap.is_none()
     }
@@ -150,28 +295,33 @@ pub(super) fn wit_field(name: NameId, ty: Ty, optional: bool) -> ObjectProp {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.product(shapes@,out)))]
-    pub(crate) fn merge_records(&self, shapes: &[PropertiesId]) -> Record {
-        self.collect_columns(shapes, Input::Types).0
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.0.building(&out.1),
-        forall |n| #[trigger] out.0.column(&out.1,n)==(present(self.data.props(shape),n),empty())))]
-    pub(crate) fn initial_columns(&self, shape: PropertiesId) -> (Record, Columns) {
-        let (row, keys) = self.collect_columns(std::slice::from_ref(&shape), Input::Keys);
-        proof_decl! {
-            assert forall |n| #[trigger] row.column(&keys,n)==(present(self.data.props(shape),n),empty()) by {
-                let f=|p:PropertiesId|present(self.data.props(p),n);
-                assert(f(seq![shape][0])==f(shape));
-                assert(row.column(&keys,n).1==empty());
-            }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(dirs).ready(self),
+        ensures final(dirs).ready(self),out.building(),
+        forall |n| #[trigger] out.column(n)==(present(self.data.props(shape),n),empty())))]
+    pub(crate) fn initial_columns(&self, shape: PropertiesId, dirs: &mut Fields) -> Record {
+        let dir = self.directory(dirs, shape);
+        let keys = dir.keys.clone();
+        let mut fields = Vec::<Column>::with_capacity(dir.groups.len());
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant fields@.len()==i,
+            forall |j:int| 0<=j<i ==> {let c=#[trigger] fields@[j]; c.name==dir.groups@[j].key && c.data.valid() && c.data@==empty() && !c.readonly && c.required_through==1}))]
+        for i in 0..dir.groups.len() {
+            fields.push(Column {
+                name: dir.groups[i].key,
+                data: Cell::new(),
+                readonly: false,
+                required_through: 1,
+            });
         }
-        (row, keys)
+        proof_decl! { assert(indexed(fields@,(*keys)@,|c:Column|c.name)); }
+        Record {
+            fields,
+            rows: 1,
+            keys,
+        }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures hash_map_inv(&out.1),out.0.rows==shapes@.len(),
-        self.columns(shapes@,seq![],mode,out.1@,out.0.fields@)))]
-    fn collect_columns(&self, shapes: &[PropertiesId], mode: Input) -> (Record, Columns) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.product(shapes@,out),out.keyed()))]
+    pub(crate) fn merge_records(&self, shapes: &[PropertiesId]) -> Record {
         let mut positions = HashMap::<usize, usize>::default();
         let initial = match shapes.first() {
             Some(&p) => self.object_slice(p).len(),
@@ -180,12 +330,12 @@ impl TypeTable {
         let mut fields = Vec::<Column>::with_capacity(initial);
         positions.reserve(initial);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
-            self.columns(shapes@.take(i as int),seq![],mode,positions@,fields@)))]
+            self.columns(shapes@.take(i as int),seq![],positions@,fields@)))]
         for i in 0..shapes.len() {
             let input = self.object_slice(shapes[i]);
             proof_decl! { assert(input@.take(0) =~= seq![]); }
             #[cfg_attr(verus_keep_ghost, verus_spec(invariant hash_map_inv(&positions),
-                self.columns(shapes@.take(i as int),input@.take(j as int),mode,positions@,fields@)))]
+                self.columns(shapes@.take(i as int),input@.take(j as int),positions@,fields@)))]
             for j in 0..input.len() {
                 let item = input[j];
                 let key = item.name;
@@ -202,24 +352,17 @@ impl TypeTable {
                     });
                 }
                 let col = &mut fields[id];
-                match mode {
-                    Input::Keys => col.required_through = 1,
-                    Input::Types => {
-                        unions::extend(&mut col.data.alternatives, self.alternatives(&item.ty));
-                        col.readonly |= item.readonly;
-                        if !item.optional && col.required_through == i {
-                            col.required_through = i + 1;
-                        }
-                    }
+                unions::extend(&mut col.data.alternatives, self.alternatives(&item.ty));
+                col.readonly |= item.readonly;
+                if !item.optional && col.required_through == i {
+                    col.required_through = i + 1;
                 }
             }
         }
-        (
-            Record {
-                fields,
-                rows: shapes.len(),
-            },
-            positions,
-        )
+        Record {
+            fields,
+            rows: shapes.len(),
+            keys: Rc::new(positions),
+        }
     }
 }

@@ -1,9 +1,9 @@
 use super::{
-    HashMap, Idx, InstanceId, Slot, TypeTable,
+    Idx, InstanceId, Slot, TypeTable,
     member::{Edit, Key, Member, Port},
     property::Property,
 };
-use crate::engine::types::{Aggregate, Body, PropertiesId, Site, Storage, Ty, TypeListId};
+use crate::engine::types::{Aggregate, Body, Columns, Fields, Site, Storage, Ty, TypeListId};
 use perry_hir::ir::{CompareOp, UpdateOp};
 use perry_mir::site::{Extent, Sequence};
 use perry_mir::{
@@ -13,15 +13,8 @@ use perry_mir::{
 };
 use std::rc::Rc;
 
-pub(super) type Directories = HashMap<u32, Rc<HashMap<u32, bool>>>;
-
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |t:&TypeTable| #[trigger] current(&out,t)))]
-pub(super) fn directories() -> Directories {
-    HashMap::default()
-}
-
 pub(super) enum Addressing {
-    Fields(Rc<HashMap<u32, bool>>),
+    Fields(Rc<Columns>),
     Tuple(usize),
     Array,
     Text,
@@ -45,85 +38,42 @@ impl Addressing {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),
-        table(&*out,t.data.props(id))))]
-    pub(super) fn declared(
-        t: &TypeTable,
-        id: PropertiesId,
-        dirs: &mut Directories,
-    ) -> Rc<HashMap<u32, bool>> {
-        let mut names = HashMap::default();
-        let key = id.0;
-        if let Some(keys) = dirs.get(&key) {
-            return keys.clone();
-        }
-        let props = t.object_slice(id);
-        names.reserve(props.len());
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            table(&names,props@.take(i as int))
-        ))]
-        for i in 0..props.len() {
-            let k = props[i].name.index() as u32;
-            let required = !props[i].optional;
-            if required || !names.contains_key(&k) {
-                names.insert(k, required);
-            }
-        }
-        let set = Rc::new(names);
-        dirs.insert(key, set.clone());
-        set
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),out.exact(t,*s)))]
-    pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Directories) -> Self {
-        let mut names = HashMap::default();
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(t),
+        s.present matches Storage::Composite(b) ==> *b matches Body::Values(_,r) ==> r.keyed(),
+        ensures final(dirs).ready(t),out.exact(t,*s)))]
+    pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Fields) -> Self {
         match &s.present {
             Storage::Typed(h)
                 if *h == t.registers().never
                     && matches!(s.absent, Some(perry_mir::Absence::Undefined)) =>
             {
-                return Self::Undefined;
+                Self::Undefined
             }
-            Storage::Typed(h) if *h == t.registers().string => return Self::Text,
-            Storage::Typed(h) => return Self::Native(*h),
-            Storage::Fixed(Aggregate::Record(id)) => {
-                return Self::Fields(Self::declared(t, *id, dirs));
-            }
-            Storage::Fixed(Aggregate::Tuple(id)) => return Self::Tuple(t.ty_slice(*id).len()),
-            Storage::Fixed(Aggregate::Array(_)) => return Self::Array,
-            Storage::Projected(k) => {
-                return match t.kind(k.ty) {
-                    crate::engine::types::TyKind::ListLiteral => Self::Array,
-                    crate::engine::types::TyKind::RecordLiteral(p) => {
-                        Self::Fields(Self::declared(t, p, dirs))
-                    }
-                    _ => Self::General,
-                };
-            }
-            Storage::Composite(b) => match &**b {
-                Body::List(_) => return Self::Array,
-                Body::Values(tags, row) if tags.is_empty() => {
-                    let cols = &row.fields;
-                    names.reserve(cols.len());
-                    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-                        hash_map_inv(&names),forall |n:crate::NameId| #[trigger] names@.contains_key(n.at() as u32)==
-                            cols@.take(i as int).any(|f:crate::records::Column|f.key()==n)
-                    ))]
-                    for i in 0..cols.len() {
-                        names.insert(cols[i].name().index() as u32, true);
-                    }
+            Storage::Typed(h) if *h == t.registers().string => Self::Text,
+            Storage::Typed(h) => Self::Native(*h),
+            Storage::Fixed(Aggregate::Record(id)) => Self::Fields(t.field_index(dirs, *id)),
+            Storage::Fixed(Aggregate::Tuple(id)) => Self::Tuple(t.ty_slice(*id).len()),
+            Storage::Fixed(Aggregate::Array(_)) => Self::Array,
+            Storage::Projected(k) => match t.kind(k.ty) {
+                crate::engine::types::TyKind::ListLiteral => Self::Array,
+                crate::engine::types::TyKind::RecordLiteral(p) => {
+                    Self::Fields(t.field_index(dirs, p))
                 }
-                _ => return Self::General,
+                _ => Self::General,
             },
-            _ => return Self::General,
+            Storage::Composite(b) => match &**b {
+                Body::List(_) => Self::Array,
+                Body::Values(tags, row) if tags.is_empty() => Self::Fields(row.columns()),
+                _ => Self::General,
+            },
+            _ => Self::General,
         }
-        Self::Fields(Rc::new(names))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(requires self.valid(),returns self.permits(key)))]
     fn accepts(&self, key: Property) -> bool {
         match (self, key) {
-            (Self::Fields(names), Property::Field(n)) => names.contains_key(&(n.index() as u32)),
+            (Self::Fields(names), Property::Field(n)) => names.contains_key(&n.index()),
             (Self::Tuple(length), Property::Item(i)) => (i as usize) < *length,
             (Self::Array, Property::Item(_)) => true,
             _ => false,
