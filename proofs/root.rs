@@ -110,7 +110,7 @@ impl Traversal<'_> {
         let probe=seek(source,self.extent,i as nat);
         // Only order matters. Exhaustion compares equal to the +infinity sentinel.
         let (position,limit)=match self.probe {
-            Probe::Indexed=>(i,(if self.extent is Live {live}else{entry})(source,"length"@) as int),
+            Probe::Indexed=>(i,(if self.extent.array_like() {entry}else{live})(source,"length"@) as int),
             Probe::Iterator=>match probe {
                 Some(pos)=>(pos as int,pos as int+1),
                 None=>(0,0),

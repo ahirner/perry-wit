@@ -5,7 +5,7 @@ use crate::engine::solve::{
 };
 use crate::engine::{relation::Register, solve::body::Branch, types::NameId};
 use perry_hir::ir::UpdateOp;
-use perry_mir::{RegisterTypes, site::Extent};
+use perry_mir::RegisterTypes;
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
     basic_block::BasicBlock,
@@ -244,16 +244,13 @@ impl Flow {
         let at = repeat.deref(ctx).get_argument(0);
         let (items, key, position, limit) = match walk.probe {
             Probe::Indexed => {
-                let bound = match walk.extent {
-                    Extent::Snapshot => init,
-                    Extent::Live => head,
-                };
+                let bound = if walk.extent.array_like() { init } else { head };
                 let n = put(bound.block, ArrayLenOp::new(ctx, source), ctx);
                 (source, at, at, bound.cast(ctx, n, types.number))
             }
             Probe::Iterator => {
                 let input = init.json(ctx, source);
-                let fixed = init.flag(ctx, matches!(walk.extent, Extent::Snapshot));
+                let fixed = init.flag(ctx, walk.extent.array_like());
                 let bound = init.service(ctx, I::JsonIterationBound, vec![input, fixed]);
                 let empty = init.service(ctx, I::JsonUndefined, vec![]);
                 let slot = put(block, ArrayNewOp::new(ctx, types.dynamic, vec![empty]), ctx);

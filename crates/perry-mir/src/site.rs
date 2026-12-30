@@ -19,6 +19,13 @@ pub enum Extent {
     Snapshot,
 }
 
+impl Extent {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.array_like()))]
+    pub fn array_like(self) -> bool {
+        matches!(self, Self::Snapshot)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Sequence {
     Each(Extent),

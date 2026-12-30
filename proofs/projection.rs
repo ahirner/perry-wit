@@ -34,11 +34,26 @@ spec fn occupancy(p:Part,present:bool)->bool {
 pub(super) open spec fn visit(list:Register,mode:Extent,item:Register)->Effect {
     Effect::Access(Member{base:list,receiver:list,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Each(mode),item)})
 }
+impl Extent {
+    /// None means TypeError. A full spread must observe exhaustion at the
+    /// current position, including changes made by earlier element getters.
+    spec fn permits_next(self,iterable:bool,initial:nat,current:nat,at:nat)->Option<bool> {
+        if self.array_like() {Some(at<initial)} else if iterable {Some(at<current)} else {None}
+    }
+    spec fn collects(self)->bool {
+        forall |ok:bool,entry:nat,live:nat,i:nat| #[trigger] self.permits_next(ok,entry,live,i)
+            == if ok {Some(i<live)} else {None}
+    }
+}
 impl Summary {
     pub(super) closed spec fn spreads(self,z:Self,a:Register,b:Register)->bool {
         let r=self.requests@.len() as Register;
         let append=Effect::Access(Member{base:b,receiver:b,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Append,r)});
-        &&& z.effects@==self.effects@.push(visit(a,Extent::Snapshot,r)).push(append).push(Effect::Control(Branch::End))
+        &&& match z.effects@[self.effects@.len() as int] {
+            Effect::Access(Member{edit:Edit::Sequence(Sequence::Each(mode),_),..})=>
+                mode.collects() && z.effects@==self.effects@.push(visit(a,mode,r)).push(append).push(Effect::Control(Branch::End)),
+            _=>false,
+        }
         &&& z.requests@==self.requests@.push(Ty::OPEN)
     }
     pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
