@@ -24,7 +24,6 @@ enum LocalSlot {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
     ClassCell(crate::engine::types::NameId),
-    PerIteration { nesting: usize },
     Element,
     Step,
     Guard,
@@ -276,19 +275,6 @@ impl<'h> Locals<'h> {
         self.rows[local].role = Some(binding);
     }
 
-    /// Whether the HIR keeps the loop variable `id` in an array of one item, which the classes
-    /// that capture it share.
-    pub(crate) fn boxes_loop_variable(&self, id: LocalId, init: Option<&Expr>) -> Option<bool> {
-        let Some(Binding::PerIteration { nesting }) = self.binding(id) else {
-            return None;
-        };
-        let values = std::iter::successors(init, |value| match value {
-            Expr::Array(items, _) if let [item] = &**items => Some(item),
-            _ => None,
-        });
-        Some(values.count() > nesting + usize::from(init.is_some()))
-    }
-
     pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
         self.row(id)?.role
     }
@@ -437,8 +423,7 @@ impl<'h> Locals<'h> {
         let Expr::LocalSet(id, value) = expr else {
             return false;
         };
-        let authored = matches!(self.binding(*id), None | Some(Binding::PerIteration { .. }));
-        !authored && matches!(**value, Expr::Undefined)
+        self.binding(*id).is_some() && matches!(**value, Expr::Undefined)
     }
 
     pub(crate) fn initializer<'a>(&self, id: LocalId, init: Option<&'a Expr>) -> Option<&'a Expr> {

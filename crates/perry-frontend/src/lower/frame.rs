@@ -30,7 +30,6 @@ pub(super) struct Frame<'s> {
     /// Keys evaluated before the fresh class and its prototype exist.
     pub(super) class_members: HashMap<crate::source::ClassId, Vec<classes::ComputedMember>>,
     pub(super) controls: Vec<Control<'s>>,
-    pub(super) next_iteration: Vec<LocalId>,
     pub(super) return_to: Option<Ptr<BasicBlock>>,
 }
 
@@ -44,7 +43,6 @@ impl<'s> Frame<'s> {
             class_members: HashMap::new(),
             patterns: Vec::new(),
             controls: Vec::new(),
-            next_iteration: Vec::new(),
             return_to: None,
         }
     }

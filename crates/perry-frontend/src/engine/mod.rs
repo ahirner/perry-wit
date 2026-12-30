@@ -176,6 +176,7 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
     decisions: plans::Decisions<'s>,
+    variables: plans::Variables,
     pub(crate) targets: CallTargets<FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
@@ -298,12 +299,15 @@ pub(crate) fn lower_module<'r>(
         .collect();
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
+    let freezes_objects = solved.instances.iter_enumerated().any(|(id, inst)| {
+        solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
+    });
+    instances.variables.instances = solved.instances;
+    instances.variables.collapsed = solved.collapsed_locals;
     let specialization = Specialization {
         exception_displays: solved.exception_displays,
         resources: solved.resources,
-        freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
-            solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
-        }),
+        freezes_objects,
         templates: index.views,
         bodies,
         flags: solved.flags,
@@ -341,11 +345,10 @@ impl<'s> InstancePlans<'s> {
         id: perry_hir::types::LocalId,
     ) -> Option<Storage> {
         let local = self.locals.index(id)?;
-        let owner = match self.locals.rows[local].storage {
-            types::LocalStorage::Module(_) => BodyOwner::Initializer,
-            types::LocalStorage::Activation(_) => owner,
-        };
-        self.decisions.storage(owner, local)
+        self.variables.storage(
+            self.decisions.instance(owner),
+            (local, self.locals.rows[local]),
+        )
     }
 
     pub(crate) fn static_fields(&self) -> impl Iterator<Item = perry_hir::types::LocalId> {

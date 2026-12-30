@@ -27,6 +27,10 @@ global size_of usize == 8;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
 pub enum Collection { Native(BuiltinHome), Iterator(IteratorView), Iterable, Unknown(TypeName) }
 
+#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+pub enum CaptureOwner { None, Instance(InstanceId), Template(TemplateId, Option<Ty>) }
+pub struct Instance { pub template: TemplateId, pub capture_owner: CaptureOwner }
+
 #[allow(non_upper_case_globals)]
 impl BuiltinHome { pub const Uint8ArrayPrototype: Self = Self(0); }
 

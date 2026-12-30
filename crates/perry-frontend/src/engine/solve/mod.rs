@@ -32,6 +32,7 @@ mod runtime;
 mod sites;
 mod subscriptions;
 mod unify;
+mod variables;
 mod writes;
 use super::BitSet;
 use super::boundary::{

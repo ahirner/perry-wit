@@ -124,7 +124,6 @@ span_type!(
     BindingSpan,
     PlanSpan,
     ExceptionSpan,
-    LocalPlanSpan,
     EnvFieldSpan,
     CaptureSpan,
     LocationSpan,

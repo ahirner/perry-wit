@@ -6,19 +6,6 @@ use crate::lower::collections::LiveCursor;
 mod traversal;
 pub(super) use traversal::{ArrayOutput, Holes, Input, Span};
 
-#[derive(Default)]
-pub(super) struct LoopUpdate<'s> {
-    pub(super) expression: Option<&'s Expr>,
-    pub(super) variables: Vec<LoopVariable>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct LoopVariable {
-    pub(super) id: LocalId,
-    pub(super) local: LocalBinding,
-    pub(super) boxed: bool,
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum LoopCondition<'s> {
     Before(Option<&'s Expr>),
@@ -339,7 +326,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         init: Option<&'s Stmt>,
         condition: LoopCondition<'s>,
-        update: LoopUpdate<'s>,
+        update: Option<&'s Expr>,
         body: &'s [Stmt],
         label: Option<&'s str>,
     ) -> Result<()> {
@@ -456,44 +443,12 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// CreatePerIterationEnvironment runs before the first test and before each update.
-    fn next_iteration(&mut self, ctx: &mut Context, variables: &[LoopVariable]) -> Result<()> {
-        for &LoopVariable { local, boxed, .. } in variables {
-            let mut value = self.load(ctx, local.slot)?;
-            if local.cell.is_some() {
-                value = self.record_field(ctx, value, "v")?;
-            }
-            if boxed {
-                value = self.copy_box(ctx, value)?;
-            }
-            if let Some(layout) = local.cell {
-                value = self.new_cell(ctx, layout, value, true);
-            }
-            self.store(ctx, local.slot, value);
-        }
-        Ok(())
-    }
-
-    fn copy_box(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
-        let (element, item) = if array.get_type(ctx).deref(ctx).is::<JsonType>() {
-            (JsonType::get(ctx).into(), self.json_get(ctx, array, "0"))
-        } else {
-            let first = self.number(ctx, 0.0);
-            (
-                self.array_element(ctx, array)?,
-                self.element_at(ctx, array, first)?,
-            )
-        };
-        let copy = self.emit_value(ArrayNewOp::new(ctx, element, vec![item]), ctx);
-        self.fit(ctx, copy, array.get_type(ctx))
-    }
-
     fn repeat<T>(
         &mut self,
         ctx: &mut Context,
         label: &str,
         condition: LoopCondition<'s>,
-        update: LoopUpdate<'s>,
+        update: Option<&'s Expr>,
         body: impl FnOnce(&mut Self, &mut Context, Ptr<BasicBlock>, Ptr<BasicBlock>) -> Result<T>,
     ) -> Result<T> {
         let header = self.new_block(ctx, &format!("{label}_header"));
@@ -506,11 +461,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let exhausted = shared.map_or(done, |_| self.new_block(ctx, "loop_exhausted"));
         let body_first = matches!(condition, LoopCondition::After(_));
-        self.next_iteration(ctx, &update.variables)?;
         self.jump(ctx, if body_first { entered } else { header });
-        let enclosing = self.frame.next_iteration.len();
-        let variables = || update.variables.iter().map(|variable| variable.id);
-        self.frame.next_iteration.extend(variables());
         self.switch_to(header);
         let test = match condition {
             LoopCondition::Before(None | Some(Expr::Bool(true)))
@@ -548,13 +499,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             None => self.jump(ctx, entered),
         }
         self.switch_to(entered);
-        self.frame.next_iteration.truncate(enclosing);
         let output = body(self, ctx, next, done)?;
-        self.frame.next_iteration.extend(variables());
         self.jump(ctx, next);
         self.switch_to(next);
-        self.next_iteration(ctx, &update.variables)?;
-        if let Some(update) = update.expression {
+        if let Some(update) = update {
             self.effect(ctx, update)?;
         }
         if let LoopCondition::Indices(index, bound) = condition
@@ -589,7 +537,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             label,
             LoopCondition::Indices(index, LoopBound::Fixed(limit)),
-            LoopUpdate::default(),
+            None,
             |b, ctx, next, done| {
                 let current = b.load(ctx, index)?;
                 body(b, ctx, current, next, done)

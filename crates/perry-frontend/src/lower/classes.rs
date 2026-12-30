@@ -307,9 +307,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .and_then(|s| s.class_id())
                     .ok_or_else(|| internal!("missing class for capture registration"))?;
                 let env = self.shared_class_environment(ctx, id.0)?;
-                self.refresh_class_captures(ctx, env, captures, |b, id| {
-                    b.frame.next_iteration.contains(&id)
-                })?;
+                self.refresh_class_captures(ctx, env, captures)?;
                 return Ok(None);
             }
             Expr::RefreshClassExprCaptures {
@@ -321,13 +319,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let present = self.truthy(ctx, class)?;
                 let done = self.enter_case(ctx, present);
                 let env = self.function_environment(ctx, class);
-                self.refresh_class_captures(ctx, env, captures, |b, id| {
-                    let locals = &b.shapes.specialization.instances.locals;
-                    matches!(
-                        locals.binding(id),
-                        Some(hir_compat::Binding::PerIteration { .. })
-                    )
-                })?;
+                self.refresh_class_captures(ctx, env, captures)?;
                 self.jump(ctx, done);
                 self.switch_to(done);
                 return Ok(None);
@@ -396,11 +388,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         env: Value,
         captures: &'s [Expr],
-        stale: impl Fn(&Self, LocalId) -> bool,
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
             if let Expr::LocalGet(id) = value
-                && (self.shapes.bindings.get(*id).is_none() || stale(self, *id))
+                && self.shapes.bindings.get(*id).is_none()
             {
                 continue;
             }

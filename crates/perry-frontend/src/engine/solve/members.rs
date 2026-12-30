@@ -139,17 +139,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.declared_local(s.inst, lidx));
         };
         if local.starts_undefined() && !self.guards.was_assigned(id) {
-            if ty == Ty::BOTTOM {
-                return Ok(Ty::VOID);
-            }
             let declared = self.declared_local(s.inst, lidx);
-            if local.infers_assignments()
+            let optional = local.infers_assignments()
                 || local.declared_dynamic()
-                || self.types.declares_undefined(declared)
-            {
+                || self.types.declares_undefined(declared);
+            if ty != Ty::BOTTOM && optional {
                 self.write_local_value(s, lidx, Ty::VOID)?;
-                ty = self.types.with_absences(ty, Absence::Undefined);
             }
+            ty = self.types.unwritten(ty, optional);
         }
         if !self.guards.is_empty() {
             let stored = ty;

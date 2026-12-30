@@ -30,10 +30,11 @@ checked! {
     "../runtime/abi/src/" [] join ephemeron;
     "../runtime/abi/src/json/" [] index;
     "../runtime/abi/src/layout/" [] numeric range native;
+    "../crates/perry-frontend/src/hir_compat/" [] iterations;
     "../crates/perry-frontend/src/source/" [] scopes;
     "../crates/perry-frontend/src/engine/" [] function_ids;
     "../crates/perry-frontend/src/engine/plans/" [] rows;
-    "../crates/perry-frontend/src/engine/solve/" [] subscriptions property effects locations;
+    "../crates/perry-frontend/src/engine/solve/" [] subscriptions property effects locations variables;
     "../crates/perry-frontend/src/engine/types/idx/" [] form;
     "../crates/perry-frontend/src/engine/types/" [] fields algebra arguments slots storage;
     "../crates/perry-frontend/src/engine/types/" [#[verifier::exec_allows_no_decreases_clause]] unions joins records;

@@ -6,16 +6,16 @@ use crate::source::CallerKind;
 impl<'h> InstancePlanner<'h, '_, '_> {
     pub(super) fn finalize_bodies(&mut self) -> Result<()> {
         let mut rows = Vec::new();
-        let mut locals = Vec::new();
         for instance in self.solved.instances.ids() {
             if !self.solved.live_instances.contains(instance.index()) {
                 continue;
             }
             let template = self.solved.instances[instance].template;
             for &(local, binding) in self.index.bindings(template) {
-                if let Some(storage) = self.binding_storage(instance, local, binding)? {
-                    locals.push((local, storage));
-                }
+                self.record_binding(instance, local, binding)?;
+            }
+            for &local in self.index.template_captures(template) {
+                self.record_capture(instance, local);
             }
             for (index, &site) in self.solved.inst_sites[instance].iter() {
                 let mut site = site;
@@ -97,7 +97,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             self.plans.decisions.record_body(
                 self.solved.body_owner(instance),
                 rows.drain(..),
-                locals.drain(..),
                 instance,
             );
         }

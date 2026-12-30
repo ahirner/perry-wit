@@ -19,6 +19,8 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 mod calls;
 mod classes;
 mod dispose;
+mod heads;
+mod iterations;
 pub(crate) use calls::{
     Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
     call_arguments, checked_local, class_receiver, clone_arguments, collection_slot,
@@ -462,21 +464,20 @@ impl VisitMut for Prepare<'_> {
             && !decl.span.is_dummy()
             && decl.kind != ast::VarDeclKind::Var
         {
-            if decl.kind == ast::VarDeclKind::Let {
-                for declarator in &decl.decls {
-                    let nesting = array_nesting(declarator.init.as_deref());
-                    crate::source::pattern_bindings(&declarator.name, &mut |id, _| {
-                        self.analysis
-                            .record_iteration(id.span, Binding::PerIteration { nesting });
-                    });
-                }
-            }
             let span = loop_.span;
-            let decl = ast::Stmt::Decl(ast::Decl::Var(decl.take()));
+            let decl = decl.take();
             loop_.init = None;
+            let copies = if decl.kind == ast::VarDeclKind::Let {
+                self.copy_per_iteration(loop_, &decl, &labels)
+            } else {
+                Vec::new()
+            };
+            let mut stmts = vec![ast::Stmt::Decl(ast::Decl::Var(decl))];
+            stmts.extend(copies);
+            stmts.push(statement.take());
             *statement = ast::BlockStmt {
                 span,
-                stmts: vec![decl, statement.take()],
+                stmts,
                 ..Default::default()
             }
             .into();
@@ -572,19 +573,6 @@ fn contains_class(block: &ast::BlockStmt) -> bool {
     let mut classes = Classes(false);
     block.visit_with(&mut classes);
     classes.0
-}
-
-fn array_nesting(value: Option<&ast::Expr>) -> usize {
-    match value {
-        Some(ast::Expr::Array(array)) => match &array.elems[..] {
-            [Some(item)] if item.spread.is_none() => 1 + array_nesting(Some(&item.expr)),
-            _ => 0,
-        },
-        Some(ast::Expr::Paren(inner)) => array_nesting(Some(&inner.expr)),
-        Some(ast::Expr::TsAs(cast)) => array_nesting(Some(&cast.expr)),
-        Some(ast::Expr::TsSatisfies(cast)) => array_nesting(Some(&cast.expr)),
-        _ => 0,
-    }
 }
 
 fn keep_expression(expr: ast::Expr, span: swc_common::Span) -> ast::Expr {

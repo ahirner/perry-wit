@@ -1,7 +1,10 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
-    solve::{SiteEntry, SiteResolution, Solved},
-    types::{DeclaredId, Idx, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
+    solve::{Instance, SiteEntry, SiteResolution, Solved},
+    types::{
+        CaptureOwner, DeclaredId, Idx, IdxVec, InstanceId, LocId, LocalIdx, LocalInfo, PlanSpan,
+        Pool,
+    },
 };
 use perry_hir::{
     ir::{ClassField, Expr, Stmt},
@@ -135,7 +138,6 @@ impl Solved {
 
 struct Body {
     sites: PlanSpan,
-    locals: LocalPlanSpan,
     instance: InstanceId,
 }
 
@@ -144,7 +146,6 @@ pub(super) struct Decisions<'h> {
     pub(super) expressions: Expressions<'h>,
     bodies: HashMap<BodyOwner, Body>,
     sites: Pool<PlanSpan, (ExprIdx, SiteEntry)>,
-    locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
 }
 
 pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
@@ -152,17 +153,39 @@ pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
     rows.get(pos).map(|r| &r.1)
 }
 
+/// The storage of each location, and what leads a body to the locations that it names.
+#[derive(Default)]
+pub(super) struct Variables {
+    pub(super) instances: IdxVec<InstanceId, Instance>,
+    pub(super) collapsed: IdxVec<LocalIdx, Option<LocId>>,
+    pub(super) storage: HashMap<LocId, super::Storage>,
+}
+
+impl Variables {
+    pub(super) fn storage(
+        &self,
+        body: Option<InstanceId>,
+        (index, local): (LocalIdx, LocalInfo<'_>),
+    ) -> Option<super::Storage> {
+        let body = body.map_or(CaptureOwner::None, CaptureOwner::Instance);
+        let location = (body.home(local.owner, &self.instances)).location(
+            &self.instances,
+            local,
+            self.collapsed[index],
+        )?;
+        self.storage.get(&location).copied()
+    }
+}
+
 impl Decisions<'_> {
     pub(super) fn record_body(
         &mut self,
         owner: BodyOwner,
         sites: impl IntoIterator<Item = (ExprIdx, SiteEntry)>,
-        locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
         instance: InstanceId,
     ) {
         let body = Body {
             sites: self.sites.extend(sites),
-            locals: self.locals.extend(locals),
             instance,
         };
         self.bodies.insert(owner, body);
@@ -189,8 +212,5 @@ impl Decisions<'_> {
                 ..SiteEntry::default()
             },
         })
-    }
-    pub(super) fn storage(&self, owner: BodyOwner, id: LocalIdx) -> Option<super::Storage> {
-        lookup(&self.locals[self.bodies.get(&owner)?.locals], id).copied()
     }
 }
