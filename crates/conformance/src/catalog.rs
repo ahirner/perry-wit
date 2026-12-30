@@ -1,38 +1,6 @@
 //! Static conformance catalog verified against executable contract definitions.
 use std::fmt::Write;
 
-/// Contracts the compiler must pass, one id per line. The list only grows: a listed contract
-/// that fails is a regression, and an unlisted contract that passes fails the campaign until it
-/// is added. Unlisted failures are `pending`.
-pub(crate) const PASSING: &str = include_str!("../passing.txt");
-
-pub(crate) fn passing(id: &str) -> bool {
-    PASSING.lines().any(|line| line.trim() == id)
-}
-
-/// Contracts outside the accepted domain, each with the deviation it records: not run, and
-/// neither passing nor pending.
-const DEFERRED: &str = include_str!("../deferred.txt");
-
-/// `(id, reason)` of each deferred contract.
-pub(crate) fn deferrals() -> impl Iterator<Item = (&'static str, &'static str)> {
-    DEFERRED
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| match line.split_once('#') {
-            Some((id, reason)) => (id.trim(), reason.trim()),
-            None => (line, ""),
-        })
-}
-
-/// The deviation a deferred contract records.
-pub(crate) fn deferred(id: &str) -> Option<&'static str> {
-    deferrals()
-        .find(|(deferred, _)| *deferred == id)
-        .map(|(_, reason)| reason)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(conformance_doc_bin), derive(serde::Serialize))]
 #[cfg_attr(not(conformance_doc_bin), serde(rename_all = "snake_case"))]
@@ -777,15 +745,7 @@ pub(crate) fn namespace(id: &str) -> Option<usize> {
 /// The handbook's catalog page: a summary line and one table per namespace.
 pub(crate) fn render_markdown(all: &[CatalogEntry]) -> Result<String, String> {
     let mut tables: [String; NAMESPACES.len()] = Default::default();
-    let (mut passing_count, mut deferred_count, mut pending_count) = (0, 0, 0);
     for entry in all {
-        if passing(entry.id) {
-            passing_count += 1;
-        } else if deferred(entry.id).is_some() {
-            deferred_count += 1;
-        } else {
-            pending_count += 1;
-        }
         let table = namespace(entry.id)
             .map(|index| &mut tables[index])
             .ok_or_else(|| format!("unknown contract namespace in {}", entry.id))?;
@@ -811,7 +771,7 @@ pub(crate) fn render_markdown(all: &[CatalogEntry]) -> Result<String, String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "The registry holds **{}** capability contracts: **{passing_count}** passing, **{deferred_count}** deferred, **{pending_count}** pending.\n",
+        "The registry holds **{}** capability contracts.\n",
         all.len(),
     );
     for ((_, heading), rows) in NAMESPACES.iter().zip(&tables) {

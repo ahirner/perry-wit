@@ -780,20 +780,6 @@ export function run(x: number): {value: number, trace: number[]} {
             );
         }
     }
-    for id in crate::PASSING
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-    {
-        ensure!(
-            ids.contains(id.trim()),
-            "passing.txt names unknown contract {id}"
-        );
-    }
-    for (id, reason) in crate::deferrals() {
-        ensure!(ids.contains(id), "deferred.txt names unknown contract {id}");
-        ensure!(!reason.is_empty(), "deferred contract {id} needs a reason");
-        ensure!(!crate::passing(id), "{id} is both passing and deferred");
-    }
     let entries = crate::catalog::ENTRIES;
     ensure!(
         contracts.len() == entries.len(),

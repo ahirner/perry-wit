@@ -49,19 +49,27 @@ The handbook's Authoring chapter covers commands, HTTP handlers and the project 
 Enter the pinned development shell with `direnv allow` or `nix develop`.
 It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT_PATH` to the WASI 0.3 packages, and shares runtime builds through `PERRY_RUNTIME_TARGET_DIR`.
 
+`scripts/check.sh` runs what CI runs, from the fastest stage to the slowest. Name stages to run only those.
+
+| Stage | Checks |
+| :--- | :--- |
+| `proofs` | Trusted contracts, Verus and the known defects that the proofs must reject |
+| `suites` | Clippy, compiler and runtime tests, benchmark record and conformance contracts |
+| `upstream` | jq-ts and Zod test suites against the release compiler |
+| `test262` | Every Test262 case outside `tests/upstream/test262/failing.txt`. `SHARD=0/8` selects an eighth. |
+
+Narrower commands while editing:
+
 ```sh
-cargo fetch --manifest-path runtime/Cargo.toml --locked    # once: runtime builds run offline
-cargo test --workspace                                     # compiler tests; edited runtime modules rebuild
 cargo test -p perry-mir                                    # one compiler crate, without runtime modules or Wasmtime
 cargo test --test integration stream                       # integration tests matching a name
-cargo test --manifest-path runtime/Cargo.toml --workspace  # runtime unit tests
 cargo run -p perry-conformance -- check --select node.fs   # conformance contracts with an ID prefix
-cargo test --test benchmark -- --ignored                   # sizes, fuel and memory against tests/benchmark.json
-nix flake check   # rustfmt (both workspaces), WASI WIT, CLI, Wasm compiler, npm package, site, SDK sync, template and example runs
+nix flake check                                            # formatting, packages, site, template and examples
 ```
 
-Benchmark sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying, with Wasmtime's platform-specific copy-on-write initialization disabled. When a change moves benchmark numbers on purpose, run the benchmark with `PERRY_EXPECT_BENCH=1` and commit the rewritten `tests/benchmark.json` together with the change.
-CI additionally runs the collectible runtime tests (`--all-features`), Clippy for both workspaces and all conformance contracts.
+`PERRY_EXPECT_BENCH=1 cargo test --test benchmark` rewrites `tests/benchmark.json`. Commit it together with the change that moves the numbers on purpose. Sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying.
+
+`node tests/upstream/test262/run.mjs CHECKOUT --known-failures` runs the listed cases and removes those that pass from the list.
 
 ### Flake outputs
 

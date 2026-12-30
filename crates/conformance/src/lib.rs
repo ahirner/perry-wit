@@ -16,5 +16,3 @@ mod inferred_aggregates;
 mod scaling;
 mod strategies;
 mod streams;
-
-pub(crate) use catalog::{PASSING, deferrals, deferred, passing};

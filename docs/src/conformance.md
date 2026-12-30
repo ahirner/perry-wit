@@ -16,11 +16,9 @@ Each case declares what must happen:
 | `InjectedFaultDetection` | The harness detects a deliberately broken export adapter: a wrong value, a dropped effect or a leaked host resource. These cases test the harness itself. |
 | `BoundedGrowth` | Fuel for an input of size 4n is at most 6 times the fuel for size n. This admits O(n log n) work and rejects quadratic growth (16 times). |
 
-## Expected-Pass List
+## Commands
 
-`passing.txt` in `perry-conformance` lists the contracts that must pass.
-A listed contract that fails is a regression, and an unlisted contract that passes fails the run until it is added, so the list only grows.
-`deferred.txt` records contracts outside the supported domain with their exclusion rationale.
+`check` runs the contracts side by side and fails unless every one of them passes.
 
 ```sh
 cargo run -p perry-conformance -- check
