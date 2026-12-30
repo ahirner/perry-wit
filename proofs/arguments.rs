@@ -59,6 +59,7 @@ impl Summary {
         let p=t.members(c.params);
         let (r,e)=expansion(t,p.push(c.result),p.len(),self.requests@.len());
         &&& self.contract==Some(c) && self.arity==p.len() && self.asynchronous==wait && self.calls@.len()==0
+        &&& self.incoming() =~= e
         &&& self.requests@==r && self.effects@==e.push(Effect::Copy(self.arity,Place::Result))
     }
 
@@ -67,6 +68,7 @@ impl Summary {
             let last=self.requests@.len()-1;
             let r=(last-asynchronous as int) as Register;
             let (xs,es)=expansion(t,p,0,r as nat);
+            &&& self.incoming() =~= es
             &&& last<LOCAL_LIMIT && xs.len()==r && p.len()<=r && self.requests@==if asynchronous {xs.push(Ty::OPEN).push(Ty::OPEN)} else {xs.push(Ty::OPEN)}
             &&& self.calls@.len()==1 && self.calls@[0].arguments@==positions(p.len())
             &&& self.calls@[0]==(Call{callee:crate::body::Callee::Direct(callee),spread:None,handler:None,result:r,..self.calls@[0]})

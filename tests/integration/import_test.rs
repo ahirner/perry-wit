@@ -25,39 +25,53 @@ struct CompletionError {
 
 #[test]
 fn guest_writes_follow_the_imported_value() -> Result<()> {
+    #[derive(ComponentType, Lower)]
+    #[component(record)]
+    struct Group {
+        child: (String, f64),
+    }
+
     let bytes = MemoryChecked.component(
         r#"
         package test:imports;
         interface service {
             pair: func() -> tuple<string, f64>;
+            record group { child: tuple<string, f64> }
+            nested: func() -> group;
         }
         world app { import service; export run: func() -> result<string>; }
     "#,
         "app",
         "guest.ts",
         r#"
-        import { pair } from 'test:imports/service';
+        import { pair, nested } from 'test:imports/service';
         function mark(item: any, n: number) { item.note = n; }
         export function run() {
             const a: any = pair();
             const b: any = pair();
+            const c: any = nested().child;
             mark(a, 42);
             mark(b, 5);
-            return String(a.note) + ":" + String(b.note);
+            mark(c, 9);
+            return String(a.note) + ":" + String(b.note) + ":" + String(c.note);
         }
     "#,
     )?;
     let engine = Engine::default();
     let component = Component::new(&engine, bytes)?;
     let mut linker = Linker::<()>::new(&engine);
-    linker
-        .instance("test:imports/service")?
-        .func_wrap("pair", |_, (): ()| Ok(((String::from("a"), 1.0_f64),)))?;
+    let mut service = linker.instance("test:imports/service")?;
+    service.func_wrap("pair", |_, (): ()| Ok(((String::from("a"), 1.0_f64),)))?;
+    service.func_wrap("nested", |_, (): ()| {
+        Ok((Group {
+            child: (String::from("a"), 1.0),
+        },))
+    })?;
     let mut store = Store::new(&engine, ());
     let instance = linker.instantiate(&mut store, &component)?;
     let run =
         instance.get_typed_func::<(), (std::result::Result<String, ()>,)>(&mut store, "run")?;
-    assert_eq!(run.call(&mut store, ())?.0.unwrap(), "42:5");
+    assert_eq!(run.call(&mut store, ())?.0.unwrap(), "42:5:9");
     Ok(())
 }
 
