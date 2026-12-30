@@ -154,7 +154,11 @@ For a named read, a declared record field guarantees initial presence only if it
 
 A counter initialized at `n` and advanced only by unit increments reads `n + j` after `j` updates. When `0 ≤ n` and `n + j < limit ≤ 2³² − 1`, the body reads an array index and the next increment is still exact. Subscribe the guarded read to the upper bound. Each eligible bound contributes an indexed key. Every incompatible bound adds a general key, even if it arrives after the indexed access. The numeric register still reads the counter.
 
-A declaration projects its key. A publication and consumer at the same register produce their delivery. Matching data accesses on one object produce a directed copy. Redefining a property can replace a data slot with a getter. Reads of that key through any alias then require a runtime lookup. An unknown key can overlap any field. Write `R(x,y,f)` when such an interaction derives `f`. A projection uses `x = y`. For initial facts `S`,
+A declaration projects its key. A publication and consumer at the same register produce their delivery. Matching data accesses on one identified object produce a directed copy. An unknown receiver has no identity with which to justify a copy. Reading it yields an open value. A write through it exposes its operand. Concrete alternatives still carry their reads and writes through aliases. An operation that returns a fresh object, such as a successful parse of a JSON record, supplies the allocation at its own frame and effect position even when its shape is dynamic.
+
+Assign any region labels to slots and allocations. A fact belongs to a region if that region contains all its operands, result and named objects. If each input fact belongs to a single region, each derivable fact does too. The labels can partition the heap arbitrarily and leave unreachable names unassigned. This excludes introducing a path between unrelated inputs by matching their unknown receivers.
+
+Redefining a property can replace a data slot with a getter. Reads of that key through any alias then require a runtime lookup. An unknown key can overlap any field. Write `R(x,y,f)` when such an interaction derives `f`. A projection uses `x = y`. For initial facts `S`,
 
 ```text
 step(X) = S ∪ { f | x,y ∈ X and R(x,y,f) }

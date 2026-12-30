@@ -79,7 +79,10 @@ impl Fact {
                     (Port::Write(w), Port::Read(r)) => (b, a, w, r),
                     _ => return None,
                 };
-                if read.object != write.object || !read.property.overlaps(write.property, t) {
+                if matches!(read.object, Object::Exposed)
+                    || read.object != write.object
+                    || !read.property.overlaps(write.property, t)
+                {
                     return None;
                 }
                 Some(match write.property {
@@ -112,6 +115,16 @@ impl Use {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==access(site)))]
+fn observe(site: Access) -> Fact {
+    match (site.object, site.port) {
+        (Object::Exposed, Port::Read(r)) => {
+            Fact::Publish(r, Datum::Value(Value::dynamic(Provenance::Open)))
+        }
+        _ => Fact::Site(site),
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,d,f)))]
 fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option<Fact> {
     use crate::engine::types::Ty;
@@ -130,7 +143,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
         },
         Use::Resolve(..) => v,
         Use::Resume(property, _) if v.ty == Ty::PENDING => {
-            return Some(Site(Access {
+            return Some(observe(Access {
                 object: v.identity()?,
                 property,
                 port: Port::Read(out),
@@ -201,7 +214,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 Key::Capture(id) => Selector::Capture(id),
                 Key::Computed(i) => return Some(Consume(i, Use::Name(object, part, port))),
             };
-            return Some(Site(Access {
+            return Some(observe(Access {
                 object,
                 property,
                 port,
@@ -223,7 +236,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             {
                 return None;
             }
-            return Some(Site(Access {
+            return Some(observe(Access {
                 object,
                 property: part.selector(k),
                 port,

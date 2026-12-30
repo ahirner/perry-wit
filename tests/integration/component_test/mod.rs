@@ -312,6 +312,30 @@ export function run() {
 }
 
 #[test]
+fn an_open_lookup_cannot_feed_the_caller_back_into_a_helper() -> Result<()> {
+    boundary!("package test:receivers; world boundary { export run: func() -> f64; }");
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+        function first(xs: any[]) { return xs.flat()[0]; }
+        export function run() {
+            const x: any = {};
+            const y = first([x]);
+            y.b = { n: 4 };
+            y.a = y.b;
+            const list: any[] = [];
+            const box = JSON.parse("{}");
+            box.list = list;
+            box.list.push(y.a);
+            x.b.n += 1;
+            return list[0].n;
+        }
+        "#,
+    )?;
+    guest.check("run", (), &5.0)
+}
+
+#[test]
 fn nested_copies_preserve_direction_and_object_identity() -> Result<()> {
     boundary!(
         r#"

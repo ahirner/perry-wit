@@ -15,8 +15,8 @@ use crate::engine::{
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst)))]
-    pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst,site)))]
+    pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register, site: OriginId) -> Self {
         use Expression::*;
         use perry_contract::types::Integer;
         use perry_hir::ir::{BinaryOp, UnaryOp};
@@ -33,7 +33,7 @@ impl Fact {
             CollectionEntry(..) => {
                 Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open)))
             }
-            Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op))),
+            Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op, site))),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
             Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
             Compare(..) | Unary(UnaryOp::Not, _) => {
@@ -64,7 +64,7 @@ impl Effect {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires i<u32::MAX,ensures
         final(q).pending@==old(q).pending@+self.batch(b,i as int),
         generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,z)),
-        self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int).last(),b,e,r),
+        self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int).last(),b,e,r,OriginId((b.0,i as u32))),
         self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int).last(),b,limit,r),
         final(q).size()==old(q).size()+self.weight()))]
     fn instantiate(self, b: InstanceId, i: usize, q: &mut Agenda) {
@@ -140,8 +140,9 @@ impl Effect {
                         ),
                     ));
                 }
-                proof_decl! {evaluate(b,e,r);}
-                Fact::calculate(b, e, r)
+                let site = OriginId((b.0, i as u32));
+                proof_decl! {evaluate(b,e,r,site);}
+                Fact::calculate(b, e, r, site)
             }
             Self::Counter(_, k, r) => {
                 proof_decl! {propagate_index(b,k,r);}

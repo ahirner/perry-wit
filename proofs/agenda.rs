@@ -27,8 +27,9 @@ pub(super) open spec fn numeric(k:TyKind)->Datum {
 spec fn text(k:TyKind)->bool {
     k is Literal || k==TyKind::Scalar(Primitive::String)
 }
-spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
+spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId)->Datum {
     use Expression::*;
+    use perry_input::Routine::*;
     let a=numeric(x);
 
     let number=Datum::Value(Value::scalar(Ty::NUMBER));
@@ -37,7 +38,11 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
         DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
         Registry=>Datum::Value(Value::dynamic(Provenance::Open)),
         CollectionEntry(..)=>Datum::Value(Value::dynamic(Provenance::Open)),
-        Run(op,..)=>Datum::Value(crate::arithmetic::result_of(op)),
+        Run(op,..)=>match op {
+            JsonParse|ObjectCreate|NewError|OwnNames|OwnSymbols|OwnDescriptor|ObjectKeys|ForInKeys=>
+                Datum::Value(Value::dynamic(Provenance::Object(site))),
+            _=>Datum::Value(crate::arithmetic::result_of(op,site)),
+        },
         Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
         Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
         Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
@@ -62,8 +67,8 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
         Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
     }
 }
-spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value)->Fact {
-    Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty)))
+spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value,site:OriginId)->Fact {
+    Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty),site))
 }
 /// Every computed reader and writer of a guarded counter must see an array
 /// index. An incompatible bound arriving later must also expose a general key.
@@ -101,18 +106,18 @@ proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
             crate::fact::access(Access{object:o,property:p.selector(property(x)),port})));
     }
 }
-spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register)->bool {
+spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register,site:OriginId)->bool {
     forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] inputs(e,b,z,x,y) ==> z.contains(outcome(b,t,e,r,x,y))
+        #[trigger] inputs(e,b,z,x,y) ==> z.contains(outcome(b,t,e,r,x,y,site))
 }
-proof fn evaluate(b:InstanceId,e:Expression,r:Register)
-    ensures evaluates(Fact::calculate(b,e,r),b,e,r)
+proof fn evaluate(b:InstanceId,e:Expression,r:Register,site:OriginId)
+    ensures evaluates(Fact::calculate(b,e,r,site),b,e,r,site)
 {
     reveal(interaction);
-    let f=Fact::calculate(b,e,r);
+    let f=Fact::calculate(b,e,r,site);
     assert forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] inputs(e,b,z,x,y) implies z.contains(outcome(b,t,e,r,x,y)) by {
-        let v=outcome(b,t,e,r,x,y);
+        #[trigger] inputs(e,b,z,x,y) implies z.contains(outcome(b,t,e,r,x,y,site)) by {
+        let v=outcome(b,t,e,r,x,y,site);
         if let Fact::Consume(i,u)=f {
             let left=Fact::Publish(i,Datum::Value(x));
             if let Use::Binary(a,j,k)=u {
@@ -173,7 +178,7 @@ impl Effect {
             },
             Effect::Callable(x,y)=>seq![Consume(at(x),Use::Callable(at(y)))],
             Effect::Compute(e,r)=>{
-                let result=Fact::calculate(b,e,r);
+                let result=Fact::calculate(b,e,r,id);
                 match e {
                     Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
                     Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
