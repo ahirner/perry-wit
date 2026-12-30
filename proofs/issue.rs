@@ -63,7 +63,7 @@ impl Calculation {
                 &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
-            Constant(_)|Counter(..)|FunctionCase(..)|Property(_)|Service(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            Constant(_)|Counter(..)|FunctionCase(..)|Property(_)|Service(..)|Realm(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,

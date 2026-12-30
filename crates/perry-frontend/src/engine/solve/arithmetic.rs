@@ -45,6 +45,7 @@ pub(super) enum Expression {
     FunctionCase(Register, u32),
     Position,
     Registry,
+    Realm(Register, crate::engine::types::NameId),
     Service(perry_mir::Intrinsic, Operands, Yield),
     DateNow,
     Run(
@@ -169,8 +170,8 @@ pub(super) fn result_of(
         | Includes | Boolean | ArrayIsArray | IsSealed | IsFrozen | IsExtensible | SameValue
         | Enumerable => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
-        InstallPrototypes | NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols
-        | OwnDescriptor | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
+        NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols | OwnDescriptor
+        | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
         NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | HeaderGet
         | PropertyKey | GetPrototype | BuiltinPrototype | DefineClass | ConstructArray
         | CopyKeys | ToObject => Value::dynamic(Provenance::Open),

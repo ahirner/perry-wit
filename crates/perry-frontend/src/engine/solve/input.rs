@@ -177,12 +177,7 @@ impl<'h> ModuleIndex<'h> {
         let realm = if self.realm {
             let registry = body.compute(Expression::Registry);
             publish(body, ModuleBinding::Prototypes, registry)?;
-            let global = body.compute(Expression::Run(
-                perry_input::Routine::InstallPrototypes,
-                registry,
-                None,
-                None,
-            ));
+            let global = body.realm(types, registry);
             publish(body, ModuleBinding::Global, global)?;
             Some(global)
         } else {

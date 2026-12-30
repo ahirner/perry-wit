@@ -356,8 +356,8 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            Constant(_) | Counter(..) | FunctionCase(..) | Property(_) | Service(..) | Registry
-            | Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
+            Constant(_) | Counter(..) | FunctionCase(..) | Property(_) | Service(..)
+            | Realm(..) | Registry | Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number

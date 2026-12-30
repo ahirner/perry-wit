@@ -42,13 +42,14 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId,source:Value)->Value
         },
         Property(Resolution::Extract(..))=>Value::dynamic(Provenance::Missing),
         Property(_)=>Value::scalar(Ty::DYNAMIC),
+        Realm(..)=>Value::dynamic(Provenance::Object(site)),
         Registry=>Value::dynamic(Provenance::Open),
         Service(_,_,Yield::View)=>Value{ty:if x is Native {source.ty} else {Ty::DYNAMIC},origin:Provenance::Open},
         Service(_,_,Yield::Fixed(ty))=>Value{ty,origin:if
             ty==Ty::NUMBER || ty==Ty::STRING || ty==Ty::BIGINT || ty==Ty::BOOLEAN || ty==Ty::VOID
             {Provenance::Scalar}else{Provenance::Open}},
         Run(op,..)=>match op {
-            InstallPrototypes|JsonParse|ObjectCreate|NewError|OwnNames|OwnSymbols|OwnDescriptor|ObjectKeys|ForInKeys=>
+            JsonParse|ObjectCreate|NewError|OwnNames|OwnSymbols|OwnDescriptor|ObjectKeys|ForInKeys=>
                 Value::dynamic(Provenance::Object(site)),
             _=>crate::arithmetic::result_of(op,site),
         },
@@ -141,7 +142,7 @@ impl Effect {
             Compute(e,r)=>r<n && match e {
                 Counter(x,k)=>x<n && k.1<n,
                 Constant(v)=>!(v.origin is Object),
-                FunctionCase(x,_)|Inspect(x)|Print(_,x)|Unary(_,x)|Narrow(_,x)|Property(Extract(x,..))=>x<n,
+                Realm(x,_)|FunctionCase(x,_)|Inspect(x)|Print(_,x)|Unary(_,x)|Narrow(_,x)|Property(Extract(x,..))=>x<n,
                 Update(_,x,y)|Binary(_,x,y)|Imul(x,y)|Compare(_,x,y)|Property(Read(x,y))=>x<n && y<n,
                 Property(Write(x,k,v,receiver))=>x<n && k<n && v<n && (receiver matches Some(i) ==> i<n),
                 Property(Data(pair,x,k))=>pair<n && x<n && k<n,
@@ -184,6 +185,7 @@ impl Effect {
                 let edit=|x,k,p,d|seq![Consume(at(x),Use::Select(group,k,p,Port::Write(at(d)))),result];
                 match e {
                     Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
+                    Expression::Realm(_,key)=>edit(r,Key::Fixed(Property::Field(key)),Part::Data,r),
                     Expression::Property(p)=>{
                         let read=|x,k,part|Consume(at(x),Use::Select(0,k,part,Port::Read(at(r))));
                         let key=|k|Key::Computed(at(k));

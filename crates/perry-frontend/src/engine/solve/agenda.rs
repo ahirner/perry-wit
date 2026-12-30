@@ -39,6 +39,7 @@ impl Fact {
                     Provenance::Scalar
                 }),
             ),
+            Realm(..) => Self::Publish(out, Value::dynamic(Provenance::Object(site))),
             Registry => Self::Publish(out, Value::dynamic(Provenance::Open)),
             Service(_, args, Yield::View) => {
                 use super::arithmetic::Operands::*;

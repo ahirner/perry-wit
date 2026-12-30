@@ -387,6 +387,10 @@ impl Code<'_> {
             Position => position.ok_or_else(|| {
                 perry_wit_diagnostics::Diagnostic::internal("index outside traversal")
             })?,
+            Realm(registry, _) => {
+                let storage = read(ctx, registry)?;
+                self.service(ctx, I::JsonInstallPrototypes, vec![storage])
+            }
             Registry => self.service(ctx, I::JsonObject, vec![]),
             DateNow => self.service(ctx, I::DateNow, vec![]),
             Inspect(r) => {

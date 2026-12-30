@@ -347,7 +347,9 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
 fn computed_global_members_distinguish_constructors_and_absent_keys() {
     let facts = inspect(
         r#"
+        const realm: any = globalThis;
         const direct = TypeError, other = RangeError;
+        const viaRealm = realm.globalThis.TypeError;
         const bag: any = { cause: direct };
         const key = "cause";
         const alias = bag[key], unknown=bag.absent;
@@ -365,6 +367,7 @@ fn computed_global_members_distinguish_constructors_and_absent_keys() {
     let ty = constructors("direct");
     assert_eq!(ty.len(), 1);
     assert_eq!(constructors("alias"), ty);
+    assert_eq!(constructors("viaRealm"), ty);
     let range = constructors("other");
     assert_eq!(range.len(), 1);
     assert_ne!(range, ty);

@@ -15,6 +15,13 @@ use perry_mir::site::{Extent, Sequence};
 
 impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
+        ensures exists |n| #[trigger] final(types).spelling(n)==vstd::utf8::encode_utf8("globalThis"@) &&
+            old(self).emits(*final(self),Some(r),Effect::Compute(Expression::Realm(registry,n),r))))]
+    pub(super) fn realm(&mut self, types: &mut TypeTable, registry: Register) -> Register {
+        self.compute(Expression::Realm(registry, types.intern_name("globalThis")))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
         ensures (Summary{block:final(self).block,..*old(self)}).emits(*final(self),Some(r),Effect::Resume(operand,mode,r)),
         if mode is Await {final(self).interrupts(*old(self))} else {final(self).block==old(self).block}))]
     pub(super) fn resume(&mut self, operand: Register, mode: super::body::Suspension) -> Register {
