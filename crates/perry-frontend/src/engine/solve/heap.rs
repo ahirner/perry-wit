@@ -393,7 +393,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn edit_object(&mut self, object: Ty, edit: Edit, stored: Stored) {
+    pub(super) fn edit_object(&mut self, object: Ty, edit: Edit, stored: Stored) {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
         let (change, key) = edit;

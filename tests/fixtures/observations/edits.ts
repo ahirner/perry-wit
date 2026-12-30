@@ -70,3 +70,15 @@ export function parsedMembers(): number {
     const row = JSON.parse('{"x":7,"y":"hi"}') as { x: number; z?: string };
     return ("y" in row ? 1 : 0) + ("z" in row ? 10 : 0) + Object.keys({ ...row }).length;
 }
+
+export function builtinSubclass(): number {
+    class Sized extends Uint8Array {
+        get byteLength() { return 1; }
+        indexOf() { return 5; }
+        *[Symbol.iterator](): any { yield 9; }
+    }
+    const bytes: Uint8Array = new Sized([4, 5]);
+    let sum = 0;
+    for (const byte of bytes) sum += byte;
+    return bytes.indexOf(4) * 100 + bytes.byteLength * 10 + sum;
+}

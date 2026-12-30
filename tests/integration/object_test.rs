@@ -85,6 +85,7 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
             ("untypedCallee", &[3.], 4.),
             ("laterJob", &[], 2.),
             ("parsedMembers", &[], 3.),
+            ("builtinSubclass", &[], 519.),
         ],
     )
 }

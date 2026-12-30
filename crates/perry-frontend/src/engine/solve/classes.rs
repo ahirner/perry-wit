@@ -144,6 +144,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
+        self.override_builtin(cid);
         // Dynamic code that reaches the constructor object constructs with any arguments.
         if let Some(reader) = caller
             && (hierarchy || self.is_constructor_escaped(cid, reader))
@@ -193,6 +194,53 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(instance)
+    }
+
+    /// An instance can be held as the built-in class that it extends, whose objects have one type.
+    /// The members of its own class are edits of that type.
+    fn override_builtin(&mut self, class: ClassId) {
+        let classes: Vec<_> = std::iter::once(class)
+            .chain(self.index.ancestry(class))
+            .collect();
+        let root = self
+            .index
+            .class(*classes.last().expect("a class is its own"));
+        let Some(home) = (root.declaration.extends_name.as_deref()).and_then(Home::class) else {
+            return;
+        };
+        let object = self.types.native(home);
+        for class in classes {
+            let class = self.index.class(class);
+            let mut edits = Vec::new();
+            for field in &class.declaration.fields {
+                let key = match field.key_expr {
+                    None => Property::Field(self.types.intern_name(&field.name)),
+                    Some(_) => Property::Any,
+                };
+                edits.push((Change::Value, key));
+            }
+            for (member, _) in &class.members {
+                if member.home == ClassHome::Prototype && !member.private() {
+                    let key = Property::Field(self.types.intern_name(member.name));
+                    edits.push(match member.kind {
+                        MemberKind::Method => (Change::Value, key),
+                        _ => (Change::Accessor, key),
+                    });
+                }
+            }
+            for member in &class.declaration.computed_members {
+                edits.push((
+                    Change::Accessor,
+                    match member.key_expr {
+                        Expr::WellKnownSymbol(_) => Property::symbol(self.types, &member.key_expr),
+                        _ => Property::Any,
+                    },
+                ));
+            }
+            for edit in edits {
+                self.edit_object(object, edit, super::effects::Stored::Placed);
+            }
+        }
     }
 
     /// Constructions of the same class instance share an activation. Only parameters
