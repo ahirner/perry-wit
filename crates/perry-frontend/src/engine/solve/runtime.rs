@@ -160,6 +160,20 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
+    /// The decoder of a value that leaves the component runs no accessors, so it reads a copy.
+    pub(super) fn plan_decoded(&mut self, reader: InstanceId, ty: Ty) -> Result<()> {
+        let mut parts = Vec::new();
+        self.types.holds(ty, &mut |_, part| {
+            parts.push(part);
+            false
+        });
+        let accessor = Probe::Accessor(Property::Any);
+        if (parts.into_iter()).any(|part| self.changed(reader, part, accessor)) {
+            self.require_shared(Runtime::EvaluatedData)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
         if !self.generated_calls.shared.contains_key(&function) {
             let target = self.runtime_instance(function, None)?;

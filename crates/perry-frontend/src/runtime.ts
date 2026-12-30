@@ -1035,6 +1035,24 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
   return target;
 }
 
+/** A copy that holds the value of each accessor, for a reader that runs no code. */
+export function evaluatedData(source: any): any {
+  const copies: Map<unknown, unknown> = new Map();
+  return evaluatedValue(source, copies);
+}
+
+function evaluatedValue(source: any, copies: Map<unknown, unknown>): any {
+  if (source === null || typeof source !== "object" || json_typed_array_checked_length(source) >= 0) return source;
+  if (source instanceof Date || source instanceof Map || source instanceof Set) return source;
+  const cached = copies.get(source);
+  if (cached !== undefined) return cached;
+  const target: any = Array.isArray(source) ? new Array(source.length) : {};
+  copies.set(source, target);
+  const keys = json_copy_keys(source);
+  for (let i = 0; i < keys.length; i++) target[keys[i]] = evaluatedValue(source[keys[i]], copies);
+  return target;
+}
+
 export function assign(target: unknown, sources: unknown): any {
   const {} = target;
   const receiver = Object(target);

@@ -86,7 +86,8 @@ impl Heap<'_> {
     pub(super) fn may_redefine(&self, object: Ty) -> bool {
         self.objects.get(&object).is_some_and(|history| {
             history.exposed
-                || (history.edits.iter()).any(|(change, _)| *change == Change::Descriptor)
+                || (history.edits.iter())
+                    .any(|(change, _)| matches!(change, Change::Descriptor | Change::Accessor))
         })
     }
 }
@@ -582,7 +583,7 @@ impl<'h> Solver<'h, '_> {
         let object = self.types.canonical(ty);
         self.every_edit(reader, object, |(change, key)| match change {
             Change::Value => holds_values || key.is_of_list(length),
-            Change::Descriptor | Change::Prototype => false,
+            Change::Descriptor | Change::Accessor | Change::Prototype => false,
             Change::Absent | Change::Integrity | Change::Undeclared => true,
         })
     }
@@ -828,7 +829,7 @@ impl<'h> Solver<'h, '_> {
             use hir_compat::{LiteralOp, RuntimeCall::*};
             match call {
                 Literal(LiteralOp::Accessor, [object, key, ..]) => {
-                    self.edit_member(owner, site, object, key, Change::Descriptor, None);
+                    self.edit_member(owner, site, object, key, Change::Accessor, None);
                 }
                 CopyArraySlots(first, rest) => {
                     let sources = std::iter::once(first).chain(rest);
@@ -910,8 +911,10 @@ impl<'h> Solver<'h, '_> {
     ) {
         self.edit(owner, site, target, (change, key), value);
         let length = Property::Field(self.types.intern_name("length"));
-        if matches!(change, Change::Value | Change::Descriptor)
-            && (key.overlaps(length, self.types) || key.overlaps(Property::Element, self.types))
+        if matches!(
+            change,
+            Change::Value | Change::Descriptor | Change::Accessor
+        ) && (key.overlaps(length, self.types) || key.overlaps(Property::Element, self.types))
             && (self.type_may_be_array(target.1) || self.is_boxed(target.1))
         {
             let holes = (Change::Absent, Property::Element);
@@ -936,21 +939,30 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The value of a property that a definition creates as an assignment does.
-    fn defined_value<'e>(&self, descriptor: &'e Expr) -> Option<&'e Expr>
+    /// How a definition changes a property. In the runtime, one that grants every attribute stores
+    /// its value as an assignment does.
+    fn definition<'e>(&self, owner: InstanceId, descriptor: &'e Expr) -> (Change, Option<&'e Expr>)
     where
         'h: 'e,
     {
+        let Some(fields) = self.index.expressions.object_fields(descriptor) else {
+            return (Change::Accessor, None);
+        };
         let mut granted = 0;
         let mut stored = None;
-        for (name, value) in self.index.expressions.object_fields(descriptor)? {
+        for (name, value) in fields {
             match (name, value) {
                 ("value", value) => stored = Some(value),
                 ("writable" | "enumerable" | "configurable", Expr::Bool(true)) => granted += 1,
-                _ => return None,
+                ("writable" | "enumerable" | "configurable", _) => {}
+                _ => return (Change::Accessor, None),
             }
         }
-        stored.filter(|_| granted == 3)
+        if granted == 3 && stored.is_some() && self.runs_natively(owner) {
+            (Change::Value, stored)
+        } else {
+            (Change::Descriptor, None)
+        }
     }
 
     /// `target` takes the own properties of `source`, or the ones that its descriptors define.
@@ -1044,15 +1056,15 @@ impl<'h> Solver<'h, '_> {
             }
             JsonDefineProperty | JsonReflectDefineProperty => {
                 if let Some(key) = args.next() {
-                    let stored = (args.next().filter(|_| self.runs_natively(owner)))
-                        .and_then(|fields| self.defined_value(fields));
-                    let change = stored.map_or(Change::Descriptor, |_| Change::Value);
+                    let (change, stored) = args.next().map_or((Change::Accessor, None), |fields| {
+                        self.definition(owner, fields)
+                    });
                     self.edit_member(owner, site, object, key, change, stored);
                 }
             }
             JsonDefineProperties => {
                 if let Some(source) = args.next() {
-                    self.copy_properties(owner, site, object, source, Change::Descriptor);
+                    self.copy_properties(owner, site, object, source, Change::Accessor);
                 }
             }
             JsonSpreadProperties => {

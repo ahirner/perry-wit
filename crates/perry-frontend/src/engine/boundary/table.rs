@@ -414,7 +414,9 @@ pub(crate) fn lacks(home: Home, name: &str) -> bool {
 
 pub(crate) fn host_function(name: &str) -> Option<&'static str> {
     match name {
-        "atob" | "btoa" | "encodeURIComponent" | "fetch" => script_member(&[Global], Name(name)),
+        "atob" | "btoa" | "encodeURIComponent" | "fetch" | "queueMicrotask" => {
+            script_member(&[Global], Name(name))
+        }
         _ => None,
     }
 }

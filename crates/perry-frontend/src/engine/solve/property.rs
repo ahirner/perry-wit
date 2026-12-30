@@ -28,8 +28,10 @@ pub(super) enum Change {
     Value,
     /// A deletion, or a hole in an array.
     Absent,
-    /// An accessor or attributes, which no typed layout can represent.
+    /// A value with attributes, which no typed layout can represent.
     Descriptor,
+    /// A definition that can be an accessor.
+    Accessor,
     Prototype,
     Integrity,
     /// Parsed data can hold members that its type does not declare.
@@ -88,11 +90,13 @@ impl Probe {
                 Change::Prototype,
             )
             | (Self::Member(_), Change::Undeclared) => true,
-            (Self::Member(asked), Change::Value | Change::Descriptor)
-            | (Self::Overwritten(asked), Change::Value | Change::Descriptor | Change::Absent)
-            | (Self::Descriptor(asked) | Self::Accessor(asked), Change::Descriptor) => {
-                key.overlaps(asked, types)
-            }
+            (Self::Member(asked), Change::Value | Change::Descriptor | Change::Accessor)
+            | (
+                Self::Overwritten(asked),
+                Change::Value | Change::Descriptor | Change::Accessor | Change::Absent,
+            )
+            | (Self::Descriptor(asked), Change::Descriptor | Change::Accessor)
+            | (Self::Accessor(asked), Change::Accessor) => key.overlaps(asked, types),
             (Self::Holes, Change::Absent) => key.overlaps(Property::Element, types),
             _ => false,
         }
@@ -296,13 +300,13 @@ impl Needs {
         let length = match change {
             Change::Value => key.extent(types),
             Change::Absent if !key.names_item(types) => 0,
-            Change::Absent | Change::Descriptor | Change::Prototype => u32::MAX,
+            Change::Absent | Change::Descriptor | Change::Accessor | Change::Prototype => u32::MAX,
             Change::Integrity | Change::Undeclared => 0,
         };
         let properties = match change {
             Change::Value => key.overlaps(Property::AnySymbol, types),
             Change::Absent | Change::Undeclared => false,
-            Change::Descriptor | Change::Prototype | Change::Integrity => true,
+            Change::Descriptor | Change::Accessor | Change::Prototype | Change::Integrity => true,
         };
         Self { length, properties }
     }

@@ -80,6 +80,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.instances[inst_id].invocation.boxed() {
             self.make_dynamic(self.held(self.instances[inst_id].return_loc));
         }
+        if self.instances[inst_id].is_witness {
+            self.plan_decoded(inst_id, self.held(self.instances[inst_id].return_loc))?;
+        }
         if self.instances[inst_id].is_witness
             || self.instances[inst_id].invocation.boxed()
             || self.instances[inst_id].template == TemplateId::INIT

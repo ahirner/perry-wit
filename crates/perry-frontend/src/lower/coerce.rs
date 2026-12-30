@@ -1,5 +1,6 @@
 //! Value kinds and the ECMAScript conversions between typed MIR values.
 use super::*;
+use crate::engine::solve::Runtime;
 use perry_mir::join::Monotone;
 
 enum Primitive {
@@ -545,6 +546,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
             if let Some(parts) = self.dynamic_parts(ctx, target)? {
+                let value = self.evaluated(ctx, value)?;
                 let decoded = self.decode_json(ctx, value, parts)?;
                 return self.boundary_fit(ctx, decoded, target, side);
             }
@@ -552,6 +554,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Kind::of(ctx, target),
                 Some(Kind::Array | Kind::Record | Kind::Variant)
             ) {
+                let value = self.evaluated(ctx, value)?;
                 return self.decode_json(ctx, value, target);
             }
         }
@@ -675,6 +678,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.choose(ctx, target, matches, convert, |b, ctx| {
             b.boundary_variant(ctx, value, tag, rest, target, side)
         })
+    }
+
+    fn evaluated(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let copy = self.runtime_call(ctx, Runtime::EvaluatedData, &[value])?;
+        Ok(copy.unwrap_or(value))
     }
 
     /// `ty` with each `Uint8Array` part and each option in arrays, objects and tuples replaced by

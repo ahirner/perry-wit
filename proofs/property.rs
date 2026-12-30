@@ -41,7 +41,8 @@ impl Observed {
         &&& forall |k: Name| #![trigger after.at(k)] after.at(k) == self.at(k) || match change {
             Change::Value => key.names(t, k) && after.at(k) is Some && special(after.at(k)) == special(self.at(k)) && code(after.at(k)) == code(self.at(k)),
             Change::Absent => key.names(t, k) && after.at(k) is None,
-            Change::Descriptor => key.names(t, k) && after.at(k) is Some,
+            Change::Descriptor => key.names(t, k) && after.at(k) is Some && (code(after.at(k)) ==> code(self.at(k))),
+            Change::Accessor => key.names(t, k) && after.at(k) is Some,
             Change::Undeclared => self.at(k) is None && k is Text && after.at(k) is Some && !special(after.at(k)) && !code(after.at(k)),
             _ => false,
         }

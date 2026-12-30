@@ -125,21 +125,21 @@ impl Call {
         Some(Write::Edit(place, (change, key), stored))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures adds(old(pending)@, final(pending)@, self.caller), self.brings(write, when, final(pending)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures adds(old(pending)@.to_set(), final(pending)@.to_set(), self.caller), self.brings(write, when, final(pending)@.to_set())))]
     fn forward(&self, write: Write, when: When, pending: &mut Vec<(InstanceId, Write, When)>) {
         if let Some(write) = self.import(write) {
             pending.push((self.caller, write, when.after(self.when)));
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures adds(old(pending)@, final(pending)@, self.caller), forall |w: Write| #[trigger] writes@.contains(w) ==> self.brings(w, when, final(pending)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures adds(old(pending)@.to_set(), final(pending)@.to_set(), self.caller), forall |w: Write| #[trigger] writes@.contains(w) ==> self.brings(w, when, final(pending)@.to_set())))]
     fn forward_all(
         &self,
         writes: &[Write],
         when: When,
         pending: &mut Vec<(InstanceId, Write, When)>,
     ) {
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant adds(old(pending)@, pending@, self.caller), forall |w: Write| #[trigger] writes@.take(it.index@).contains(w) ==> self.brings(w, when, pending@)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant adds(old(pending)@.to_set(), pending@.to_set(), self.caller), forall |w: Write| #[trigger] writes@.take(it.index@).contains(w) ==> self.brings(w, when, pending@.to_set())))]
         for &write in writes {
             self.forward(write, when, pending);
         }
@@ -254,28 +254,44 @@ impl Effects {
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).owes(owed@), ensures final(self).closed(), final(self).extends(*old(self)), forall |f: InstanceId, w: Write, t: When| owed@.contains((f, w, t)) ==> #[trigger] final(self).covers(f, w, t)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).owes(owed@.to_set()), ensures final(self).closed(), final(self).extends(*old(self)), forall |f: InstanceId, w: Write, t: When| owed@.to_set().contains((f, w, t)) ==> #[trigger] final(self).covers(f, w, t)))]
     fn settle(&mut self, owed: Vec<(InstanceId, Write, When)>, added: &mut Added) {
         let mut pending = owed;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.owes(pending@), self.extends(*old(self)), forall |x: Owed| #[trigger] owed@.contains(x) ==> self.meets(pending@, x)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.owes(pending@.to_set()), self.extends(*old(self)), forall |x: Owed| #[trigger] owed@.to_set().contains(x) ==> self.meets(pending@.to_set(), x)))]
         while let Some((function, write, when)) = pending.pop() {
-            let summary = &mut self.functions[function];
-            if summary.holds(write, when) {
-                continue;
-            }
-            added.writes.push((function, write));
-            if summary.covers(write, when) {
-                continue;
-            }
-            let write = summary.insert(write, when);
-            if matches!(when, When::BeforeReturn) {
-                added.grown.push(function);
-            }
-            self.tell_callers(function, write, when, &mut pending);
+            self.add(function, write, when, &mut pending, added);
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.linked(old(pending)@), function.at() < self.size(), ensures self.linked(final(pending)@), self.told(function, write, when, self.of(function).callers@.len() as int, final(pending)@), forall |x: Owed| old(pending)@.contains(x) ==> #[trigger] final(pending)@.contains(x)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires function.at() < old(self).size(), old(self).owes(old(pending)@.to_set().insert((function, write, when))), ensures final(self).owes(final(pending)@.to_set()), final(self).extends(*old(self)), final(self).covers(function, write, when), forall |x: Owed| #[trigger] old(pending)@.to_set().contains(x) ==> final(pending)@.to_set().contains(x)))]
+    fn add(
+        &mut self,
+        function: InstanceId,
+        write: Write,
+        when: When,
+        pending: &mut Vec<(InstanceId, Write, When)>,
+        added: &mut Added,
+    ) {
+        if self.functions[function].holds(write, when) {
+            return;
+        }
+        added.writes.push((function, write));
+        if self.functions[function].covers(write, when) {
+            return;
+        }
+        let write = self.insert(function, write, when);
+        if matches!(when, When::BeforeReturn) {
+            added.grown.push(function);
+        }
+        self.tell_callers(function, write, when, pending);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(stored => requires function.at() < old(self).size(), ensures final(self).inserts(*old(self), function, stored, when), stored == write || stored is Reentry && !write.supplied()))]
+    fn insert(&mut self, function: InstanceId, write: Write, when: When) -> Write {
+        self.functions[function].insert(write, when)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.linked(old(pending)@.to_set()), function.at() < self.size(), ensures self.linked(final(pending)@.to_set()), self.told(function, write, when, self.of(function).callers@.len() as int, final(pending)@.to_set()), forall |x: Owed| old(pending)@.to_set().contains(x) ==> #[trigger] final(pending)@.to_set().contains(x)))]
     fn tell_callers(
         &self,
         function: InstanceId,
@@ -284,7 +300,7 @@ impl Effects {
         pending: &mut Vec<(InstanceId, Write, When)>,
     ) {
         let callers = &self.functions[function].callers;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.linked(pending@), self.told(function, write, when, it.index@, pending@), forall |x: Owed| old(pending)@.contains(x) ==> #[trigger] pending@.contains(x)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.linked(pending@.to_set()), self.told(function, write, when, it.index@, pending@.to_set()), forall |x: Owed| old(pending)@.to_set().contains(x) ==> #[trigger] pending@.to_set().contains(x)))]
         for &caller in callers {
             self.calls[caller].forward(write, when, pending);
         }
@@ -302,7 +318,7 @@ impl Effects {
         id
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(id => requires old(self).linked(seq![]), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).linked(seq![]), final(self).calls@ == old(self).calls@.push(call), id == old(self).calls@.len(), final(self).size() == old(self).size(), forall |f: InstanceId, t: When| #[trigger] final(self).of(f).at(t) == old(self).of(f).at(t)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(id => requires old(self).linked(Set::empty()), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).linked(Set::empty()), final(self).calls@ == old(self).calls@.push(call), id == old(self).calls@.len(), final(self).size() == old(self).size(), forall |f: InstanceId, t: When| #[trigger] final(self).of(f).at(t) == old(self).of(f).at(t)))]
     fn attach(&mut self, call: Call) -> usize {
         let id = self.calls.len();
         self.functions[call.callee].callers.push(id);

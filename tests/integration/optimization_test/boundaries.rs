@@ -442,8 +442,8 @@ export function run(n: number) {
     Object.assign(alias, { [Symbol.iterator]() { return [3].values(); } });
     let total = 0;
     for (const value of changed) total += Number(value);
-    for (const value of untouched) total += value;
-    return total + Number([...changed][0]) + Array.from(untouched, value => value * 2)[0];
+    for (const value of untouched) total += Number(value);
+    return total + Number([...changed][0]) + Number(Array.from(untouched, value => value * 2)[0]);
 }
 "#;
     let core = perry_wit::compile_core(source, "case.ts")?;
