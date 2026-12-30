@@ -2162,11 +2162,7 @@ impl<'a, 'h> Input<'a, 'h> {
         let ty = match e {
             Expr::Undefined | Expr::Sequence(_) => Ty::VOID,
             Expr::Null => Ty::NULL,
-            Expr::String(name) => {
-                let key = Property::Field(self.types.intern_name(name));
-                let ty = self.types.literal(name.as_str());
-                return Ok(self.body.constant(ty, Provenance::Key(key)));
-            }
+            Expr::String(name) => self.types.literal(name.as_str()),
             Expr::Integer(n) => {
                 let ty = self.types.number_literal(*n as f64);
                 if let Ok(index) = u32::try_from(*n)

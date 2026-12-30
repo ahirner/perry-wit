@@ -7,7 +7,6 @@ broadcast use {crate::index::distinct,crate::index::unrelated,crate::law::charge
 type History=Seq<Fact>;
 use crate::index::{chooses,evidence,published};
 use crate::contexts::{Context,derived};
-use crate::index::rules;
 pub(super) open spec fn listeners(m:Map<Bucket,Postings<Reader>>)->ISet<(Node,Reader)> {
     ISet::new(|x:(Node,Reader)|m.contains_key(x.0.bucket()) && m[x.0.bucket()]@.contains(x.1))
 }
@@ -53,7 +52,7 @@ impl Transfer {
     pub(super) open spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
     pub(super) closed spec fn saturated(self,z:Self,q:Agenda,r:Agenda,t:&TypeTable)->bool {
         z.valid(t) && self.informs(z) && incremental(t,self.facts(),q@,z.facts()) &&
-            r.size()==0 && rules(t).saturated(self.index.cut(q.pending@),z.index.log())
+            r.size()==0 && self.index.cut(q.pending@).saturated(t,z.index.log())
     }
     pub(super) open spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
         self.index==z.index && self.readers==z.readers && z.ready.sound() && self.ready.fifo(z.ready,out)

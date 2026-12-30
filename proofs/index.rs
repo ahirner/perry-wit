@@ -1,24 +1,110 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::{ordered,adapters::Trace};
-use crate::fact::{interaction,Rules,Cut,facts};
+use crate::fact::{interaction,trace,sound,derived,closed,solution,facts,Facts};
+use crate::law::{Match,row};
 broadcast use {Seq::<_>::to_set_ensures,crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
-pub(super) open spec fn rules(t:&TypeTable)->Rules<Fact> {
-    Rules{query:|a:Fact,b:Fact|a.candidate(t,b),yields:|a:Fact,b:Fact,f:Fact|interaction(t,a,b,f)}
+type Row=Seq<Fact>;
+type Ledger=Trace<Fact>;
+spec fn candidates(t:&TypeTable)->Match<Fact> { |a:Fact,b:Fact|a.candidate(t,b) }
+spec fn productive(t:&TypeTable)->Match<Fact> {
+    |a:Fact,b:Fact| exists |f:Fact| #[trigger] interaction(t,a,b,f)
 }
-pub(super) proof fn legal(t:&TypeTable)
-    ensures rules(t).valid(),
-        forall |z:crate::fact::Facts| #[trigger] crate::fact::closed(t,z)==rules(t).closed(z)
+broadcast proof fn symmetric(t:&TypeTable,a:Fact,b:Fact,f:Fact)
+    requires #[trigger] interaction(t,a,b,f)
+    ensures interaction(t,b,a,f), a!=b, a.candidate(t,b), b.candidate(t,a)
 {
     broadcast use crate::adapters::interned;
-    assert forall |z:crate::fact::Facts,a:Fact,b:Fact,c:Fact| #[trigger] rules(t).closed(z) &&
-        z.contains(a) && z.contains(b) && #[trigger] interaction(t,a,b,c) implies z.contains(c)
-        by {assert((rules(t).yields)(a,b,c));}
     reveal(Fact::candidate);
-    reveal(crate::fact::interaction);
-    assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && x.candidate(t,y) by {}
+    reveal(interaction);
 }
-type Row=Seq<Fact>;
+spec fn work(h:Row,m:Match<Fact>)->nat {
+    crate::law::total(crate::law::arrivals(h),|r:(Row,Fact)|row(r.0,r.1,m).len())
+}
+spec fn effect(t:&TypeTable,h:Row,a:Fact,f:Fact)->bool {
+    exists |b:Fact| h.contains(b) && #[trigger] interaction(t,a,b,f)
+}
+pub(super) closed spec fn observed(t:&TypeTable,l:Ledger,r:Ledger,p:Row,a:Fact,visits:int)->bool {
+    let seen=row(p,a,candidates(t));
+    &&& l.items.is_prefix_of(r.items)
+    &&& forall |f:Fact| #[trigger] r.items.contains(f) <==> l.items.contains(f) || effect(t,p,a,f)
+    &&& r.reads==l.reads.push(a)+seen && visits==seen.len()
+    &&& r.offers==l.offers+row(p,a,productive(t)).len()<=l.offers+seen.len()
+}
+/// Processing the admitted prefix proves both exact work and causal closure.
+pub(super) ghost struct Cut { pub log:Ledger, pub seed:Row }
+impl Cut {
+    pub(super) open spec fn all(self)->Facts {facts(self.log.items).union(facts(self.seed))}
+    pub(super) open spec fn seeded(self,z:Ledger)->bool {
+        self.log.items.is_prefix_of(z.items) && self.all()==facts(z.items) &&
+        z.offers==self.log.offers+self.seed.len() && z.reads==self.log.reads
+    }
+    spec fn paid(self,t:&TypeTable,z:Ledger,p:Row)->bool {
+        let x=self.log;
+        &&& x.items.is_prefix_of(p)
+        &&& z.offers+work(x.items,productive(t))==x.offers+self.seed.len()+work(p,productive(t))
+        &&& z.reads.len()+work(x.items,candidates(t))+x.items.len()==x.reads.len()+work(p,candidates(t))+p.len()
+    }
+    pub(super) closed spec fn progress(self,t:&TypeTable,z:Ledger,i:int)->bool {
+        let p=z.items.take(i);
+        &&& self.paid(t,z,p) && trace(t,self.all(),z.items) && self.all()<=facts(z.items)
+        &&& forall |x:Fact,y:Fact,f:Fact| p.contains(x) && p.contains(y) && #[trigger] interaction(t,x,y,f) ==> z.items.contains(f)
+    }
+    pub(super) proof fn start(self,t:&TypeTable,z:Ledger)
+        requires closed(t,facts(self.log.items)),self.seeded(z)
+        ensures self.progress(t,z,self.log.items.len() as int)
+    {
+        assert(z.items.take(self.log.items.len() as int) =~= self.log.items);
+    }
+    pub(super) proof fn advance(self,t:&TypeTable,l:Ledger,r:Ledger,i:int,visits:usize)
+        requires 0<=i<l.items.len(),self.progress(t,l,i),observed(t,l,r,l.items.take(i),l.items[i],visits as int),r.items.no_duplicates()
+        ensures self.progress(t,r,i+1)
+    {
+        broadcast use {crate::law::charge,crate::law::after,symmetric};
+        let h=l.items;
+        let k=r.items;
+        let p=h.take(i);
+        let a=h[i];
+        let z=k.take(i+1);
+        assert(z =~= p.push(a));
+        assert(self.log.items.is_prefix_of(z));
+        assert forall |j:int| 0<=j<k.len() implies self.all().contains(#[trigger] k[j]) || derived(t,k.take(j),k[j]) by {
+            if j<h.len() {assert(k.take(j) =~= h.take(j));assert(k[j]==h[j]);} else {
+                if h.contains(k[j]) {let v=h.index_of(k[j]);assert(k[v]==k[j]);assert(false);}
+                assert(effect(t,p,a,k[j]));
+                assert(k.take(j).contains(a));
+                assert(facts(p)<=facts(k.take(j)));
+                assert(derived(t,k.take(j),k[j]));
+            }
+        }
+        assert forall |x:Fact,y:Fact,f:Fact| z.contains(x) && z.contains(y) && #[trigger] interaction(t,x,y,f)
+            implies k.contains(f) by {
+            if x==a || y==a {assert(effect(t,p,a,f));}
+        }
+    }
+    pub(super) closed spec fn saturated(self,t:&TypeTable,z:Ledger)->bool {
+        let h=z.items;
+        let start=self.log.items.len() as int;
+        let s=self.all();
+        &&& self.paid(t,z,h) && trace(t,s,h) && solution(t,s,facts(h))
+        &&& forall |v:Row| #[trigger] trace(t,s,v) ==> facts(v)<=facts(h)
+        &&& forall |i:int,j:int,k:int,m:Match<Fact>| 0<=i<=j<h.len() ==>
+            #[trigger] crate::law::owner(h,start,k,m,h[j],h[i]) == (k==j && m(h[j],h[i]) && j>=start)
+    }
+    pub(super) proof fn finish(self,t:&TypeTable,z:Ledger)
+        requires self.progress(t,z,z.items.len() as int),z.items.no_duplicates()
+        ensures self.saturated(t,z),solution(t,self.all(),facts(z.items))
+    {
+        broadcast use crate::law::arrival;
+        let h=z.items;
+        let s=self.all();
+        let out=facts(h);
+        assert(h.take(h.len() as int) =~= h);
+        assert(closed(t,out));
+        assert forall |w:Facts| #[trigger] closed(t,w) && s<=w implies out<=w by {sound(t,s,h,w);}
+        assert forall |v:Row| #[trigger] trace(t,s,v) implies facts(v)<=out by {sound(t,s,v,out);}
+    }
+}
 pub(super) open spec fn live_origin(names:Seq<OriginId>,active:Seq<bool>,f:Fact)->Option<OriginId> {
     match f {
         Fact::Publish(_,Value{origin:Provenance::Object(alias),..})=>
@@ -504,7 +590,7 @@ impl Index {
     pub(super) open spec fn log(self)->crate::adapters::Trace<Fact> {
         crate::adapters::Trace{items:self@,offers:self.probes(),reads:self.reads()}
     }
-    pub(super) open spec fn cut(self,seed:Row)->Cut<Fact> {
+    pub(super) open spec fn cut(self,seed:Row)->Cut {
         Cut{log:self.log(),seed}
     }
     pub(super) closed spec fn through(self,t:&TypeTable,n:int)->bool {
@@ -520,10 +606,10 @@ spec fn cursor(x:List,i:int,n:int)->bool {
 }
 
 proof fn gap(p:Row,t:&TypeTable,a:Fact,x:List,y:List,i:int,j:int,lo:int,hi:int,l:Trace<Fact>,r:Trace<Fact>)
-    requires rules(t).valid(),rules(t).observed(l,r,p.take(lo),a,i+j),!p.contains(a),
+    requires observed(t,l,r,p.take(lo),a,i+j),!p.contains(a),
         selected(p,|b:Fact|a.candidate(t,b),x,y),0<=lo<=hi<=p.len(),
         cursor(x,i,lo),cursor(y,j,lo),cursor(x,i,hi),cursor(y,j,hi)
-    ensures rules(t).observed(l,r,p.take(hi),a,i+j)
+    ensures observed(t,l,r,p.take(hi),a,i+j)
     decreases hi
 {
     if hi>lo {
@@ -533,7 +619,8 @@ proof fn gap(p:Row,t:&TypeTable,a:Fact,x:List,y:List,i:int,j:int,lo:int,hi:int,l
         if y.contains(k) {let h=y.index_of(k);assert(false);}
         let b=p[hi-1];
         assert(!a.candidate(t,b));
-        assert(!rules(t).active(a,b));
+        broadcast use symmetric;
+        assert(!productive(t)(a,b));
         p.lemma_take_succ_push(hi-1);
     }
 }

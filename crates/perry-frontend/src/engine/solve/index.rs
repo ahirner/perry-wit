@@ -428,16 +428,14 @@ impl Index {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).through(t,n as int),n<old(self)@.len(),
-        ensures final(self).through(t,n+1),final(self)@.no_duplicates(),out.0==old(self)@[n as int],
-            rules(t).observed(old(self).log(),final(self).log(),old(self)@.take(n as int),out.0,out.1 as int)))]
+        ensures final(self).through(t,n+1),final(self)@.no_duplicates(),out.0==old(self)@[n as int],old(self)@.is_prefix_of(final(self)@),
+            observed(t,old(self).log(),final(self).log(),old(self)@.take(n as int),out.0,out.1 as int)))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn record(&mut self, n: usize, t: &TypeTable) -> (Fact, usize) {
         let a = self.entries.read(n);
         let key = self.register(n, a, t);
         let (x, y) = Self::partners(&self.positions, a, key, t);
         proof_decl! {
-            legal(t);
-            let ghost r=rules(t);
             let ghost h=old(self)@;
             let ghost p=h.take(n as int);
             assert(h.take(n+1) =~= p.push(a));
@@ -446,15 +444,15 @@ impl Index {
             }
             let ghost accept=|b:Fact|a.candidate(t,b);
             assert(p.take(0) =~=Seq::<Fact>::empty());
-            assert(crate::law::row(p.take(0),a,r.query)==Seq::<Fact>::empty() &&
-                r.count(p.take(0),a)==0) by {reveal(Seq::filter);}
+            assert(crate::law::row(p.take(0),a,candidates(t))==Seq::<Fact>::empty() &&
+                row(p.take(0),a,productive(t)).len()==0) by {reveal(Seq::filter);}
             let ghost mut pos=0int;
         }
         let (mut i, mut j) = (0, 0);
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant crate::root::current(&self.fields,t),0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
                 self.entries@.items.no_duplicates(),self.entries@.items.len()<=usize::MAX,
-                r.observed(old(self).entries@,self.entries@,p.take(pos),a,i+j),
+                observed(t,old(self).entries@,self.entries@,p.take(pos),a,i+j),
             decreases x.len()-i + (y.len()-j),
         ))]
         while i < x.len() || j < y.len() {
@@ -476,7 +474,7 @@ impl Index {
             let b = self.entries.read(at);
             let delivery = a.interact(b, t, &mut self.fields);
             if let Some(f) = delivery {
-                proof_decl! { assert((r.yields)(a,b,f)); assert(r.active(a,b)); }
+                proof_decl! { assert(interaction(t,a,b,f));assert(productive(t)(a,b)); }
                 #[cfg(test)]
                 if matches!(f, Fact::Publish(..)) {
                     self.offers += 1;
@@ -485,8 +483,8 @@ impl Index {
             }
             proof_decl! {
                 p.lemma_take_succ_push(at as int);
-                assert forall |f:Fact| #[trigger] self.entries@.items.contains(f) <==> (h.contains(f) || r.effect(p.take(at+1),a,f))
-                    by {assert(prev.contains(f) <==> (h.contains(f) || r.effect(p.take(at as int),a,f)));}
+                assert forall |f:Fact| #[trigger] self.entries@.items.contains(f) <==> (h.contains(f) || effect(t,p.take(at+1),a,f))
+                    by {assert(prev.contains(f) <==> (h.contains(f) || effect(t,p.take(at as int),a,f)));}
                 pos=at+1;
             }
         }

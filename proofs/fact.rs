@@ -130,152 +130,30 @@ pub(super) open spec fn equivalent(t:&TypeTable,a:Facts,b:Facts)->bool {
     forall |z:Facts| #[trigger] closed(t,z) ==> (a<=z <==> b<=z)
 }
 
-use crate::{adapters::Trace,law::{Match,row,owner}};
-
-/// A firing combines two distinct facts and has at most one consequence.
-/// The two selectors are independent so the model accounts for candidate misses.
-#[verifier::reject_recursive_types(A)]
-pub(super) ghost struct Rules<A> {
-    pub query: Match<A>,
-    pub yields: spec_fn(A,A,A)->bool,
+/// Every member of a derivation is a seed or has two earlier premises.
+pub(super) open spec fn derived(t:&TypeTable,h:Seq<Fact>,f:Fact)->bool {
+    exists |x:Fact,y:Fact| h.contains(x) && h.contains(y) && #[trigger] interaction(t,x,y,f)
 }
-#[verifier::reject_recursive_types(A)]
-pub(super) ghost struct Cut<A> {
-    pub log: crate::adapters::Trace<A>,
-    pub seed: Seq<A>,
+pub(super) open spec fn trace(t:&TypeTable,s:Facts,h:Seq<Fact>)->bool {
+    forall |i:int| 0<=i<h.len() ==> s.contains(#[trigger] h[i]) || derived(t,h.take(i),h[i])
 }
-impl<A> Cut<A> {
-    pub(super) open spec fn all(self)->ISet<A> { facts(self.log.items).union(facts(self.seed)) }
-    pub(super) open spec fn seeded(self,z:Trace<A>)->bool {
-        self.log.items.is_prefix_of(z.items) && self.all()==facts(z.items) &&
-            z.offers==self.log.offers+self.seed.len() && z.reads==self.log.reads
-    }
-}
-
-impl<A> Rules<A> {
-    pub(super) open spec fn active(self,x:A,y:A)->bool {
-        exists |f:A| #[trigger] (self.yields)(x,y,f)
-    }
-    pub(super) open spec fn valid(self)->bool {
-        &&& forall |x:A,y:A| #[trigger] (self.query)(x,y) ==> x!=y && (self.query)(y,x)
-        &&& forall |x:A,y:A,f:A| #[trigger] (self.yields)(x,y,f) ==>
-            (self.yields)(y,x,f) && (self.query)(x,y)
-    }
-    pub(super) open spec fn closed(self,z:ISet<A>)->bool {
-        forall |x:A,y:A,f:A| z.contains(x) && z.contains(y) && #[trigger] (self.yields)(x,y,f) ==> z.contains(f)
-    }
-    spec fn work(self,h:Seq<A>,m:Match<A>)->nat {
-        crate::law::total(crate::law::arrivals(h),|r:(Seq<A>,A)|row(r.0,r.1,m).len())
-    }
-    pub(super) open spec fn effect(self,h:Seq<A>,a:A,f:A)->bool {
-        exists |b:A| h.contains(b) && #[trigger] (self.yields)(a,b,f)
-    }
-    pub(super) open spec fn count(self,h:Seq<A>,a:A)->nat {
-        row(h,a,|x:A,y:A|self.active(x,y)).len()
-    }
-    pub(super) open spec fn observed(self,l:Trace<A>,r:Trace<A>,p:Seq<A>,a:A,visits:int)->bool {
-        let seen=row(p,a,self.query);
-        &&& l.items.is_prefix_of(r.items)
-        &&& forall |f:A| #[trigger] r.items.contains(f) <==> l.items.contains(f) || self.effect(p,a,f)
-        &&& r.reads==l.reads.push(a)+seen && visits==seen.len()
-        &&& r.offers==l.offers+self.count(p,a)<=l.offers+seen.len()
-    }
-
-    /// The actual insertion order is a finite derivation for every accepted fact.
-    spec fn made(self,h:Seq<A>,f:A)->bool {
-        exists |x:A,y:A| h.contains(x) && h.contains(y) && #[trigger] (self.yields)(x,y,f)
-    }
-    pub(super) closed spec fn trace(self,s:ISet<A>,h:Seq<A>)->bool {
-        forall |i:int| 0<=i<h.len() ==> s.contains(#[trigger] h[i]) || self.made(h.take(i),h[i])
-    }
-    pub(super) closed spec fn paid(self,b:Cut<A>,z:Trace<A>,p:Seq<A>)->bool {
-        let x=b.log;
-        let send=|x:A,y:A|self.active(x,y);
-        &&& x.items.is_prefix_of(p)
-        &&& z.offers+self.work(x.items,send)==x.offers+b.seed.len()+self.work(p,send)
-        &&& z.reads.len()+self.work(x.items,self.query)+x.items.len()==x.reads.len()+self.work(p,self.query)+p.len()
-    }
-    pub(super) closed spec fn progress(self,b:Cut<A>,z:Trace<A>,i:int)->bool {
-        let p=z.items.take(i);
-        &&& self.paid(b,z,p) && self.trace(b.all(),z.items)
-        &&& b.all()<=facts(z.items)
-        &&& forall |x:A,y:A,f:A| p.contains(x) && p.contains(y) && #[trigger] (self.yields)(x,y,f) ==> z.items.contains(f)
-    }
-    pub(super) proof fn start(self,b:Cut<A>,z:Trace<A>)
-        requires self.closed(facts(b.log.items)),b.seeded(z)
-        ensures self.progress(b,z,b.log.items.len() as int)
-    {
-        broadcast use Seq::<_>::lemma_index_contains;
-        assert(z.items.take(b.log.items.len() as int) =~= b.log.items);
-    }
-    pub(super) proof fn advance(self,b:Cut<A>,l:Trace<A>,r:Trace<A>,i:int,visits:usize)
-        requires self.valid(),0<=i<l.items.len(),self.progress(b,l,i),self.observed(l,r,l.items.take(i),l.items[i],visits as int),r.items.no_duplicates()
-        ensures self.progress(b,r,i+1)
-    {
-        broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_index_contains};
-        let h=l.items;
-        let k=r.items;
-        let p=h.take(i);
-        let a=h[i];
-        let z=k.take(i+1);
-        assert(z =~= p.push(a));
-        assert(b.log.items.is_prefix_of(z));
-        assert forall |j:int| 0<=j<k.len() implies b.all().contains(#[trigger] k[j]) || self.made(k.take(j),k[j]) by {
-            if j<h.len() {assert(k.take(j) =~= h.take(j));assert(k[j]==h[j]);} else {
-                if h.contains(k[j]) {let v=h.index_of(k[j]);assert(k[v]==k[j]);assert(false);}
-                assert(self.effect(p,a,k[j]));
-                assert(k.take(j).contains(a));
-                assert(facts(p)<=facts(k.take(j)));
-                assert(self.made(k.take(j),k[j]));
-            }
-        }
-        assert forall |x:A,y:A,f:A| z.contains(x) && z.contains(y) && #[trigger] (self.yields)(x,y,f)
-            implies k.contains(f) by {
-            if x==a || y==a {assert(self.effect(p,a,f));}
-        }
-    }
-
-    proof fn sound(self,s:ISet<A>,h:Seq<A>,w:ISet<A>)
-        requires self.trace(s,h),s<=w,self.closed(w)
-        ensures facts(h)<=w
-        decreases h.len()
-    {
-        if h.len()>0 {
-            let v=h.take(h.len()-1);
-            assert forall |i:int| 0<=i<v.len() implies s.contains(#[trigger] v[i]) || self.made(v.take(i),v[i]) by {
+pub(super) proof fn sound(t:&TypeTable,s:Facts,h:Seq<Fact>,w:Facts)
+    requires trace(t,s,h),s<=w,closed(t,w)
+    ensures facts(h)<=w
+    decreases h.len()
+{
+    if h.len()>0 {
+        let v=h.take(h.len()-1);
+        assert(trace(t,s,v)) by {
+            assert forall |i:int| 0<=i<v.len() implies s.contains(#[trigger] v[i]) || derived(t,v.take(i),v[i]) by {
                 assert(v.take(i) =~= h.take(i));
             }
-            self.sound(s,v,w);
-            assert(h =~= v.push(h.last()));
-            assert(w.contains(h.last()));
         }
-    }
-    pub(super) open spec fn saturated(self,b:Cut<A>,z:Trace<A>)->bool {
-        let h=z.items;
-        let start=b.log.items.len() as int;
-        let s=b.all();
-        let out=facts(h);
-        &&& self.paid(b,z,h) && self.trace(s,h) && self.closed(out) && s<=out
-        &&& forall |w:ISet<A>| #[trigger] self.closed(w) ==> (s<=w <==> out<=w)
-        &&& forall |v:Seq<A>| #[trigger] self.trace(s,v) ==> facts(v)<=out
-        &&& forall |i:int,j:int,k:int,m:Match<A>| 0<=i<=j<h.len() ==>
-            #[trigger] owner(h,start,k,m,h[j],h[i]) == (k==j && m(h[j],h[i]) && j>=start)
-    }
-    pub(super) proof fn finish(self,b:Cut<A>,z:Trace<A>)
-        requires self.valid(),self.progress(b,z,z.items.len() as int),z.items.no_duplicates()
-        ensures self.saturated(b,z)
-    {
-        broadcast use crate::law::arrival;
-        let h=z.items;
-        let s=b.all();
-        let out=facts(h);
-        assert(h.take(h.len() as int) =~= h);
-        assert(self.closed(out));
-        assert forall |w:ISet<A>| #[trigger] self.closed(w) && s<=w implies out<=w by {self.sound(s,h,w);}
-        assert forall |v:Seq<A>| #[trigger] self.trace(s,v) implies facts(v)<=out by {self.sound(s,v,out);}
+        sound(t,s,v,w);
+        assert(h =~= v.push(h.last()));
+        assert(w.contains(h.last()));
     }
 }
-
 pub(super) open spec fn untouched(t:&TypeTable,w:Facts,new:Facts,z:Facts,c:Facts)->bool {
     &&& forall |f:Fact| #[trigger] c.contains(f) ==> !new.contains(f)
     &&& forall |x:Fact,y:Fact,f:Fact| z.contains(x) && z.contains(y) && #[trigger] interaction(t,x,y,f)

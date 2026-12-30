@@ -273,6 +273,10 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Directories) -> Option
         Use::Name(group, object, part, port) => {
             let k = match v.origin {
                 Provenance::Key(k) => k,
+                Provenance::Scalar => match t.kind(v.ty) {
+                    TyKind::Literal(n) => Property::Field(n),
+                    _ => Property::Any,
+                },
                 _ => Property::Any,
             };
             if part == Part::Gap

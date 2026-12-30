@@ -82,16 +82,14 @@ impl Transfer {
         let mut i = self.index.seed(&q.pending, types);
         q.pending.clear();
         proof_decl! {
-            let ghost system=rules(types);
             old(q).scope();
             let ghost start=old(self).index.cut(old(q).pending@);
-            crate::index::legal(types);
-            system.start(start,self.index.log());
+            start.start(types,self.index.log());
             assert(self.history().take(i as int) =~= old(self).history());
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant self.index.through(types,i as int),self.ready.sound(),i<=self.history().len(),
-                system.progress(start,self.index.log(),i as int),old(self).notified(*self,self.history().take(i as int)),
+                start.progress(types,self.index.log(),i as int),old(self).notified(*self,self.history().take(i as int)),
             decreases usize::MAX-i
         ))]
         while i < self.index.len() {
@@ -117,7 +115,7 @@ impl Transfer {
                     (old(self).ready@.contains(r) || z.skip(base).any(|f:Fact|old(self).causes(r,f))) by {
                     crate::law::extend(p.skip(base),a,|f:Fact|old(self).causes(r,f));
                 }
-                system.advance(start,h.index.log(),self.index.log(),i as int,_visited);
+                start.advance(types,h.index.log(),self.index.log(),i as int,_visited);
             }
             i += 1;
         }
@@ -127,7 +125,7 @@ impl Transfer {
         }
         proof_decl! {
             self.index.drained(types);
-            system.finish(start,self.index.log());
+            start.finish(types,self.index.log());
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
         }
     }
