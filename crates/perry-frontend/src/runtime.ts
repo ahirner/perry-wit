@@ -601,6 +601,43 @@ export function closeIterator(state: IteratorState, abrupt: boolean): number {
   return 0;
 }
 
+/** Iterates once, over an object whose getters are the next elements of `source` in an array pattern. */
+export function patternElements(source: unknown): any {
+  const state = openIterator(source, false);
+  let started = false;
+  let done = false;
+  const step = (): unknown => {
+    if (done) return undefined;
+    done = true;
+    if (stepIterator(state, 0) === Infinity) return undefined;
+    const value = iteratorValue(state);
+    done = false;
+    return value;
+  };
+  const elements: any = {
+    get next(): unknown { return step(); },
+    get rest(): unknown {
+      const items: unknown[] = [];
+      for (let value = step(); !done; value = step()) items.push(value);
+      return items;
+    },
+  };
+  const close = (): any => {
+    if (!done) closeIterator(state, false);
+    return { value: undefined, done: true };
+  };
+  const once: any = {
+    next(): any {
+      if (started) return close();
+      started = true;
+      return { value: elements, done: false };
+    },
+    return: close,
+    [Symbol.iterator](): any { return once; },
+  };
+  return once;
+}
+
 /** `value` if it is a `Uint8Array` by its internal brand, whatever its prototype. */
 function asUint8Array(value: unknown): Uint8Array | undefined {
   return isUint8Array(value) ? (value as any) : undefined;

@@ -125,11 +125,38 @@ fn global(callee: &ast::Expr, unresolved: SyntaxContext) -> Option<&str> {
     }
 }
 
+/// Whether `Function` throws for its constant arguments.
+fn rejects_text(args: &[ast::ExprOrSpread]) -> bool {
+    let texts = args.iter().map(|arg| match arg.spread {
+        None => super::scripts::constant_text(&arg.expr),
+        Some(_) => None,
+    });
+    let Some(mut texts) = texts.collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let body = texts.pop().unwrap_or_default();
+    let params = texts.join(",");
+    !super::parser::is_script(&format!("(function ({params}\n) {{\n{body}\n}})"))
+}
+
 pub(super) fn bind(
     expr: &mut ast::Expr,
     unresolved: SyntaxContext,
     locations: &Locations<'_>,
 ) -> Result<()> {
+    let (callee, args) = match expr {
+        ast::Expr::New(new) => (Some(&*new.callee), new.args.as_mut()),
+        ast::Expr::Call(call) => (call.callee.as_expr().map(|e| &**e), Some(&mut call.args)),
+        _ => return Ok(()),
+    };
+    if callee.and_then(|callee| global(callee, unresolved)) == Some("Function")
+        && let Some(args) = args
+        && rejects_text(args)
+    {
+        // Perry throws the `SyntaxError` only for a text that its own parser rejects.
+        *args = vec![ast::Expr::from("}").into()];
+        return Ok(());
+    }
     if let ast::Expr::Call(call) = expr
         && call.args.iter().all(|arg| arg.spread.is_none())
         && let ast::Callee::Expr(callee) = &call.callee

@@ -11,7 +11,7 @@ pub(crate) open spec fn hides(d: Declared) -> bool { d.by is Function || d.by is
 pub(crate) open spec fn var_allowed(declared: Seq<Declared>) -> bool {
     forall |i: int| 0 <= i < declared.len() ==> !hides(#[trigger] declared[i])
 }
-pub(crate) open spec fn own(d: Declared, block: usize) -> bool { d.depth == block && d.by is Function }
+pub(crate) open spec fn own(d: Declared, block: usize) -> bool { d.block == block && d.by is Function }
 /// A function in `block` is a `var` too if a `var` could replace it and no parameter has its name
 /// (ECMAScript B.3.2.1).
 pub(crate) open spec fn also_var(declared: Seq<Declared>, block: usize) -> bool {

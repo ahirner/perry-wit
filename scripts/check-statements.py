@@ -17,7 +17,7 @@ LAYOUT = "runtime/abi/src/layout"
 DEFECTS = {
     "a function in a block replaces a parameter of its name": (
         "crates/perry-frontend/src/source/scopes.rs",
-        "matches!(declaration.by, Declarer::Parameter) || ",
+        "matches!(self.by, Declarer::Parameter) || ",
         "",
     ),
     "a callee's delayed write counts as immediate (b9d4779f7)": (

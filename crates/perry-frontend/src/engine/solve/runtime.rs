@@ -358,13 +358,9 @@ impl<'h> Solver<'h, '_> {
 
     fn reads_iterators(&mut self, caller: InstanceId) -> bool {
         let mut reads = false;
-        for home in [
-            Home::ArrayIteratorPrototype,
-            Home::StringIteratorPrototype,
-            Home::MapIteratorPrototype,
-            Home::SetIteratorPrototype,
-            Home::GeneratorPrototype,
-        ] {
+        let iterators = (Home::ALL.iter().copied())
+            .filter(|home| home.chain()[1..].contains(&Home::IteratorPrototype));
+        for home in iterators {
             if self.facts.reaches(caller, Homes::of(&[home])) {
                 self.read_home(caller, home);
                 reads = true;

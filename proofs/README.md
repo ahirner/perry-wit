@@ -42,6 +42,7 @@
 | [Creation sites](rows.rs) | R2 | A site that has a row keeps it, whichever rows are added later. The location of the objects that an expression creates is part of its row. | The solver reads and fills the contents of a row. |
 | [Function ids](function_ids.rs) | R2 | Each id is given out once, whether it names a function of the source or one that the compiler adds. | The caller passes an id of the source as an original. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
+| [Functions in blocks](scopes.rs) | R2 | A `var` is an error where a block around it declares its name, except as the plain parameter of a `catch`. A function in a block is also a `var` exactly if a `var` could replace it there and no parameter has its name. | The source stage lists the declarations of the name between the block and its function. |
 
 ### Trusted contracts
 

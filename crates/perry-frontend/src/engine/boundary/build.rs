@@ -102,10 +102,11 @@ impl<'h> ModuleIndex<'h> {
             if let Some(name) = crate::modules::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
-            let js_name = if declarations.is_method_at(f.byte_offset) {
-                declarations.closure_name(f.id)
-            } else {
-                hir_compat::strip_module_prefix(&f.name)
+            let js_name = match declarations.closure_name(f.id) {
+                "" if !declarations.is_method_at(f.byte_offset) => {
+                    hir_compat::strip_module_prefix(&f.name)
+                }
+                name => name,
             };
             idx.views[tid].js_name = js_name.into();
         }

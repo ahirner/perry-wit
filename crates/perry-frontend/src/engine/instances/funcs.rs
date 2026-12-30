@@ -32,11 +32,14 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         for &local in caps {
             let binding = self.index.locals.rows[local];
             let cap_id = binding.id;
+            let suspended_pattern = matches!(binding.role, Some(Binding::Guard));
             let cap_ty = match self.local_value(ident.capture_owner, local) {
-                Some((_, ty)) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
+                Some((_, ty)) if !suspended_pattern && !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
-                    let reason = if matches!(binding.role, Some(Binding::Guard)) {
-                        unsupported!("yield in the target of an array destructuring assignment")
+                    let reason = if suspended_pattern {
+                        unsupported!(
+                            "yield inside an array pattern of a declaration or an object pattern"
+                        )
                     } else {
                         diag!(
                             codes::MISSING_TYPE_ANNOTATION,

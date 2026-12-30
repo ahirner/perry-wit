@@ -566,6 +566,11 @@ impl<'s> SourceModule<'s> {
                 None => None,
             };
         }
+        for function in &module.functions {
+            if let Some(Some(name)) = named(Some(function.byte_offset)) {
+                closure_names.insert(function.id, name);
+            }
+        }
         let mut class_names = std::mem::take(&mut module.class_display_names);
         for (&id, text) in &module.class_source_text {
             let start = u32::try_from(text.source_range().start).ok();

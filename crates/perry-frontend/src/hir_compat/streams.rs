@@ -173,6 +173,93 @@ impl super::Prepare<'_> {
         }
         .into())
     }
+
+    /// Assigns to an array pattern whose targets suspend. An object pattern on `patternElements`
+    /// evaluates each target before it reads the next element, as an array pattern does.
+    pub(super) fn assign_elements(
+        &mut self,
+        targets: Vec<Option<ast::Pat>>,
+        source: Box<ast::Expr>,
+    ) -> Result<ast::Expr> {
+        let prefix = self.analysis.names.prefix("pattern");
+        let ident =
+            |name: &str| ast::Ident::new_no_ctxt(format!("{prefix}{name}").into(), DUMMY_SP);
+        let (seed, elements) = (ident("source"), ident("elements"));
+        let hole: Box<ast::Expr> = Box::new(elements.clone().make_member("hole".into()).into());
+        let mut steps = Vec::new();
+        for (index, element) in targets.into_iter().enumerate() {
+            let (key, mut target) = match element {
+                None => ("next", hole.clone().into()),
+                Some(ast::Pat::Rest(rest)) => ("rest", *rest.arg),
+                Some(target) => ("next", target),
+            };
+            let binding = match &mut target {
+                ast::Pat::Assign(assign) => &mut *assign.left,
+                target => target,
+            };
+            let value = ident(&index.to_string());
+            let nested = binding.is_array().then(|| {
+                let undefined = ast::Expr::undefined(DUMMY_SP);
+                let declared = undefined.into_var_decl(ast::VarDeclKind::Let, value.clone().into());
+                steps.push(declared.into());
+                std::mem::replace(binding, value.clone().into())
+            });
+            let read = ast::KeyValuePatProp {
+                key: ast::PropName::Ident(key.into()),
+                value: Box::new(target),
+            };
+            let read = ast::ObjectPat {
+                span: DUMMY_SP,
+                props: vec![read.into()],
+                optional: false,
+                type_ann: None,
+            };
+            steps.push(
+                elements
+                    .clone()
+                    .make_assign_to(
+                        ast::AssignOp::Assign,
+                        ast::AssignTargetPat::Object(read).into(),
+                    )
+                    .into_stmt(),
+            );
+            if let Some(ast::Pat::Array(pattern)) = nested {
+                steps.push(
+                    self.assign_elements(pattern.elems, Box::new(value.into()))?
+                        .into_stmt(),
+                );
+            }
+        }
+        let head = ast::VarDecl {
+            kind: ast::VarDeclKind::Const,
+            decls: vec![ast::VarDeclarator {
+                name: elements.into(),
+                ..Take::dummy()
+            }],
+            ..Default::default()
+        };
+        let pass = ast::ForOfStmt {
+            span: DUMMY_SP,
+            is_await: false,
+            left: ast::ForHead::VarDecl(Box::new(head)),
+            right: Box::new(call("patternElements", vec![seed.clone().as_arg()])),
+            body: Box::new(block(steps).into()),
+        };
+        let result = ast::ReturnStmt {
+            span: DUMMY_SP,
+            arg: Some(Box::new(seed.clone().into())),
+        };
+        let body = ast::FunctionBody {
+            span: DUMMY_SP,
+            stmts: vec![self.lower_for_of(pass, Vec::new())?, result.into()],
+        };
+        let builder = ast::ArrowExpr {
+            params: vec![seed.into()],
+            body: Box::new(ast::ArrowFunctionBody::FunctionBody(body)),
+            ..Default::default()
+        };
+        Ok(builder.as_call(DUMMY_SP, vec![source.as_arg()]))
+    }
 }
 
 /// Keep the same iterator record for a known generator, an array and an

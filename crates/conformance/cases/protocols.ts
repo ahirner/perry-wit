@@ -88,7 +88,7 @@ export {};
   console.log("iterator-closing", log.join());
 
   const method: string = JSON.parse('"every"');
-  const plain = Iterator.from({ n: 0, next() { return { done: this.n > 1, value: this.n++ }; } } as Iterator<number>);
+  const plain = Iterator.from({ n: 0, next() { return { done: this.n > 1, value: this.n++ }; } } as any);
   console.log("iterator-from", plain instanceof Iterator, plain.toArray().join(), Iterator.from("né").toArray().join(),
     (Iterator as any).concat([1], new Set([2])).toArray().join(), ([1, 2].values() as any)[method]((n: number) => n > 0));
 }

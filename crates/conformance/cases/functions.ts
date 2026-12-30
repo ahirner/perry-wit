@@ -205,3 +205,16 @@ export {};
   }
   console.log("default-callbacks", read("a"), read("b", null), read("c", (key) => key + key), read("d", null, (text) => text + "!"));
 }
+
+{
+  function pick(n: number) {
+    switch (n) {
+      case shared().length: return "shared";
+      case 1: return shared() + [...steps()].join();
+      default: function shared() { return "late"; } function* steps() { yield 1; yield 2; }
+    }
+    return "none";
+  }
+  function shared() { return "outer"; }
+  { function shared() { return "inner"; } console.log("block-functions", pick(1), pick(4), shared.name, shared()); }
+}

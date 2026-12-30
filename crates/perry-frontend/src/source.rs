@@ -3,10 +3,15 @@ use crate::engine::types::{InitialValue, LocalFlags};
 use crate::hir_compat::Locations;
 pub(crate) mod constructors;
 pub(crate) use constructors::{CollectionKind, Constructor};
+mod blocks;
+mod early_errors;
 mod names;
 mod parser;
 mod program;
+mod scopes;
+pub(crate) mod scripts;
 mod statics;
+mod switches;
 pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
@@ -19,6 +24,7 @@ pub(crate) use statics::{Adoption, CombinatorInput, Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
+pub(crate) use switches::take_functions;
 
 pub(crate) use crate::engine::types::ClassId;
 
@@ -125,8 +131,7 @@ pub(crate) struct Analysis {
     bindings: HashMap<u32, SourceBinding>,
     pub(crate) classes: HashSet<ast::Id>,
     pub(crate) sparse_arrays: bool,
-    /// The `name` of each anonymous function, arrow and class expression, by start offset.
-    function_names: HashMap<u32, FunctionName>,
+    function_names: FunctionNames,
     /// The start offsets of the methods, getters and setters of object literals, which are no
     /// constructors.
     methods: HashSet<u32>,
@@ -148,8 +153,8 @@ impl Analysis {
         self.binding(span).inferred_end = Some(span.hi.0);
     }
 
-    /// The `name` of the anonymous function, arrow or class expression starting at `lo`, which
-    /// Perry displays under the name of an enclosing binding.
+    /// The `name` of the function declaration or of the anonymous function, arrow or class
+    /// expression starting at `lo`, which Perry displays under the name of an enclosing binding.
     pub(crate) fn function_name(&self, lo: u32) -> Option<&FunctionName> {
         self.function_names.get(&lo)
     }
@@ -161,6 +166,24 @@ impl Analysis {
             self.function_names.insert(lo, name.into());
         }
     }
+}
+
+/// The `name` of functions and anonymous classes, by start offset.
+pub(crate) type FunctionNames = HashMap<u32, FunctionName>;
+
+/// The names that functions are declared with, which hygiene replaces where one shadows another.
+pub(crate) fn declared_names(module: &ast::Module) -> FunctionNames {
+    struct Declarations(FunctionNames);
+    impl Visit for Declarations {
+        fn visit_fn_decl(&mut self, declaration: &ast::FnDecl) {
+            let name = crate::hir_compat::strip_module_prefix(&declaration.ident.sym);
+            self.0.insert(declaration.function.span.lo.0, name.into());
+            declaration.visit_children_with(self);
+        }
+    }
+    let mut declarations = Declarations(HashMap::new());
+    module.visit_with(&mut declarations);
+    declarations.0
 }
 
 /// The `name` an anonymous function, arrow or class expression takes from where it stands.
@@ -236,6 +259,7 @@ fn anonymous_function(expr: &ast::Expr) -> Option<u32> {
 
 pub(crate) fn analyze(
     module: &mut ast::Module,
+    function_names: FunctionNames,
     locations: &mut Locations<'_>,
     top_level: swc_common::SyntaxContext,
     unresolved: swc_common::SyntaxContext,
@@ -651,7 +675,10 @@ pub(crate) fn analyze(
     let mut scanner = AstScanner {
         locations,
         top_level,
-        analysis: Analysis::default(),
+        analysis: Analysis {
+            function_names,
+            ..Analysis::default()
+        },
         unresolved,
         declarations: HashMap::new(),
         private: Vec::new(),

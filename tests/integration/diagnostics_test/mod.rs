@@ -405,7 +405,7 @@ fn unsupported_forms_have_exact_diagnostics() {
     let cases = [
         ("import timers from 'timers';\ntimers.setImmediate(() => {});".into(), "case.ts:2:1: error[unsupported-construct]: timer import 'timers.setImmediate' is not supported".into()),
         (iteration("new URLSearchParams()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported".into()),
-        ("export function run() { const held: any = {}; function* keys(): any { const all = [held[yield]] = [1]; return all; } keys().next(); }".into(), "error[unsupported-construct]: yield in the target of an array destructuring assignment\n  case.ts:1:118: while instantiating 'keys'".into()),
+        ("export function run() { const held: any = {}; function* keys(): any { const [key = yield] = [1]; return held[key]; } keys().next(); }".into(), "error[unsupported-construct]: yield inside an array pattern of a declaration or an object pattern\n  case.ts:1:118: while instantiating 'keys'".into()),
         (regex("/\\u{61}/"), format!("{REGEX_CONST}Braced Unicode regex escapes require the u flag")),
         (regex("/(?=a)/"), format!("{REGEX_CONST}Regex lookaround and inline flags are unsupported")),
         ("export function run(input: string): string { return input.replace(/(?=x)/, () => 'x'); }".into(), format!("{REGEX_CONST}Regex lookaround and inline flags are unsupported")),
@@ -423,6 +423,9 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("class C { static set #p(x){} get #p(){return 1} }".into(), "case.ts:1:34: error[parse-error]: Private name '#p' has already been declared".into()),
         ("function f(): number { return 1; }\nfunction f(): number { return 2; }\nexport function run(): number { return f(); }".into(), "case.ts:2:10: error[parse-error]: Identifier 'f' has already been declared".into()),
         ("const a = 1;\nlet b = a;\nconst a = 2;\nexport function run(): number { return a + b; }".into(), "case.ts:3:7: error[parse-error]: Identifier 'a' has already been declared".into()),
+        ("export function run(): number { switch (1 as number) { case 1: let b = 1; case 2: { var b = 2; } } return 1; }".into(), "case.ts:1:89: error[parse-error]: Parsing case.ts: Identifier 'b' has already been declared".into()),
+        ("export function run(a: number, [a]: number[]): number { return a; }".into(), "case.ts:1:33: error[parse-error]: Parsing case.ts: Duplicate parameter name not allowed in this context".into()),
+        ("class C { m(): void { const f = () => super(); f(); } }".into(), "case.ts:1:39: error[parse-error]: Parsing case.ts: 'super' keyword unexpected here".into()),
         ("export function run(): number { { const b = 1; function b(): number { return 2; } } return 1; }".into(), "case.ts:1:57: error[parse-error]: Identifier 'b' has already been declared".into()),
         ("export function f(s: string): number { return Temporal.PlainDate.from(s).hour; }".into(), "case.ts:1:47: error[unsupported-construct]: property hour is not supported on Temporal.PlainDate yet".into()),
         ("export function run(): number { const o: Record<string, unknown> = {}; o.d = Temporal.PlainDate.from(\"2024-02-29\"); return String(o.d).length; }".into(), "case.ts:1:72: error[unsupported-construct]: a Temporal value as a dynamic value is not supported; convert it with toString()".into()),

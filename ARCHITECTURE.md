@@ -51,6 +51,8 @@ Verus checks selected bodies of the solver, `perry-mir` and the runtime against 
 
 ## Module resolution
 
+Like Node, the source stage takes a `.js` file without module syntax or top-level `await`, outside a package of ES modules, for a sloppy script. The rest of the compiler sees strict code only, so this stage rewrites the functions in blocks and the statements `eval("text")` of such a script (ECMAScript Annex B.3).
+
 The loader flattens the module graph before HIR lowering. Type-only imports and re-exports carry declarations without evaluating their modules or shadowing runtime values such as the built-in `Error`.
 
 A WIT resolver and declaration ID identify one type across SDK paths, re-exports, and imported function results. A supplied SDK may describe a wider world. Its extra declarations remain ordinary TypeScript types. The SDK generator and resolver expose `*Input` aliases for types that transitively contain `list<u8>`.

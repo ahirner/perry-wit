@@ -1,0 +1,207 @@
+//! Early errors that the parser accepts.
+use super::{
+    blocks::{Blocks, declarations, names},
+    scopes::Declarer,
+    scripts::is_strict,
+};
+use perry_parser::swc_ecma_ast as ast;
+use swc_common::Span;
+use swc_ecma_visit::{Visit, VisitWith};
+
+/// The uses of `super` that a function allows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Super {
+    None,
+    Property,
+    Call,
+}
+
+struct EarlyErrors {
+    sloppy: bool,
+    blocks: Blocks,
+    home: Super,
+    derived: bool,
+    first: Option<(Span, String)>,
+}
+
+pub(super) fn first(module: &ast::Module, sloppy: bool) -> Option<(Span, String)> {
+    let mut errors = EarlyErrors {
+        sloppy,
+        blocks: Blocks::default(),
+        home: Super::None,
+        derived: false,
+        first: None,
+    };
+    let declarations = module.body.iter().filter_map(|item| match item {
+        ast::ModuleItem::Stmt(statement) => statement.as_decl(),
+        ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(export)) => Some(&export.decl),
+        _ => None,
+    });
+    errors.blocks.enter_body(declarations);
+    module.visit_children_with(&mut errors);
+    errors.first
+}
+
+impl EarlyErrors {
+    fn report(&mut self, span: Span, message: impl Into<String>) {
+        self.first.get_or_insert_with(|| (span, message.into()));
+    }
+
+    fn activation(
+        &mut self,
+        params: Vec<ast::Ident>,
+        unique: bool,
+        home: Super,
+        node: &impl VisitWith<Self>,
+    ) {
+        let repeated =
+            (1..params.len()).find(|&i| params[..i].iter().any(|p| p.sym == params[i].sym));
+        if let Some(index) = repeated.filter(|_| unique) {
+            self.report(
+                params[index].span,
+                "Duplicate parameter name not allowed in this context",
+            );
+        }
+        let blocks = std::mem::take(&mut self.blocks);
+        let outer = std::mem::replace(&mut self.home, home);
+        self.blocks.declare(params, Declarer::Parameter);
+        node.visit_children_with(self);
+        (self.blocks, self.home) = (blocks, outer);
+    }
+
+    fn function(&mut self, function: &ast::Function, home: Super) {
+        let strict = (function.body.iter()).any(|body| is_strict(&body.stmts));
+        let simple = function.params.iter().all(|param| param.pat.is_ident());
+        let unique = !self.sloppy || strict || !simple || home != Super::None;
+        self.activation(names(&function.params), unique, home, function);
+    }
+}
+
+impl Visit for EarlyErrors {
+    fn visit_function_body(&mut self, body: &ast::FunctionBody) {
+        self.blocks.enter_body(declarations(&body.stmts));
+        body.visit_children_with(self);
+    }
+
+    fn visit_stmt(&mut self, statement: &ast::Stmt) {
+        let outer = self.blocks.block();
+        statement.visit_children_with(self);
+        self.blocks.leave(outer);
+    }
+
+    fn visit_block_stmt(&mut self, block: &ast::BlockStmt) {
+        let entered = self.blocks.enter(declarations(&block.stmts));
+        block.visit_children_with(self);
+        self.blocks.leave(entered);
+    }
+
+    fn visit_switch_stmt(&mut self, switch: &ast::SwitchStmt) {
+        self.blocks.enter(
+            switch
+                .cases
+                .iter()
+                .flat_map(|case| declarations(&case.cons)),
+        );
+        switch.visit_children_with(self);
+    }
+
+    fn visit_catch_clause(&mut self, clause: &ast::CatchClause) {
+        let outer = self.blocks.enter_catch(clause);
+        clause.visit_children_with(self);
+        self.blocks.leave(outer);
+    }
+
+    fn visit_var_decl(&mut self, declaration: &ast::VarDecl) {
+        let declared = names(declaration);
+        if declaration.kind != ast::VarDeclKind::Var {
+            self.blocks.declare(declared, Declarer::Lexical);
+        } else if let Some(name) = (declared.iter()).find(|name| !self.blocks.admits_var(&name.sym))
+        {
+            let message = format!("Identifier '{}' has already been declared", name.sym);
+            self.report(name.span, message);
+        }
+        declaration.visit_children_with(self);
+    }
+
+    fn visit_fn_decl(&mut self, declaration: &ast::FnDecl) {
+        self.function(&declaration.function, Super::None);
+    }
+
+    fn visit_fn_expr(&mut self, expr: &ast::FnExpr) {
+        self.function(&expr.function, Super::None);
+    }
+
+    fn visit_arrow_expr(&mut self, arrow: &ast::ArrowExpr) {
+        self.activation(names(&arrow.params), true, self.home, arrow);
+    }
+
+    fn visit_prop(&mut self, prop: &ast::Prop) {
+        let (key, function) = match prop {
+            ast::Prop::Getter(getter) => (&getter.key, &getter.function),
+            ast::Prop::Setter(setter) => (&setter.key, &setter.function),
+            ast::Prop::Method(method) => (&method.key, &method.function),
+            _ => return prop.visit_children_with(self),
+        };
+        key.visit_with(self);
+        self.function(function, Super::Property);
+    }
+
+    fn visit_class(&mut self, class: &ast::Class) {
+        let derived = std::mem::replace(&mut self.derived, class.super_class.is_some());
+        class.visit_children_with(self);
+        self.derived = derived;
+    }
+
+    fn visit_class_member(&mut self, member: &ast::ClassMember) {
+        match member {
+            ast::ClassMember::Constructor(constructor) => {
+                let home = if self.derived {
+                    Super::Call
+                } else {
+                    Super::Property
+                };
+                self.activation(names(&constructor.params), true, home, constructor);
+            }
+            ast::ClassMember::Method(method) => {
+                method.key.visit_with(self);
+                self.function(&method.function, Super::Property);
+            }
+            ast::ClassMember::PrivateMethod(method) => {
+                self.function(&method.function, Super::Property);
+            }
+            _ => self.activation(Vec::new(), false, Super::Property, member),
+        }
+    }
+
+    fn visit_super(&mut self, keyword: &ast::Super) {
+        if self.home == Super::None {
+            self.report(keyword.span, "'super' keyword unexpected here");
+        }
+    }
+
+    fn visit_call_expr(&mut self, call: &ast::CallExpr) {
+        match &call.callee {
+            ast::Callee::Super(keyword) if self.home != Super::Call => {
+                self.report(keyword.span, "'super' keyword unexpected here");
+            }
+            ast::Callee::Import(import) if call.args.iter().any(|arg| arg.spread.is_some()) => {
+                self.report(import.span, "import() does not take a spread argument");
+            }
+            _ => {}
+        }
+        call.visit_children_with(self);
+    }
+
+    fn visit_new_expr(&mut self, new: &ast::NewExpr) {
+        let mut callee = &*new.callee;
+        while let ast::Expr::Member(member) = callee {
+            callee = &member.obj;
+        }
+        if let ast::Expr::Call(call) = callee
+            && call.callee.is_import()
+        {
+            self.report(call.span, "Cannot use new with import");
+        }
+        new.visit_children_with(self);
+    }
+}

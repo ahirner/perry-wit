@@ -2,7 +2,10 @@
 
 use crate::{
     hir_compat::Locations,
-    source::{parse, pattern_bindings},
+    source::{
+        parse, pattern_bindings,
+        scripts::{ClearContexts, Rebase},
+    },
     source_files::normalize,
 };
 use perry_parser::swc_ecma_ast as ast;
@@ -28,6 +31,7 @@ type Exports = BTreeMap<String, ast::Ident>;
 
 pub(crate) struct Loaded<'s> {
     pub(crate) module: ast::Module,
+    pub(crate) function_names: crate::source::FunctionNames,
     pub(crate) exports: Exports,
     pub(crate) locations: Locations<'s>,
 }
@@ -67,10 +71,12 @@ pub(crate) fn load<'s>(
             body: graph.body,
             ..Default::default()
         };
+        let function_names = crate::source::declared_names(&module);
         module.visit_mut_with(&mut hygiene());
         module.visit_mut_with(&mut ClearContexts);
         Ok(Loaded {
             module,
+            function_names,
             locations: graph.locations,
             exports,
         })
@@ -486,16 +492,6 @@ impl<'a> Graph<'a, '_> {
     }
     fn module(&mut self, path: &Path, mut module: ast::Module) -> Result<Exports> {
         wit_imports(&mut module, path, self.sources);
-        // Each parser invocation owns a source map; give merged bindings disjoint spans.
-        struct Rebase(u32);
-        impl VisitMut for Rebase {
-            fn visit_mut_span(&mut self, span: &mut swc_common::Span) {
-                if !span.is_dummy() {
-                    span.lo.0 += self.0;
-                    span.hi.0 += self.0;
-                }
-            }
-        }
         let offset = self.locations.add(path.to_owned(), self.text(path)?)?;
         module.visit_mut_with(&mut Rebase(offset));
         crate::source::validate_ast(&module, &self.locations)?;
@@ -1141,11 +1137,4 @@ fn resolve_module_scopes(module: &mut ast::Module, unresolved: Mark) {
         }
     }
     module.visit_mut_with(&mut resolver(unresolved, scope, true));
-}
-
-struct ClearContexts;
-impl VisitMut for ClearContexts {
-    fn visit_mut_syntax_context(&mut self, context: &mut SyntaxContext) {
-        *context = SyntaxContext::empty();
-    }
 }

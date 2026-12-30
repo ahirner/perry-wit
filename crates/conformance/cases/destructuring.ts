@@ -45,3 +45,29 @@ console.log(shared.value.deep)
   Object.assign(assigned, { extra: 0 });
   console.log("tuple-properties", Object.keys(named).join(), named[0], marked[0], linked[0], Object.keys(assigned).join(), assigned[0]);
 }
+
+{
+  const held: any = {};
+  const log: any[] = [];
+  function* source(): any {
+    try { for (let n = 5; ; n++) { log.push(n); yield n; } } finally { log.push("closed"); }
+  }
+  function* nested(): any {
+    const all = [[held[yield "a"]], , held[yield "b"] = 9, ...held[yield "c"]] = [[1], 2, undefined, 3, 4];
+    return all.length;
+  }
+  function* lazy(): any {
+    [held[yield "x"], held[yield "y"]] = source();
+    return "done";
+  }
+  const run = (steps: any, keys: string[]) => {
+    log.push(steps.next().value);
+    for (const key of keys) log.push(steps.next(key).value);
+    return steps;
+  };
+  run(nested(), ["one", "two", "rest"]);
+  run(lazy(), ["p", "q"]);
+  log.push(run(lazy(), ["r"]).return("left").value);
+  try { run(lazy(), ["s"]).throw(new Error("thrown")); } catch (error: any) { log.push(error.message); }
+  console.log("suspended-targets", JSON.stringify(log), JSON.stringify(held));
+}

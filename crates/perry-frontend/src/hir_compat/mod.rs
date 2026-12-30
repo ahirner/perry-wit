@@ -82,9 +82,7 @@ struct Prepare<'a> {
     generators: bool,
     spreads: bool,
     generator: Option<GeneratorKind>,
-    /// Whether the statement list visited next is the consequent of a `switch` case, whose
-    /// declarations the whole `switch` block holds.
-    case: bool,
+    suspensions: usize,
 }
 
 impl Prepare<'_> {
@@ -279,14 +277,14 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
-    fn visit_mut_assign_expr(&mut self, assign: &mut ast::AssignExpr) {
-        assign.visit_mut_children_with(self);
-        if matches!(
-            assign.left,
-            ast::AssignTarget::Pat(ast::AssignTargetPat::Array(_))
-        ) {
-            assign.right = streams::iteration_source(assign.right.take());
-        }
+    fn visit_mut_yield_expr(&mut self, expr: &mut ast::YieldExpr) {
+        self.suspensions += 1;
+        expr.visit_mut_children_with(self);
+    }
+
+    fn visit_mut_await_expr(&mut self, expr: &mut ast::AwaitExpr) {
+        self.suspensions += 1;
+        expr.visit_mut_children_with(self);
     }
 
     fn visit_mut_prop(&mut self, prop: &mut ast::Prop) {
@@ -340,7 +338,27 @@ impl VisitMut for Prepare<'_> {
         }
         let async_generator =
             matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);
-        expr.visit_mut_children_with(self);
+        if let ast::Expr::Assign(ast::AssignExpr {
+            left: ast::AssignTarget::Pat(ast::AssignTargetPat::Array(pattern)),
+            right,
+            ..
+        }) = expr
+        {
+            let before = self.suspensions;
+            pattern.visit_mut_with(self);
+            let suspends = self.suspensions != before;
+            right.visit_mut_with(self);
+            if suspends && self.generator.is_some() {
+                match self.assign_elements(std::mem::take(&mut pattern.elems), right.take()) {
+                    Ok(assignment) => *expr = assignment,
+                    Err(error) => self.error = Some(error),
+                }
+            } else {
+                *right = streams::iteration_source(right.take());
+            }
+        } else {
+            expr.visit_mut_children_with(self);
+        }
         // HIR folds typeof Function.prototype to "object" and classifies
         // a rewritten async generator as a synchronous constructor source.
         let preserve = match expr {
@@ -376,7 +394,6 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
-        let case = std::mem::take(&mut self.case);
         for stmt in &*stmts {
             if let ast::Stmt::Decl(ast::Decl::Var(var)) = stmt
                 && var.kind != ast::VarDeclKind::Var
@@ -403,9 +420,7 @@ impl VisitMut for Prepare<'_> {
             self.local_types.push(ast::ModuleItem::Stmt(stmt.take()));
             false
         });
-        if !case {
-            self.declare_generators(stmts);
-        }
+        self.declare_generators(stmts);
         if !stmts
             .iter()
             .any(|stmt| matches!(stmt, ast::Stmt::Decl(ast::Decl::Using(u)) if u.decls.len() > 1))
@@ -431,12 +446,6 @@ impl VisitMut for Prepare<'_> {
                 stmt => stmts.push(stmt),
             }
         }
-    }
-
-    fn visit_mut_switch_case(&mut self, case: &mut ast::SwitchCase) {
-        case.test.visit_mut_with(self);
-        self.case = true;
-        case.cons.visit_mut_with(self);
     }
 
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
@@ -468,6 +477,16 @@ impl VisitMut for Prepare<'_> {
             *statement = ast::BlockStmt {
                 span,
                 stmts: vec![decl, statement.take()],
+                ..Default::default()
+            }
+            .into();
+        } else if let ast::Stmt::Switch(switch) = inner
+            && let functions = crate::source::take_functions(switch)
+            && !functions.is_empty()
+        {
+            *statement = ast::BlockStmt {
+                span: switch.span,
+                stmts: functions.into_iter().chain([statement.take()]).collect(),
                 ..Default::default()
             }
             .into();
@@ -591,7 +610,13 @@ pub(crate) fn lower<'s, 'r>(
         locations.collect(&ast);
         timers::check_imports(&ast, &locations)?;
         let top_level = SyntaxContext::empty().apply_mark(top_level);
-        let analysis = crate::source::analyze(&mut ast, &mut locations, top_level, unresolved)?;
+        let analysis = crate::source::analyze(
+            &mut ast,
+            loaded.function_names,
+            &mut locations,
+            top_level,
+            unresolved,
+        )?;
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
             analysis,
@@ -610,7 +635,7 @@ pub(crate) fn lower<'s, 'r>(
         generators: false,
         spreads: false,
         generator: None,
-        case: false,
+        suspensions: 0,
     };
     ast.visit_mut_with(&mut prepare);
     if let Some(error) = prepare.error {
