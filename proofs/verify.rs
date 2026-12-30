@@ -30,6 +30,7 @@ checked! {
     "../runtime/abi/src/" [] join ephemeron;
     "../runtime/abi/src/json/" [] index;
     "../runtime/abi/src/layout/" [] numeric range native;
+    "../crates/perry-frontend/src/source/" [] scopes;
     "../crates/perry-frontend/src/engine/" [] function_ids;
     "../crates/perry-frontend/src/engine/plans/" [] rows;
     "../crates/perry-frontend/src/engine/solve/" [] subscriptions property effects locations;
