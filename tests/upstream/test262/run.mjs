@@ -2,11 +2,11 @@
 import { execFile } from "node:child_process"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
 
-const { values: options, positionals: [checkout, ...prefixes] } = parseArgs({
+const { values: options, positionals: [suite, ...prefixes] } = parseArgs({
   allowPositionals: true,
   options: {
     shard: { type: "string", default: "0/1" },
@@ -14,7 +14,8 @@ const { values: options, positionals: [checkout, ...prefixes] } = parseArgs({
     jobs: { type: "string", default: String(availableParallelism()) },
   },
 })
-if (!checkout) throw new Error("Supply a tc39/test262 checkout")
+if (!suite) throw new Error("Supply a tc39/test262 checkout")
+const checkout = resolve(suite)
 const here = path => fileURLToPath(new URL(path, import.meta.url))
 const compiler = process.env.PERRY_WIT || "perry-wit"
 const wasmtime = process.env.WASMTIME || "wasmtime"
