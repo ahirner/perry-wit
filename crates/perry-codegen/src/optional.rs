@@ -5,7 +5,7 @@ use perry_abi::layout::{descriptor::Absent, numeric};
 use perry_mir::{
     Absence, AggregateViewOp, ErrorKind, IsAbsentOp, OptionalCastOp, PlironResultExt, ToNumberOp,
     ToStringOp, UnwrapOp, WrapOp, absence,
-    movement::{Control, Operation as Movement, Payload, Step, Write},
+    movement::{Control, Machine, Operation as Movement, Payload, Write},
     stored_absence,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
@@ -192,23 +192,31 @@ impl Control for Mapping<'_, '_, '_> {
     }
 }
 
+impl Machine for Mapping<'_, '_, '_> {
+    type Table = Context;
+}
+
 impl Write for Mapping<'_, '_, '_> {
     type Value = Result<Carriers<Value>>;
+    fn layouts(&self) -> &Context {
+        self.ctx
+    }
+
     fn apply(&mut self, op: Movement, v: Self::Value) -> Self::Value {
         let v = v?;
         let body = &mut *self.body;
         let ctx = &mut *self.ctx;
         let from = perry_mir::present_type(ctx, self.source);
         match op {
-            Movement::Apply(Step::View(_) | Step::Extend(_) | Step::Wrap(_)) => Ok(v),
-            Movement::Apply(Step::Float(t) | Step::Integer(t)) => {
+            Movement::Apply(Payload::View, _) | Movement::Extend(_) | Movement::Wrap(_) => Ok(v),
+            Movement::Apply(Payload::Number, t) | Movement::Integer(t) => {
                 crate::numeric::cast_value(body, ctx, v, from, t)
             }
-            Movement::Apply(Step::Graph(_)) => {
+            Movement::Apply(Payload::Boxed, _) => {
                 crate::json::encode(body, ctx, from, v, crate::runtime::Runtime::StdJsonBox)
                     .map(Carriers::Scalar)
             }
-            Movement::Apply(Step::Inject(i, t)) => {
+            Movement::Apply(Payload::Inject { case: i, .. }, t) => {
                 let (tag, payload) =
                     perry_mir::variant_layout(ctx, t).to_diag(ctx)?.cases()[i].clone();
                 let ty = payload.ok_or_else(|| Diagnostic::internal("empty union arm"))?;
@@ -219,9 +227,9 @@ impl Write for Mapping<'_, '_, '_> {
                     Some((ty, v.scalar()?)),
                 )?))
             }
-            Movement::Apply(Step::Open(..)) | Movement::Map(_) => {
-                Err(Diagnostic::internal("invalid optional payload movement"))
-            }
+            Movement::Apply(Payload::Empty | Payload::Keep, _)
+            | Movement::Open(..)
+            | Movement::Map(_) => Err(Diagnostic::internal("invalid optional payload movement")),
         }
     }
 }
