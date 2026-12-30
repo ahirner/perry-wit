@@ -6,6 +6,7 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 pub(super) enum Part {
     Data,
     Redefined,
+    Descriptor,
     Restricted,
     Presence,
     Gap,

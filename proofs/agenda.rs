@@ -193,17 +193,20 @@ impl Effect {
                     Expression::Property(p)=>{
                         let read=|x,k,part|Consume(at(x),Use::Select(0,k,part,Port::Read(at(r))));
                         let key=|k|Key::Computed(at(k));
+                        let lookup=|x,k,part|Consume(at(x),Use::Capability(0,OriginId::module(0),at(k),part,Port::Read(at(r))));
                         match p {
-                            Resolution::Read(x,k)=>seq![read(x,key(k),Part::Getter),result],
+                            Resolution::Read(x,k)=>seq![lookup(x,k,Part::Getter),result],
                             Resolution::Write(x,k,v,receiver)=>{
                                 let write=|part,w|Consume(at(receiver.unwrap_or(x)),Use::Select(group,key(k),part,Port::Write(w)));
-                                seq![write(Part::Data,at(v)),write(Part::Gap,UNDEFINED),read(x,key(k),Part::Setter),result]
+                                seq![write(Part::Data,at(v)),write(Part::Gap,UNDEFINED),lookup(x,k,Part::Setter),result]
                             },
                             Resolution::Extract(pair,name,_)=>seq![read(pair,Key::Fixed(Property::Field(name)),Part::Data),result],
                             Resolution::Data(_,x,k)=>seq![read(x,key(k),Part::Data),result],
                         }
                     },
                     Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
+                        seq![Consume(at(x),Use::Capability(group,OriginId::module(0),at(k),Part::Descriptor,Port::Write(at(d)))),result],
+                    Expression::Run(perry_input::Routine::DefineData,x,Some(k),Some(d))=>
                         seq![Consume(at(x),Use::Select(group,Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
                     Expression::Run(Routine::DefineProperties|Routine::SetPrototype,x,Some(d),_)=>
                         seq![Consume(at(x),Use::Select(group,Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(d)))),result],

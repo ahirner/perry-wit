@@ -163,9 +163,10 @@ impl Code<'_> {
                 self.effect(ctx, I::JsonSetIntegrity, vec![object, level]);
                 return Ok(None);
             }
-            Define | CopyProperties | DefineProperty | DefineProperties | SetPrototype
-            | IsSealed | IsFrozen | IsExtensible | SameValue | CopyKeys | Enumerable
-            | PropertyKey | OwnNames | OwnSymbols | OwnDescriptor | GetPrototype | Join => {
+            Define | CopyProperties | DefineProperty | DefineData | DefineProperties
+            | SetPrototype | IsSealed | IsFrozen | IsExtensible | SameValue | CopyKeys
+            | Enumerable | PropertyKey | OwnNames | OwnSymbols | OwnDescriptor | GetPrototype
+            | Join => {
                 let mut args = vec![self.json(ctx, x)];
                 for v in [y, z].into_iter().flatten() {
                     args.push(self.json(ctx, v));
@@ -183,9 +184,9 @@ impl Code<'_> {
                         self.effect(ctx, kind, args);
                         return Ok(None);
                     }
-                    DefineProperty | DefineProperties | SetPrototype => {
+                    DefineProperty | DefineData | DefineProperties | SetPrototype => {
                         let instruction = match op {
-                            DefineProperty => I::JsonDefineProperty,
+                            DefineProperty | DefineData => I::JsonDefineProperty,
                             DefineProperties => I::JsonDefineProperties,
                             _ => I::JsonSetPrototype,
                         };

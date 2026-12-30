@@ -1493,6 +1493,41 @@ export function listing() {
 }
 
 #[test]
+fn a_descriptor_only_changes_observations_reachable_from_its_owner() -> Result<()> {
+    let wit = "package test:accessors; world boundary { export run: func() -> list<f64>; }";
+    let source = r#"
+export function run() {
+    const xs = [1, 2];
+    let total = 0;
+    for (let i = 0; i < xs.length; i++) total += xs[i];
+    return [total];
+}
+"#;
+    let unused = r#"
+function unused(obj: any, key: string) {
+    Object.defineProperty(obj, key, { get() { return 7; } });
+}
+"#;
+    let compile = |s: &str| Standard.component(wit, "boundary", "boundary.ts", s);
+    assert!(compile(source)? == compile(&format!("{source}{unused}"))?);
+
+    let mut guest = Instance::compile(
+        wit,
+        r#"
+function install(object: any, value: number) {
+    Object.defineProperty(object, "x", { get() { return value; } });
+}
+export function run() {
+    const source = { row: { x: 1 } }, clone = structuredClone(source);
+    install(clone.row, 7);
+    return [clone.row.x, source.row.x];
+}
+"#,
+    )?;
+    guest.check("run", (), &vec![7.0f64, 1.0])
+}
+
+#[test]
 fn an_accessor_is_observed_by_guest_reads_and_exported_list_elements() -> Result<()> {
     let mut component = Instance::compile(
         r#"

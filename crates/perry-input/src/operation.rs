@@ -108,6 +108,7 @@ pub enum Routine {
     CopyProperties,
     Define,
     DefineProperty,
+    DefineData,
     DefineProperties,
     SetPrototype,
     SetIntegrity(u32),

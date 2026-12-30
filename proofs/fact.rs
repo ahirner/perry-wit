@@ -11,7 +11,7 @@ impl Fact {
         &&& match self {
             Self::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..})) |
             Self::Site(Access{object:Object::Local(o),..}) |
-            Self::Consume(_,Use::Resolve(o,_)|Use::Name(_,Object::Local(o),..))=>m(o)==c,
+            Self::Consume(_,Use::Resolve(o,_)|Use::Name(_,Object::Local(o),..)|Use::Capability(_,o,..))=>m(o)==c,
             _=>true,
         }
     }
@@ -80,6 +80,8 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
             f==Fact::Publish(out,Datum::Value(op.result(t.form(v.ty),v.origin))),
         (Use::Binary(op,r,out),Datum::Value(v)) =>
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
+        (Use::Capability(group,channel,i,p,port),Datum::Value(v)) =>
+            identity(v) matches Some(o) && f==Fact::Consume(i,Use::Name(group,if o is Exposed {Object::Local(channel)} else {o},p,port)),
         (Use::Select(group,key,p,port),Datum::Value(v)) =>
             identity(v) matches Some(o) && (p==Part::Gap ==> t.form(v.ty) is ListLiteral || (t.form(v.ty) matches crate::TyKind::Fixed(crate::Aggregate::Array(_)))) &&
             f==match key {
@@ -107,7 +109,7 @@ pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
 pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
     &&& w.object is Local && w.destination() is None && w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
     &&& f==match w.property {
-        Selector::Member(Part::Redefined,_) if !matches!(r.property, Selector::Member(Part::Getter|Part::Setter,_))=>
+        _ if matches!(w.property,Selector::Member(Part::Redefined|Part::Descriptor,_)) && !matches!(r.property, Selector::Member(Part::Getter|Part::Setter,_))=>
             Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
         _=>Fact::Consume(w.at(),Use::Copy(r.at())),
     }

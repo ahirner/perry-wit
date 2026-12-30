@@ -27,6 +27,13 @@ pub(super) enum Use {
     Unary(Apply, Slot),
     Binary(Binary, Slot, Slot),
     Select(u32, Key, Part, Port<Slot>),
+    Capability(
+        u32,
+        crate::engine::relation::OriginId,
+        Slot,
+        Part,
+        Port<Slot>,
+    ),
     Name(u32, Object, Part, Port<Slot>),
 }
 
@@ -125,6 +132,7 @@ impl Use {
             | Self::Unary(_, i)
             | Self::Binary(_, _, i)
             | Self::Select(_, _, _, Port::Read(i) | Port::Write(i))
+            | Self::Capability(_, _, _, _, Port::Read(i) | Port::Write(i))
             | Self::Name(_, _, _, Port::Read(i) | Port::Write(i)) => i,
         }
     }
@@ -232,6 +240,13 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 }
                 _ => Value::dynamic(Provenance::Open),
             }
+        }
+        Use::Capability(group, registry, key, part, port) => {
+            let object = match v.identity()? {
+                Object::Exposed => Object::Local(registry),
+                local => local,
+            };
+            return Some(Consume(key, Use::Name(group, object, part, port)));
         }
         Use::Select(group, key, part, port) => {
             let object = v.identity()?;

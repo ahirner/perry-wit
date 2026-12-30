@@ -154,7 +154,7 @@ pub(super) fn result_of(
         }
         RequireObject | RetireEntry | SetCollectionSlot | HeaderSet | HeaderAppend
         | HeaderDelete | LinkPrototype | DefineMethod | Define | CopyProperties
-        | DefineProperty | DefineProperties | SetPrototype | SetIntegrity(_) => {
+        | DefineProperty | DefineData | DefineProperties | SetPrototype | SetIntegrity(_) => {
             Value::scalar(Ty::VOID)
         }
         Join => Value::scalar(Ty::STRING),

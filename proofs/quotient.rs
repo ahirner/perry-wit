@@ -16,7 +16,7 @@ impl Fact {
 
     pub(super) open spec fn operand(self,fallback:Slot)->Slot {
         match self {
-            Self::Consume(_,Use::Binary(_,r,_)|Use::Select(_,Key::Computed(r),..))=>r,
+            Self::Consume(_,Use::Binary(_,r,_)|Use::Select(_,Key::Computed(r),..)|Use::Capability(_,_,r,..))=>r,
             _=>fallback,
         }
     }
@@ -36,6 +36,7 @@ impl Fact {
                 Use::Builtin(p,_)=>Use::Builtin(p,sink),
                 Use::Binary(op,r,_)=>Use::Binary(op,q(r),sink),
                 Use::Unary(op,_)=>Use::Unary(op,sink),
+                Use::Capability(g,c,j,p,d)=>Use::Capability(g,c,q(j),p,port(d)),
                 Use::Select(g,k,p,d)=>Use::Select(g,match k {Key::Computed(j)=>Key::Computed(q(j)),_=>k},p,port(d)),
                 Use::Name(g,o,p,d)=>Use::Name(g,o,p,port(d)),
             })
