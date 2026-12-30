@@ -484,6 +484,7 @@ impl<'h> ModuleIndex<'h> {
                     &HirType::Any,
                     hir_compat::declaration_flags(scan.declarations, *id),
                 );
+                scan.defined_locals.insert(*id as usize);
             }
             Expr::LinkGeneratorPrototype {
                 obj,

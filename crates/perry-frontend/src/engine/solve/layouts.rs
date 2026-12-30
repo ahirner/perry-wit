@@ -292,7 +292,12 @@ impl<'h> Solver<'h, '_> {
             }
             for arm in arms {
                 shared.insert(arm.index());
-                self.types.carry(arm, slots);
+                if self.types.carrier(arm) != Some(slots) {
+                    self.types.carry(arm, slots);
+                    if self.heap.may_redefine(self.types.canonical(arm)) {
+                        self.facts.mark(Fact::Object(arm));
+                    }
+                }
             }
         }
     }
@@ -540,13 +545,15 @@ impl<'h> Solver<'h, '_> {
         let dictionary = destination.is_some_and(|(_, object)| {
             matches!(self.types.layout(object), Some(Layout::Dictionary(_)))
         });
-        if !dictionary && !props.is_empty() && {
-            let object = match destination {
-                Some((_, object)) => object,
-                None => self.site_object(reader, expr)?,
-            };
-            self.reflects_fields(reader, object, &props)
-        } {
+        let object = match destination {
+            Some((_, object)) => Some(object),
+            None if props.is_empty() => None,
+            None => Some(self.site_object(reader, expr)?),
+        };
+        if !dictionary
+            && let Some(object) = object
+            && self.redefines_field(reader, object, &props)
+        {
             for field in props {
                 self.make_dynamic(field.ty);
             }
@@ -591,15 +598,15 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether a descriptor of the new object can reach one of its fields.
-    fn reflects_fields(&mut self, reader: InstanceId, object: Ty, props: &[ObjectProp]) -> bool {
+    /// Whether a descriptor can reach a field that the new object is written or stored with.
+    fn redefines_field(&mut self, reader: InstanceId, object: Ty, written: &[ObjectProp]) -> bool {
         let object = self.types.canonical(object);
-        (props.iter()).any(|field| {
-            self.changed(
-                reader,
-                object,
-                Probe::Descriptor(Property::Field(field.name)),
-            )
+        let stored = (self.types.carrier(object)).or_else(|| self.types.closed_record(object));
+        let stored =
+            stored.map_or_else(Vec::new, |fields| self.types.object_slice(fields).to_vec());
+        (written.iter().chain(&stored)).any(|field| {
+            let field = Property::Field(field.name);
+            self.changed(reader, object, Probe::Descriptor(field))
         })
     }
 }

@@ -589,7 +589,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             let converted = self.boundary_variant(ctx, value, tag, &cases, wanted, side)?;
             return self.fit(ctx, converted, target);
         }
-        if ty != wanted && Kind::of(ctx, wanted) == Some(Kind::Variant) {
+        // A program that edits its variants keeps each as a record of `tag` and `val`.
+        let kinds = [ty, wanted].map(|ty| Kind::of(ctx, ty));
+        if ty != wanted
+            && matches!(
+                kinds,
+                [_, Some(Kind::Variant)] | [Some(Kind::Variant), Some(Kind::Record)]
+            )
+        {
             let boxed = self.box_json(ctx, value)?;
             return self.boundary_fit(ctx, boxed, target, side);
         }

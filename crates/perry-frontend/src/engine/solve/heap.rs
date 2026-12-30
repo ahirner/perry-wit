@@ -60,6 +60,14 @@ impl Heap<'_> {
     pub(super) fn hides(&self, object: Ty) -> bool {
         (self.objects.get(&object)).is_none_or(|history| !history.exposed)
     }
+
+    /// Whether a definition can change the attributes of a property of the object.
+    pub(super) fn may_redefine(&self, object: Ty) -> bool {
+        self.objects.get(&object).is_some_and(|history| {
+            history.exposed
+                || (history.edits.iter()).any(|(change, _)| *change == Change::Descriptor)
+        })
+    }
 }
 
 impl<'h> Solver<'h, '_> {
