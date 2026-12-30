@@ -232,6 +232,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ if boxed || !self.admits(host, ty) => {
                 self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
             }
+            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(ty, |solver, arm| {
+                let choices = solver.types.alternatives(host).iter().copied();
+                let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
+                peer.map_or(arm, |peer| solver.outbound(arm, peer))
+            }),
             _ => self.map_pairs(host, ty, |solver, host, ty| solver.outbound(ty, host)),
         }
     }
