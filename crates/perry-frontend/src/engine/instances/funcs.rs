@@ -3,7 +3,8 @@ use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::TemplateKind;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use perry_wit_diagnostics::{Result, codes, diag};
+use crate::hir_compat::Binding;
+use perry_wit_diagnostics::{Result, codes, diag, unsupported};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     pub(super) fn local_value(
@@ -34,13 +35,15 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             let cap_ty = match self.local_value(ident.capture_owner, local) {
                 Some((_, ty)) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
-                    let err = self.annotate_local(
+                    let reason = if matches!(binding.role, Some(Binding::Guard)) {
+                        unsupported!("yield in the target of an array destructuring assignment")
+                    } else {
                         diag!(
                             codes::MISSING_TYPE_ANNOTATION,
                             "the value type cannot be inferred"
-                        ),
-                        cap_id,
-                    );
+                        )
+                    };
+                    let err = self.annotate_local(reason, cap_id);
                     return Err(match ident.capture_owner.instance() {
                         Some(owner) => self.attach_inst_chain(err, owner),
                         None => err,
