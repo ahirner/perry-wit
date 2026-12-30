@@ -57,6 +57,23 @@ pub(crate) open spec fn keeps(a: Seq<Ty>, b: Seq<Ty>) -> bool {
     forall |v: Content| #![trigger held(a, v)] #![trigger held(b, v)] if held(a, v) { held(b, v) } else { held(b, v) && !widening(v) ==> forall |w: Content| held(b, w) }
 }
 pub(crate) open spec fn joins(a: Ty, b: Ty, j: Ty) -> bool { keeps(seq![a, b], seq![j]) && (j == Ty::BOTTOM ==> a == j && b == j) }
+
+/// Its value can be a string or an array.
+spec fn hides(kind: TyKind) -> bool { kind matches TyKind::Layout(Layout::Collection { class: Collection::Iterable | Collection::Unknown(_), .. }) }
+/// A query answers for every value of the type, unless the type hides what the value is.
+proof fn observed(ty: Ty, v: Content)
+    requires fits(ty, v), !(fits(ty, Undefined) && fits(ty, Null)),
+    ensures
+        kind_of(ty).unnamed() == v is Caught, kind_of(ty).refers() == identified(v),
+        match kind_of(ty).known_class() {
+            None => identified(v) && !(v is Regex) && (kind_of(ty) is Layout ==> hides(kind_of(ty))),
+            Some(class) => !hides(kind_of(ty)) && match v {
+                Undefined => class is Undefined, Null => class is Null, Boolean(_) => class is Boolean, Number(_) => class is Number,
+                BigInt(_) => class is BigInt, String(_) => class is String, Symbol(_) => class is Symbol,
+                _ => if kind_of(ty) matches TyKind::Layout(Layout::Function(_)) { class is Function } else { class is Object },
+            },
+        },
+{}
 pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { states matches Some(s) && (v is Undefined && !(s is Null) || v is Null && !(s is Undefined)) }
 pub(crate) open spec fn every(ty: Ty, p: spec_fn(TyKind) -> bool) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> p(kind_of(#[trigger] alternatives(ty)[i])) }
 pub(crate) open spec fn nullish(ty: Ty) -> bool { every(ty, |kind: TyKind| kind is Void || kind is Null) }

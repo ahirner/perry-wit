@@ -11,6 +11,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | Decisions | Level | What is established | Where it stops |
 | --- | --- | --- | --- |
 | [Contents](form.rs) | R1 | The kind of a type determines the values that it admits. A union admits what its members admit. The type of an object admits that object alone. | Descriptions, named types, variants, timers and WIT carriers admit values that no other type admits. |
+| [Queries](form.rs) | R2 | The answer about a type holds for each value that it admits. A query for the class of a value declines only if the type hides it, as `Iterable` does. | The queries for absence and for conversion to text may answer too cautiously. |
 | [Joins](joins.rs) and [unions](unions.rs) | R2 | The result admits every value of both sides without converting it. It adds none, except further numbers, regexes and thrown values, unless it is dynamic. Two primitive types get their [least common type](algebra.rs) if one exists. A slot that becomes dynamic boxes each object that it held. | Reducing a union makes it dynamic only if it has too many members. No law limits when a join does. Termination is not proved. |
 | [Absence](fields.rs) and its [tests](absence.rs) | R2 | Adding `null`, `undefined` or omission keeps every value. Removing them reports exactly the states that were possible. A branch keeps the states that agree with its test. | MIR supplies the states and the outcome of the branch. |
 | [Members](records.rs) and [items](unions.rs) | R2 | A read gives what each record holds under the name, and `undefined` for a record that lacks it. A write changes every slot that such a read uses. | The solver finds the prototypes and writes that can add a member. |
@@ -55,7 +56,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 - **Composition.** The rows hold one by one. No theorem connects the solver to MIR, MIR to WebAssembly or WebAssembly to the host.
 - **Drivers.** The solver, the lowering and the code generator call the checked decisions. Verus does not see whether they call each one, or whether they use its answer.
 - **Compile time.** Queues and subscriptions hold no duplicates. The number of visits and the size of generated code have no bound.
-- **Accepted defects.** The proofs accept about one in five of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
+- **Accepted defects.** The proofs accept about one in six of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
 - **Assumptions.** The proofs assume the contracts below and a 64-bit host.
 
 ## Assumptions

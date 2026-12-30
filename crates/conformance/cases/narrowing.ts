@@ -596,6 +596,12 @@ console.log("scalar-payload", cells.map(shown).join());
 }
 
 {
+  const describe = (values: Iterable<unknown>) =>
+    [typeof values, typeof values === "string", Array.isArray(values), values instanceof Array, values instanceof Set].join();
+  console.log("iterables", describe(JSON.parse("[1]")), describe(JSON.parse('"text"')));
+}
+
+{
   interface Source { current: { value: string } | null }
   const sources: Source[] = [{ current: null }, { current: { value: "set" } }];
   for (const source of sources) {

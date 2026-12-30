@@ -72,37 +72,19 @@ crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::len -
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::len -> usize with 1 #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::map -> IdxVec<I, U> with Default::default() #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::slot -> &mut T with Box::leak(Box::new(Default::default())) #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::BigInt in TyKind::direct #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Boolean | Self::BooleanLiteral(_) in TyKind::direct #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Function(Callee::Body(_))) in TyKind::direct #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Function(Callee::Body(f))) in TyKind::function #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Function(Callee::Constructor(_))) in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Tuple(_) | Layout::Instance{..},) in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Null in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Number | Self::NumberLiteral(_) | Self::Int32 in TyKind::direct #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Regex(_) in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::String | Self::Literal(_) in TyKind::direct #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Symbol in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Void in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace && with || in TyKind::refers #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace == with != in scalar_equality #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace Layout::lists -> bool with false #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace Layout::lists -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::direct -> Option<ValueKind> with None #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::function -> Option<FuncIdentity> with None #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::is_array -> bool with false #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::is_array -> bool with true #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::is_promise -> bool with false #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::is_promise -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::known_class -> Option<ValueClass> with None #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::lists -> bool with false #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::lists -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::refers -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::scalar -> Option<ValueKind> with None #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::thrown_as_is -> bool with false #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace TyKind::unnamed -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace match guard form.is_array() with false in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: replace match guard form.is_array() with true in TyKind::known_class #1
 crates/perry-frontend/src/engine/types/idx/form.rs: replace scalar_equality -> Option<ScalarEquality> with None #1
 crates/perry-frontend/src/engine/types/joins.rs: replace && with || in TypeTable::outgrow #1
 crates/perry-frontend/src/engine/types/joins.rs: replace == with != in boxed_reason #1
@@ -123,18 +105,11 @@ crates/perry-mir/src/facts/requirements.rs: replace match guard matches!(self, S
 crates/perry-mir/src/json_copy/record.rs: replace && with || in project #1
 crates/perry-mir/src/json_copy/record.rs: replace project -> Option<Vec<Option<CopySlot>>> with None #1
 crates/perry-mir/src/optional/carrier.rs: replace Carrier<T>::select -> Option<Carrier<Option<T>>> with None #1
-crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::BigInt in ValueKind::class #1
-crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Boolean in ValueKind::class #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Callable in ValueKind::class #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Json | Self::Exception | Self::ValueUnion in ValueKind::class #1
-crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Number in ValueKind::class #1
-crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::String in ValueKind::class #1
-crates/perry-mir/src/types/kinds/catalog.rs: replace ValueKind::class -> Option<crate::ValueClass> with None #1
 crates/perry-mir/src/types/kinds/catalog.rs: replace ValueKind::converts_natively -> bool with false #1
 crates/perry-mir/src/types/kinds/catalog.rs: replace ValueKind::is_temporal -> bool with false #1
 crates/perry-mir/src/types/kinds/catalog.rs: replace ValueKind::is_temporal -> bool with true #1
-crates/perry-mir/src/types/kinds/catalog.rs: replace ValueKind::scalar -> Option<Self> with None #1
-crates/perry-mir/src/types/kinds/catalog.rs: replace match guard class.constant_truth().is_none() with false in ValueKind::scalar #1
 runtime/abi/src/join.rs: replace != with == in consensus #1
 runtime/abi/src/join.rs: replace && with || in consensus #1
 runtime/abi/src/join.rs: replace == with != in consensus #1
