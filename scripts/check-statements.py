@@ -15,6 +15,11 @@ CARRIERS = "crates/perry-mir/src/facts/carriers.rs"
 LAYOUT = "runtime/abi/src/layout"
 
 DEFECTS = {
+    "a function in a block replaces a parameter of its name": (
+        "crates/perry-frontend/src/source/scopes.rs",
+        "matches!(declaration.by, Declarer::Parameter) || ",
+        "",
+    ),
     "a callee's delayed write counts as immediate (b9d4779f7)": (
         f"{SOLVE}/effects.rs",
         "pending.push((self.caller, write, when.after(self.when)));",
