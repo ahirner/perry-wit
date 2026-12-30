@@ -1,7 +1,7 @@
 use super::{
     Idx, InstanceId, Slot,
     arithmetic::{Apply, Binary as Pair, Expression},
-    body::{Address, Effect, Inputs, Link, Summary},
+    body::{Address, Call, Effect, Link, Summary},
     fact::{Datum, Fact, Use},
     instances::Frames,
     member::{Key, Port},
@@ -261,7 +261,7 @@ impl Summary {
 pub(super) struct Invocation<'a> {
     pub(super) adapter: bool,
     pub(super) caller: InstanceId,
-    pub(super) site: &'a Inputs,
+    pub(super) site: &'a Call,
     pub(super) template: super::TemplateId,
     pub(super) body: &'a Summary,
 }
@@ -275,6 +275,16 @@ pub(super) enum Actual {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Invocation<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.operands()))]
+    pub(super) fn arguments(&self) -> &[Register] {
+        let args = self.site.arguments.as_slice();
+        if self.site.callee.is_none() && self.body.environment.is_empty() && !args.is_empty() {
+            args.split_at(1).1
+        } else {
+            args
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(returns self.pending()))]
     pub(super) fn returns_promise(&self) -> bool {
         self.body.asynchronous && !self.adapter
@@ -283,8 +293,8 @@ impl Invocation<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
     pub(super) fn arity(&self) -> usize {
         let n = self.body.arity as usize;
-        if self.body.rest.is_some() && self.site.arguments.len() > n {
-            self.site.arguments.len()
+        if self.body.rest.is_some() && self.arguments().len() > n {
+            self.arguments().len()
         } else {
             n
         }
@@ -297,9 +307,9 @@ impl Invocation<'_> {
         } else {
             self.body.rest.expect("variable argument")
         };
-        let actual = match (self.site.arguments.get(i), self.site.spread) {
+        let actual = match (self.arguments().get(i), self.site.spread) {
             (Some(r), _) => Actual::Value(*r),
-            (None, Some(seq)) => Actual::Spread(seq, i - self.site.arguments.len()),
+            (None, Some(seq)) => Actual::Spread(seq, i - self.arguments().len()),
             (None, None) => Actual::Omitted,
         };
         (param, actual)
@@ -376,7 +386,7 @@ impl<'a> Dispatch<'a> {
             Invocation {
                 adapter: body.adapter,
                 caller: owner,
-                site: &body.calls[j].inputs,
+                site: &body.calls[j],
                 template,
                 body: &self.code[template.index()],
             },

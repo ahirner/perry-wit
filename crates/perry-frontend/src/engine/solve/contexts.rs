@@ -50,7 +50,7 @@ impl Index {
             }
             (x.actor.resolve(Place::Result), c.site.result)
         } else {
-            (x.actor.local(k), *c.site.arguments.get(k as usize)?)
+            (x.actor.local(k), *c.arguments().get(k as usize)?)
         };
         let o = self.heap(local, d.types)?;
         self.heap(caller.local(actual), d.types)?;

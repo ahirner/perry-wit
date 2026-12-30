@@ -306,6 +306,26 @@ console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn named_callbacks_share_identity_and_keep_user_arguments() -> Result<()> {
+    let run = execute(
+        r#"
+function update(item: { n: number }, by: number) { item.n += by; }
+function get() { return update; }
+function call(f: typeof update, item: { n: number }, by: number) { f(item, by); }
+function make() { return (x: number) => x + 1; }
+const left = { n: 1 }, right = { n: 2 };
+call(get(), left, 3);
+call(update, right, 7);
+console.log(update === get(), make() === make(), left.n, right.n);
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "true false 4 9\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn capturing_an_uninitialized_binding_does_not_read_it() -> Result<()> {
     for (action, output) in [("", "rhs\n15\n"), ("read();", ""), ("write();", "rhs\n")] {
         let run = execute(&format!(

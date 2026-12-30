@@ -104,6 +104,9 @@ impl<'h> Program<'h, '_> {
         while let Some(body) = self.index.next(self.ctx, self.types, self.code.len())? {
             self.code.push(body);
         }
+        if template == TemplateId::INIT {
+            self.index.initialize(&mut self.code[0], self.types)?;
+        }
         Ok(graph.allocate(template))
     }
 }

@@ -1,7 +1,7 @@
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
     bindings::Event,
-    body::{Branch, Summary},
+    body::{Address, Branch, Link, Summary},
     lexical::{Local, begin_loop, enclose, project_local},
     member::{Key, Port},
     property::{Property, Provenance},
@@ -51,6 +51,47 @@ impl<'h> ModuleIndex<'h> {
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
             literals: perry_input::LiteralShapes::new(&hir.classes),
         }
+    }
+
+    fn function_slot(&self, id: TemplateId) -> Result<Address> {
+        let n = self.source.declarations().len() + id.index();
+        let id = u32::try_from(n).map_err(|_| Diagnostic::internal("too many module bindings"))?;
+        Ok(Address::Module(id))
+    }
+
+    pub(super) fn initialize(&self, body: &mut Summary, types: &TypeTable) -> Result<()> {
+        let old = body.effects.len();
+        for (f, ty) in types.named_functions() {
+            let at = body.fresh(ty);
+            let local = body.register();
+            body.links.push(Link {
+                address: self.function_slot(f)?,
+                local,
+                read: false,
+                write: true,
+            });
+            body.effects.push(Effect::Copy(at, Place::Local(local)));
+        }
+        let prefix = body.effects.len() - old;
+        if prefix == 0 {
+            return Ok(());
+        }
+        let delta = u32::try_from(prefix)
+            .map_err(|_| Diagnostic::internal("too many hoisted declarations"))?;
+        body.effects.rotate_right(prefix);
+        for b in &mut body.bindings {
+            b.window.enter += prefix;
+            if let Some(ref mut site) = b.window.initialize {
+                *site += prefix;
+            }
+            for observer in &mut b.observers {
+                observer.allocation = observer
+                    .allocation
+                    .checked_add(delta)
+                    .ok_or_else(|| Diagnostic::internal("too many initializer operations"))?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn template_of_func(&mut self, id: FuncId) -> Option<TemplateId> {
@@ -131,7 +172,7 @@ impl<'a, 'h> Input<'a, 'h> {
         self.body.asynchronous = view.asynchronous;
         self.returns = view.width;
         let params = view.params.iter().filter(|p| p.arguments_object.is_none());
-        let mut next = u32::from(captures.is_some());
+        let mut next = u32::from(captures.is_some_and(|xs| !xs.is_empty()));
         let count = params.clone().filter(|p| !p.is_rest).count() + next as usize;
         self.body.arity = u32::try_from(count).expect("too many formal arguments");
         self.body.requests.resize(count, Ty::OPEN);
@@ -195,15 +236,19 @@ impl<'a, 'h> Input<'a, 'h> {
         } else {
             FuncIdentity::Capturing(template)
         });
-        let at = enclose(
-            &mut self.body,
-            &mut self.locals,
-            &mut child.body,
-            &child.locals,
-            captures,
-            ty,
-            self.loops > 0,
-        );
+        let at = if captures.is_empty() {
+            self.body.fresh(ty)
+        } else {
+            enclose(
+                &mut self.body,
+                &mut self.locals,
+                &mut child.body,
+                &child.locals,
+                captures,
+                ty,
+                self.loops > 0,
+            )
+        };
         let summary = child.finish();
         self.index.closures.insert(template, summary);
         Ok(at)
@@ -627,6 +672,22 @@ impl<'a, 'h> Input<'a, 'h> {
         use perry_input::Routine::*;
         let run = |op, x| Expression::Run(op, x, None, None);
         let op = match e {
+            Expr::FuncRef(id) => {
+                let template = self
+                    .index
+                    .template_of_func(*id)
+                    .ok_or_else(|| Diagnostic::internal("missing function reference"))?;
+                self.types
+                    .func(crate::engine::types::FuncIdentity::Static(template));
+                let local = self.body.register();
+                self.body.links.push(Link {
+                    address: self.index.function_slot(template)?,
+                    local,
+                    read: true,
+                    write: false,
+                });
+                return Ok(local);
+            }
             Expr::Closure {
                 params,
                 body,

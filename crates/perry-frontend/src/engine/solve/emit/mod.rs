@@ -96,7 +96,11 @@ pub(super) fn module<'r>(
         })
         .peekable();
     let exported = entries.peek().is_some();
-    let first = usize::from(exported && index.view(super::TemplateId::INIT).body.is_empty());
+    let first = usize::from(
+        exported
+            && index.view(super::TemplateId::INIT).body.is_empty()
+            && d.code[0].links.is_empty(),
+    );
     let emitted = &d.frames.plans[first..];
     let mut functions = Vec::with_capacity(emitted.len());
     for plan in emitted {
@@ -141,8 +145,7 @@ pub(super) fn module<'r>(
                 }
                 ExportDeclaration::Source(name) => (
                     name.clone(),
-                    call.inputs
-                        .arguments
+                    call.arguments
                         .iter()
                         .map(|&r| plan.registers[r as usize].site.storage)
                         .collect(),

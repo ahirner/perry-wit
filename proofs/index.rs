@@ -119,7 +119,7 @@ impl Evidence {
         use crate::FuncIdentity::*;
         match self {
             Evidence::One(v)=>match t.form(v.ty) {
-                TyKind::Func(Capturing(k)|Fresh(k))=>Some(k),
+                TyKind::Func(Capturing(k)|Fresh(k)|Static(k))=>Some(k),
                 _=>None,
             },
             _=>None,

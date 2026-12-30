@@ -108,7 +108,7 @@ impl<'a> Emission<'a> {
     }
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let k=self.target(i,j).0 as int;
-        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.node(k).template,body:&self.summary(k)}
+        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.node(k).template,body:&self.summary(k)}
     }
     pub(super) open spec fn ready(self)->bool {
         let v=*self.frames;

@@ -48,6 +48,19 @@ impl<I: MintIdx, T: Eq + Hash> Interned<I, T> {
     }
 }
 
+impl super::TypeTable {
+    pub(crate) fn named_functions(&self) -> impl Iterator<Item = (TemplateId, Ty)> + '_ {
+        self.entries
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| match *k {
+                TyKind::Func(FuncIdentity::Static(f)) => Some((f, Ty::from_usize(i))),
+                _ => None,
+            })
+    }
+}
+
 impl TemplateId {
     pub(crate) const INIT: Self = Self(0);
 }

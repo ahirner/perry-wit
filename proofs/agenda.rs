@@ -186,17 +186,25 @@ impl Effect {
 pub(super) open spec fn valid(e:Seq<Effect>,n:nat)->bool {
     e.len()<=u32::MAX && forall |i:int| 0<=i<e.len() ==> (#[trigger] e[i]).defined(n)
 }
-impl Inputs {
+impl Call {
     pub(super) open spec fn defined(self,size:nat)->bool {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
         &&& forall |k:int| 0<=k<self.arguments@.len() ==> #[trigger] self.arguments@[k]<size
     }
+    pub(super) open spec fn actuals(self,body:Summary)->Seq<Register> {
+        let args=self.arguments@;
+        if self.callee is None && body.environment@.len()==0 && args.len()>0 {
+            args.skip(1)
+        } else {args}
+    }
 }
 impl Invocation<'_> {
+    pub(super) open spec fn operands(self)->Seq<Register> { self.site.actuals(*self.body) }
+
     pub(super) open spec fn position(self,i:usize)->(Register,Actual) {
         let p=self.body.arity;
-        let xs=self.site.arguments@;
+        let xs=self.operands();
         (if i<p{i as u32}else{self.body.rest.unwrap()},
          if i<xs.len(){Actual::Value(xs[i as int])}
          else if let Some(t)=self.site.spread {Actual::Spread(t,(i-xs.len()) as usize)}
@@ -204,7 +212,7 @@ impl Invocation<'_> {
     }
     pub(super) open spec fn length(self)->nat {
         let p=self.body.arity as nat;
-        let a=self.site.arguments@.len();
+        let a=self.operands().len();
         if self.body.rest is Some && a>p {a} else {p}
     }
     pub(super) open spec fn pending(self)->bool { self.body.asynchronous && !self.adapter }
@@ -304,7 +312,7 @@ impl Summary {
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
         &&& self.arity<=self.requests@.len()
         &&& self.rest matches Some(r) ==> r<self.requests@.len()
-        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).inputs.defined(self.requests@.len()) && (self.calls@[j].callee is None ==> self.calls@[j].inputs.arguments@.len()>0)
+        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).defined(self.requests@.len()) && (self.calls@[j].callee is None ==> self.calls@[j].arguments@.len()>0)
     }
 }
 impl<'a> Dispatch<'a> {
@@ -323,7 +331,7 @@ impl<'a> Dispatch<'a> {
     pub(super) open spec fn at(self,i:int,j:int)->Invocation<'a> {
         let target=self.frames.edges@[(i as u32,j as usize)].target;
         let k=target.0 as int;
-        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j].inputs,template:self.frames.items@[k],body:&self.summary(k)}
+        Invocation{adapter:self.summary(i).adapter,caller:InstanceId(i as u32),site:&self.summary(i).calls@[j],template:self.frames.items@[k],body:&self.summary(k)}
     }
     pub(super) open spec fn ready(self)->bool {
         &&& self.frames.items@.len()<=u32::MAX && self.frames.active@.len()==self.frames.items@.len()

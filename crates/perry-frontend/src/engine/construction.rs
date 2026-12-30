@@ -362,7 +362,7 @@ impl<I: Interner> Pool<I> {
         let d = t.decide(terms, Need::Store);
         let s = Shape::of(&d.storage.present);
         let present = self.base(t, m, s, depth - 1)?;
-        let h = self.finish(t, present, d.storage.absent)?;
+        let h = self.finish(t, present, t.wrapper(&d.storage))?;
         proof_decl! { assert(formed::<I>(t,d.storage.present,present)); I::bind(t,e,terms@,d,h); }
         if let Some(k) = key {
             self.known.insert(k, h);
@@ -422,7 +422,7 @@ impl<I: Interner> Pool<I> {
             _ => self.base(t, m, Shape::of(&c.present), u32::MAX as u64 + 1)?,
         };
         proof_decl! { assert(formed::<I>(t,c.present,h)); }
-        self.finish(t, h, c.absent)
+        self.finish(t, h, t.wrapper(c))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),

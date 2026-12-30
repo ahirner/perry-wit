@@ -1,6 +1,6 @@
 use super::{
     TemplateId, Ty, TypeTable,
-    body::{Branch, Call, Inputs, Summary},
+    body::{Branch, Call, Summary},
     member::{Edit, Key, Member, Port},
     property::{Property, Provenance, Value},
 };
@@ -196,7 +196,7 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
         old(self).ordered() ==> final(self).ordered(),
         out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@==old(self).calls@.push(Call{callee,inputs:Inputs{arguments,spread,result:out}})))]
+        final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,result:out})))]
     pub(super) fn call(
         &mut self,
         callee: Option<TemplateId>,
@@ -208,11 +208,9 @@ impl Summary {
         self.effects.push(Effect::Invoke(self.calls.len()));
         self.calls.push(Call {
             callee,
-            inputs: Inputs {
-                arguments,
-                spread,
-                result,
-            },
+            arguments,
+            spread,
+            result,
         });
         result
     }
@@ -308,7 +306,7 @@ impl Summary {
         ensures out==old(self).requests@.len()+1, final(self).block>old(self).block,
         final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32)).push(Effect::Invoke(old(self).calls@.len() as usize)),
         final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee is None,
-        final(self).calls@.last().inputs.arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
+        final(self).calls@.last().arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
     pub(super) fn callback(
         &mut self,
         arguments: Vec<Register>,

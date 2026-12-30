@@ -56,6 +56,16 @@ impl TypeTable {
         self.registers.dynamic
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
+        if s.present==Storage::Typed(self.registers.dynamic) { out is None } else { out==s.absent }
+    ))]
+    pub(crate) fn wrapper(&self, s: &perry_mir::Carrier<Storage>) -> Option<perry_mir::Absence> {
+        match s.present {
+            Storage::Typed(h) if h == self.registers.dynamic => None,
+            _ => s.absent,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.general(need,d)))]
     pub(crate) fn generalize(&self, need: Need, mut d: Decision) -> Decision {
         d.storage.present = Storage::Typed(self.registers.dynamic);

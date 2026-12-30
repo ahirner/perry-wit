@@ -111,13 +111,13 @@ pub(super) fn body(
     let mut boundary = super::boundary::Boundary::new(plan, dispatch.types);
     let adapter = matches!(function.entry, Entry::Adapter);
     let count = if adapter {
-        summary.calls[0].inputs.arguments.len()
+        summary.calls[0].arguments.len()
     } else {
         summary.arity as usize
     };
     for i in 0..count {
         let r = if adapter {
-            summary.calls[0].inputs.arguments[i]
+            summary.calls[0].arguments[i]
         } else {
             i as u32
         };

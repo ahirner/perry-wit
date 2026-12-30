@@ -20,12 +20,13 @@ impl Kernel {
     spec fn request(self,d:Dispatch,s:Site) -> Option<EntryView> {
         let (i,j)=s;
         let b=d.summary(i as int);
-        let a=b.calls@[j as int].inputs;
+        let a=b.calls@[j as int];
         match self.rows.target(d.types,InstanceId(i),b.calls@[j as int]) {
             None=>None,
-            Some(k)=>Some((k,Seq::new(d.code@[k.0 as int].arity as nat,|r:int|
-                if r<a.arguments@.len() { self.formal(i,a.arguments@[r]) }
-                else if a.spread.is_some() { None } else { Some(crate::Ty::VOID) })))
+            Some(k)=>Some((k,Seq::new(d.code@[k.0 as int].arity as nat,|r:int|{
+                let args=a.actuals(d.code@[k.0 as int]);
+                if r<args.len() { self.formal(i,args[r]) }
+                else if a.spread.is_some() { None } else { Some(crate::Ty::VOID) }})))
         }
     }
 
@@ -257,7 +258,7 @@ impl Kernel {
         } else {
         let call=b.calls@[r.1 as int];
         self.issued(r)==self.rows.target(t,r.0,call) &&
-        (call.callee is None ==> self.rows.listens(crate::index::Node::Slot(r.0.at(call.inputs.arguments@[0])),r))
+        (call.callee is None ==> self.rows.listens(crate::index::Node::Slot(r.0.at(call.arguments@[0])),r))
         }
     }
     spec fn current(self,c:Code,t:&TypeTable)->bool {
@@ -272,7 +273,7 @@ impl Kernel {
             assert(self.decided(c,t,r));
             let x=c[self.frames.items@[r.0.0 as int].0 as int].calls@[r.1 as int];
             if r.2==Topic::Call && x.callee is None {
-                let i=r.0.at(x.inputs.arguments@[0]);
+                let i=r.0.at(x.arguments@[0]);
                 assert(self.rows.listens(crate::index::Node::Slot(i),r));
                 assert(z.rows.at(i)==self.rows.at(i));
             }
@@ -310,7 +311,7 @@ impl Kernel {
                 }
                 let x=c[self.frames.items@[i].0 as int].calls@[s.1 as int];
                 if x.callee is None {
-                    let n=crate::index::Node::Slot(s.0.at(x.inputs.arguments@[0]));
+                    let n=crate::index::Node::Slot(s.0.at(x.arguments@[0]));
                     assert(h.rows.watchers().contains((n,s)));
                     assert(z.rows.watchers().contains((n,s)));
                 }
@@ -495,7 +496,7 @@ impl Kernel {
     spec fn binding(self,c:Code,r:Reader,id:InstanceId)->Invocation<'static> {
         let b=c[candidate(self.frames.items@,r.0)];
         let k=self.frames.items@[id.0 as int];
-        Invocation{caller:r.0,site:&b.calls@[r.1 as int].inputs,adapter:b.adapter,template:k,body:&c[k.0 as int]}
+        Invocation{caller:r.0,site:&b.calls@[r.1 as int],adapter:b.adapter,template:k,body:&c[k.0 as int]}
     }
     #[verifier::opaque]
     spec fn exchange(rows:Transfer,y:Facts,a:Tables,b:Tables,r:Reader,id:InstanceId,v:Invocation,t:&TypeTable,q:Facts,edge:Edge)->bool {

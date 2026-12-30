@@ -29,6 +29,7 @@ pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool
     let k=t.form(v.ty);
     let list=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
     match (key,k) {
+        (_, TyKind::Open|TyKind::Dynamic)=>d==Datum::Value(Value::dynamic(Provenance::Open)),
         (Property::Field(n),TyKind::RecordLiteral(p)|TyKind::Fixed(Aggregate::Record(p)))=>{
             !t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) && d==Datum::Value(Value::scalar(Ty::VOID))
         },

@@ -50,8 +50,8 @@ impl Dispatch<'_> {
         let y=self.frames.edges@[(x.0,j)].target;
         let output=k==c.body.arity;
         let local=if output {(y.env())(Place::Result)}else{y.at(k as u32)};
-        let r=if output {c.site.result}else{c.site.arguments@[k]};
-        if (if output {!c.body.asynchronous}else{k<c.site.arguments@.len()}) && heap(p,x.at(r),self.types) is Some
+        let r=if output {c.site.result}else{c.operands()[k]};
+        if (if output {!c.body.asynchronous}else{k<c.operands().len()}) && heap(p,x.at(r),self.types) is Some
         {match heap(p,local,self.types){Some(o)=>Some((o,r)),None=>None}}else{None}
     }
     pub(super) open spec fn request(self,p:History,x:InstanceId,j:usize,v:Seq<RegisterPlan>)->Key {

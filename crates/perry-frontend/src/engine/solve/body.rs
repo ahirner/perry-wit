@@ -3,10 +3,6 @@ use crate::engine::relation::{Place, Register};
 
 pub(super) struct Call {
     pub(super) callee: Option<TemplateId>,
-    pub(super) inputs: Inputs,
-}
-
-pub(super) struct Inputs {
     pub(super) arguments: Vec<Register>,
     pub(super) spread: Option<Register>,
     pub(super) result: Register,

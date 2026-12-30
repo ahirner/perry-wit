@@ -269,7 +269,7 @@ impl Transfer {
             #[trigger] d.frames.edges@.contains_key((i,j)) ==> self.linked(d,i,j)
     }
     pub(super) open spec fn target(self,t:&TypeTable,i:InstanceId,c:crate::body::Call)->Option<crate::TemplateId> {
-        match c.callee { Some(k)=>Some(k), None=>self.at(i.at(c.inputs.arguments@[0])).callable(t) }
+        match c.callee { Some(k)=>Some(k), None=>self.at(i.at(c.arguments@[0])).callable(t) }
     }
     pub(super) open spec fn linked(self,d:&Dispatch,i:u32,j:usize)->bool{
         d.assigned(i,j) && self.target(d.types,InstanceId(i),d.summary(i as int).calls@[j as int])==Some(d.at(i as int,j as int).template)
@@ -300,8 +300,8 @@ impl Transfer {
         &&& !c.body.asynchronous && self.observed().unique_heap(d.types,source) && self.observed().unique_heap(d.types,target) ==>
                 b.has(from) && b.has(to) && r<b.chosen(from).registers@.len() &&
                 b.chosen(to).result.storage==b.chosen(from).registers@[r as int].site.storage
-        &&& forall |k:int| 0<=k<c.site.arguments@.len() && k<c.body.arity ==> {
-            let a=#[trigger] c.site.arguments@[k];
+        &&& forall |k:int| 0<=k<c.operands().len() && k<c.body.arity ==> {
+            let a=#[trigger] c.operands()[k];
             let f=k as u32;
             self.observed().unique_heap(d.types,caller.at(a)) && self.observed().unique_heap(d.types,callee.at(f)) ==>
                 b.has(from) && b.has(to) && a<b.chosen(from).registers@.len() && f<b.chosen(to).registers@.len() &&
@@ -406,13 +406,13 @@ impl Transfer {
             assert(p.layout().1.len()==p.registers@.len() && start.layout().1.len()==start.registers@.len());
             assert(r<start.registers@.len());
             assert(ps[k].layout().1.len()==ps[k].registers@.len() && end.layout().1.len()==end.registers@.len());
-            assert forall |l:int| 0<=l<c.site.arguments@.len() && l<c.body.arity implies {
-                let arg=#[trigger] c.site.arguments@[l];
+            assert forall |l:int| 0<=l<c.operands().len() && l<c.body.arity implies {
+                let arg=#[trigger] c.operands()[l];
                 self.observed().unique_heap(d.types,x.at(arg)) && self.observed().unique_heap(d.types,h.actor.at(l as u32)) ==>
                     b.has(InstanceId(u)) && b.has(v) && arg<start.registers@.len() && l<end.registers@.len() &&
                     start.registers@[arg as int].site.storage==end.registers@[l].site.storage
             } by {
-                let arg=c.site.arguments@[l] as int;
+                let arg=c.operands()[l] as int;
                 assert(arg<start.registers@.len() && l<end.registers@.len());
                 assert(start.layout().1[arg]==start.registers@[arg].site.storage);
                 assert(p.layout().1[arg]==p.registers@[arg].site.storage);

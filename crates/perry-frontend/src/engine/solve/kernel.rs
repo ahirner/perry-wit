@@ -371,7 +371,7 @@ impl Kernel {
         let here = self.frames.items[owner.index()];
         let body = &code[here.index()];
         let c = &body.calls[j];
-        let site = &c.inputs;
+        let site = c;
         let template = match c.callee {
             Some(id) => id,
             None => {

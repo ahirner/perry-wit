@@ -119,7 +119,9 @@ impl Evidence {
         use crate::engine::types::FuncIdentity;
         let Self::One(v) = self else { return None };
         match t.kind(v.ty) {
-            TyKind::Func(FuncIdentity::Capturing(k) | FuncIdentity::Fresh(k)) => Some(k),
+            TyKind::Func(
+                FuncIdentity::Capturing(k) | FuncIdentity::Fresh(k) | FuncIdentity::Static(k),
+            ) => Some(k),
             _ => None,
         }
     }
@@ -653,7 +655,7 @@ impl Index {
             kept,
             site,
             addressing,
-            optional: d.storage.absent.is_some(),
+            optional: t.wrapper(&d.storage).is_some(),
         };
         proof_decl! { assert(chooses::<I>(p,slot,t,need,plan,kept)); }
         Ok((value, plan))

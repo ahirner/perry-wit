@@ -346,7 +346,7 @@ impl<'a> Instructions<'a> {
                 let call = Invocation {
                     adapter: self.source.adapter,
                     caller,
-                    site: &self.source.calls[j].inputs,
+                    site: &self.source.calls[j],
                     template,
                     body: &self.dispatch.code[template.index()],
                 };

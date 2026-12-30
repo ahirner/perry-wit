@@ -104,6 +104,9 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             proof_decl! { reveal(builtin); }
             use crate::engine::types::Ty;
             let k = t.kind(v.ty);
+            if matches!(k, TyKind::Open | TyKind::Dynamic) {
+                return Some(Publish(dst, Datum::Value(Value::dynamic(Provenance::Open))));
+            }
             let list = matches!(
                 k,
                 TyKind::ListLiteral | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_))
