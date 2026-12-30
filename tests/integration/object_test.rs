@@ -231,6 +231,17 @@ export function run(n: number): number {
 }
 "#,
         &[("run", &[7.], 4.)],
+    )?;
+    assert_numbers(
+        r#"
+const held: { b?: unknown, c: number } = { b: 1, c: 1 };
+const rows = [{ c: 0 }, held];
+export function run(n: number): number {
+    held.b = JSON.parse("[1]")[n];
+    return Object.keys(rows[1]).length;
+}
+"#,
+        &[("run", &[0.], 2.), ("run", &[3.], 2.)],
     )
 }
 
