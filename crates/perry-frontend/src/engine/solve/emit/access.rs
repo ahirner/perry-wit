@@ -132,6 +132,7 @@ pub(super) fn append(code: Code<'_>, ctx: &mut Context, list: Value, item: Value
 }
 
 pub(super) fn execute(
+    flow: &mut Flow,
     code: Code<'_>,
     ctx: &mut Context,
     types: &crate::engine::types::TypeTable,
@@ -147,7 +148,12 @@ pub(super) fn execute(
     };
     let read = |ctx: &mut Context, s: Slot| regs.read(block, ctx, local(s));
     let r = c.value;
-    let base = acquire(block, ctx, regs, &m)?;
+    use super::super::issue::{Progress, resume};
+    let receiver = acquire(block, ctx, regs, &m)?;
+    let base = match resume((flow, &mut *ctx), receiver, code.types.never) {
+        Progress::Continue(v) => v,
+        Progress::End(done) => return done,
+    };
     let storage = base.get_type(ctx);
     if let Edit::Sequence(Sequence::Append, slot) = r.edit {
         let list = if matches!(c.route, Route::General) {

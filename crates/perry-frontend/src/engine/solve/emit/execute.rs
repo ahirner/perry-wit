@@ -17,6 +17,19 @@ use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{builtin::op_interfaces::SymbolOpInterface, context::Context, op::Op, r#type::Typed};
 
+impl super::super::issue::Continuation for (&mut super::flow::Flow, &mut Context) {
+    type Value = pliron::value::Value;
+    type Exit = Result<()>;
+
+    fn storage(&self, v: Self::Value) -> pliron::r#type::TypeHandle {
+        v.get_type(self.1)
+    }
+
+    fn stop(self, v: Self::Value) -> Self::Exit {
+        self.0.unreachable(self.1, v)
+    }
+}
+
 impl FunctionReader for (super::scalar::Code<'_>, &mut Context, &Registers) {
     type Value = Result<pliron::value::Value>;
 
@@ -447,7 +460,7 @@ pub(super) fn body(
                 regs.store(r, v);
             }
             Effect::Access(m) => {
-                super::access::execute(code, ctx, dispatch.types, plan, &mut regs, m)?
+                super::access::execute(&mut flow, code, ctx, dispatch.types, plan, &mut regs, m)?
             }
         }
     }

@@ -91,6 +91,34 @@ impl Assignment {
 #[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Observation;
 
+pub(super) trait Continuation {
+    type Value: Observation + Copy;
+    type Exit: Observation;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures v.term() matches Term::Produced(t,_) && t==out))]
+    fn storage(&self, v: Self::Value) -> TypeHandle;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Stop(Box::new(v.term()))))]
+    fn stop(self, v: Self::Value) -> Self::Exit;
+}
+
+pub(super) enum Progress<V, E> {
+    Continue(V),
+    End(E),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures x.term() matches Term::Produced(t,_) && match out {
+    Progress::Continue(y)=>t!=never && y==x,
+    Progress::End(e)=>t==never && e.term()==Term::Stop(Box::new(x.term())),
+}))]
+pub(super) fn resume<W: Continuation>(
+    block: W,
+    x: W::Value,
+    never: TypeHandle,
+) -> Progress<W::Value, W::Exit> {
+    let ty = block.storage(x);
+    Progress::Continue(x)
+}
+
 pub(super) trait FunctionReader {
     type Value: Observation;
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Read(source,optional)))]

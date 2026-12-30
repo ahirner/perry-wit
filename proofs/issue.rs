@@ -143,6 +143,8 @@ impl Callable {
     }
 }
 pub(super) enum Term {
+    Produced(TypeHandle,nat),
+    Stop(Box<Term>),
     Read(Register,bool),
     Check(Box<Term>),
     Call(InstanceId,TypeHandle),
