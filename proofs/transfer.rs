@@ -109,7 +109,11 @@ impl Observations {
         }
     }
     spec fn unique_heap(self,t:&TypeTable,x:Slot)->bool {
-        crate::contexts::heap(self.0,x,t) is Some
+        crate::index::evidence(crate::index::published(self.0,x)) matches Evidence::One(v)
+            && v.origin is Object && {
+                let k=t.form(v.ty);
+                k is Fixed || k is RecordLiteral || k is ListLiteral || k is PromiseView
+            }
     }
     spec fn unique(self,i:Slot,y:Ty)->bool { crate::index::evidence(crate::index::published(self.0,i)) matches Evidence::One(x) && x.ty==y }
     spec fn planned<I:Interner>(self,d:&Dispatch,o:Context,p:Seq<Ty>,s:Seq<Ty>,t:&TypeTable,v:Seq<RegisterPlan>)->bool {
