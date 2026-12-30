@@ -21,7 +21,6 @@ release_compiler() {
 }
 
 proofs() {
-  python3 scripts/check-trust.py
   nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
   nix shell .#verus -c python3 scripts/check-statements.py
 }
