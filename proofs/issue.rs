@@ -14,37 +14,36 @@ impl Entry<'_> {
         &&& out.1==if task && result.is_none() {Some(unit)} else {result}
     }
 }
-impl Allocation {
-    spec fn erased(self,native:bool)->(TyKind, Option<u32>, bool) {
+impl TyKind {
+    spec fn erased(self,native:bool)->(Option<u32>,bool) {
         use crate::json::kind::*;
         match self {
-            Allocation::Instance(id,p)=>(TyKind::Instance(id,p),Some(OBJECT),false),
-            Allocation::Record(p)=>(TyKind::RecordLiteral(p),Some(if native {VIEW} else {OBJECT}),false),
-            Allocation::Closure(f)=>(TyKind::Func(f),Some(FUNCTION),false),
-            Allocation::Array=>(TyKind::ListLiteral,Some(if native {VIEW} else {ARRAY}),true),
-            Allocation::Witness(k)=>(k,None,false),
+            TyKind::Instance(..)=>(Some(OBJECT),false),
+            TyKind::RecordLiteral(_)=>(Some(if native {VIEW} else {OBJECT}),false),
+            TyKind::Func(_)=>(Some(FUNCTION),false),
+            TyKind::ListLiteral=>(Some(if native {VIEW} else {ARRAY}),true),
+            _=>(None,false),
         }
     }
-    spec fn preserves(self,source:TyKind)->bool {
+    spec fn classified(self)->bool {
         use crate::json::{ValueClass,TypeOf};
         forall |native:bool| {
-            let (payload,tag,array)=#[trigger] self.erased(native);
-            &&& payload==source
-            &&& array==(source is ListLiteral)
-            &&& match source {
+            let (tag,array)=#[trigger] self.erased(native);
+            &&& array==(self is ListLiteral)
+            &&& match self {
                 TyKind::Func(_) | TyKind::ListLiteral | TyKind::RecordLiteral(_)|TyKind::Instance(..)=>
                     tag matches Some(k) && ValueClass::from_tag(k) matches Some(c) &&
-                        c.type_of()==if source is Func {TypeOf::Function} else {TypeOf::Object},
+                        c.type_of()==if self is Func {TypeOf::Function} else {TypeOf::Object},
                 _=>tag.is_none(),
             }
         }
     }
 }
 impl Assignment {
-    spec fn terminal(self,t:perry_mir::RegisterTypes)->bool {
+    pub(super) closed spec fn terminal(self,t:perry_mir::RegisterTypes)->bool {
         let x=self.movement.source;
         let native=x==t.exception || x==t.number || x==t.string || x==t.boolean || x==t.bigint;
-        self.packing.is_some() && self.movement.target==if native {x} else {t.dynamic}
+        self.mode is Store && self.movement.target==if native {x} else {t.dynamic}
     }
 }
 impl Calculation {
@@ -64,7 +63,7 @@ impl Calculation {
                 &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
-            FunctionCase(..)|Property(_)|CollectionEntry(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            FunctionCase(..)|Property(_)|Service(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
@@ -190,7 +189,7 @@ impl Applied<'_> {
             &&& a.place==Place::Local(r)
             &&& a.movement.source==if pending {l.promise_type(t)} else {t}
             &&& a.movement.target==self.caller.registers@[r as int].site.storage
-            &&& a.movement.preserves(l,self.types.registers,a.packing)
+            &&& a.mode is Store
         }
     }
 
@@ -199,15 +198,16 @@ impl Applied<'_> {
         &&& self.call.site.defined(self.caller.registers@.len()) && self.call.body.defined()
         &&& self.call.body.requests@.len()==self.callee.registers@.len()
     }
-    pub(super) closed spec fn supplied<L:Layouts>(self,l:L,i:usize,a:Argument)->bool {
+    pub(super) closed spec fn supplied(self,i:usize,a:Argument)->bool {
         let (r,x)=self.call.position(i);
         let location=self.callee.registers@[r as int];
-        &&& a.formal==r && a.target==location.site.storage
-        &&& a.actual==if x is Spread && location.addressing is Undefined {Actual::Omitted}else{x}
-        &&& match a.actual {
-            Actual::Omitted=>a.packing is None,
-            Actual::Spread(..)=>(Movement{source:self.types.registers.dynamic,target:a.target}).reads(l,self.types.registers,crate::site::Access::<Ty>::Direct,a.packing),
-            Actual::Value(r)=>(Movement{source:self.caller.registers@[r as int].site.storage,target:a.target}).preserves(l,self.types.registers,a.packing),
+        let target=location.site.storage;
+        let bind=|source,mode| Assignment{place:Place::Local(r),movement:Movement{source,target},mode};
+        a==match x {
+            Actual::Omitted=>Argument::Omitted(r,target),
+            Actual::Spread(..) if location.addressing is Undefined=>Argument::Omitted(r,target),
+            Actual::Spread(k,j)=>Argument::Spread(k,j,bind(self.types.registers.dynamic,Use::Read{direct:true})),
+            Actual::Value(k)=>Argument::Value(k,bind(self.caller.registers@[k as int].site.storage,Use::Store)),
         }
     }
 }
@@ -260,7 +260,7 @@ impl<'a> Instructions<'a> {
         self.dispatch.ready() && self.dispatch.frames.has(self.plan.owner) &&
         *self.plan==self.dispatch.frames.chosen(self.plan.owner) && self.pc<=self.body().effects@.len()
     }
-    pub(super) closed spec fn advances<L:Layouts>(self,z:Self,l:L,out:Option<(u32,Instruction<'a>)>)->bool {
+    pub(super) closed spec fn advances(self,z:Self,out:Option<(u32,Instruction<'a>)>)->bool {
         let source=self.body().effects@;
         &&& z==(Instructions{pc:z.pc,..self})
         &&& match out {
@@ -285,8 +285,8 @@ impl<'a> Instructions<'a> {
                     &&& e==Effect::Copy(r,p.place)
                     &&& forall |group:u32| #[trigger] e.produces(b,i as int,group,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
                     &&& match p.place {
-                        Place::Local(k)=>p.movement.reads(l,self.dispatch.types.registers,self.plan.registers@[k as int].site.access,p.packing),
-                        _=>p.movement.preserves(l,self.dispatch.types.registers,p.packing),
+                        Place::Local(k)=>p.mode==Use::Read{direct:self.plan.registers@[k as int].site.access is Direct},
+                        _=>p.mode is Store,
                     }
                     &&& p.movement.source==self.plan.registers@[r as int].site.storage
                     &&& match p.place {
@@ -303,7 +303,7 @@ impl<'a> Instructions<'a> {
                     use crate::fact::{Fact,Datum};
                     let e=source[i as int];
                     let b=self.plan.owner;
-                    e matches Effect::Allocate(k,t) && k==r && init.preserves(self.dispatch.types.form(t)) &&
+                    e matches Effect::Allocate(k,t) && k==r && init==self.dispatch.types.form(t) && init.classified() &&
                         forall |group:u32| #[trigger] e.produces(b,i as int,group,Fact::Publish(b.at(r),Datum::Value(crate::Value{ty:t,origin:
                             crate::Provenance::Object(crate::OriginId::allocation(b,i,r,group))})))
                 },

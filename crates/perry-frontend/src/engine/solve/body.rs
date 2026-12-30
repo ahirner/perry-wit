@@ -5,6 +5,7 @@ use crate::engine::relation::{Place, Register};
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Receiver {
     Array,
+    Text,
     Native(Ty),
 }
 
@@ -84,6 +85,9 @@ pub(super) enum Branch {
     Advance(Option<Register>),
     End,
     Label(crate::engine::types::NameId),
+    Switch(u32),
+    Select(u32, Option<Register>),
+    Case(u32),
     Break(Option<crate::engine::types::NameId>),
     Continue(Option<crate::engine::types::NameId>),
 }

@@ -1,7 +1,7 @@
 use crate::engine::types::TyKind;
 use perry_mir::{
     self as mir, Absent,
-    movement::{Operation, Packing, Step, Write},
+    movement::{Machine, Movement, Operation, Payload, Use, Write},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -101,25 +101,41 @@ pub(super) fn checked(ctx: &Context, v: Value, t: TypeHandle) -> Result<Value> {
     }
 }
 
+fn unsupported(ctx: &Context, m: Movement) -> Diagnostic {
+    Diagnostic::internal(format!(
+        "no lossless movement from {:?} to {:?}",
+        m.source.deref(ctx),
+        m.target.deref(ctx)
+    ))
+}
+
 pub(super) fn pack(
     block: Block,
     ctx: &mut Context,
     v: Value,
-    target: TypeHandle,
-    packing: Option<Packing>,
+    movement: Movement,
+    types: &mir::RegisterTypes,
+    mode: Use,
 ) -> Result<Value> {
-    let Some(packing) = packing else {
-        return Err(Diagnostic::internal(format!(
-            "no lossless movement from {:?} to {:?}",
-            v.get_type(ctx).deref(ctx),
-            target.deref(ctx)
-        )));
-    };
-    let writer = Builder { ctx, block };
-    let out = packing
-        .write(writer, Ok(v))
-        .ok_or_else(|| Diagnostic::internal("uninhabited source of a movement"))??;
-    checked(ctx, out, target)
+    let v = checked(ctx, v, movement.source)?;
+    let out = movement
+        .transfer(&mut Builder { ctx, block }, Ok(v), types, mode)
+        .map_err(|_| unsupported(ctx, movement))??;
+    checked(ctx, out, movement.target)
+}
+
+pub(super) fn deliver(
+    block: Block,
+    ctx: &mut Context,
+    v: Value,
+    dest: &crate::engine::solve::issue::Assignment,
+    types: &mir::RegisterTypes,
+) -> Result<(crate::engine::relation::Place, Value)> {
+    let v = checked(ctx, v, dest.movement.source)?;
+    let (place, out) = dest
+        .deliver(Builder { ctx, block }, Ok(v), types)
+        .ok_or_else(|| unsupported(ctx, dest.movement))?;
+    Ok((place, checked(ctx, out?, dest.movement.target)?))
 }
 
 pub(super) struct Builder<'a> {
@@ -127,15 +143,24 @@ pub(super) struct Builder<'a> {
     pub(super) block: Block,
 }
 
+impl Machine for Builder<'_> {
+    type Table = Context;
+}
+
 impl Write for Builder<'_> {
     type Value = Result<Value>;
+    fn layouts(&self) -> &Context {
+        self.ctx
+    }
 
     fn apply(&mut self, op: Operation, v: Self::Value) -> Self::Value {
         let ctx = &mut *self.ctx;
         let block = self.block;
         let v = v?;
-        let op = match op {
-            Operation::Apply(op) => op,
+        Ok(match op {
+            Operation::Apply(Payload::Empty | Payload::Keep, _) => {
+                return Err(Diagnostic::internal("invalid payload operation"));
+            }
             Operation::Map(m) => {
                 return Ok(put(
                     block,
@@ -143,9 +168,7 @@ impl Write for Builder<'_> {
                     ctx,
                 ));
             }
-        };
-        Ok(match op {
-            Step::Open(t, number) => {
+            Operation::Open(t, number) => {
                 let value = put(
                     block,
                     mir::JsonDecodeOp::new(ctx, v, number.unwrap_or(t)),
@@ -157,12 +180,14 @@ impl Write for Builder<'_> {
                     value
                 }
             }
-            Step::Graph(_) => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
-            Step::Extend(t) => put(block, mir::OptionalCastOp::new(ctx, v, t), ctx),
-            Step::Float(t) | Step::Integer(t) => cast(block, ctx, v, t),
-            Step::View(t) => put(block, mir::AggregateViewOp::new(ctx, v, t), ctx),
-            Step::Wrap(t) => put(block, mir::WrapOp::with_type(ctx, v, t), ctx),
-            Step::Inject(i, t) => {
+            Operation::Apply(Payload::Boxed, _) => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
+            Operation::Extend(t) => put(block, mir::OptionalCastOp::new(ctx, v, t), ctx),
+            Operation::Apply(Payload::Number, t) | Operation::Integer(t) => cast(block, ctx, v, t),
+            Operation::Apply(Payload::View, t) => {
+                put(block, mir::AggregateViewOp::new(ctx, v, t), ctx)
+            }
+            Operation::Wrap(t) => put(block, mir::WrapOp::with_type(ctx, v, t), ctx),
+            Operation::Apply(Payload::Inject { case: i, .. }, t) => {
                 let tag = mir::variant_layout(ctx, t)
                     .map_err(|e| Diagnostic::internal_from("value union", &e))?
                     .cases()[i]

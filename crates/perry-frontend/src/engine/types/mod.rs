@@ -8,7 +8,7 @@ mod records;
 pub(crate) use records::{Cell, Child, Columns, Record};
 mod representation;
 pub(crate) use choice::{Body, Checked, Need, Recipes, Site, Storage};
-pub(crate) use representation::Label;
+pub(crate) use representation::{Label, same};
 mod unions;
 mod values;
 use perry_mir::join::Monotone;
@@ -23,6 +23,8 @@ use std::collections::HashMap;
 pub(crate) use unions::extend as extend_types;
 
 pub(crate) struct TypeTable {
+    pub(crate) buffer: Ty,
+    pub(crate) views: TypeListId,
     registers: perry_mir::RegisterTypes,
     entries: Interned<Ty, TyKind>,
     members: Interned<TypeListId, Box<[Ty]>>,
@@ -64,19 +66,29 @@ impl TypeTable {
     }
 
     pub(crate) fn new(ctx: &Context) -> Self {
-        let mut table = Self {
+        let mut entries = Interned::default();
+        for kind in INITIAL_KINDS {
+            entries.insert(kind);
+        }
+        let buffer = entries.insert(TyKind::Native(perry_mir::ByteBufferType::get(ctx).into()));
+        let mut members = Interned::default();
+        let views = members.insert(
+            perry_input::VIEWS
+                .iter()
+                .map(|(t, _)| entries.insert(TyKind::Native(t.canonical(ctx))))
+                .collect::<Box<[Ty]>>(),
+        );
+        Self {
+            views,
+            buffer,
             registers: perry_mir::RegisterTypes::new(ctx),
-            entries: Interned::default(),
-            members: Interned::default(),
+            entries,
+            members,
             properties: Interned::default(),
             names: Interned::default(),
             scratch: Vec::new(),
             wit_shapes: HashMap::new(),
-        };
-        for kind in INITIAL_KINDS {
-            table.intern_kind(kind);
         }
-        table
     }
 
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
@@ -116,6 +128,20 @@ impl TypeTable {
             perry_wit_diagnostics::Diagnostic::internal_from("invalid collection layout", &error)
         })?;
         Ok(self.intern_kind(TyKind::Native(handle.into())))
+    }
+
+    pub(crate) fn service(&mut self, ctx: &Context, op: perry_mir::Intrinsic) -> Option<Ty> {
+        use perry_mir::SignatureType as T;
+        Some(match op.result_kinds() {
+            [] => Ty::VOID,
+            [T::String] => Ty::STRING,
+            [T::BigInt] => Ty::BIGINT,
+            [T::Bool] => Ty::BOOLEAN,
+            [T::Json | T::JsonArray] => Ty::DYNAMIC,
+            [T::Number] => Ty::NUMBER,
+            [t] => self.intern_kind(TyKind::Native(t.canonical(ctx))),
+            _ => return None,
+        })
     }
 
     pub(crate) fn headers(&mut self, ctx: &pliron::context::Context) -> Ty {

@@ -108,9 +108,9 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).spreads(*final(self),src,dst)))]
-    pub(super) fn spread(&mut self, dst: Register, src: Register) {
-        let item = self.iterate(src, Sequence::Each(Extent::Live));
+        !(mode is Resume), ensures old(self).spreads(*final(self),src,dst,mode)))]
+    pub(super) fn collect(&mut self, dst: Register, src: Register, mode: Extent) {
+        let item = self.iterate(src, Sequence::Each(mode));
         self.sequence(dst, Property::Element, Sequence::Append, item);
         self.boundary(Branch::End);
     }
@@ -118,7 +118,7 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
         ensures match item {
-            ArrayElement::Spread(_)=>old(self).spreads(*final(self),input.unwrap(),list),
+            ArrayElement::Spread(_)=>old(self).spreads(*final(self),input.unwrap(),list,Extent::Live),
             _=>old(self).element_at(*final(self),list,key,item,input),
         }
     ))]
@@ -133,7 +133,7 @@ impl Summary {
             ArrayElement::Hole => (Sequence::Hole, self.constant(Ty::VOID, Provenance::Missing)),
             ArrayElement::Expr(_) => (Sequence::Append, input.expect("array operand")),
             ArrayElement::Spread(_) => {
-                self.spread(list, input.expect("iteration source"));
+                self.collect(list, input.expect("iteration source"), Extent::Live);
                 return;
             }
         };
@@ -218,7 +218,7 @@ impl Summary {
                     dst
                 }
             };
-            self.spread(dst, r);
+            self.collect(dst, r, Extent::Live);
         } else if let Some(dst) = *tail {
             self.sequence(dst, Property::Element, Sequence::Append, r);
         } else {

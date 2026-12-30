@@ -141,6 +141,41 @@ fn index_key(e: &Expr) -> Option<u32> {
 }
 
 impl Input<'_, '_> {
+    fn observe_list(mut self) -> Result<Summary> {
+        use perry_mir::site::Sequence;
+        self.signature(1, false);
+        let source = 0;
+        let valid = self
+            .body
+            .compute(Expression::Run(Routine::ArrayIsArray, source, None, None));
+        self.body.boundary(Branch::If(valid));
+        let out = self.body.fresh(self.types.list_literal());
+        let length = self.length(source);
+        let zero = self.literal(&Expr::Integer(0))?;
+        let cursor = self.body.register();
+        self.body
+            .effects
+            .push(Effect::Copy(zero, Place::Local(cursor)));
+        self.body.boundary(Branch::Loop(None));
+        let test = self.body.compute(Expression::Compare(
+            perry_hir::ir::CompareOp::Lt,
+            cursor,
+            length,
+        ));
+        self.body.boundary(Branch::Test(test));
+        let value = self.accessor(source, cursor, Access::Read)?;
+        self.body
+            .sequence(out, Property::Element, Sequence::Append, value);
+        self.body.boundary(Branch::Advance(None));
+        self.body.update(cursor, perry_hir::ir::UpdateOp::Increment);
+        self.body.boundary(Branch::End);
+        self.body.effects.push(Effect::Copy(out, Place::Result));
+        self.body.boundary(Branch::Else);
+        self.body.effects.push(Effect::Copy(source, Place::Result));
+        self.body.boundary(Branch::End);
+        Ok(self.finish())
+    }
+
     pub(super) fn accessor(
         &mut self,
         target: Register,
@@ -254,47 +289,11 @@ pub(in super::super) fn prepare(
     types: &mut TypeTable,
     lists: bool,
 ) -> Result<Option<TemplateId>> {
-    use perry_mir::site::Sequence;
     index.accessors = Accessors::reachable(index);
     if !lists || !index.accessors.any && index.accessors.elements.is_empty() {
         return Ok(None);
     }
-    let mut input = Input::new(ctx, types, index);
-    input.signature(1, false);
-    let source = 0;
-    let valid = input
-        .body
-        .compute(Expression::Run(Routine::ArrayIsArray, source, None, None));
-    input.body.boundary(Branch::If(valid));
-    let out = input.body.fresh(input.types.list_literal());
-    let length = input.length(source);
-    let zero = input.literal(&Expr::Integer(0))?;
-    let cursor = input.body.register();
-    input
-        .body
-        .effects
-        .push(Effect::Copy(zero, Place::Local(cursor)));
-    input.body.boundary(Branch::Loop(None));
-    let test = input.body.compute(Expression::Compare(
-        perry_hir::ir::CompareOp::Lt,
-        cursor,
-        length,
-    ));
-    input.body.boundary(Branch::Test(test));
-    let value = input.accessor(source, cursor, Access::Read)?;
-    input
-        .body
-        .sequence(out, Property::Element, Sequence::Append, value);
-    input.body.boundary(Branch::Advance(None));
-    input
-        .body
-        .update(cursor, perry_hir::ir::UpdateOp::Increment);
-    input.body.boundary(Branch::End);
-    input.body.effects.push(Effect::Copy(out, Place::Result));
-    input.body.boundary(Branch::Else);
-    input.body.effects.push(Effect::Copy(source, Place::Result));
-    input.body.boundary(Branch::End);
-    let body = input.finish();
+    let body = Input::new(ctx, types, index).observe_list()?;
     let id = index.prepare("<list observation>", body);
     Ok(Some(id))
 }

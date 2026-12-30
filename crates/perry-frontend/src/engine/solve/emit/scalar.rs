@@ -9,7 +9,7 @@ use crate::engine::{
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
 use perry_mir::{
     self as mir, BinaryKind as B, CompareKind as C, Intrinsic as I, RegisterTypes,
-    movement::Movement,
+    movement::{Movement, Use},
 };
 use perry_wit_diagnostics::Result;
 use pliron::{
@@ -133,7 +133,21 @@ impl Code<'_> {
             source: v.get_type(ctx),
             target: result,
         };
-        pack(self.block, ctx, v, result, edge.packing(ctx, self.types))
+        pack(self.block, ctx, v, edge, self.types, Use::Store)
+    }
+    pub(super) fn read_as(self, ctx: &mut Context, v: Value, target: TypeHandle) -> Result<Value> {
+        let movement = Movement {
+            source: v.get_type(ctx),
+            target,
+        };
+        pack(
+            self.block,
+            ctx,
+            v,
+            movement,
+            self.types,
+            Use::Read { direct: true },
+        )
     }
     fn operand(self, ctx: &mut Context, x: Value, d: Domain) -> Value {
         match d {
@@ -326,15 +340,32 @@ impl Code<'_> {
                 };
                 self.adapt(ctx, result, calc.result)?
             }
-            CollectionEntry([receiver, key, val, seq]) => {
-                let mut inputs = Vec::with_capacity(4);
-                for i in [receiver, key, val] {
-                    let v = read(ctx, i)?;
-                    inputs.push(self.json(ctx, v));
+            Service(kind, args, _) => {
+                let mut values = Vec::with_capacity(kind.arity());
+                for (i, &r) in args.registers().iter().enumerate() {
+                    let v = read(ctx, r)?;
+                    let source = v.get_type(ctx);
+                    let val = if kind.accepts_operand(ctx, i, source) {
+                        v
+                    } else if kind.takes_json(i) {
+                        self.json(ctx, v)
+                    } else if let Some(target) = kind.operand_type(ctx, i) {
+                        self.read_as(ctx, v, target)?
+                    } else {
+                        return Err(perry_wit_diagnostics::Diagnostic::internal(format!(
+                            "missing arg {}",
+                            kind.name()
+                        )));
+                    };
+                    values.push(val);
                 }
-                let n = read(ctx, seq)?;
-                inputs.push(self.number(ctx, n));
-                self.service(ctx, I::NewCollectionEntry, inputs)
+                if kind.result_kinds().is_empty() {
+                    self.effect(ctx, kind, values);
+                    super::value::absent(self.block, ctx, mir::Absent::Undefined, calc.result)
+                } else {
+                    let result = self.service(ctx, kind, values);
+                    self.read_as(ctx, result, calc.result)?
+                }
             }
             Run(op, r, a, b) => {
                 let x = read(ctx, r)?;

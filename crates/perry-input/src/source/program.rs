@@ -261,7 +261,7 @@ impl Bodies {
     pub fn script(&self, name: &str) -> Option<FuncId> {
         self.functions
             .iter()
-            .find(|f| crate::source::runtime_member(&f.name) == Some(name))
+            .find(|f| crate::names::runtime_member(&f.name) == Some(name))
             .map(|f| f.id)
     }
 

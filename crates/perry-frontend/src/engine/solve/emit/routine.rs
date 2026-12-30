@@ -101,32 +101,10 @@ impl Code<'_> {
                 }
                 self.service(ctx, I::JsonHasPrototype, vec![receiver, prototype])
             }
-            HasBrand | InstanceOf => {
+            InstanceOf => {
                 let receiver = self.json(ctx, x);
                 let name = self.display(ctx, y.ok_or_else(missing)?);
-                self.service(
-                    ctx,
-                    if matches!(op, HasBrand) {
-                        I::JsonHasBrand
-                    } else {
-                        I::JsonInstanceOf
-                    },
-                    vec![receiver, name],
-                )
-            }
-            CollectionSlot | SetCollectionSlot | RetireEntry => {
-                let receiver = self.json(ctx, x);
-                if matches!(op, RetireEntry) {
-                    self.effect(ctx, I::RetireCollectionEntry, vec![receiver]);
-                    return Ok(None);
-                }
-                let index = numeric(ctx, y, 0.0);
-                if matches!(op, SetCollectionSlot) {
-                    let value = self.json(ctx, z.ok_or_else(missing)?);
-                    self.effect(ctx, I::SetCollectionSlot, vec![receiver, index, value]);
-                    return Ok(None);
-                }
-                self.service(ctx, I::CollectionSlot, vec![receiver, index])
+                self.service(ctx, I::JsonInstanceOf, vec![receiver, name])
             }
             HeaderGet | HeaderHas | HeaderSet | HeaderAppend | HeaderDelete => {
                 let text = |ctx: &mut Context, v: Option<Value>| match v {
@@ -310,7 +288,7 @@ impl Code<'_> {
                 self.service(ctx, I::StringFromCodePoint, vec![n])
             }
             _ => {
-                let s = super::value::checked(ctx, x, self.types.string)?;
+                let s = self.read_as(ctx, x, self.types.string)?;
                 let f = match op {
                     Upper => I::StringUpper,
                     Lower => I::StringLower,

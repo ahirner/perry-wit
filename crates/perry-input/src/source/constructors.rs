@@ -314,3 +314,74 @@ fn normalize_decoder_constructor(new: &mut ast::NewExpr, locations: &Locations) 
     }
     Ok(())
 }
+
+pub fn binary_data(e: &Expr) -> Option<(&'static str, &[Expr], Option<&'static str>)> {
+    use crate::intrinsics::{static_function, typed_array_constructor};
+    use perry_hir::ir::typed_array_kind_for_name;
+    fn single(e: Option<&Expr>) -> &[Expr] {
+        e.map_or(&[] as &[Expr], std::slice::from_ref)
+    }
+    let global = |name: &str| match name {
+        "Uint8Array" => Some("uint8ArrayNew"),
+        "ArrayBuffer" => Some("bufferNew"),
+        _ => typed_array_constructor(typed_array_kind_for_name(name)?),
+    };
+    let (script, args, from) = match e {
+        Expr::Uint8ArrayNew(arg) => ("uint8ArrayNew", single(arg.as_deref()), false),
+        Expr::NativeMethodCall {
+            module,
+            class_name: None,
+            object: None,
+            method,
+            args,
+            ..
+        } if module.as_str() == "util/types" && method.as_str() == "isArrayBufferView" => {
+            ("bufferIsView", args.as_slice(), false)
+        }
+        Expr::Uint8ArrayFrom(arg) => ("bytesFrom", std::slice::from_ref(arg.as_ref()), true),
+        Expr::TypedArrayNew { kind, arg } => (
+            typed_array_constructor(*kind)?,
+            single(arg.as_deref()),
+            false,
+        ),
+        Expr::New {
+            class_name,
+            args,
+            cap_args_appended: 0,
+            ..
+        } if class_name.as_str() == "ArrayBuffer" => ("bufferNew", args.as_slice(), false),
+        Expr::Call {
+            callee,
+            args,
+            type_args,
+            ..
+        } => {
+            let Expr::PropertyGet {
+                object, property, ..
+            } = &**callee
+            else {
+                return None;
+            };
+            let method = match &**object {
+                Expr::GlobalGet(0) if by_value(type_args) => global(property.as_str())?,
+                Expr::PropertyGet {
+                    object,
+                    property: class,
+                    ..
+                } if matches!(&**object, Expr::GlobalGet(0)) => {
+                    if class.as_str() == "ArrayBuffer" && property.as_str() == "isView" {
+                        "bufferIsView"
+                    } else {
+                        typed_array_kind_for_name(class.as_str())?;
+                        static_function(class.as_str(), property.as_str())?
+                    }
+                }
+                _ => return None,
+            };
+            (method, args.as_slice(), property.as_str() == "from")
+        }
+        _ => return None,
+    };
+    let copy = from && matches!(args.get(1), None | Some(Expr::Undefined));
+    Some((script, args, copy.then_some("copyElement")))
+}

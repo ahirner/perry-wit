@@ -106,27 +106,21 @@ impl<T:Copy> Decision<T> {
         &&& forall |t:T| (route==Route::Validate(t))==(self.access==Access::Validate(t))
         &&& forall |t:T| (route==Route::Guard(t))==(native && self.access==Access::Guard(t))
     }
+    spec fn represents(l:Layout,f:Validation<T>)->bool {
+        let g=Self::guest(l,f);
+        let b=Self::mir(l,f);
+        let r=|x:(Heap,Answer),y:(Memory,Answer)| x.1==y.1 && l.represents(x.0,y.0);
+        g.simulates(b,r) && forall |x,y| #[trigger] r(x,y) ==> g.view(x)==b.view(y)
+    }
     pub closed spec fn simulates(self)->bool {
         &&& forall |l:Layout,x:Value,y:Value| l.injective() ==>
             (#[trigger] l.encode(x)==#[trigger] l.encode(y))==(x==y)
-        &&& forall |l:Layout,f:Validation<T>,h:Heap,m:Memory,v:Answer,a:Visit| l.injective() && l.represents(h,m) ==> {
-            let g=Self::guest(l,f);
-            let b=Self::mir(l,f);
-            let x=#[trigger] (Self::guest(l,f).step)((h,v),(self,a));
-            let y=#[trigger] (Self::mir(l,f).step)((m,v),(self,a));
-            x.1==y.1 && l.represents(x.0,y.0) && g.view(x)==b.view(y)
-        }
+        &&& forall |l:Layout,f:Validation<T>| l.injective() ==> #[trigger] Self::represents(l,f)
     }
     proof fn simulation(self)
         ensures self.simulates()
     {
-        assert forall |l:Layout,f:Validation<T>,h:Heap,m:Memory,v:Answer,a:Visit| l.injective() && l.represents(h,m) implies {
-            let g=Self::guest(l,f);
-            let b=Self::mir(l,f);
-            let x=#[trigger] (Self::guest(l,f).step)((h,v),(self,a));
-            let y=#[trigger] (Self::mir(l,f).step)((m,v),(self,a));
-            x.1==y.1 && l.represents(x.0,y.0) && g.view(x)==b.view(y)
-        } by {
+        assert forall |l:Layout,f:Validation<T>| l.injective() implies #[trigger] Self::represents(l,f) by {
             let g=Self::guest(l,f);
             let b=Self::mir(l,f);
             let r=|x:(Heap,Answer),y:(Memory,Answer)| x.1==y.1 && l.represents(x.0,y.0);
@@ -144,8 +138,6 @@ impl<T:Copy> Decision<T> {
                 }
             }
             g.equivalent(b,r);
-            assert(r((h,v),(m,v)));
-            assert(r((g.step)((h,v),(self,a)),(b.step)((m,v),(self,a))));
         }
     }
 }

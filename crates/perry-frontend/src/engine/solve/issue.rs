@@ -8,11 +8,11 @@ use super::{
 
 use super::arithmetic::Expression;
 use crate::engine::relation::{InstanceId, OriginId, Place, Register};
-use crate::engine::types::{FuncIdentity, PropertiesId, Ty, TyKind};
+use crate::engine::types::{FuncIdentity, TyKind};
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
 use perry_mir::BinaryKind;
 use perry_mir::capture::{self, Capture, Edge};
-use perry_mir::movement::{Layouts, Movement, Packing, Write};
+use perry_mir::movement::{Layouts, Movement, Use, Write};
 use pliron::r#type::TypeHandle;
 
 #[derive(Clone, Copy)]
@@ -63,21 +63,29 @@ impl Entry<'_> {
 pub(super) struct Assignment {
     pub(super) place: Place,
     pub(super) movement: Movement,
-    pub(super) packing: Option<Packing>,
+    pub(super) mode: Use,
 }
 
 impl Assignment {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires
-        v.image().ty==self.movement.source,
-        self.place is Exception ==> self.packing.is_some(),
-        self.packing matches Some(p) ==> p.admits(v.image(),self.movement.target),
-        ensures out.is_some()==(!(self.place is Outside) && self.packing.is_some()),
-            out matches Some((d,y)) ==> d==self.place && self.packing.unwrap().recovers(v.image(),self.movement.target,y.image())))]
-    pub(super) fn deliver<W: Write>(&self, w: W, v: W::Value) -> Option<(Place, W::Value)> {
+        self.movement.accepts(w.table(),*types,self.mode,v.image()),
+        self.place is Exception ==> self.terminal(*types),
+        ensures out.is_some()==(!(self.place is Outside) && self.movement.executable(w.table(),*types,self.mode)),
+            self.place is Exception ==> out is Some,
+            out matches Some((d,y)) ==> d==self.place && self.movement.delivers(w.table(),*types,self.mode,v.image(),y.image())))]
+    pub(super) fn deliver<W: Write>(
+        &self,
+        mut w: W,
+        v: W::Value,
+        types: &perry_mir::RegisterTypes,
+    ) -> Option<(Place, W::Value)> {
         if matches!(self.place, Place::Outside) {
             return None;
         }
-        Some((self.place, self.packing?.write(w, v)?))
+        Some((
+            self.place,
+            self.movement.transfer(&mut w, v, types, self.mode).ok()?,
+        ))
     }
 }
 
@@ -162,47 +170,53 @@ pub(super) struct Applied<'a> {
     pub(super) types: &'a super::TypeTable,
 }
 
-pub(super) struct Argument {
-    pub(super) formal: Register,
-    pub(super) target: TypeHandle,
-    pub(super) actual: Actual,
-    pub(super) packing: Option<Packing>,
+pub(super) enum Argument {
+    Omitted(Register, TypeHandle),
+    Value(Register, Assignment),
+    Spread(Register, usize, Assignment),
 }
 
 impl Applied<'_> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),i<self.call.length(),ensures
-        self.supplied(*layouts,i,out)))]
-    pub(super) fn argument(&self, layouts: &impl Layouts, i: usize) -> Argument {
+        self.supplied(i,out)))]
+    pub(super) fn argument(&self, i: usize) -> Argument {
         let (formal, actual) = self.call.argument(i);
         let location = &self.callee.registers[formal as usize];
         let target = location.site.storage;
-        let actual = match (actual, &location.addressing) {
-            (Actual::Spread(..), super::root::Addressing::Undefined) => Actual::Omitted,
-            _ => actual,
-        };
-        let packing = match actual {
-            Actual::Omitted => None,
-            Actual::Spread(..) => Movement {
-                source: self.types.registers().dynamic,
-                target,
+        let place = Place::Local(formal);
+        match actual {
+            Actual::Omitted => Argument::Omitted(formal, target),
+            Actual::Spread(..)
+                if matches!(location.addressing, super::root::Addressing::Undefined) =>
+            {
+                Argument::Omitted(formal, target)
             }
-            .reading(
-                layouts,
-                self.types.registers(),
-                &perry_mir::site::Access::<Ty>::Direct,
+            Actual::Spread(r, j) => Argument::Spread(
+                r,
+                j,
+                Assignment {
+                    place,
+                    movement: Movement {
+                        source: self.types.registers().dynamic,
+                        target,
+                    },
+                    mode: Use::Read { direct: true },
+                },
             ),
-            Actual::Value(r) => {
-                let source = self.caller.registers[r as usize].site.storage;
-                Movement { source, target }.packing(layouts, self.types.registers())
-            }
-        };
-        Argument {
-            formal,
-            target,
-            actual,
-            packing,
+            Actual::Value(r) => Argument::Value(
+                r,
+                Assignment {
+                    place,
+                    movement: Movement {
+                        source: self.caller.registers[r as usize].site.storage,
+                        target,
+                    },
+                    mode: Use::Store,
+                },
+            ),
         }
     }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.suffix(out)))]
     pub(super) fn rest(&self) -> Option<super::root::Traversal<'_>> {
         use super::root::{Iterand, Traversal};
@@ -238,7 +252,7 @@ impl Applied<'_> {
             Some(Assignment {
                 place: Place::Local(r),
                 movement,
-                packing: movement.packing(ctx, types),
+                mode: Use::Store,
             })
         } else {
             None
@@ -252,16 +266,8 @@ impl Applied<'_> {
     }
 }
 
-pub(super) enum Allocation {
-    Record(PropertiesId),
-    Instance(u32, PropertiesId),
-    Closure(FuncIdentity),
-    Array,
-    Witness(TyKind),
-}
-
 pub(super) type Instruction<'a> =
-    Effect<MemberInstruction, Applied<'a>, Assignment, Calculation, Allocation, Callable>;
+    Effect<MemberInstruction, Applied<'a>, Assignment, Calculation, TyKind, Callable>;
 
 #[derive(Clone, Copy)]
 pub(super) enum Domain {
@@ -350,8 +356,8 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            FunctionCase(..) | Property(_) | CollectionEntry(..) | Registry | Narrow(..)
-            | Inspect(_) | Print(..) | Run(..) => Direct,
+            FunctionCase(..) | Property(_) | Service(..) | Registry | Narrow(..) | Inspect(_)
+            | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number
@@ -503,8 +509,8 @@ impl<'a> Instructions<'a> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
-        final(self).valid(),old(self).advances(*final(self),*layouts,out)))]
-    pub(super) fn next(&mut self, layouts: &impl Layouts) -> Option<(u32, Instruction<'a>)> {
+        final(self).valid(),old(self).advances(*final(self),out)))]
+    pub(super) fn next(&mut self) -> Option<(u32, Instruction<'a>)> {
         let pc = self.pc;
         let source = self.summary();
         let e = *source.effects.get(pc)?;
@@ -562,21 +568,16 @@ impl<'a> Instructions<'a> {
                     Place::Outside => self.dispatch.types.dynamic(),
                 };
                 let movement = Movement { source, target };
-                let types = self.dispatch.types.registers();
-                let packing = match place {
-                    Place::Local(k) => movement.reading(
-                        layouts,
-                        types,
-                        &self.plan.registers[k as usize].site.access,
-                    ),
-                    _ => movement.packing(layouts, types),
+                let mode = match place {
+                    Place::Local(k) => Use::read(&self.plan.registers[k as usize].site.access),
+                    _ => Use::Store,
                 };
                 Effect::Copy(
                     r,
                     Assignment {
                         place,
                         movement,
-                        packing,
+                        mode,
                     },
                 )
             }
@@ -585,16 +586,7 @@ impl<'a> Instructions<'a> {
                 r,
             ),
             Effect::Literal(r, v) => Effect::Literal(r, v),
-            Effect::Allocate(r, t) => Effect::Allocate(
-                r,
-                match self.dispatch.types.kind(t) {
-                    TyKind::Func(f) => Allocation::Closure(f),
-                    TyKind::RecordLiteral(p) => Allocation::Record(p),
-                    TyKind::Instance(id, fields) => Allocation::Instance(id, fields),
-                    TyKind::ListLiteral => Allocation::Array,
-                    other => Allocation::Witness(other),
-                },
-            ),
+            Effect::Allocate(r, t) => Effect::Allocate(r, self.dispatch.types.kind(t)),
         };
         Some((pc as u32, op))
     }

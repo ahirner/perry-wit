@@ -11,7 +11,6 @@ function copyTypedArray<S, A>(source: S, result: A): A {
 }
 
 function typedArrayNew<S, O, L, M>(source: S, offset: O, length: L, width: number, make: M) {
-  if (representedAs<number>(source)) return make(undefined, 0, source);
   if (!isObject(source)) return make(undefined, 0, toNumber(source));
   if (json_has_brand(source, "ArrayBuffer")) {
     const start = integerOf(offset);
@@ -23,9 +22,9 @@ function typedArrayNew<S, O, L, M>(source: S, offset: O, length: L, width: numbe
   if (json_is_typed_array(source)) {
     return copyTypedArray(source, make(undefined, 0, json_typed_array_checked_length(source)));
   }
-  const values = representedAs<number[]>(source) || representedAs<bigint[]>(source) ? source : sourceValues(source);
+  const values = sourceValues(source);
   const count = lengthOf(values);
-  return written(make(undefined, 0, count), values, count, undefined, undefined);
+  return written(make(undefined, 0, count), values, count, copyElement, undefined);
 }
 
 function typedFrom<T, F, S, M>(source: T, map: F, self: S, make: M) {
@@ -40,4 +39,19 @@ export function typedAt<I>(this: unknown, index: I) {
   const relative = integerOf(index);
   const position = relative < 0 ? length + relative : relative;
   return position < 0 || position >= length ? undefined : this[position];
+}
+
+export function mapUint8Array(this: unknown, map, self) {
+  return typedMap(this, map, self, n => bytes_new(n));
+}
+
+function typedMap<A, F, S, M>(source: A, callback: F, self: S, make: M) {
+  const length = checkedTypedLength(source);
+  const map = callable(callback);
+  const result = make(length);
+  for (let i = 0; i < length; i++) {
+    const value = Reflect.apply(map, self, [source[i], i, source]);
+    json_property_write(result, i, value, false);
+  }
+  return result;
 }

@@ -80,15 +80,20 @@ impl<'h> Classes<'h> {
         else {
             return None;
         };
-        if !matches!(&**object, Expr::GlobalGet(0)) {
-            return None;
-        }
-        match property.as_str() {
-            "Error" | "TypeError" | "SyntaxError" | "RangeError" | "ReferenceError"
-            | "EvalError" | "URIError" => Some(property),
-            _ => None,
-        }
+        (matches!(&**object, Expr::GlobalGet(0) | Expr::GlobalThisExpr)
+            && Self::ERRORS.contains(&property.as_str()))
+        .then_some(property)
     }
+
+    pub(super) const ERRORS: [&'static str; 7] = [
+        "Error",
+        "EvalError",
+        "RangeError",
+        "ReferenceError",
+        "SyntaxError",
+        "TypeError",
+        "URIError",
+    ];
 
     pub(super) fn parent(&self, class: &Class) -> Option<&'h Class> {
         self.names.get(class.extends_name.as_deref()?).copied()

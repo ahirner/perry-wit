@@ -155,7 +155,7 @@ These are checks on the named operations. The last column names the contract exp
 | --- | --- | --- |
 | `Layouts` | Forget an environment, reuse a cell, redirect an unrelated class, reverse the merge result or bypass the representative | Heap layouts |
 | `FramePlan::transmit`, `Crossing::send` | Change the port, ignore the source handle, skip a move, alias a snapshot or bypass validation | WIT dispatch |
-| `Packing::write`, `Payload::steps`, `Packing::run` | Drop boxing or promotion, inject the wrong tag, lose an omitted argument, exchange markers, use the source sentinel or trap on a present payload | Guest copies |
+| `Movement::transfer`, `Payload::emit`, `Payload::emit_optional` | Drop boxing or promotion, inject the wrong tag, lose an omitted argument, exchange markers, use the source sentinel or trap on a present payload | Guest copies |
 | `wide::lower` | Lose a sign or high limb, exchange signed bounds, skip a range check or accept a foreign reference | 64-bit WIT output |
 | `Crossing::send` | Decode an export with JSON omission rules or the source descriptor | Wire conversion |
 | `Node::checked`, `convert` | Change a payload, drop a child, accept an unknown case, invert a status, wrap a nested value as success, read a different field or store into the wrong position | Wire conversion |
@@ -246,7 +246,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Pool::assemble`, `Pool::base`, `Product::build`, `Pool::intern` | Rename a field, erase optionality, replace a list with a promise, drop a case payload or erase a closure environment | MIR constructors |
 | `Pool::signature`, `FramePlan::crossing`, `Instruction::cross` | Substitute a result or operand, skip a result, reverse the handles or change the WIT port | Root decisions |
 | `Crossing::send` | Keep a fixed view of a writable input, skip an optional child, swap ports, pass an unchecked result or force every result through a decoder | Root decisions |
-| `Instructions::next`, `Assignment::deliver`, `Movement::reading`, `Movement::packing` | Drop a refined read, skip its graph, change the graph handle, rebox a reference, lose integer recovery, narrow an unchecked number, drop a throw, redirect a return, overwrite a different local, force an exception handle, skip a conversion, reverse presence inclusion, change either endpoint, pick case zero or forge a compatible view | Guest copies |
+| `Instructions::next`, `Assignment::deliver`, `Movement::transfer`, `Movement::payload` | Drop a refined read, skip its graph, change the graph handle, rebox a reference, lose integer recovery, narrow an unchecked number, drop a throw, redirect a return, overwrite a different local, force an exception handle, skip a conversion, reverse presence inclusion, change either endpoint, pick case zero or forge a compatible view | Guest copies |
 | `Transfer::plan` | Skip input validation, use the result type on a parameter, validate a guest annotation, bypass the layout builder, lose absence or validation, substitute the first register or accept a different element type | Root decisions |
 | `TypeTable::find_field` | Index a different name, repeat an offset or skip the write filter | Named fields |
 | `TypeTable::literal_context` | Discard the unique match in a union | Literal context |

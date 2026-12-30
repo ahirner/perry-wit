@@ -189,7 +189,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             v
         }
         Use::Resume(..) => return None,
-        Use::Unary(op, _) => op.result(t.kind(v.ty), v.origin),
+        Use::Unary(op, _) => op.result(t.kind(v.ty), v),
         Use::Binary(op, r, _) => {
             let lhs = Operand::of(t.kind(v.ty));
             return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
@@ -225,6 +225,20 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                     _ => Value::scalar(Ty::VOID),
                 };
                 return Some(Publish(out, Datum::Value(fallback)));
+            }
+            if let (Property::Field(n), TyKind::Native(h)) = (key, k) {
+                use super::root::Getter;
+                if let Some(g) = Getter::select(t, h, n) {
+                    let value = if matches!(g, Getter::Buffer) {
+                        Value {
+                            ty: t.buffer,
+                            origin: Provenance::Open,
+                        }
+                    } else {
+                        Value::scalar(Ty::NUMBER)
+                    };
+                    return Some(Publish(out, Datum::Value(value)));
+                }
             }
             match key {
                 Property::Field(n)

@@ -179,7 +179,7 @@ fn frame<I: Interner>(
     let id = InstanceId(i as u32);
     let node = &work.nodes[i];
     let owner = node.actor;
-    proof_decl! {let ghost obs=Observations(old(index)@,origins@);let ghost x=*node;}
+    proof_decl! {reveal(Observations::delivered);let ghost obs=Observations(old(index)@,origins@);let ghost x=*node;}
     let t = d.types;
     let summary = &d.code[d.frames.items[owner.index()].index()];
     let original = owner.resolve(Place::Result);

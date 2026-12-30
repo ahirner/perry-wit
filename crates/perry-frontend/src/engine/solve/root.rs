@@ -25,6 +25,7 @@ pub(super) enum Addressing {
     Tuple(usize),
     Array,
     Text,
+    Native(pliron::r#type::TypeHandle),
     Undefined,
     General,
 }
@@ -38,6 +39,7 @@ impl Addressing {
             Self::Tuple(n) => Self::Tuple(*n),
             Self::Array => Self::Array,
             Self::Text => Self::Text,
+            Self::Native(h) => Self::Native(*h),
             Self::Undefined => Self::Undefined,
             Self::General => Self::General,
         }
@@ -83,6 +85,7 @@ impl Addressing {
                 return Self::Undefined;
             }
             Storage::Typed(h) if *h == t.registers().string => return Self::Text,
+            Storage::Typed(h) => return Self::Native(*h),
             Storage::Fixed(Aggregate::Record(id)) => {
                 return Self::Fields(Self::declared(t, *id, dirs));
             }
@@ -141,6 +144,61 @@ pub(super) enum Address {
     Key,
     Index,
     Length,
+    Get(Getter),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Getter {
+    BufferLength,
+    Buffer,
+    Offset,
+    Count,
+    Bytes,
+    Width,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Getter {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==getter(t,h,n)))]
+    pub(super) fn select(
+        t: &TypeTable,
+        h: pliron::r#type::TypeHandle,
+        n: crate::engine::types::NameId,
+    ) -> Option<Self> {
+        use crate::engine::types::TyKind::Native;
+        use crate::engine::types::same;
+        let name = t.bytes(n);
+        if matches!(t.kind(t.buffer),Native(k) if k==h) {
+            return if same(name, b"byteLength") {
+                Some(Self::BufferLength)
+            } else {
+                None
+            };
+        }
+        let getter = if same(name, b"length") {
+            Self::Count
+        } else if same(name, b"byteLength") {
+            Self::Bytes
+        } else if same(name, b"byteOffset") {
+            Self::Offset
+        } else if same(name, b"buffer") {
+            Self::Buffer
+        } else if same(name, b"BYTES_PER_ELEMENT") {
+            Self::Width
+        } else {
+            return None;
+        };
+        let views = t.ty_slice(t.views);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+            forall |j:int| 0<=j<i ==> t.form(#[trigger] views[j])!=Native(h)
+        ))]
+        for i in 0..views.len() {
+            if matches!(t.kind(views[i]),Native(k) if k==h) {
+                return Some(getter);
+            }
+        }
+        None
+    }
 }
 
 pub(super) struct MemberInstruction {
@@ -315,6 +373,18 @@ impl FramePlan {
                     && matches!(m.edit, Edit::Data(Port::Read(_)) | Edit::ReflectGet(_)) =>
             {
                 Address::Length
+            }
+            Key::Fixed(Property::Field(name))
+                if matches!(m.edit, Edit::Data(_) | Edit::ReflectGet(_))
+                    && matches!(m.edit.port(),Port::Read(r) if matches!(self.registers.get(r as usize),Some(k) if k.site.storage!=types.dynamic)) =>
+            {
+                match receiver.addressing {
+                    Addressing::Native(h) => match Getter::select(t, h, name) {
+                        Some(g) => Address::Get(g),
+                        None => Address::Key,
+                    },
+                    _ => Address::Key,
+                }
             }
             Key::Fixed(Property::Item(_)) if list => Address::Index,
             Key::Computed(key) if list => {

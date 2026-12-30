@@ -13,8 +13,6 @@ declare function matchingArrayLayouts(...sources: unknown[]): boolean;
 declare function appendArraySlot<T, V>(array: T, value: V): void;
 declare function copyArraySlots(...sources: unknown[]): unknown[];
 declare function representedAs<T>(value: unknown): boolean;
-declare function bytes_from_array(values: number[]): Uint8Array;
-declare function bytes_copy(source: Uint8Array): Uint8Array;
 declare function bytes_from_buffer(source: ArrayBuffer): Uint8Array;
 declare function json_is_finite(value: unknown): boolean;
 declare function json_is_integer(value: unknown): boolean;
@@ -149,19 +147,12 @@ export function objectCall(value: unknown): unknown { return Object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
 export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
-  if (representedAs<number>(source)) { return bytes_new(source); }
-  if (representedAs<Uint8Array>(source)) { return bytes_copy(source); }
-  if (representedAs<number[]>(source)) { return bytes_from_array(source); }
-  if (representedAs<ArrayBuffer>(source) && offset === undefined && length === undefined) {
-    return bytes_from_buffer(source);
-  }
   return typedArrayNew(source, offset, length, 1, (b, o, n) => uint8_array_new(b, o, n));
 }
 export function bytesOfItems(...items: unknown[]): Uint8Array {
-  return written(bytes_new(items.length), items, items.length, undefined, undefined);
+  return written(bytes_new(items.length), items, items.length, copyElement, undefined);
 }
 export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
-  if (map === undefined && representedAs<number[]>(source)) { return bytes_from_array(source); }
   return typedFrom(source, map, self, size => bytes_new(size));
 }
 export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }
@@ -352,7 +343,7 @@ export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
   const {} = source;
   const length = lengthOf(source);
   if (at + length > capacity) { throw new RangeError("offset is out of bounds"); }
-  written(this, source, length, undefined, undefined, at);
+  written(this, source, length, copyElement, undefined, at);
 }
 
 function checkedTypedLength<T>(array: T, member?: string): number {

@@ -6,11 +6,12 @@ mod intrinsics;
 mod operation;
 pub use operation::{Math, Routine, Stream};
 mod modules;
+mod names;
 pub use intrinsics::{
-    Helper, Invocation, collection_getter, external_helper, global_constructor, helper,
-    prototype_call,
+    Helper, Invocation, VIEWS, array_method, collection_getter, external_helper,
+    global_constructor, helper, prototype_call, view_method,
 };
-pub use source::constructors::{Constructor, collection};
+pub use source::constructors::{Constructor, binary_data, collection};
 pub mod sdk;
 mod source;
 mod source_files;

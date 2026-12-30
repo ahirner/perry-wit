@@ -131,6 +131,7 @@ impl Observations {
             },
         }
     }
+    #[verifier::opaque]
     spec fn delivered<I:Interner>(self,d:&Dispatch,x:Context,out:FramePlan)->bool {
         let i=x.actor.0 as int;
         let c=d.summary(i).contract;
@@ -286,6 +287,7 @@ impl Transfer {
             d.frames.graph(d.code@).reachable(roots,d.frames.active@)
         ensures (Emission{frames:&b,code:d.code,types:d.types}).ready(),self.handoff::<I>(d,b,roots)
     {
+        reveal(Observations::delivered);
         let e=Emission{frames:&b,code:d.code,types:d.types};
         assert forall |l:int| live(b.plans@,l) implies (#[trigger] b.plans@[l]).aligned(&e) by {
             let j=b.plans@[l].owner.0 as int;

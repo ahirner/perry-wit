@@ -29,6 +29,7 @@ pub(super) struct ModuleIndex<'h> {
     source: &'h super::Bodies,
     realm: bool,
     symbols: [bool; 2],
+    errors: Vec<TemplateId>,
     prepared: HashMap<TemplateId, Summary>,
     imports: HashMap<&'h str, (perry_input::wit::ImportedFunction<'h>, Option<TemplateId>)>,
     methods: HashMap<(crate::engine::types::NameId, perry_input::Invocation, usize), Callee>,
@@ -77,6 +78,7 @@ impl<'h> ModuleIndex<'h> {
             source: hir,
             realm: false,
             symbols: [false; 2],
+            errors: Default::default(),
             prepared: HashMap::default(),
             imports: HashMap::default(),
             methods: HashMap::default(),
@@ -177,7 +179,7 @@ impl<'h> ModuleIndex<'h> {
             body.effects.push(Effect::Copy(at, Place::Local(local)));
             Ok(())
         };
-        if self.realm {
+        let realm = if self.realm {
             let registry = body.compute(Expression::Registry);
             publish(body, ModuleBinding::Prototypes, registry)?;
             let global = body.compute(Expression::Run(
@@ -187,7 +189,10 @@ impl<'h> ModuleIndex<'h> {
                 None,
             ));
             publish(body, ModuleBinding::Global, global)?;
-        }
+            Some(global)
+        } else {
+            None
+        };
         for registered in [false, true] {
             if self.symbols[usize::from(registered)] {
                 let registry = body.compute(Expression::Registry);
@@ -199,7 +204,8 @@ impl<'h> ModuleIndex<'h> {
         for (f, ty) in types.named_functions() {
             let at = body.fresh(ty);
             publish(body, ModuleBinding::Function(f), at)?;
-            if let Scope::Method(_) = self.bodies[f.index()].scope {
+            if matches!(self.bodies[f.index()].scope, Scope::Method(_)) || self.errors.contains(&f)
+            {
                 functions.insert(f, at);
             }
             if let Scope::Factory(owner) = self.bodies[f.index()].scope {
@@ -210,6 +216,29 @@ impl<'h> ModuleIndex<'h> {
                     None,
                 ));
                 classes.insert(owner.id, (owner, at, prototype));
+            }
+        }
+        if let Some(realm) = realm {
+            use perry_input::Routine::{BuiltinPrototype, DefineMethod};
+            for id in &self.errors {
+                let kind = self.bodies[id.index()].name;
+                let name = body.constant(types.literal(ctx, kind), Provenance::Scalar);
+                let ctor = functions[id];
+                let proto = body.compute(Expression::Run(BuiltinPrototype, name, None, None));
+                for (target, key, value) in [
+                    (proto, "constructor", ctor),
+                    (ctor, "prototype", proto),
+                    (ctor, "name", name),
+                    (realm, kind, ctor),
+                ] {
+                    let key = body.constant(types.literal(ctx, key), Provenance::Scalar);
+                    body.compute(Expression::Run(
+                        DefineMethod,
+                        target,
+                        Some(key),
+                        Some(value),
+                    ));
+                }
             }
         }
         for &(owner, ctor, prototype) in classes.values() {
@@ -570,6 +599,36 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.body.boundary(Branch::End);
                     terminal = completed && handled;
                 }
+                Stmt::Switch {
+                    discriminant,
+                    cases,
+                    ..
+                } => {
+                    let subject = self.expr(discriminant)?;
+                    self.body.boundary(Branch::Switch(cases.len() as u32));
+                    let mut otherwise = None;
+                    for (i, c) in cases.iter().enumerate() {
+                        if let Some(test) = &c.test {
+                            let key = self.expr(test)?;
+                            let equal = self.body.compute(Expression::Compare(
+                                perry_hir::ir::CompareOp::Eq,
+                                subject,
+                                key,
+                            ));
+                            self.body.boundary(Branch::Select(i as u32, Some(equal)));
+                        } else {
+                            otherwise = Some(i as u32);
+                        }
+                    }
+                    self.body.boundary(
+                        otherwise.map_or(Branch::Break(None), |i| Branch::Select(i, None)),
+                    );
+                    for (i, c) in cases.iter().enumerate() {
+                        self.body.boundary(Branch::Case(i as u32));
+                        self.block(&c.body)?;
+                    }
+                    self.body.boundary(Branch::End);
+                }
                 Stmt::If {
                     condition,
                     then_branch,
@@ -820,7 +879,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 .sequence(list, Property::Element, Sequence::Append, value);
         }
         if let Some(tail) = tail {
-            self.body.spread(list, tail);
+            self.body.collect(list, tail, perry_mir::site::Extent::Live);
         }
         Ok(self.length(list))
     }
@@ -878,6 +937,32 @@ impl<'a, 'h> Input<'a, 'h> {
                 ));
             }
         }
+        if matches!(
+            method,
+            Some(perry_input::Method::Visit(perry_input::ArrayVisit::Map, ..))
+        ) {
+            for (&ty, &(_, script)) in self
+                .types
+                .ty_slice(self.types.views)
+                .iter()
+                .zip(perry_input::VIEWS)
+            {
+                builtins.push((
+                    super::body::Receiver::Native(ty),
+                    self.index.builtin(script)?,
+                ));
+            }
+        } else if invocation == perry_input::Invocation::Call
+            && let Some(script) = perry_input::view_method(name)
+        {
+            let view = self.index.builtin(script)?;
+            builtins.extend(
+                self.types
+                    .ty_slice(self.types.views)
+                    .iter()
+                    .map(|&ty| (super::body::Receiver::Native(ty), view)),
+            );
+        }
         if let Some(perry_input::Method::Array(script, ..)) = method {
             builtins.push((super::body::Receiver::Array, self.index.builtin(script)?));
         } else if let Some(method) = method
@@ -926,7 +1011,10 @@ impl<'a, 'h> Input<'a, 'h> {
                         (count > 1).then_some(1),
                         (count > 2).then_some(2),
                     ));
-                    (Receiver::Array, result)
+                    if let Some(array) = perry_input::array_method(name) {
+                        builtins.push((Receiver::Array, visitor.index.builtin(array)?));
+                    }
+                    (Receiver::Text, result)
                 }
                 _ => return Err(Diagnostic::internal("method has no receiver selector")),
             };
@@ -1118,12 +1206,14 @@ impl<'a, 'h> Input<'a, 'h> {
                         | Method::Array(..)
                         | Method::Visit(..)
                         | Method::Headers(..)
+                        | Method::Text(perry_input::Routine::Slice, _)
                 )
-            ) || self
-                .index
-                .classes
-                .has_method(perry_input::Invocation::Call, name)
-                && !matches!(method, Some(Method::Print(_))))
+            ) || (method.is_none() && perry_input::view_method(name).is_some())
+                || self
+                    .index
+                    .classes
+                    .has_method(perry_input::Invocation::Call, name)
+                    && !matches!(method, Some(Method::Print(_))))
         {
             let mut operands = Vec::with_capacity(args.len() + 1);
             operands.push(self.expr(source)?);
@@ -1207,7 +1297,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 *operands.get_mut(i).ok_or_else(invalid)? = Some(self.expr(x)?);
             }
-            let [Some(a), b, c, d] = operands else {
+            let [Some(a), b, c, _] = operands else {
                 return Err(invalid());
             };
             return Ok(match h {
@@ -1217,17 +1307,33 @@ impl<'a, 'h> Input<'a, 'h> {
                     None,
                     None,
                 )),
+                Helper::Snapshot => {
+                    let result = self.body.fresh(self.types.list_literal());
+                    self.body
+                        .collect(result, a, perry_mir::site::Extent::Snapshot);
+                    result
+                }
                 Helper::ObjectReceiver => a,
                 Helper::Number => self
                     .body
                     .compute(Expression::Unary(perry_hir::ir::UnaryOp::Pos, a)),
                 Helper::Operation(op) => self.body.compute(Run(op, a, b, c)),
-                Helper::NewEntry => self.body.compute(Expression::CollectionEntry([
-                    a,
-                    b.ok_or_else(invalid)?,
-                    c.ok_or_else(invalid)?,
-                    d.ok_or_else(invalid)?,
-                ])),
+                Helper::Native(intrinsic) => {
+                    let args = super::arithmetic::Operands::bind(operands, intrinsic.arity())
+                        .ok_or_else(invalid)?;
+                    use super::arithmetic::Yield;
+                    let result = if intrinsic == perry_mir::Intrinsic::JsonTypedArrayRange {
+                        Yield::View
+                    } else {
+                        Yield::Fixed(
+                            self.types
+                                .service(self.ctx, intrinsic)
+                                .ok_or_else(invalid)?,
+                        )
+                    };
+                    self.body
+                        .compute(Expression::Service(intrinsic, args, result))
+                }
                 Helper::Layouts => {
                     self.body
                         .compute(Run(perry_input::Routine::MatchingArrays, a, b, c))
@@ -1459,8 +1565,58 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
         use perry_input::Routine::*;
+        if matches!(e, Expr::GlobalGet(0) | Expr::GlobalThisExpr) {
+            self.index.realm = true;
+            if self.index.errors.is_empty() {
+                for name in Classes::ERRORS {
+                    let mut body = Summary {
+                        arity: 2,
+                        requests: vec![Ty::OPEN; 2],
+                        ..Default::default()
+                    };
+                    let kind =
+                        body.constant(self.types.literal(self.ctx, name), Provenance::Scalar);
+                    let value = body.compute(Expression::Run(
+                        perry_input::Routine::NewError,
+                        kind,
+                        Some(0),
+                        Some(1),
+                    ));
+                    body.effects.push(Effect::Copy(value, Place::Result));
+                    let id = self.index.prepare(name, body);
+                    self.types
+                        .func(crate::engine::types::FuncIdentity::Static(id));
+                    self.index.errors.push(id);
+                }
+            }
+            return self.module_value(ModuleBinding::Global);
+        }
         if let Some(op) = self.records.action(e) {
             return self.iterate(op, target);
+        }
+        if let Some((script, args, mapper)) = perry_input::binary_data(e) {
+            let target = self.index.script(script)?;
+            let mut arguments = args
+                .iter()
+                .map(|x| self.expr(x))
+                .collect::<Result<Vec<_>>>()?;
+            if let Some(callback) = mapper {
+                let template = self.index.script(callback)?;
+                self.types
+                    .func(crate::engine::types::FuncIdentity::Static(template));
+                let identity = self.module_value(ModuleBinding::Function(template))?;
+                if arguments.is_empty() {
+                    arguments.push(self.body.constant(Ty::VOID, Provenance::Scalar));
+                }
+                if arguments.len() > 1 {
+                    arguments[1] = identity
+                } else {
+                    arguments.push(identity)
+                }
+            }
+            return Ok(self
+                .body
+                .call(Callee::Direct(target), arguments, None, self.handler));
         }
         if let Some(c) = perry_input::collection(e)
             && c.name == c.kind.name()
@@ -1659,7 +1815,8 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::IteratorToArray(value) => {
                 let source = self.expr(value)?;
                 let list = self.body.fresh(self.types.list_literal());
-                self.body.spread(list, source);
+                self.body
+                    .collect(list, source, perry_mir::site::Extent::Live);
                 return Ok(list);
             }
             Expr::ArraySpread(items) => {

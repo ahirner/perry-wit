@@ -401,6 +401,11 @@ macro_rules! builtins {
             }
         }
 
+        pub const VIEWS:&[(perry_mir::SignatureType,&str)]=&[
+            (perry_mir::SignatureType::Bytes,"mapUint8Array"),
+            $((perry_mir::SignatureType::$array,concat!("map",stringify!($array))),)*
+        ];
+
         pub(crate) fn typed_array_constructor(kind: u8) -> Option<&'static str> {
             $(if perry_hir::ir::typed_array_kind_for_name(stringify!($array)) == Some(kind) {
                 return Some(concat!("new", stringify!($array)));
@@ -427,8 +432,10 @@ macro_rules! builtins {
                         "return typedArrayNew(source, offset, length, ", stringify!($width), ", (b, o, n) => ", stringify!($native), "(b, o, n)); }\n",
                         "export function from", stringify!($array), "(source, map, self): ", stringify!($array), " {",
                         "return typedFrom(source, map, self, n => ", stringify!($native), "(undefined, 0, n)); }\n",
+                        "export function map", stringify!($array), "(this: unknown, map, self): ", stringify!($array), " {",
+                        "return typedMap(this, map, self, n => ", stringify!($native), "(undefined, 0, n)); }\n",
                         "export function of", stringify!($array), "(...items: unknown[]): ", stringify!($array), " {",
-                        "return written(", stringify!($native), "(undefined, 0, items.length), items, items.length, undefined, undefined); }\n",
+                        "return written(", stringify!($native), "(undefined, 0, items.length), items, items.length, copyElement, undefined); }\n",
                     )*
                     $(
                         "declare function data_view_get_", stringify!($code), "(view: DataView, offset: number, little: boolean, outside: string): ", stringify!($type), ";\n",
@@ -1020,7 +1027,8 @@ pub enum Helper {
     ObjectReceiver,
     Number,
     Operation(crate::Routine),
-    NewEntry,
+    Native(perry_mir::Intrinsic),
+    Snapshot,
     Iterator,
     Layouts,
 }
@@ -1032,6 +1040,10 @@ pub fn external_helper(callee: &perry_hir::ir::Expr) -> Option<Helper> {
             if name.as_str() == "js_object_literal_to_property_key" =>
         {
             Some(Helper::Operation(crate::Routine::PropertyKey))
+        }
+        Expr::ExternFuncRef { name, .. } => {
+            let op = perry_mir::Intrinsic::named(crate::names::runtime_member(name)?)?;
+            Some(Helper::Native(op))
         }
         _ => None,
     }
@@ -1050,20 +1062,17 @@ pub fn global_constructor(ty: &str, operand: Option<&perry_hir::ir::Expr>) -> bo
 
 pub fn helper(name: &str) -> Option<Helper> {
     use crate::Routine::*;
-    Some(match crate::source::runtime_member(name)? {
+    Some(match crate::names::runtime_member(name)? {
+        "sourceValues" => Helper::Snapshot,
+        "elementBigInt" => Helper::Native(perry_mir::Intrinsic::JsonToElementBigInt),
         "objectThis" => Helper::ObjectReceiver,
         "toNumber" => Helper::Number,
         "matchingArrayLayouts" => Helper::Layouts,
-        "collection_slot" => Helper::Operation(CollectionSlot),
-        "set_collection_slot" => Helper::Operation(SetCollectionSlot),
         "json_copy_keys" => Helper::Operation(CopyKeys),
         "json_set" => Helper::Operation(Define),
         "json_enumerable_property" => Helper::Operation(Enumerable),
-        "json_has_brand" => Helper::Operation(HasBrand),
         "instanceOf" => Helper::Operation(InstanceOf),
         "makeIterator" => Helper::Iterator,
-        "new_collection_entry" => Helper::NewEntry,
-        "retire_collection_entry" => Helper::Operation(RetireEntry),
         _ => return None,
     })
 }
@@ -1094,6 +1103,13 @@ impl Invocation {
         script_member(&[home], key)
     }
 }
+pub fn view_method(name: &str) -> Option<&'static str> {
+    script_member(&[TypedArrayPrototype], Name(name))
+}
+pub fn array_method(name: &str) -> Option<&'static str> {
+    script_member(&[ArrayPrototype], Name(name))
+}
+
 pub fn collection_getter(name: &str) -> bool {
     static NAMES: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
         let mut names = Vec::new();
@@ -1185,8 +1201,7 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
                     "slice" => Slice,
                     "substring" => Substring,
                     _ => {
-                        return script_member(&[ArrayPrototype], Name(key))
-                            .map(|script| Method::Array(script, key, obj));
+                        return array_method(key).map(|script| Method::Array(script, key, obj));
                     }
                 },
                 obj,

@@ -607,7 +607,7 @@ impl<'a> Graph<'a, '_> {
                 return id.clone();
             }
             ast::Ident::new(
-                crate::source::module_binding_name(index, &id.sym).into(),
+                crate::names::module_binding_name(index, &id.sym).into(),
                 id.span,
                 id.ctxt,
             )
@@ -622,7 +622,7 @@ impl<'a> Graph<'a, '_> {
             };
             if let Some((decl, exported)) = local {
                 for id in declared(decl)? {
-                    if crate::source::is_reserved_binding(&id.sym) {
+                    if crate::names::is_reserved_binding(&id.sym) {
                         return Err(self
                             .locations
                             .annotate(unsupported!("Reserved compiler name in source"), id.span));
@@ -847,7 +847,7 @@ impl<'a> Graph<'a, '_> {
             );
             self.next += 1;
             let local = ast::Ident::new(
-                crate::source::module_binding_name(self.next, name).into(),
+                crate::names::module_binding_name(self.next, name).into(),
                 span,
                 SyntaxContext::empty().apply_mark(Mark::new()),
             );
@@ -913,7 +913,7 @@ fn declared(decl: &ast::Decl) -> Result<Vec<&ast::Ident>> {
 /// The binding of `export default <expr>` in the module numbered `index`.
 fn default_binding(index: usize, span: swc_common::Span) -> ast::Ident {
     ast::Ident::new(
-        crate::source::module_binding_name(index, "default").into(),
+        crate::names::module_binding_name(index, "default").into(),
         span,
         SyntaxContext::empty(),
     )

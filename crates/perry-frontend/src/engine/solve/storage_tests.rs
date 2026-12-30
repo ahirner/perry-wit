@@ -455,7 +455,7 @@ fn named_wit_inputs_agree_with_returns_and_preserve_absence() {
     let mut stream = issue::Instructions::new(dispatch, results[declared].owner);
     let mut calls = Vec::new();
     let mut reads = Vec::new();
-    while let Some((_, op)) = stream.next(&ctx) {
+    while let Some((_, op)) = stream.next() {
         match op {
             body::Effect::Access(m) => reads.push(m),
             body::Effect::Invoke(invocation) => {
@@ -688,7 +688,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     };
     let mut steps = issue::Instructions::new(dispatch, frame("loop").owner);
     let mut order = Vec::new();
-    while let Some((_, instruction)) = steps.next(&ctx) {
+    while let Some((_, instruction)) = steps.next() {
         use body::{Branch, Effect};
         match instruction {
             Effect::Control(branch) if branch.carry(counter, false).is_some() => {
@@ -711,7 +711,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
     assert_eq!(order, ["carry", "increment", "continue", "carry", "step"]);
     let mut steps = issue::Instructions::new(dispatch, frame("two").owner);
     let mut carried = Vec::new();
-    while let Some((_, op)) = steps.next(&ctx) {
+    while let Some((_, op)) = steps.next() {
         let body::Effect::Control(branch) = op else {
             continue;
         };
@@ -836,7 +836,21 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
 #[test]
 fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     use crate::engine::relation::Place;
-    use perry_mir::movement::{OptionalMap, Packing, Payload, Prepare, Step};
+    use perry_mir::movement::{Machine, Operation, OptionalMap, Payload, Write};
+    struct Sink<'a>(&'a Context);
+    impl Machine for Sink<'_> {
+        type Table = Context;
+    }
+    impl Write for Sink<'_> {
+        type Value = Vec<Operation>;
+        fn layouts(&self) -> &Context {
+            self.0
+        }
+        fn apply(&mut self, op: Operation, mut trace: Self::Value) -> Self::Value {
+            trace.push(op);
+            trace
+        }
+    }
     use pliron::r#type::TypeHandle;
     struct Observe;
     impl issue::CallWriter for Observe {
@@ -891,7 +905,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let mut args = issue::Instructions::new(dispatch, source.owner);
     let mut group = vec![];
     let mut calls = 0;
-    while let Some((_, op)) = args.next(&ctx) {
+    while let Some((_, op)) = args.next() {
         use super::member::Edit;
         use body::Effect;
         match op {
@@ -910,24 +924,32 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
                     matches!(group.as_slice(),[(Each(Extent::Live),_), (Append,a), (Append,b), (Each(Extent::Live),_), (Append,c)] if [*a,*b,*c]==[tail;3])
                 );
                 assert_eq!(inv.call.arity(), 5);
-                let actual = |i| inv.argument(&ctx, i).actual;
-                assert_eq!(actual(0), agenda::Actual::Value(inv.call.site.arguments[0]));
-                assert_eq!(actual(3), agenda::Actual::Spread(tail, 2));
+                use issue::Argument;
+                assert!(
+                    matches!(inv.argument(0),Argument::Value(r,_) if r==inv.call.site.arguments[0])
+                );
+                assert!(matches!(inv.argument(3),Argument::Spread(r,2,_) if r==tail));
                 for i in 0..inv.call.arity() {
-                    let v = inv.argument(&ctx, i);
-                    assert_eq!(v.formal, i as u32);
-                    assert_eq!(
-                        v.target,
-                        inv.callee.registers[v.formal as usize].site.storage
-                    );
-                    assert!(v.packing.is_some(), "unrepresentable input {i}");
+                    let dest = match inv.argument(i) {
+                        Argument::Value(_, a) | Argument::Spread(_, _, a) => a,
+                        Argument::Omitted(..) => panic!("missing operand {i}"),
+                    };
+                    assert_eq!(dest.movement.target, inv.callee.registers[i].site.storage);
+                    let (at, _) = dest
+                        .deliver(Sink(&ctx), Vec::new(), types.registers())
+                        .expect("unrepresentable input");
+                    assert_eq!(at, Place::Local(i as u32));
                 }
                 let (term, reply) = inv.receive(Observe, &mut ctx);
                 assert_eq!(term, (inv.callee.owner, inv.callee.result.storage));
                 let reply = reply.expect("helper returns a value");
                 assert_eq!(reply.place, Place::Local(inv.call.site.result));
                 assert_eq!(reply.movement.source, inv.callee.result.storage);
-                assert!(reply.packing.is_some());
+                assert!(
+                    reply
+                        .deliver(Sink(&ctx), Vec::new(), types.registers())
+                        .is_some()
+                );
                 calls += 1;
             }
             _ => {}
@@ -942,7 +964,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
         let frame = &frames[i];
         let mut steps = issue::Instructions::new(dispatch, frame.owner);
         let mut returned = Vec::new();
-        while let Some((_, instruction)) = steps.next(&ctx) {
+        while let Some((_, instruction)) = steps.next() {
             if let body::Effect::Copy(r, assignment) = instruction
                 && assignment.place == Place::Result
             {
@@ -951,30 +973,35 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
                     frame.registers[r as usize].site.storage
                 );
                 assert_eq!(assignment.movement.target, frame.result.storage);
-                returned.push(assignment.packing.unwrap());
+                returned.push(
+                    assignment
+                        .deliver(Sink(&ctx), Vec::new(), types.registers())
+                        .unwrap()
+                        .1,
+                );
             }
         }
         returned
     };
+    use Operation::{Apply, Map, Wrap};
     let choice = returned("choose");
+    let traces = choice.iter().map(Vec::as_slice).collect::<Vec<_>>();
     let [
-        Packing::Steps {
-            prepare: Some(Prepare::Float(n)),
-            action: Some(Step::Inject(a, p)),
-            wrap: Some(t),
-        },
-        Packing::Steps {
-            prepare: None,
-            action: Some(Step::Inject(b, q)),
-            wrap: Some(u),
-        },
-        Packing::Map(OptionalMap {
-            states: perry_mir::Absence::Undefined,
-            target: h,
-            payload: Payload::Empty,
-            ..
-        }),
-    ] = choice.as_slice()
+        [
+            Apply(Payload::Number, n),
+            Apply(Payload::Inject { case: a, .. }, p),
+            Wrap(t),
+        ],
+        [Apply(Payload::Inject { case: b, .. }, q), Wrap(u)],
+        [
+            Map(OptionalMap {
+                states: perry_mir::Absence::Undefined,
+                target: h,
+                payload: Payload::Empty,
+                ..
+            }),
+        ],
+    ] = traces.as_slice()
     else {
         panic!("{choice:?}")
     };
@@ -988,22 +1015,9 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
         Some(perry_mir::Absence::Undefined)
     );
     let numeric = returned("numeric");
-    assert!(
-        matches!(
-            numeric.as_slice(),
-            [
-                Packing::Steps {
-                    prepare: None,
-                    action: Some(Step::Float(_)),
-                    wrap: None
-                },
-                Packing::Steps {
-                    prepare: None,
-                    action: None,
-                    wrap: None
-                },
-            ]
-        ),
-        "{numeric:?}"
-    );
+    let [a, b] = numeric.as_slice() else {
+        panic!("{numeric:?}")
+    };
+    assert!(matches!(a.as_slice(), [Apply(Payload::Number, _)]));
+    assert!(b.is_empty());
 }

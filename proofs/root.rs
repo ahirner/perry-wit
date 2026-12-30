@@ -31,6 +31,19 @@ pub(super) closed spec fn current(m:&Directories,t:&TypeTable)->bool {
     hash_map_inv(m) && forall |p:PropertiesId| #[trigger] m@.contains_key(p.0) ==>
         table(&*m@[p.0],t.data.props(p))
 }
+pub(super) closed spec fn getter(t:&TypeTable,h:pliron::r#type::TypeHandle,n:crate::NameId)->Option<Getter>{
+    let s=t.spelling(n);
+    if t.form(t.buffer)==crate::TyKind::Native(h) {
+        if s==b"byteLength"@ {Some(Getter::BufferLength)} else {None}
+    } else if exists |i:int| 0<=i<t.members(t.views).len() && t.form(#[trigger] t.members(t.views)[i])==crate::TyKind::Native(h) {
+        if s==b"length"@ {Some(Getter::Count)}
+        else if s==b"byteLength"@ {Some(Getter::Bytes)}
+        else if s==b"byteOffset"@ {Some(Getter::Offset)}
+        else if s==b"buffer"@ {Some(Getter::Buffer)}
+        else if s==b"BYTES_PER_ELEMENT"@ {Some(Getter::Width)}
+        else {None}
+    }else{None}
+}
 impl Addressing {
     pub(super) closed spec fn valid(self)->bool {
         self matches Addressing::Fields(m) ==> hash_map_inv(&*m)
@@ -47,6 +60,7 @@ impl Addressing {
         &&& self.valid()
         &&& (self is Text)==(s.present==Storage::Typed(t.registers.string) && !(s.absent==Some(crate::Absence::Undefined) && s.present==Storage::Typed(t.registers.never)))
         &&& (self is Undefined)==(s.absent==Some(crate::Absence::Undefined) && s.present==Storage::Typed(t.registers.never))
+        &&& forall |h:pliron::r#type::TypeHandle| (self == Addressing::Native(h)) == (s.present==Storage::Typed(h) && h!=t.registers.string && !(s.absent==Some(crate::Absence::Undefined) && h==t.registers.never))
         &&& forall |k:Property| #[trigger] self.permits(k) == contains(t,s,k)
     }
 }
@@ -85,8 +99,13 @@ impl FramePlan {
         let size=(reg.addressing is Array || reg.addressing is Text) &&
             (m.key matches Key::Fixed(Property::Field(n)) && t.spelling(n)==b"length"@) &&
             (m.edit is Data || m.edit is ReflectGet) && m.edit.port() is Read;
-        let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (size || offset || (m.key matches Key::Fixed(k) && reg.addressing.permits(k)));
+        let read=match (reg.addressing,m.key,m.edit) {
+            (Addressing::Native(h),Key::Fixed(Property::Field(n)),Edit::Data(Port::Read(r))|Edit::ReflectGet(r))=>if r<self.registers@.len() && self.registers@[r as int].site.storage!=t.registers.dynamic {getter(t,h,n)}else{None},
+            _=>None,
+        };
+        let direct=m.base==m.receiver && (m.edit.part() is Data || m.edit.part().selector(Property::Any) is Has && m.edit.port() is Read) && (size || offset || read.is_some() || (m.key matches Key::Fixed(k) && reg.addressing.permits(k)));
         let r=q.command.value;
+        (match q.address { Address::Get(g)=>Some(g),_=>None })==read &&
         q.require_present==reg.optional && (q.address is Length)==size && (q.address is Index)==offset && m.faithful(self.owner,r) && {
             let site=if reg.site.access is Validate {Site{storage:reg.site.storage,access:crate::site::Access::Direct}} else {reg.site};
             site.simulates() && q.command==site.command(r,if m.edit is Sequence {reg.addressing is Array}else{direct})

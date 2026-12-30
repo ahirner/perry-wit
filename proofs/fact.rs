@@ -39,6 +39,11 @@ pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool
                 Value::scalar(Ty::VOID)
             } else {Value::dynamic(Provenance::Inherited(owner,n))})
         },
+        (Property::Field(n),TyKind::Native(h))=>match crate::root::getter(t,h,n) {
+            Some(crate::root::Getter::Buffer)=>d==Datum::Value(Value{ty:t.buffer,origin:Provenance::Open}),
+            Some(_)=>d==Datum::Value(Value::scalar(Ty::NUMBER)),
+            None=>open,
+        },
         (Property::Field(n),_) if (list || k is Literal || k==TyKind::Scalar(Primitive::String)) && t.spelling(n)==b"length"@ =>
             d==Datum::Value(Value::scalar(Ty::NUMBER)),
         (Property::Item(_)|Property::Index,_)=>if list {d==Datum::Value(Value::scalar(Ty::VOID))} else {open},
@@ -77,7 +82,7 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
         (Use::Builtin(key,out),Datum::Value(v)) =>
             f matches Fact::Publish(i,d) && i==out && builtin(t,v,key,d),
         (Use::Unary(op,out),Datum::Value(v)) =>
-            f==Fact::Publish(out,Datum::Value(op.result(t.form(v.ty),v.origin))),
+            f==Fact::Publish(out,Datum::Value(op.result(t.form(v.ty),v))),
         (Use::Binary(op,r,out),Datum::Value(v)) =>
             f==Fact::Consume(r,Use::Unary(Apply::Right(op,Operand::of(t.form(v.ty))),out)),
         (Use::Capability(group,channel,i,p,port),Datum::Value(v)) =>

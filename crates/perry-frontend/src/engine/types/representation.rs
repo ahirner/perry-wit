@@ -10,7 +10,7 @@ pub(crate) enum Label {
 pub(crate) type Branch = (Label, Option<Ty>);
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out==(a@==b@)))]
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     let same = a == b;
     proof_decl! { assert(same ==> a@ =~= b@); }
     same

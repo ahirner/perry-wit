@@ -1,17 +1,17 @@
 use super::{
     FramePlan, Idx, Symbols,
     registers::Registers,
-    value::{self, Block, checked, pack},
+    value::{self, Block, checked, deliver, pack},
 };
 use crate::engine::{
     relation::{OriginId, Place},
     solve::{
-        agenda::Actual,
         body::{Branch, Effect},
-        issue::{Allocation, Applied, CallWriter, FunctionReader, Instructions},
+        issue::{Applied, Argument, CallWriter, FunctionReader, Instructions},
         property::Provenance,
         transfer::Emission,
     },
+    types::TyKind,
 };
 use perry_mir::{self as mir, PlironResultExt, site::Wire};
 use perry_wit_diagnostics::{Diagnostic, Result};
@@ -103,14 +103,16 @@ fn invoke(
     let mut args = Vec::with_capacity(fixed + usize::from(rest.is_some()));
     let mut items = Vec::with_capacity(call.call.arity() - fixed);
     for i in 0..call.call.arity() {
-        let a = call.argument(ctx, i);
-        let x = match a.actual {
-            Actual::Value(r) => {
+        let (place, x) = match call.argument(i) {
+            Argument::Value(r, dest) => {
                 let v = regs.read(block, ctx, r)?;
-                pack(block, ctx, v, a.target, a.packing)?
+                deliver(block, ctx, v, &dest, types)?
             }
-            Actual::Omitted => value::absent(block, ctx, mir::Absent::Undefined, a.target),
-            Actual::Spread(r, index) => {
+            Argument::Omitted(r, target) => (
+                Place::Local(r),
+                value::absent(block, ctx, mir::Absent::Undefined, target),
+            ),
+            Argument::Spread(r, index, dest) => {
                 let seq = match tail {
                     Some(v) => v,
                     None => {
@@ -122,13 +124,13 @@ fn invoke(
                 };
                 let k = code.literal(ctx, index as f64);
                 let item = code.service(ctx, mir::Intrinsic::JsonIndex, vec![seq, k]);
-                pack(block, ctx, item, a.target, a.packing)?
+                deliver(block, ctx, item, &dest, types)?
             }
         };
-        if i < fixed {
-            args.push(x);
-        } else {
-            items.push(x);
+        match place {
+            Place::Local(k) if args.len() < fixed && k as usize == args.len() => args.push(x),
+            Place::Local(k) if rest == Some(k) => items.push(x),
+            _ => return Err(Diagnostic::internal("inconsistent call binding")),
         }
     }
     if rest.is_some() {
@@ -166,8 +168,8 @@ fn invoke(
         return Ok(());
     };
     let reply = reply.ok_or_else(|| Diagnostic::internal("missing call result"))?;
-    let v = pack(block, ctx, result, reply.movement.target, reply.packing)?;
-    let Place::Local(r) = reply.place else {
+    let (place, v) = deliver(block, ctx, result, &reply, types)?;
+    let Place::Local(r) = place else {
         return Err(Diagnostic::internal("nonlocal call result"));
     };
     regs.store(r, v);
@@ -216,7 +218,7 @@ pub(super) fn body(
             regs.read(block, ctx, r)
         })?;
     }
-    while let Some((pc, instruction)) = steps.next(ctx) {
+    while let Some((pc, instruction)) = steps.next() {
         regs.enter(
             flow.code(dispatch.types.registers()).map(|c| c.block),
             ctx,
@@ -295,37 +297,14 @@ pub(super) fn body(
             }
             Effect::Copy(r, dest) => {
                 let v = regs.read(block, ctx, r)?;
-                let v = checked(ctx, v, dest.movement.source)?;
-                let landing = dest
-                    .deliver(value::Builder { ctx, block }, Ok(v))
-                    .ok_or_else(|| {
-                        Diagnostic::internal(format!(
-                            "no lossless movement from {:?} to {:?}",
-                            dest.movement.source.deref(ctx),
-                            dest.movement.target.deref(ctx)
-                        ))
-                    })?;
-                match landing {
-                    (Place::Local(k), v) => regs.assign(
-                        block,
-                        ctx,
-                        k,
-                        checked(ctx, v?, dest.movement.target)?,
-                        pc as usize,
-                    )?,
+                match deliver(block, ctx, v, &dest, code.types)? {
+                    (Place::Local(k), v) => regs.assign(block, ctx, k, v, pc as usize)?,
                     (Place::Result, v) => {
-                        let v = checked(ctx, v?, dest.movement.target)?;
                         let reply = if plan.boundary.is_some() {
                             boundary.cross(block, ctx, v, Wire::Result)?
                         } else if adapter {
                             let mov = plan.source_result(dispatch.types);
-                            pack(
-                                block,
-                                ctx,
-                                checked(ctx, v, mov.source)?,
-                                mov.target,
-                                mov.packing(ctx, dispatch.types.registers()),
-                            )?
+                            pack(block, ctx, v, mov, code.types, mir::movement::Use::Store)?
                         } else {
                             v
                         };
@@ -336,7 +315,7 @@ pub(super) fn body(
                     }
                     (Place::Exception(handler), v) => {
                         flow.check_handler(handler)?;
-                        flow.raise(ctx, checked(ctx, v?, dest.movement.target)?)?
+                        flow.raise(ctx, v)?
                     }
                 }
             }
@@ -386,8 +365,17 @@ pub(super) fn body(
                         target,
                     };
                     let access = &plan.registers[r as usize].site.access;
-                    let packing = movement.reading(ctx, code.types, access);
-                    regs.store(r, pack(here.block, ctx, result, target, packing)?);
+                    regs.store(
+                        r,
+                        pack(
+                            here.block,
+                            ctx,
+                            result,
+                            movement,
+                            code.types,
+                            mir::movement::Use::read(access),
+                        )?,
+                    );
                 }
             }
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
@@ -407,17 +395,15 @@ pub(super) fn body(
             Effect::Allocate(r, init) => {
                 let t = plan.registers[r as usize].site.storage;
                 let v = match init {
-                    Allocation::Instance(..) => {
-                        code.service(ctx, mir::Intrinsic::JsonObject, vec![])
-                    }
-                    Allocation::Record(p) => super::record::Literal {
+                    TyKind::Instance(..) => code.service(ctx, mir::Intrinsic::JsonObject, vec![]),
+                    TyKind::RecordLiteral(p) => super::record::Literal {
                         object: plan.owner.local(r),
                         storage: t,
                         keys: dispatch.types.object_slice(p),
                         types: dispatch.types,
                     }
                     .allocate(code, ctx, &regs, &mut steps)?,
-                    Allocation::Closure(function) => super::closures::allocate(
+                    TyKind::Func(function) => super::closures::allocate(
                         code,
                         ctx,
                         &regs,
@@ -426,14 +412,12 @@ pub(super) fn body(
                         OriginId((plan.owner.0, pc)),
                         function,
                     )?,
-                    Allocation::Array => super::access::allocate(code, ctx, t)?,
-                    Allocation::Witness(crate::engine::types::TyKind::Native(h))
-                        if h == mir::HeadersType::get(ctx).into() =>
-                    {
+                    TyKind::ListLiteral => super::access::allocate(code, ctx, t)?,
+                    TyKind::Native(h) if h == mir::HeadersType::get(ctx).into() => {
                         let v = code.service(ctx, mir::Intrinsic::HeadersNew, vec![]);
                         code.adapt(ctx, v, t)?
                     }
-                    Allocation::Witness(crate::engine::types::TyKind::Native(h)) => {
+                    TyKind::Native(h) => {
                         let record = mir::typed::<mir::RecordType>(ctx, h)
                             .filter(|ty| {
                                 matches!(
@@ -456,7 +440,7 @@ pub(super) fn body(
                         );
                         code.adapt(ctx, v, t)?
                     }
-                    Allocation::Witness(kind) => {
+                    kind => {
                         return Err(Diagnostic::unsupported(format!("cannot allocate {kind:?}")));
                     }
                 };

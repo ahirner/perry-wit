@@ -42,7 +42,7 @@ pub use witnesses::{
 };
 
 fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {
-    ast::Ident::new_no_ctxt(crate::source::module_binding_name(0, name).into(), DUMMY_SP)
+    ast::Ident::new_no_ctxt(crate::names::module_binding_name(0, name).into(), DUMMY_SP)
         .as_call(DUMMY_SP, args)
 }
 
@@ -873,7 +873,7 @@ function builtin() { return new Set<string>(); }
         let (lowered, _) = lower(loaded, "shadow.ts", None).unwrap();
         let functions = lowered.bodies.functions.iter();
         for function in
-            functions.filter(|function| crate::source::runtime_member(&function.name).is_none())
+            functions.filter(|function| crate::names::runtime_member(&function.name).is_none())
         {
             let Stmt::Return(Some(expr), _) = &function.body[0] else {
                 panic!("expected constructor return");

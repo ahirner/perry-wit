@@ -9,6 +9,51 @@ use wasmtime_wasi::WasiCtx;
 use wasmtime_wasi_http::{WasiBody, WasiHttpHooks};
 
 #[test]
+fn switch_selects_once_and_enters_only_reachable_handlers() -> anyhow::Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+export function fallthrough(value: number) {
+    let n = 0;
+    for (let i = 0; i < 2; i++) {
+        switch (value + i) {
+            case ++n: continue;
+            default: n *= 2;
+            case 4: n += 3;
+            case ++n: break;
+        }
+        n += 10;
+    }
+    return n;
+}
+export function caught() {
+    try { return String(1).length; }
+    catch (e: any) { return e && e.name === "TypeError" ? -1 : -2; }
+}
+export function alias() {
+    const g: any = globalThis;
+    const saved = g.TypeError;
+    g.TypeError = 7;
+    const answer = saved.name === "TypeError" && g.TypeError === 7;
+    g.TypeError = saved;
+    return answer ? 2 : 1;
+}
+export function same() {
+    const make = TypeError;
+    const err = make("oops");
+    return make === globalThis.TypeError && make.name === err.name && err.message === "oops" ? 1 : 0;
+}
+"#,
+        &[
+            ("fallthrough", &[1.], 2.),
+            ("fallthrough", &[4.], 45.),
+            ("caught", &[], 1.),
+            ("alias", &[], 2.),
+            ("same", &[], 1.),
+        ],
+    )
+}
+
+#[test]
 fn error_classes_causes_rethrows_primitives_and_rejections_preserve_values() {
     let source = r#"
 interface Detail { code:string }

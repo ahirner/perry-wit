@@ -47,6 +47,7 @@ enum Scope {
         exit: Option<Block>,
     },
     Label(NameId, Option<Block>),
+    Switch(Vec<Option<Block>>, Option<Block>),
     Unreachable,
 }
 
@@ -194,10 +195,9 @@ impl Flow {
         advance: bool,
     ) -> Result<()> {
         let i = match name {
-            None => self
-                .stack
-                .iter()
-                .rposition(|s| matches!(s, Scope::Loop { .. })),
+            None => self.stack.iter().rposition(|s| {
+                matches!(s, Scope::Loop { .. }) || (!advance && matches!(s, Scope::Switch(..)))
+            }),
             Some(l) => {
                 let at = self
                     .stack
@@ -214,7 +214,11 @@ impl Flow {
         .ok_or_else(invalid)?;
         let slot = match &mut self.stack[i] {
             Scope::Loop { step, .. } if advance => step,
-            Scope::Loop { exit, .. } | Scope::Label(_, exit) if !advance => exit,
+            Scope::Loop { exit, .. } | Scope::Label(_, exit) | Scope::Switch(_, exit)
+                if !advance =>
+            {
+                exit
+            }
             _ => return Err(invalid()),
         };
         let target = *slot.get_or_insert_with(|| fresh(ctx, self.region));
@@ -342,8 +346,16 @@ impl Flow {
                     self.current = exit;
                 }
                 Scope::Protected { .. } => return Err(invalid()),
-                Scope::Label(_, exit) => self.join(ctx, exit),
+                Scope::Label(_, exit) | Scope::Switch(_, exit) => self.join(ctx, exit),
                 Scope::Unreachable => {}
+            },
+            Case(i) => match self.stack.last_mut().ok_or_else(invalid)? {
+                Scope::Switch(arms, _) => {
+                    let start = arms.get_mut(i as usize).ok_or_else(invalid)?.take();
+                    self.join(ctx, start);
+                }
+                Scope::Unreachable => {}
+                _ => return Err(invalid()),
             },
             Catch => match self.stack.last_mut().ok_or_else(invalid)? {
                 Scope::Protected { start, handler, .. } => {
@@ -353,6 +365,10 @@ impl Flow {
                         after
                     });
                     protect(ctx, *start, *handler);
+                    if handler.num_preds(ctx) == 0 {
+                        BasicBlock::erase(*handler, ctx);
+                        self.current = None;
+                    }
                     *self.stack.last_mut().ok_or_else(invalid)? = Scope::Conditional {
                         alternate: None,
                         exit,
@@ -383,7 +399,10 @@ impl Flow {
             }
             _ => {
                 let Some(b) = self.current else {
-                    if matches!(branch, Protect(_) | Loop(_) | If(_) | Nullish(_) | Label(_)) {
+                    if matches!(
+                        branch,
+                        Protect(_) | Loop(_) | If(_) | Nullish(_) | Label(_) | Switch(_)
+                    ) {
                         self.stack.push(Scope::Unreachable);
                     }
                     return Ok(());
@@ -414,6 +433,26 @@ impl Flow {
                         });
                     }
                     Label(n) => self.stack.push(Scope::Label(n, None)),
+                    Switch(n) => self.stack.push(Scope::Switch(vec![None; n as usize], None)),
+                    Select(i, test) => {
+                        let Some(Scope::Switch(arms, _)) = self.stack.last_mut() else {
+                            return Err(invalid());
+                        };
+                        let target = *arms
+                            .get_mut(i as usize)
+                            .ok_or_else(invalid)?
+                            .get_or_insert_with(|| fresh(ctx, self.region));
+                        if let Some(r) = test {
+                            let v = read(b, ctx, r)?;
+                            let condition = Code { block: b, types }.truth(ctx, v);
+                            let next = fresh(ctx, self.region);
+                            split(ctx, b, condition, target, next);
+                            self.current = Some(next);
+                        } else {
+                            jump(ctx, b, target);
+                            self.current = None;
+                        }
+                    }
                     Break(n) | Continue(n) => {
                         self.leave(ctx, b, n, matches!(branch, Continue(_)))?
                     }
@@ -442,7 +481,7 @@ impl Flow {
                         split(ctx, b, condition, yes, no);
                         self.current = Some(yes);
                     }
-                    End | Else | Catch | Advance(_) => unreachable!(),
+                    End | Else | Catch | Advance(_) | Case(_) => unreachable!(),
                 }
             }
         }

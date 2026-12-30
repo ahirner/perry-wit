@@ -80,7 +80,7 @@ verus! {
 
 #[verifier::external_body]
 pub struct TypeData;
-pub struct TypeTable { pub registers:RegisterTypes,pub scratch:Vec<Ty>, pub data:TypeData }
+pub struct TypeTable { pub buffer:Ty,pub views:TypeListId,pub registers:RegisterTypes,pub scratch:Vec<Ty>, pub data:TypeData }
 impl TypeData {
     pub(crate) uninterp spec fn props(self,id:PropertiesId) -> Seq<ObjectProp>;
     pub(crate) uninterp spec fn form(self, ty:Ty) -> TyKind;
@@ -145,6 +145,7 @@ pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
 // pliron::TypeHandle is one usize with derived equality and hashing.
 pub type TypeHandle = usize;
+pub type Intrinsic = u16;
 #[derive(Clone, Copy)]
 pub struct RecordType;
 #[derive(Clone, Copy)]

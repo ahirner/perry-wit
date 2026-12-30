@@ -1,6 +1,11 @@
 verus! {
 use crate::{fact::{Facts,select}, relation::LOCAL_LIMIT,law::generated,member::Member};
 broadcast use {vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_len};
+impl crate::arithmetic::Operands {
+    pub(super) open spec fn ordered(self)->Seq<Register>{
+        match self{ Self::One(v)=>v@,Self::Two(v)=>v@,Self::Three(v)=>v@,Self::Four(v)=>v@ }
+    }
+}
 impl View for Agenda {
     type V=Facts;
     closed spec fn view(&self)->Facts { ISet::new(|x:Fact| self.pending@.contains(x)) }
@@ -27,7 +32,7 @@ pub(super) open spec fn numeric(k:TyKind)->Datum {
 spec fn text(k:TyKind)->bool {
     k is Literal || k==TyKind::Scalar(Primitive::String)
 }
-spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId)->Datum {
+spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId,source:Ty)->Datum {
     use Expression::*;
     use perry_input::Routine::*;
     let a=numeric(x);
@@ -39,9 +44,12 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId)->Datum {
         Property(Resolution::Extract(..))=>Datum::Value(Value::dynamic(Provenance::Missing)),
         Property(_)=>Datum::Value(Value::scalar(Ty::DYNAMIC)),
         Registry=>Datum::Value(Value::dynamic(Provenance::Open)),
-        CollectionEntry(..)=>Datum::Value(Value::dynamic(Provenance::Open)),
+        Service(_,_,Yield::View)=>Datum::Value(Value{ty:if x is Native {source} else {Ty::DYNAMIC},origin:Provenance::Open}),
+        Service(_,_,Yield::Fixed(ty))=>Datum::Value(Value{ty,origin:if
+            ty==Ty::NUMBER || ty==Ty::STRING || ty==Ty::BIGINT || ty==Ty::BOOLEAN || ty==Ty::VOID
+            {Provenance::Scalar}else{Provenance::Open}}),
         Run(op,..)=>match op {
-            JsonParse|ObjectCreate|NewError|OwnNames|OwnSymbols|OwnDescriptor|ObjectKeys|ForInKeys=>
+            InstallPrototypes|JsonParse|ObjectCreate|NewError|OwnNames|OwnSymbols|OwnDescriptor|ObjectKeys|ForInKeys=>
                 Datum::Value(Value::dynamic(Provenance::Object(site))),
             _=>Datum::Value(crate::arithmetic::result_of(op,site)),
         },
@@ -64,13 +72,14 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     match e {
         Expression::FunctionCase(r,_)|Expression::Inspect(r)|Expression::Print(_,r)|Expression::Unary(_,r)|Expression::Update(_,r,_)|Expression::Narrow(_,r)=>v(r,x),
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
-        Expression::Property(_)|Expression::Run(..)|Expression::CollectionEntry(..)=>true,
+        Expression::Service(_,args,Yield::View)=>v(args.ordered()[0],x),
+        Expression::Property(_)|Expression::Run(..)|Expression::Service(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
         Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
     }
 }
 spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value,site:OriginId)->Fact {
-    Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty),site))
+    Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty),site,x.ty))
 }
 /// Every computed reader and writer of a guarded counter must see an array
 /// index. An incompatible bound arriving later must also expose a general key.
@@ -101,8 +110,8 @@ proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
         z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) &&
         #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) implies
-        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(op.result(t.form(v.ty),v.origin))),port})) by {
-        let x=op.result(t.form(v.ty),v.origin);
+        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(op.result(t.form(v.ty),v))),port})) by {
+        let x=op.result(t.form(v.ty),v);
         assert(interaction(t,f,Fact::Publish(b.at(k.1),Datum::Value(v)),at(x)));
         assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(group,o,p,port)),
             crate::fact::access(Access{group,object:o,property:p.selector(property(x)),port})));
@@ -150,7 +159,7 @@ impl Effect {
                     Resolution::Extract(x,..)=>x<n,
                     Resolution::Data(pair,x,k)=>pair<n && x<n && k<n,
                 },
-                Expression::CollectionEntry(v)=>forall |j:int| 0<=j<4 ==> #[trigger] v[j]<n,
+                Expression::Service(_,v,_)=>forall |j:int| 0<=j<v.ordered().len() ==> #[trigger] v.ordered()[j]<n,
                 Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
@@ -206,6 +215,8 @@ impl Effect {
                     },
                     Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
                         seq![Consume(at(x),Use::Capability(group,OriginId::module(0),at(k),Part::Descriptor,Port::Write(at(d)))),result],
+                    Expression::Run(perry_input::Routine::DefineMethod,x,Some(k),Some(d))=>
+                        seq![Consume(at(x),Use::Select(group,Key::Computed(at(k)),Part::Data,Port::Write(at(d)))),result],
                     Expression::Run(perry_input::Routine::DefineData,x,Some(k),Some(d))=>
                         seq![Consume(at(x),Use::Select(group,Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
                     Expression::Run(Routine::DefineProperties|Routine::SetPrototype,x,Some(d),_)=>

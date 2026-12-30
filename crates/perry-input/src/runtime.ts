@@ -1275,13 +1275,13 @@ function sourceValues(source: unknown): any {
   return collect(openWithMethod(source, method), undefined, undefined, undefined);
 }
 
+export function copyElement<T>(x: T): T { return x; }
+
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
 function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S, offset: number = 0): R {
   for (let k = 0; k < length; k++) {
-    const value = map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]);
-    result[offset + k] = typeof value === "object" || typeof value === "function"
-      ? primitive(value, "number")
-      : value;
+    const value = values[k];
+    json_property_write(result, offset + k, Reflect.apply(map, self, [value, k]), false);
   }
   return result;
 }
@@ -1292,14 +1292,14 @@ function written<R, V, F, S>(result: R, values: V, length: number, map: F, self:
  */
 export function typedArrayFrom(receiver: unknown, constructor: unknown, source: unknown, map: unknown, self: unknown): unknown {
   bytesReceiver(receiver, constructor);
-  return typedFrom(source, map, self, size => madeBytes(receiver, "%TypedArray%.from", size));
+  return typedFrom(source, map === undefined ? copyElement : map, self, size => madeBytes(receiver, "%TypedArray%.from", size));
 }
 
 /** %TypedArray%.of on `receiver`, which `constructor` tells is a constructor, its arguments in `items`. */
 export function typedArrayOf(receiver: unknown, constructor: unknown, items: unknown): unknown {
   bytesReceiver(receiver, constructor);
   const result = madeBytes(receiver, "%TypedArray%.of", items.length);
-  return written(result, items, items.length, undefined, undefined);
+  return written(result, items, items.length, copyElement, undefined);
 }
 
 /**

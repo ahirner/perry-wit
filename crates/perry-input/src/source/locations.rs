@@ -22,7 +22,7 @@ pub(crate) fn function_label(name: &str) -> &str {
 
 /// Strip only the internal module-mangling prefix (`__perry_module_<N>_`).
 pub(crate) fn strip_module_prefix(name: &str) -> &str {
-    name.strip_prefix(crate::source::MODULE_PREFIX)
+    name.strip_prefix(crate::names::MODULE_PREFIX)
         .and_then(|rest| {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             (digits > 0)

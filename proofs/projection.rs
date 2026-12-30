@@ -52,24 +52,18 @@ impl Extent {
     spec fn permits_next(self,iterable:bool,initial:nat,current:nat,at:nat)->Option<bool> {
         if self.array_like() {Some(at<initial)} else if iterable {Some(at<current)} else {None}
     }
-    spec fn collects(self)->bool {
-        forall |ok:bool,entry:nat,live:nat,i:nat| #[trigger] self.permits_next(ok,entry,live,i)
-            == if ok {Some(i<live)} else {None}
-    }
 }
-spec fn expands(effects:Seq<Effect>,requests:Seq<Ty>,z:Summary,a:Register,b:Register)->bool {
+spec fn expands(effects:Seq<Effect>,requests:Seq<Ty>,z:Summary,a:Register,b:Register,mode:Extent)->bool {
         let r=requests.len() as Register;
         let append=Effect::Access(Member{base:b,receiver:b,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Append,r)});
-        &&& match z.effects@[effects.len() as int] {
-            Effect::Access(Member{edit:Edit::Sequence(Sequence::Each(mode),_),..})=>
-                mode !is Resume && mode.collects() && z.effects@==effects.push(visit(a,mode,r)).push(append).push(Effect::Control(Branch::End)),
-            _=>false,
-        }
+        &&& z.effects@==effects.push(visit(a,mode,r)).push(append).push(Effect::Control(Branch::End))
         &&& z.requests@==requests.push(Ty::OPEN)
+        &&& forall |ok:bool,entry:nat,live:nat,i:nat| #[trigger] mode.permits_next(ok,entry,live,i)
+            == if mode is Snapshot {Some(i<entry)} else if ok {Some(i<live)} else {None}
 }
 impl Summary {
-    pub(super) closed spec fn spreads(self,z:Self,a:Register,b:Register)->bool {
-        expands(self.effects@,self.requests@,z,a,b)
+    pub(super) closed spec fn spreads(self,z:Self,a:Register,b:Register,mode:Extent)->bool {
+        expands(self.effects@,self.requests@,z,a,b,mode)
     }
     pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
         let n=self.requests@.len() as Register;
@@ -92,8 +86,8 @@ impl Summary {
         &&& if spread {
             let r=self.requests@.len() as Register;
             tail==Some(prior.unwrap_or(r)) && match prior {
-                Some(dst)=>self.spreads(z,x,dst),
-                None=>expands(self.effects@.push(Effect::Allocate(r,ty)),self.requests@.push(Ty::OPEN),z,x,r),
+                Some(dst)=>self.spreads(z,x,dst,Extent::Live),
+                None=>expands(self.effects@.push(Effect::Allocate(r,ty)),self.requests@.push(Ty::OPEN),z,x,r,Extent::Live),
             }
         } else {
             prior==tail && match tail {

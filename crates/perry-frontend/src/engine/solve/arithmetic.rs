@@ -19,6 +19,12 @@ pub(super) enum Resolution {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Yield {
+    Fixed(Ty),
+    View,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Expression {
     Property(Resolution),
     Unary(UnaryOp, Register),
@@ -31,7 +37,7 @@ pub(super) enum Expression {
     FunctionCase(Register, u32),
     Position,
     Registry,
-    CollectionEntry([Register; 4]),
+    Service(perry_mir::Intrinsic, Operands, Yield),
     DateNow,
     Run(
         perry_input::Routine,
@@ -65,6 +71,7 @@ pub(super) enum Apply {
     Signed,
     Right(Binary, Operand),
     Counter(Bound),
+    View,
 }
 
 impl Operand {
@@ -84,12 +91,21 @@ impl Operand {
 }
 
 impl Apply {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.result(k,origin)))]
-    pub(super) fn result(self, k: TyKind, origin: Provenance) -> Value {
-        if let Self::Counter(limit) = self {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.result(k,input)))]
+    pub(super) fn result(self, k: TyKind, input: Value) -> Value {
+        if let Self::View = self {
+            Value {
+                ty: if matches!(k, TyKind::Native(_)) {
+                    input.ty
+                } else {
+                    Ty::DYNAMIC
+                },
+                origin: Provenance::Open,
+            }
+        } else if let Self::Counter(limit) = self {
             let index = match limit {
                 Bound::Value => matches!(
-                    origin,
+                    input.origin,
                     Provenance::Key(Property::Item(_) | Property::Element)
                 ),
                 Bound::Length => matches!(
@@ -141,27 +157,57 @@ pub(super) fn result_of(
         StartIterator | Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => {
             Value::scalar(Ty::NUMBER)
         }
-        InstanceOf | HasBrand | HasPrototype | MatchingArrays | HeaderHas | StartsWith
-        | EndsWith | Includes | Boolean | ArrayIsArray | IsSealed | IsFrozen | IsExtensible
-        | SameValue | Enumerable => Value::scalar(Ty::BOOLEAN),
+        InstanceOf | HasPrototype | MatchingArrays | HeaderHas | StartsWith | EndsWith
+        | Includes | Boolean | ArrayIsArray | IsSealed | IsFrozen | IsExtensible | SameValue
+        | Enumerable => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
-        NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols | OwnDescriptor
-        | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
-        NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | CollectionSlot
-        | HeaderGet | PropertyKey | GetPrototype | BuiltinPrototype | DefineClass
-        | ConstructArray | CopyKeys | InstallPrototypes | ToObject => {
-            Value::dynamic(Provenance::Open)
-        }
-        RequireObject | RetireEntry | SetCollectionSlot | HeaderSet | HeaderAppend
-        | HeaderDelete | LinkPrototype | DefineMethod | Define | CopyProperties
-        | DefineProperty | DefineData | DefineProperties | SetPrototype | SetIntegrity(_) => {
-            Value::scalar(Ty::VOID)
-        }
+        InstallPrototypes | NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols
+        | OwnDescriptor | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
+        NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | HeaderGet
+        | PropertyKey | GetPrototype | BuiltinPrototype | DefineClass | ConstructArray
+        | CopyKeys | ToObject => Value::dynamic(Provenance::Open),
+        RequireObject | HeaderSet | HeaderAppend | HeaderDelete | LinkPrototype | DefineMethod
+        | Define | CopyProperties | DefineProperty | DefineData | DefineProperties
+        | SetPrototype | SetIntegrity(_) => Value::scalar(Ty::VOID),
         Join => Value::scalar(Ty::STRING),
         JsonStringify => Value::scalar(Ty::DYNAMIC),
         ObjectString | String | Template | TypeOf | Upper | Lower | Trim | TrimStart | TrimEnd
         | CharAt | Repeat | Slice | Substring | FromCodePoint | FromCharCode => {
             Value::scalar(Ty::STRING)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Operands {
+    One([Register; 1]),
+    Two([Register; 2]),
+    Three([Register; 3]),
+    Four([Register; 4]),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Operands {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
+        out.is_some()==(0<n<=4 && forall |i:int| 0<=i<4 ==> (#[trigger] rows[i]).is_some()==(i<n)),
+        out matches Some(o) ==> o.ordered().len()==n && forall |i:int| 0<=i<n ==> #[trigger] rows[i]==Some(o.ordered()[i])))]
+    pub(super) fn bind(rows: [Option<Register>; 4], n: usize) -> Option<Self> {
+        Some(match (n, rows[0], rows[1], rows[2], rows[3]) {
+            (1, Some(a), None, None, None) => Self::One([a]),
+            (2, Some(a), Some(b), None, None) => Self::Two([a, b]),
+            (3, Some(a), Some(b), Some(c), None) => Self::Three([a, b, c]),
+            (4, Some(a), Some(b), Some(c), Some(d)) => Self::Four([a, b, c, d]),
+            _ => return None,
+        })
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(v=>ensures v@==self.ordered(),v@.len()>0))]
+    pub(super) fn registers(&self) -> &[Register] {
+        match self {
+            Self::One(v) => v,
+            Self::Two(v) => v,
+            Self::Three(v) => v,
+            Self::Four(v) => v,
         }
     }
 }

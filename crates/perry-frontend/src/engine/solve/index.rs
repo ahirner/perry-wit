@@ -209,6 +209,9 @@ impl Fact {
                 let key = match kind {
                     TyKind::ListLiteral
                     | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_)) => Receiver::Array,
+                    TyKind::Literal(_) | TyKind::Scalar(perry_mir::Primitive::String) => {
+                        Receiver::Text
+                    }
                     _ => Receiver::Native(v.ty),
                 };
                 let at = builtins.iter().position(

@@ -119,12 +119,7 @@ pub(super) fn append(code: Code<'_>, ctx: &mut Context, list: Value, item: Value
         code.service(ctx, mir::Intrinsic::JsonArrayPush, vec![list, items]);
     } else {
         let target = element(ctx, ty)?;
-        let movement = mir::movement::Movement {
-            source: item.get_type(ctx),
-            target,
-        };
-        let how = movement.reading(ctx, code.types, &mir::site::Access::<()>::Direct);
-        let v = super::value::pack(code.block, ctx, item, target, how)?;
+        let v = code.read_as(ctx, item, target)?;
         mir::ArrayPushOp::new(ctx, list, v)
             .get_operation()
             .insert_at_back(code.block, ctx);
@@ -191,6 +186,32 @@ pub(super) fn execute(
                     put(block, mir::ArrayLenOp::new(ctx, base), ctx)
                 };
                 code.cast(ctx, length, code.types.number)
+            }
+            Address::Get(g) => {
+                use super::super::root::Getter::*;
+                use mir::Intrinsic as I;
+                match g {
+                    BufferLength => code.service(ctx, I::BufferLength, vec![base]),
+                    Count => code.service(ctx, I::TypedArrayLength, vec![base]),
+                    Width => code.literal(
+                        ctx,
+                        mir::array_element_kind(ctx, storage)
+                            .ok_or_else(|| Diagnostic::internal("expected typed array"))?
+                            .width()
+                            .into(),
+                    ),
+                    Offset | Buffer | Bytes => {
+                        let view = code.service(ctx, I::TypedArrayBytes, vec![base]);
+                        let op = if matches!(g, Offset) {
+                            I::BytesOffset
+                        } else if matches!(g, Buffer) {
+                            I::BytesBuffer
+                        } else {
+                            I::BytesLength
+                        };
+                        code.service(ctx, op, vec![view])
+                    }
+                }
             }
             Address::Index => {
                 let index = match r.key {
@@ -283,8 +304,14 @@ pub(super) fn store(
             source: out.get_type(ctx),
             target: planned,
         };
-        let packing = movement.reading(ctx, code.types, &result.site.access);
-        super::value::pack(block, ctx, out, planned, packing)?
+        super::value::pack(
+            block,
+            ctx,
+            out,
+            movement,
+            code.types,
+            mir::movement::Use::read(&result.site.access),
+        )?
     };
     regs.store(r, value);
     Ok(())

@@ -1,6 +1,6 @@
 use super::{
     Idx, InstanceId, Slot,
-    arithmetic::{Apply, Binary as Pair, Expression, Resolution},
+    arithmetic::{Apply, Binary as Pair, Expression, Resolution, Yield},
     body::{Address, Call, Effect, Link, Summary},
     fact::{Datum, Fact, Use},
     instances::Frames,
@@ -38,8 +38,24 @@ impl Fact {
                 })),
             ),
             Registry => Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open))),
-            CollectionEntry(..) => {
-                Self::Publish(out, Datum::Value(Value::dynamic(Provenance::Open)))
+            Service(_, args, Yield::View) => {
+                use super::arithmetic::Operands::*;
+                let src = match args {
+                    One([r]) | Two([r, _]) | Three([r, _, _]) | Four([r, _, _, _]) => r,
+                };
+                Self::Consume(b.local(src), Use::Unary(Apply::View, out))
+            }
+            Service(_, _, Yield::Fixed(ty)) => {
+                let value = match ty {
+                    Ty::NUMBER | Ty::STRING | Ty::BIGINT | Ty::BOOLEAN | Ty::VOID => {
+                        Value::scalar(ty)
+                    }
+                    _ => Value {
+                        ty,
+                        origin: Provenance::Open,
+                    },
+                };
+                Self::Publish(out, Datum::Value(value))
             }
             Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op, site))),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
@@ -183,6 +199,17 @@ impl Effect {
                                 Port::Write(b.local(d)),
                             ),
                         ));
+                    }
+                    Expression::Run(Routine::DefineMethod, x, Some(k), Some(d)) => {
+                        q.push(Fact::Consume(
+                            b.local(x),
+                            Use::Select(
+                                group,
+                                Key::Computed(b.local(k)),
+                                Part::Data,
+                                Port::Write(b.local(d)),
+                            ),
+                        ))
                     }
                     Expression::Run(Routine::DefineData, x, Some(k), Some(d)) => {
                         q.push(Fact::Consume(

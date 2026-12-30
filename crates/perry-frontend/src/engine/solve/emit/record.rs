@@ -31,7 +31,7 @@ impl Literal<'_> {
         let mut read = |ctx: &mut Context, key: &ObjectProp| {
             let mismatch =
                 || Diagnostic::internal("record initializer lost its receiver, field or value");
-            let Some((_, Effect::Access(m))) = steps.next(ctx) else {
+            let Some((_, Effect::Access(m))) = steps.next() else {
                 return Err(mismatch());
             };
             let Reference {

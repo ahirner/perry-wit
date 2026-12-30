@@ -10,7 +10,7 @@ use crate::engine::{
 };
 use perry_mir::{
     self as mir, Intrinsic as I,
-    movement::{Decoder, Machine, Projection},
+    movement::{Decoder, Machine, Operation, Projection, Write},
     site::Wire,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
@@ -31,19 +31,21 @@ impl Machine for Port<'_> {
     type Table = Context;
 }
 
-impl<'a> Projection for Port<'a> {
+impl Write for Port<'_> {
     type Value = Result<Value>;
-    type Writer = Builder<'a>;
-    fn direct(self) -> Self::Writer {
+    fn layouts(&self) -> &Context {
+        self.ctx
+    }
+    fn apply(&mut self, op: Operation, v: Self::Value) -> Self::Value {
         Builder {
             ctx: self.ctx,
             block: self.code.block,
         }
+        .apply(op, v)
     }
-    fn layouts(&self) -> &Context {
-        self.ctx
-    }
+}
 
+impl Projection for Port<'_> {
     fn import(mut self, v: Self::Value, ty: TypeHandle) -> Self::Value {
         self.parents.resize(self.count, None);
         let code = self.code;
