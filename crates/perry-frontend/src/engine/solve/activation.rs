@@ -76,6 +76,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_exact(s, key)?,
             )
         };
+        if receiver == Ty::BOTTOM || name == Ty::BOTTOM {
+            return Ok(Ty::BOOLEAN);
+        }
         if self.types.kind(receiver).is_array()
             && matches!(self.key(name), Key::Number)
             && (!inherited || !self.may_inherit_elements(s.inst, object))

@@ -938,6 +938,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::JsonParseTyped { ty, .. } = expr {
                     let ty = self.written(s.inst, ty);
                     let ty = self.types.dynamic_any(ty);
+                    let ty = self.created(s.inst, expr, ty);
                     self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                     Ok(ty)
                 } else {

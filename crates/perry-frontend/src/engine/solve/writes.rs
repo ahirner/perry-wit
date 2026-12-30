@@ -26,8 +26,17 @@ impl<'h> Solver<'h, '_> {
             return;
         }
         let mut added = effects::Added::default();
-        self.effects.include(inst, write, &mut added);
+        self.effects.include(inst, (write, self.job_of(site)), &mut added);
         self.publish_writes(added);
+    }
+
+    /// When the current instance reaches `site`.
+    pub(super) fn job_of(&self, site: Option<ExprIdx>) -> When {
+        if site.is_none() || self.guards.suspended {
+            When::InLaterJob
+        } else {
+            When::BeforeReturn
+        }
     }
 
     fn invalidate_at(
@@ -44,7 +53,7 @@ impl<'h> Solver<'h, '_> {
             for &id in &row.calls {
                 let call = self.effects.call(id);
                 (self.facts.subscriptions).read(inst, Fact::Effects(call.callee));
-                let callee = self.effects.writes(call.callee).iter();
+                let callee = self.effects.before_return(call.callee).iter();
                 writes.extend(callee.filter_map(|&write| call.import(write)));
             }
         }
@@ -96,6 +105,7 @@ impl<'h> Solver<'h, '_> {
             Expr::Await(..) => Some(Write::Reentry),
             _ => None,
         };
+        self.guards.suspended |= matches!(expr, Expr::Await(..));
         if let Some(write) = write {
             self.record_write(inst, Some(site), write);
         }

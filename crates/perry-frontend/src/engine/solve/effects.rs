@@ -43,6 +43,13 @@ pub(super) enum Write {
     Reentry,
 }
 
+/// When a function writes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum When {
+    BeforeReturn,
+    InLaterJob,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Actual {
     pub(super) place: Place,
@@ -64,6 +71,7 @@ pub(super) struct Call {
     pub(super) caller: InstanceId,
     /// The expression that waits for the call. A later job runs a call without one.
     pub(super) site: Option<ExprIdx>,
+    pub(super) when: When,
     pub(super) callee: InstanceId,
     pub(super) receiver: Place,
     pub(super) args: Vec<Actual>,
@@ -111,21 +119,43 @@ impl Write {
 }
 
 #[derive(Default)]
-pub(super) struct Summary {
-    writes: Vec<Write>,
+struct Writes(Vec<Write>);
+
+impl Writes {
+    fn stands_for(&self, write: Write) -> bool {
+        !write.supplied() && self.0.contains(&Write::Reentry)
+    }
+
+    fn insert(&mut self, write: Write) {
+        let write = if self.0.len() >= DISTINCT_WRITES && !write.supplied() {
+            Write::Reentry
+        } else {
+            write
+        };
+        if write == Write::Reentry {
+            self.0.retain(|held| held.supplied());
+        }
+        self.0.push(write);
+    }
+}
+
+#[derive(Default)]
+struct Summary {
+    before_return: Writes,
+    in_later_jobs: Writes,
     callers: Vec<usize>,
 }
 
 impl Summary {
-    fn stands_for(&self, write: Write) -> bool {
-        !write.supplied() && self.writes.contains(&Write::Reentry)
+    /// The writes that cover one at `when`.
+    fn covering(&self, when: When) -> impl Iterator<Item = &Writes> {
+        let later = (when == When::InLaterJob).then_some(&self.in_later_jobs);
+        std::iter::once(&self.before_return).chain(later)
     }
 
-    fn insert(&mut self, write: Write) {
-        if write == Write::Reentry {
-            self.writes.retain(|held| held.supplied());
-        }
-        self.writes.push(write);
+    fn all(&self) -> impl Iterator<Item = (Write, When)> {
+        let now = self.before_return.0.iter().map(|&write| (write, When::BeforeReturn));
+        now.chain(self.in_later_jobs.0.iter().map(|&write| (write, When::InLaterJob)))
     }
 }
 
@@ -134,7 +164,7 @@ impl Summary {
 pub(super) struct Added {
     /// Writes to record on the objects that they change. The solver can know them already.
     pub(super) writes: Vec<(InstanceId, Write)>,
-    /// The functions whose summary changed.
+    /// The functions that write more before they return.
     pub(super) grown: Vec<InstanceId>,
 }
 
@@ -150,8 +180,12 @@ impl Effects {
         self.functions.push(Summary::default());
     }
 
-    pub(super) fn writes(&self, function: InstanceId) -> &[Write] {
-        &self.functions[function].writes
+    pub(super) fn before_return(&self, function: InstanceId) -> &[Write] {
+        &self.functions[function].before_return.0
+    }
+
+    pub(super) fn all(&self, function: InstanceId) -> impl Iterator<Item = Write> {
+        self.functions[function].all().map(|(write, _)| write)
     }
 
     pub(super) fn call(&self, id: usize) -> &Call {
@@ -166,55 +200,50 @@ impl Effects {
     pub(super) fn include(
         &mut self,
         function: InstanceId,
-        write: Write,
+        (write, when): (Write, When),
         added: &mut Added,
     ) {
-        let mut pending = vec![(function, write)];
-        while let Some((function, write)) = pending.pop() {
+        let mut pending = vec![(function, write, when)];
+        while let Some((function, write, when)) = pending.pop() {
             let summary = &mut self.functions[function];
-            if summary.writes.contains(&write) {
+            if summary.covering(when).any(|writes| writes.0.contains(&write)) {
                 continue;
             }
             added.writes.push((function, write));
-            if summary.stands_for(write) {
+            if summary.covering(when).any(|writes| writes.stands_for(write)) {
                 continue;
             }
-            let write = if summary.writes.len() >= DISTINCT_WRITES && !write.supplied() {
-                Write::Reentry
-            } else {
-                write
-            };
-            summary.insert(write);
-            added.grown.push(function);
+            match when {
+                When::BeforeReturn => {
+                    summary.before_return.insert(write);
+                    added.grown.push(function);
+                }
+                When::InLaterJob => summary.in_later_jobs.insert(write),
+            }
             for &id in &summary.callers {
                 let call = &self.calls[id];
                 if let Some(write) = call.import(write) {
-                    pending.push((call.caller, write));
+                    pending.push((call.caller, write, when.max(call.when)));
                 }
             }
         }
     }
 
     /// Lets the caller write what the callee writes. `site` lists the calls of one expression.
-    pub(super) fn link(
-        &mut self,
-        call: Call,
-        site: &mut Vec<usize>,
-        added: &mut Added,
-    ) -> bool {
+    pub(super) fn link(&mut self, call: Call, site: &mut Vec<usize>, added: &mut Added) -> bool {
         if site.iter().any(|&id| self.calls[id] == call) {
             return false;
         }
         let id = self.calls.len();
         site.push(id);
-        let (caller, callee) = (call.caller, call.callee);
+        let (caller, callee, job) = (call.caller, call.callee, call.when);
+        let writes: Vec<_> = (self.functions[callee].all())
+            .filter_map(|(write, when)| Some((call.import(write)?, when.max(job))))
+            .collect();
         self.calls.push(call);
         self.functions[callee].callers.push(id);
-        for at in 0..self.functions[callee].writes.len() {
-            let write = self.functions[callee].writes[at];
-            if let Some(write) = self.calls[id].import(write) {
-                self.include(caller, write, added);
-            }
+        for write in writes {
+            self.include(caller, write, added);
         }
         true
     }

@@ -43,6 +43,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let context = (slot.or(entry)).and_then(|ty| self.types.literal_context(ty));
         let ty = self.eval_expected(s, value, context)?;
+        if key_type == Ty::BOTTOM {
+            return Ok(ty);
+        }
         let property = match key {
             hir_compat::MemberKey::Computed(index, _) => {
                 self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)

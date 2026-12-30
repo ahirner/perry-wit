@@ -1,16 +1,13 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-mod execution;
 use crate::{
     Absence,
     engine::types::{ExprIdx, comparison},
 };
-pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
 };
-use perry_mir::join::Monotone;
 
 /// Access path rooted at a local or at `this` through property reads, such as `x` or `x.a.b`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -120,14 +117,14 @@ fn absence_test<'a>(
 
 #[derive(Clone, Copy)]
 pub(crate) struct Branch {
-    execution: Execution,
+    suspended: bool,
     depth: usize,
     kills: usize,
 }
 
 /// What one arm of a branch leaves behind: the facts it still holds and the kills it made.
 pub(crate) struct Arm<'s> {
-    execution: Execution,
+    suspended: bool,
     facts: Vec<Guard<'s>>,
     kills: Vec<usize>,
 }
@@ -135,7 +132,8 @@ pub(crate) struct Arm<'s> {
 /// Branches remember both the guards in scope and the invalidations before entry.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
-    pub(crate) execution: Execution,
+    /// Every path to here has waited, so the function has returned to its caller.
+    pub(crate) suspended: bool,
     stack: Vec<Guard<'s>>,
     /// Short-circuit tests whose right operand invalidated a fact from the left.
     invalidated: Vec<&'s Expr>,
@@ -149,14 +147,14 @@ impl<'s> Guards<'s> {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.execution = Execution::Initial;
+        self.suspended = false;
         self.stack.clear();
         self.invalidated.clear();
         self.kills.clear();
     }
 
     pub(crate) fn truncate(&mut self, mark: Branch) {
-        self.execution = mark.execution;
+        self.suspended = mark.suspended;
         self.stack.truncate(mark.depth);
         self.kills.retain(|&index| index < mark.depth);
     }
@@ -217,7 +215,7 @@ impl<'s> Guards<'s> {
                 Fact::Array(true) | Fact::Tag(Discriminant::Property(_), ..) => Some(Absence::Both),
                 _ => None,
             })
-            .reduce(Absence::join)
+            .reduce(perry_mir::join::Monotone::join)
     }
 
     pub(crate) fn array(&self, path: &Path<'s>) -> Option<bool> {
@@ -459,7 +457,7 @@ impl<'s> Guards<'s> {
     pub(crate) fn branch(&self) -> Branch {
         Branch {
             depth: self.stack.len(),
-            execution: self.execution,
+            suspended: self.suspended,
             kills: self.kills.len(),
         }
     }
@@ -473,7 +471,7 @@ impl<'s> Guards<'s> {
             .filter_map(|(i, guard)| (!self.kills.contains(&(branch.depth + i))).then_some(guard))
             .collect();
         Arm {
-            execution: std::mem::replace(&mut self.execution, branch.execution),
+            suspended: std::mem::replace(&mut self.suspended, branch.suspended),
             facts,
             kills: self
                 .kills
@@ -504,17 +502,15 @@ impl<'s> Guards<'s> {
         }
         match (then_reaches, else_reaches) {
             (true, false) => {
-                self.execution = then.execution;
+                self.suspended = then.suspended;
                 self.stack.extend(then.facts);
             }
             (false, true) => {
-                self.execution = otherwise.execution;
+                self.suspended = otherwise.suspended;
                 self.stack.extend(otherwise.facts);
             }
             (true, true) => {
-                if then.execution == otherwise.execution {
-                    self.execution = then.execution;
-                }
+                self.suspended = then.suspended && otherwise.suspended;
                 self.stack.extend(
                     then.facts
                         .into_iter()

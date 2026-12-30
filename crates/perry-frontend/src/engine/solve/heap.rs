@@ -258,6 +258,7 @@ impl<'h> Solver<'h, '_> {
             let call = Call {
                 caller: owner,
                 site,
+                when: self.job_of(site),
                 callee: target,
                 receiver: receivers.get(arm).or(receivers.last()).copied().unwrap_or(Place::Fresh),
                 args: (arguments.iter())
@@ -316,7 +317,7 @@ impl<'h> Solver<'h, '_> {
         {
             return;
         }
-        let writes = self.effects.writes(function).iter().map(|&write| (function, write)).collect();
+        let writes = self.effects.all(function).map(|write| (function, write)).collect();
         self.publish_writes(Added { writes, ..Added::default() });
     }
 

@@ -791,8 +791,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let branch = self.guards.branch();
                 let before = std::mem::replace(&mut self.raised, Ty::BOTTOM);
                 let mut exits = self.eval_stmts(s, body)?;
+                let waits_first = self.waits_first(body);
                 if let Some(catch) = catch {
                     let normal = self.guards.other_arm(branch);
+                    self.guards.suspended |= waits_first;
                     self.invalidate_writes(s.inst, stmt);
                     let thrown = std::mem::replace(&mut self.raised, Ty::BOTTOM);
                     // Native operations can throw without an explicit HIR call.
@@ -825,6 +827,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let cleanup = match finally {
                     Some(finally) => {
                         self.guards.truncate(branch);
+                        self.guards.suspended |= waits_first;
                         self.invalidate_writes(s.inst, stmt);
                         self.eval_stmts(s, finally)?
                     }
@@ -958,6 +961,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// Whether the function has waited before anything in `body` can throw.
+    fn waits_first(&mut self, body: &[Stmt]) -> bool {
+        let value = match body.first() {
+            Some(Stmt::Expr(Expr::LocalSet(_, value))) => value.as_ref(),
+            Some(Stmt::Expr(value) | Stmt::Let { init: Some(value), .. }) => value,
+            _ => return false,
+        };
+        let Expr::Await(operand, _) = value else {
+            return false;
+        };
+        match operand.as_ref() {
+            Expr::LocalGet(id) => (self.index.locals.row(*id))
+                .is_some_and(|local| local.sharing.guard().is_none()),
+            operand => self.literal_type(operand).is_some() || matches!(operand, Expr::Null | Expr::Undefined),
+        }
+    }
+
     pub(super) fn type_may_be_array(&self, ty: Ty) -> bool {
         self.types
             .alternatives(ty)
@@ -966,17 +986,3 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 }
 
-fn awaited_operand(stmt: &Stmt) -> Option<&Expr> {
-    let value = match stmt {
-        Stmt::Expr(Expr::LocalSet(_, value)) => value.as_ref(),
-        Stmt::Expr(value)
-        | Stmt::Let {
-            init: Some(value), ..
-        } => value,
-        _ => return None,
-    };
-    match value {
-        Expr::Await(operand, _) => Some(operand),
-        _ => None,
-    }
-}

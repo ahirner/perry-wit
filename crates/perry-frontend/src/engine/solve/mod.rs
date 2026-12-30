@@ -50,7 +50,7 @@ use crate::{
 };
 pub(crate) use facts::ProgramFlags;
 mod events;
-use effects::{Effects, Write};
+use effects::{Effects, When, Write};
 use events::{DynamicSource, Fact, Flag};
 use facts::Facts;
 pub(crate) use ir::*;
