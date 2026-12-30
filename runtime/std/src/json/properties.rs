@@ -640,6 +640,48 @@ pub(crate) extern "C" fn std_json_property_write(
 
 /// Returns the assigned value or the setter slot, and None after a raise.
 pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool) -> Option<Json> {
+    assign(
+        object,
+        key,
+        value,
+        if resolve {
+            Write::Resolve
+        } else {
+            Write::Strict
+        },
+    )
+}
+
+enum Write {
+    Strict,
+    Resolve,
+    Reflect(Json),
+}
+
+/// Returns the Boolean completion or the setter slot for dispatch with the original receiver.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_reflect_write(
+    target: Json,
+    key: Json,
+    value: Json,
+    receiver: Json,
+) -> Json {
+    if !is_object(target) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.set called on non-object");
+        return null_mut();
+    }
+    match assign(target, key, value, Write::Reflect(receiver)) {
+        Some(slot) if slot != value => slot,
+        assigned => object::boolean(assigned.is_some()),
+    }
+}
+
+fn assign(object: Json, key: Json, value: Json, mode: Write) -> Option<Json> {
+    let receiver = match mode {
+        Write::Reflect(r) => r,
+        _ => object,
+    };
+    let refusal = (!matches!(mode, Write::Reflect(_))).then_some(Message::AddProperty);
     let key = unsafe { std_json_property_key(key) };
     let name = unsafe { Name::of(key) };
     if !settable(object, name) {
@@ -648,12 +690,13 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
     let found = match lookup_holder(object, name, true) {
         Lookup::Found(holder, entry) => Some((holder, entry)),
         // An invalid index stops Set at a typed array prototype without creating a property.
-        Lookup::InvalidIndex(holder) if holder != object => return Some(value),
+        Lookup::InvalidIndex(holder) if holder != receiver => return Some(value),
         _ => None,
     };
-    let private =
-        found.is_some_and(|(holder, entry)| holder == object && entry.attributes & PRIVATE != 0);
+    let private = receiver == object
+        && found.is_some_and(|(holder, entry)| holder == object && entry.attributes & PRIVATE != 0);
     if let Some((_, entry)) = found
+        && object == receiver
         && entry.is_error_stack()
     {
         entry.set_error_stack(value);
@@ -673,8 +716,14 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
         }
         && attributes & (READ_ONLY | ACCESSOR) != 0
     {
-        if resolve && !entry.is_data() && !accessor(entry.slot, true).is_null() {
+        if !matches!(mode, Write::Strict)
+            && !entry.is_data()
+            && !accessor(entry.slot, true).is_null()
+        {
             return Some(entry.slot);
+        }
+        if matches!(mode, Write::Reflect(_)) {
+            return None;
         }
         // Node's setter of a built-in member names the key in a template, which throws when it
         // converts a symbol.
@@ -693,11 +742,22 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
         perry_rt_sys::raise(TYPE_ERROR, messages::text(message));
         return None;
     }
+    if receiver != object {
+        if !is_object(receiver) {
+            return None;
+        }
+        if let Some(entry) = own_entry(receiver, name) {
+            if !entry.is_data() || reported_attributes(receiver, name, entry) & READ_ONLY != 0 {
+                return None;
+            }
+        }
+    }
+    let object = receiver;
     if let Some(array) = ArrayValue::of(object)
         && let Some(name) = name.bytes()
         && let Some(element) = array_key(name)
     {
-        return write_array(array, element, value, Some(Message::AddProperty)).then_some(value);
+        return write_array(array, element, value, refusal).then_some(value);
     } else if let Some(elements) = view::typed_elements(object)
         && let element @ (ElementKey::Index(_) | ElementKey::Invalid) = element_key(name)
     {
@@ -707,7 +767,7 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
         };
         view::store_element(elements, index, value)?;
     } else {
-        let (target, prior) = target(object, name, Some(Message::AddProperty), private)?;
+        let (target, prior) = target(object, name, refusal, private)?;
         let place = (target, key, prior);
         let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
             object::attributes(target, member) & !NATIVE_FIELD

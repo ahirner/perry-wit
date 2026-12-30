@@ -732,7 +732,7 @@ fn captured_bindings_follow_observers_across_calls_and_iterations() {
             *image
                 .groups
                 .iter()
-                .find(|(_, ids)| ids.contains(&owner))
+                .find(|(_, ids)| ids.as_slice().contains(&owner))
                 .unwrap()
                 .0,
         );
@@ -821,7 +821,21 @@ fn recursive_records_share_forward_handles_only_with_their_own_aliases() {
 #[test]
 fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     use crate::engine::relation::Place;
-    use perry_mir::movement::{Packing, Payload};
+    use perry_mir::movement::{OptionalMap, Packing, Payload, Prepare, Step};
+    use pliron::r#type::TypeHandle;
+    struct Observe;
+    impl issue::CallWriter for Observe {
+        type Value = (InstanceId, TypeHandle);
+        type Context = Context;
+
+        fn call(self, _: &mut Context, target: InstanceId, ty: TypeHandle) -> Self::Value {
+            (target, ty)
+        }
+        fn start(self, _: &mut Context, _: InstanceId, _: TypeHandle) -> Self::Value {
+            panic!("synchronous function started a task")
+        }
+    }
+
     let text = r#"
     function choose(x: boolean, y: boolean) {
         if (x) return 7;
@@ -842,21 +856,22 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let options = Default::default();
     let input =
         perry_input::prepare(text, "moves.ts", &options, &Default::default(), None).unwrap();
-    let ctx = Context::new();
+    let mut ctx = Context::new();
     let mut types = TypeTable::new(&ctx);
     let mut program = Program::new(&ctx, &input.source.bodies, &mut types);
     let mut graph = Kernel::default();
     program.enter(&mut graph.frames, TemplateId::INIT).unwrap();
     let image = program.inspect(&mut graph).unwrap().unwrap();
+    let Program { index, code, .. } = program;
     let frames = &image.plans;
     let dispatch = transfer::Emission {
         frames: &image,
-        types: program.types,
-        code: &program.code,
+        types: &types,
+        code: &code,
     };
     let source = frames
         .iter()
-        .find(|f| program.index.view(f.template).name == "supply")
+        .find(|f| index.view(f.template).name == "supply")
         .unwrap();
     let mut args = issue::Instructions::new(dispatch, source.owner);
     let mut group = vec![];
@@ -892,7 +907,9 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
                     );
                     assert!(v.packing.is_some(), "unrepresentable input {i}");
                 }
-                let reply = inv.reply(&ctx).expect("helper returns a value");
+                let (term, reply) = inv.receive(Observe, &mut ctx);
+                assert_eq!(term, (inv.callee.owner, inv.callee.result.storage));
+                let reply = reply.expect("helper returns a value");
                 assert_eq!(reply.place, Place::Local(inv.call.site.result));
                 assert_eq!(reply.movement.source, inv.callee.result.storage);
                 assert!(reply.packing.is_some());
@@ -905,7 +922,7 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let returned = |name: &str| {
         let i = frames
             .iter()
-            .position(|f| program.index.view(f.template).name == name)
+            .position(|f| index.view(f.template).name == name)
             .unwrap();
         let frame = &frames[i];
         let mut steps = issue::Instructions::new(dispatch, frame.owner);
@@ -926,35 +943,50 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     };
     let choice = returned("choose");
     let [
-        Packing::Change {
-            payload: Payload::Inject { case: a, .. },
-            into,
-            ..
+        Packing::Steps {
+            prepare: Some(Prepare::Float(n)),
+            action: Some(Step::Inject(a, p)),
+            wrap: Some(t),
         },
-        Packing::Change {
-            payload: Payload::Inject { case: b, .. },
-            ..
+        Packing::Steps {
+            prepare: None,
+            action: Some(Step::Inject(b, q)),
+            wrap: Some(u),
         },
-        Packing::Change {
+        Packing::Map(OptionalMap {
+            states: perry_mir::Absence::Undefined,
+            target: h,
             payload: Payload::Empty,
             ..
-        },
+        }),
     ] = choice.as_slice()
     else {
         panic!("{choice:?}")
     };
     assert_ne!(a, b);
-    assert_eq!(into.absent, Some(perry_mir::Absence::Undefined));
+    assert_eq!(n, &types.registers().number);
+    assert_eq!(p, q);
+    assert_eq!(t, u);
+    assert_eq!(t, h);
+    assert_eq!(
+        perry_mir::absence(&ctx, *t),
+        Some(perry_mir::Absence::Undefined)
+    );
     let numeric = returned("numeric");
     assert!(
         matches!(
             numeric.as_slice(),
             [
-                Packing::Change {
-                    payload: Payload::Number,
-                    ..
+                Packing::Steps {
+                    prepare: None,
+                    action: Some(Step::Float(_)),
+                    wrap: None
                 },
-                Packing::Alias
+                Packing::Steps {
+                    prepare: None,
+                    action: None,
+                    wrap: None
+                },
             ]
         ),
         "{numeric:?}"

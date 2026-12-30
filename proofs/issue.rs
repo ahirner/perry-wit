@@ -18,6 +18,7 @@ impl Allocation {
     spec fn erased(self,native:bool)->(TyKind, Option<u32>, bool) {
         use crate::json::kind::*;
         match self {
+            Allocation::Instance(id,p)=>(TyKind::Instance(id,p),Some(OBJECT),false),
             Allocation::Record(p)=>(TyKind::RecordLiteral(p),Some(if native {VIEW} else {OBJECT}),false),
             Allocation::Closure(f)=>(TyKind::Func(f),Some(FUNCTION),false),
             Allocation::Array=>(TyKind::ListLiteral,Some(if native {VIEW} else {ARRAY}),true),
@@ -31,7 +32,7 @@ impl Allocation {
             &&& payload==source
             &&& array==(source is ListLiteral)
             &&& match source {
-                TyKind::Func(_) | TyKind::ListLiteral | TyKind::RecordLiteral(_)=>
+                TyKind::Func(_) | TyKind::ListLiteral | TyKind::RecordLiteral(_)|TyKind::Instance(..)=>
                     tag matches Some(k) && ValueClass::from_tag(k) matches Some(c) &&
                         c.type_of()==if source is Func {TypeOf::Function} else {TypeOf::Object},
                 _=>tag.is_none(),
@@ -40,16 +41,6 @@ impl Allocation {
     }
 }
 impl Assignment {
-    pub(super) closed spec fn lands<V:Operand>(self,x:V,out:Option<Landing<V>>)->bool {
-        let transfer=|y:V| self.packing matches Some(p) && p.recovers(x.image(),self.movement.target,y.image());
-        match out {
-            Some(Landing::Local(k,y))=>self.place==Place::Local(k) && transfer(y),
-            Some(Landing::Return(y))=>self.place is Result && transfer(y),
-            Some(Landing::Throw(h,y))=>self.place==Place::Exception(h) && transfer(y),
-            None=>!(self.place is Exception) && (self.packing.is_none() ||
-                !(self.place is Local || self.place is Result)),
-        }
-    }
     spec fn terminal(self,t:perry_mir::RegisterTypes)->bool {
         let x=self.movement.source;
         let native=x==t.exception || x==t.number || x==t.string || x==t.boolean || x==t.bigint;
@@ -160,12 +151,6 @@ pub(super) closed spec fn advances<W:Trace,V>(a:W,b:W,op:UpdateOp,d:Domain,x:V,o
         else {seq![(Operand(d,x),old),(Unit(d),u),(Native(kind,old,u),next)]}
 }
 impl Applied<'_> {
-    pub(super) closed spec fn delivers(self,term:Term)->bool {
-        let f=self.callee.owner;
-        let t=self.callee.result.storage;
-        term==if self.call.pending() {Term::Start(f,t)} else {Term::Call(f,t)}
-    }
-
     pub(super) closed spec fn suffix(self,out:Option<crate::root::Traversal>)->bool {
         let n=self.call.body.arity;
         let start=if self.call.operands().len()>=n {0usize} else {(n-self.call.operands().len()) as usize};
@@ -174,10 +159,11 @@ impl Applied<'_> {
             _=>out is None,
         }
     }
-    pub(super) closed spec fn continuation<L:Layouts>(self,l:L,out:Option<Assignment>)->bool {
+    pub(super) closed spec fn continuation<L:Layouts>(self,l:L,term:Term,out:Option<Assignment>)->bool {
         let t=self.callee.result.storage;
         let pending=self.call.pending();
         let r=self.call.site.result;
+        &&& term==if pending {Term::Start(self.callee.owner,t)}else{Term::Call(self.callee.owner,t)}
         &&& out.is_some()==(pending || t!=self.types.registers.never)
         &&& out matches Some(a) ==> {
             &&& a.place==Place::Local(r)

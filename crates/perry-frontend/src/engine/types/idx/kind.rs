@@ -45,6 +45,8 @@ pub(crate) enum TyKind {
     Fixed(Aggregate),
     ListLiteral,
     RecordLiteral(PropertiesId),
+    /// A declaration identifies the prototype even when the fields coincide.
+    Instance(u32, PropertiesId),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
     /// Fulfillment value and rejection reason.

@@ -8,7 +8,7 @@ use crate::engine::{
     solve::{
         agenda::Actual,
         body::{Branch, Effect},
-        issue::{Allocation, Applied, CallWriter, FunctionReader, Instructions, Landing},
+        issue::{Allocation, Applied, CallWriter, FunctionReader, Instructions},
         property::Provenance,
         transfer::Emission,
     },
@@ -50,28 +50,38 @@ impl FunctionReader for (super::scalar::Code<'_>, &mut Context, &Registers) {
 
 struct CallSite<'a> {
     block: Block,
-    ctx: &'a mut Context,
     functions: &'a Symbols<'a>,
     args: Vec<pliron::value::Value>,
 }
 
 impl CallWriter for CallSite<'_> {
     type Value = Result<pliron::value::Value>;
+    type Context = Context;
 
-    fn call(self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
-        let symbol = self.functions[target].op.get_symbol_name(self.ctx);
-        let op = mir::CallOp::new(self.ctx, symbol, self.args, vec![ty]).get_operation();
-        op.insert_at_back(self.block, self.ctx);
-        Ok(op.deref(self.ctx).get_result(0))
+    fn call(
+        self,
+        ctx: &mut Context,
+        target: super::InstanceId,
+        ty: pliron::r#type::TypeHandle,
+    ) -> Self::Value {
+        let symbol = self.functions[target].op.get_symbol_name(ctx);
+        let op = mir::CallOp::new(ctx, symbol, self.args, vec![ty]).get_operation();
+        op.insert_at_back(self.block, ctx);
+        Ok(op.deref(ctx).get_result(0))
     }
 
-    fn start(self, target: super::InstanceId, ty: pliron::r#type::TypeHandle) -> Self::Value {
-        let symbol = self.functions[target].op.get_symbol_name(self.ctx);
+    fn start(
+        self,
+        ctx: &mut Context,
+        target: super::InstanceId,
+        ty: pliron::r#type::TypeHandle,
+    ) -> Self::Value {
+        let symbol = self.functions[target].op.get_symbol_name(ctx);
         let args = self.args;
         Ok(value::put(
             self.block,
-            mir::AsyncCallOp::new(self.ctx, symbol, args, ty),
-            self.ctx,
+            mir::AsyncCallOp::new(ctx, symbol, args, ty),
+            ctx,
         ))
     }
 }
@@ -139,14 +149,16 @@ fn invoke(
         .code(types)
         .ok_or_else(|| Diagnostic::internal("missing continuation"))?
         .block;
-    let result = call.receive(CallSite {
-        block,
+    let (result, reply) = call.receive(
+        CallSite {
+            block,
+            functions,
+            args,
+        },
         ctx,
-        functions,
-        args,
-    })?;
+    );
+    let result = result?;
     let types = call.types.registers();
-    let reply = call.reply(ctx);
     let source = reply
         .as_ref()
         .map_or(types.never, |assignment| assignment.movement.source);
@@ -294,14 +306,14 @@ pub(super) fn body(
                         ))
                     })?;
                 match landing {
-                    Landing::Local(k, v) => regs.assign(
+                    (Place::Local(k), v) => regs.assign(
                         block,
                         ctx,
                         k,
                         checked(ctx, v?, dest.movement.target)?,
                         pc as usize,
                     )?,
-                    Landing::Return(v) => {
+                    (Place::Result, v) => {
                         let v = checked(ctx, v?, dest.movement.target)?;
                         let reply = if plan.boundary.is_some() {
                             boundary.cross(block, ctx, v, Wire::Result)?
@@ -319,7 +331,10 @@ pub(super) fn body(
                         };
                         flow.reply(ctx, function.result.map(|_| reply))?;
                     }
-                    Landing::Throw(handler, v) => {
+                    (Place::Outside, _) => {
+                        return Err(Diagnostic::internal("escape marker used as a destination"));
+                    }
+                    (Place::Exception(handler), v) => {
                         flow.check_handler(handler)?;
                         flow.raise(ctx, checked(ctx, v?, dest.movement.target)?)?
                     }
@@ -392,6 +407,9 @@ pub(super) fn body(
             Effect::Allocate(r, init) => {
                 let t = plan.registers[r as usize].site.storage;
                 let v = match init {
+                    Allocation::Instance(..) => {
+                        code.service(ctx, mir::Intrinsic::JsonObject, vec![])
+                    }
                     Allocation::Record(p) => super::record::Literal {
                         object: plan.owner.local(r),
                         storage: t,

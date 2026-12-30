@@ -159,6 +159,7 @@ impl Effect {
     }
     pub(super) open spec fn batch(self,b:InstanceId,i:int)->Seq<Fact> {
         use crate::{site::Sequence,body::Suspension};
+        use perry_input::Routine;
         use Fact::*;
         let id=OriginId((b.0,i as u32));
         let at=|r|b.at(r);
@@ -183,6 +184,12 @@ impl Effect {
                     Expression::Update(_,x,y)=>seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result],
                     Expression::Run(perry_input::Routine::DefineProperty,x,Some(k),Some(d))=>
                         seq![Consume(at(x),Use::Select(Key::Computed(at(k)),Part::Redefined,Port::Write(at(d)))),result],
+                    Expression::Run(Routine::DefineProperties|Routine::SetPrototype,x,Some(d),_)=>
+                        seq![Consume(at(x),Use::Select(Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(d)))),result],
+                    Expression::Run(Routine::SetIntegrity(_),x,..)=>
+                        seq![Consume(at(x),Use::Select(Key::Fixed(Property::Any),Part::Restricted,Port::Write(at(x)))),result],
+                    Expression::Run(Routine::ToObject,x,..)=>
+                        seq![Consume(at(x),Use::Select(Key::Fixed(Property::Any),Part::Redefined,Port::Write(at(r)))),result],
                     _=>seq![result],
                 }
             },

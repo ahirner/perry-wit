@@ -59,6 +59,48 @@ impl Code<'_> {
                 );
                 self.service(ctx, I::JsonIterNew, vec![receiver, kind])
             }
+            BuiltinPrototype => {
+                let name = self.display(ctx, x);
+                self.service(ctx, I::JsonBuiltinPrototype, vec![name])
+            }
+            DefineMethod => {
+                let owner = self.json(ctx, x);
+                let name = self.json(ctx, y.ok_or_else(missing)?);
+                let function = self.json(ctx, z.ok_or_else(missing)?);
+                let none = self.service(ctx, I::JsonUndefined, vec![]);
+                let flags = put(self.block, mir::integer_constant(ctx, 32, 0), ctx);
+                self.effect(ctx, I::JsonDefine, vec![owner, name, function, none, flags]);
+                return Ok(None);
+            }
+            DefineClass => {
+                let class = self.json(ctx, x);
+                let prototype = self.service(ctx, I::JsonObject, vec![]);
+                let none = self.service(ctx, I::JsonUndefined, vec![]);
+                use mir::property_flags::{PERMANENT, READ_ONLY};
+                for (target, name, value, attrs) in [
+                    (class, "prototype", prototype, PERMANENT | READ_ONLY),
+                    (prototype, "constructor", class, 0),
+                ] {
+                    let property = self.text(ctx, name);
+                    let key = self.json(ctx, property);
+                    let flags = put(
+                        self.block,
+                        mir::integer_constant(ctx, 32, u64::from(attrs)),
+                        ctx,
+                    );
+                    self.effect(ctx, I::JsonDefine, vec![target, key, value, none, flags]);
+                }
+                prototype
+            }
+            LinkPrototype | HasPrototype => {
+                let receiver = self.json(ctx, x);
+                let prototype = self.json(ctx, y.ok_or_else(missing)?);
+                if matches!(op, LinkPrototype) {
+                    self.effect(ctx, I::JsonLinkPrototype, vec![receiver, prototype]);
+                    return Ok(None);
+                }
+                self.service(ctx, I::JsonHasPrototype, vec![receiver, prototype])
+            }
             HasBrand | InstanceOf => {
                 let receiver = self.json(ctx, x);
                 let name = self.display(ctx, y.ok_or_else(missing)?);
@@ -111,8 +153,19 @@ impl Code<'_> {
                     }
                 }
             }
-            Define | CopyProperties | DefineProperty | PropertyKey | OwnNames | OwnSymbols
-            | OwnDescriptor | GetPrototype | Join => {
+            SetIntegrity(flags) => {
+                let object = self.json(ctx, x);
+                let level = put(
+                    self.block,
+                    mir::integer_constant(ctx, 32, u64::from(flags)),
+                    ctx,
+                );
+                self.effect(ctx, I::JsonSetIntegrity, vec![object, level]);
+                return Ok(None);
+            }
+            Define | CopyProperties | DefineProperty | DefineProperties | SetPrototype
+            | IsSealed | IsFrozen | IsExtensible | SameValue | CopyKeys | Enumerable
+            | PropertyKey | OwnNames | OwnSymbols | OwnDescriptor | GetPrototype | Join => {
                 let mut args = vec![self.json(ctx, x)];
                 for v in [y, z].into_iter().flatten() {
                     args.push(self.json(ctx, v));
@@ -130,7 +183,27 @@ impl Code<'_> {
                         self.effect(ctx, kind, args);
                         return Ok(None);
                     }
-                    DefineProperty => self.service(ctx, I::JsonDefineProperty, args),
+                    DefineProperty | DefineProperties | SetPrototype => {
+                        let instruction = match op {
+                            DefineProperty => I::JsonDefineProperty,
+                            DefineProperties => I::JsonDefineProperties,
+                            _ => I::JsonSetPrototype,
+                        };
+                        self.service(ctx, instruction, args);
+                        return Ok(None);
+                    }
+                    IsSealed => self.service(ctx, I::JsonIsSealed, args),
+                    IsFrozen => self.service(ctx, I::JsonIsFrozen, args),
+                    IsExtensible => self.service(ctx, I::JsonIsExtensible, args),
+                    SameValue => {
+                        args.push(self.flag(ctx, true));
+                        self.service(ctx, I::JsonSameValue, args)
+                    }
+                    Enumerable => self.service(ctx, I::JsonEnumerableProperty, args),
+                    CopyKeys => {
+                        let keys = self.service(ctx, I::JsonCopyKeys, args);
+                        self.json(ctx, keys)
+                    }
                     PropertyKey => self.service(ctx, I::JsonPropertyKey, args),
                     OwnNames => self.service(ctx, I::JsonNames, args),
                     OwnSymbols => self.service(ctx, I::JsonSymbols, args),
@@ -173,6 +246,15 @@ impl Code<'_> {
                     }
                     None => self.service(ctx, I::JsonCreate, vec![proto]),
                 }
+            }
+            ConstructArray => {
+                let item = self.json(ctx, x);
+                let items = put(
+                    self.block,
+                    mir::ArrayNewOp::new(ctx, self.types.dynamic, vec![item]),
+                    ctx,
+                );
+                self.service(ctx, I::JsonArrayConstruct, vec![items])
             }
             ToObject | ObjectKeys | ForInKeys | ArrayIsArray => {
                 let f = match op {

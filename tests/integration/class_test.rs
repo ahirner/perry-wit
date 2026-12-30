@@ -470,3 +470,30 @@ export function run(x: number): number {
     );
     assert_eq!(program.number("run", 20.0), 42.0);
 }
+
+#[test]
+fn shared_read_respects_receiver_identity_and_own_overrides() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+class Base {
+    values: number[] = [];
+    set(n: number) { this.values.push(n); }
+    read() { return this.values[0]; }
+}
+class Shift extends Base {
+    read() { return super.read() + 10; }
+}
+function read(x: Base) { return x.read(); }
+export function run(n: number) {
+    const a = new Base(), b = new Shift(), same = a;
+    same.set(n);
+    b.set(1);
+    const before = read(b);
+    const alias: any = b;
+    alias.read = () => n * 2;
+    return read(a) + before + read(b);
+}
+"#,
+        &[("run", &[7.0], 32.0)],
+    )
+}

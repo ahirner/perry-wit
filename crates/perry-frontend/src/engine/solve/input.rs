@@ -1,3 +1,6 @@
+mod classes;
+use classes::{Classes, Scope};
+
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
     bindings::Event,
@@ -29,6 +32,7 @@ pub(super) struct ModuleIndex<'h> {
     imports: HashMap<&'h str, (perry_input::wit::ImportedFunction<'h>, Option<TemplateId>)>,
     methods: HashMap<(crate::engine::types::NameId, perry_input::Invocation, usize), Callee>,
     literals: perry_input::LiteralShapes<'h>,
+    classes: Classes<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
 }
@@ -48,7 +52,7 @@ enum ModuleBinding {
 
 #[derive(Clone, Copy)]
 pub(super) struct Definition<'h> {
-    receiver: bool,
+    scope: Scope<'h>,
     pub(super) asynchronous: bool,
     pub(super) name: &'h str,
     width: Option<Integer>,
@@ -59,7 +63,7 @@ pub(super) struct Definition<'h> {
 impl<'h> ModuleIndex<'h> {
     pub(super) fn new(hir: &'h super::Bodies) -> Self {
         let init = Definition {
-            receiver: false,
+            scope: Scope::Function,
             asynchronous: hir.has_top_level_await,
             name: "<init>",
             width: None,
@@ -76,6 +80,7 @@ impl<'h> ModuleIndex<'h> {
             bodies: vec![init],
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
             literals: perry_input::LiteralShapes::new(&hir.classes),
+            classes: Classes::new(&hir.classes),
         }
     }
 
@@ -127,7 +132,7 @@ impl<'h> ModuleIndex<'h> {
     fn prepare(&mut self, name: &'h str, body: Summary) -> TemplateId {
         let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
         self.bodies.push(Definition {
-            receiver: false,
+            scope: Scope::Function,
             asynchronous: body.asynchronous,
             name,
             width: None,
@@ -150,7 +155,12 @@ impl<'h> ModuleIndex<'h> {
         Ok(Address::Module(id))
     }
 
-    pub(super) fn initialize(&self, body: &mut Summary, types: &TypeTable) -> Result<()> {
+    pub(super) fn initialize(
+        &self,
+        body: &mut Summary,
+        ctx: &Context,
+        types: &mut TypeTable,
+    ) -> Result<()> {
         let old = body.effects.len();
         let publish = |body: &mut Summary, binding, at| -> Result<()> {
             let local = body.register();
@@ -180,9 +190,52 @@ impl<'h> ModuleIndex<'h> {
                 publish(body, ModuleBinding::Symbols(registered), registry)?;
             }
         }
+        let mut classes = HashMap::default();
+        let mut functions = HashMap::default();
         for (f, ty) in types.named_functions() {
             let at = body.fresh(ty);
             publish(body, ModuleBinding::Function(f), at)?;
+            if let Scope::Method(_) = self.bodies[f.index()].scope {
+                functions.insert(f, at);
+            }
+            if let Scope::Factory(owner) = self.bodies[f.index()].scope {
+                let prototype = body.compute(Expression::Run(
+                    perry_input::Routine::DefineClass,
+                    at,
+                    None,
+                    None,
+                ));
+                classes.insert(owner.id, (owner, at, prototype));
+            }
+        }
+        for &(owner, ctor, prototype) in classes.values() {
+            for (host, methods) in [(prototype, &owner.methods), (ctor, &owner.static_methods)] {
+                for f in methods {
+                    let Some((_, Some(template))) = self.functions.get(&f.id) else {
+                        continue;
+                    };
+                    let function = functions[template];
+                    let name = body.constant(types.literal(ctx, &f.name), Provenance::Scalar);
+                    body.compute(Expression::Run(
+                        perry_input::Routine::DefineMethod,
+                        host,
+                        Some(name),
+                        Some(function),
+                    ));
+                }
+            }
+            if let Some((_, parent, base)) =
+                self.classes.parent(owner).and_then(|p| classes.get(&p.id))
+            {
+                for (object, ancestor) in [(ctor, *parent), (prototype, *base)] {
+                    body.compute(Expression::Run(
+                        perry_input::Routine::LinkPrototype,
+                        object,
+                        Some(ancestor),
+                        None,
+                    ));
+                }
+            }
         }
         let prefix = body.effects.len() - old;
         if prefix == 0 {
@@ -206,13 +259,16 @@ impl<'h> ModuleIndex<'h> {
         Ok(())
     }
 
-    fn builtin(&mut self, name: &str) -> Result<TemplateId> {
-        let id = self
-            .source
+    fn script(&mut self, name: &str) -> Result<TemplateId> {
+        self.source
             .script(name)
             .and_then(|id| self.template_of_func(id))
-            .ok_or_else(|| Diagnostic::internal(format!("missing built-in {name}")))?;
-        self.bodies[id.index()].receiver = true;
+            .ok_or_else(|| Diagnostic::internal(format!("missing built-in {name}")))
+    }
+
+    fn builtin(&mut self, name: &str) -> Result<TemplateId> {
+        let id = self.script(name)?;
+        self.bodies[id.index()].scope = Scope::Builtin;
         Ok(id)
     }
 
@@ -221,7 +277,7 @@ impl<'h> ModuleIndex<'h> {
         Some(*slot.get_or_insert_with(|| {
             let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
             self.bodies.push(Definition {
-                receiver: false,
+                scope: Scope::Function,
                 asynchronous: f.is_async,
                 name: &f.name,
                 width: self.source.integer(&f.return_type),
@@ -230,23 +286,6 @@ impl<'h> ModuleIndex<'h> {
             });
             id
         }))
-    }
-
-    pub(super) fn next(
-        &mut self,
-        ctx: &Context,
-        types: &mut TypeTable,
-        compiled: usize,
-    ) -> Result<Option<Summary>> {
-        let Some(&view) = self.bodies.get(compiled) else {
-            return Ok(None);
-        };
-        if let Some(summary) = self.prepared.remove(&TemplateId(compiled as u32)) {
-            return Ok(Some(summary));
-        }
-        let mut input = Input::new(ctx, types, self);
-        input.project(view, None)?;
-        Ok(Some(input.finish()))
     }
 
     #[cfg(test)]
@@ -259,6 +298,27 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
+pub(super) fn summary(
+    index: &mut ModuleIndex<'_>,
+    ctx: &Context,
+    types: &mut TypeTable,
+    compiled: usize,
+) -> Result<Option<Summary>> {
+    let Some(&view) = index.bodies.get(compiled) else {
+        return Ok(None);
+    };
+    if let Some(summary) = index.prepared.remove(&TemplateId(compiled as u32)) {
+        return Ok(Some(summary));
+    }
+    let mut input = Input::new(ctx, types, index);
+    if let Scope::Factory(owner) = view.scope {
+        input.factory(owner)?;
+    } else {
+        input.project(view, None)?;
+    }
+    Ok(Some(input.finish()))
+}
+
 struct Input<'a, 'h> {
     ctx: &'a Context,
     types: &'a mut TypeTable,
@@ -269,7 +329,7 @@ struct Input<'a, 'h> {
     loops: usize,
     handler: Option<Register>,
     returns: Option<Integer>,
-    receiver: bool,
+    scope: Scope<'h>,
 }
 
 impl<'a, 'h> Input<'a, 'h> {
@@ -284,7 +344,7 @@ impl<'a, 'h> Input<'a, 'h> {
             loops: 0,
             handler: None,
             returns: None,
-            receiver: false,
+            scope: Scope::Function,
         }
     }
 
@@ -297,24 +357,11 @@ impl<'a, 'h> Input<'a, 'h> {
         self.body
     }
 
-    fn project(&mut self, view: Definition<'h>, captures: Option<&[LocalId]>) -> Result<()> {
-        self.body.asynchronous = view.asynchronous;
-        self.returns = view.width;
-        self.receiver = view.receiver;
-        let params = view.params.iter().filter(|p| p.arguments_object.is_none());
-        let mut next = u32::from(view.receiver || captures.is_some_and(|xs| !xs.is_empty()));
-        let count = params.clone().filter(|p| !p.is_rest).count() + next as usize;
+    fn signature(&mut self, n: usize, rest: bool) {
+        let count = n - usize::from(rest);
         self.body.arity = u32::try_from(count).expect("too many formal arguments");
         self.body.requests.resize(count, Ty::OPEN);
-        for &id in captures.unwrap_or_default() {
-            let var = self.local(id);
-            var.binding.record(Event::Declare {
-                value: true,
-                repeated: false,
-            });
-            var.imported = true;
-        }
-        if params.clone().any(|p| p.is_rest) {
+        if rest {
             let at = self.body.register();
             let items = self.body.register();
             self.body.rest = Some(items);
@@ -325,6 +372,26 @@ impl<'a, 'h> Input<'a, 'h> {
                 .member(at, Key::Fixed(Property::Element), Port::Write(items));
         }
         self.body.entry = self.body.effects.len();
+    }
+
+    fn parameters(&mut self, view: Definition<'h>, captures: Option<&[LocalId]>) {
+        self.body.asynchronous = view.asynchronous;
+        self.returns = view.width;
+        self.scope = view.scope;
+        let params = view.params.iter().filter(|p| p.arguments_object.is_none());
+        let mut next =
+            u32::from(view.scope.has_receiver() || captures.is_some_and(|xs| !xs.is_empty()));
+        let rest =
+            !matches!(view.scope, Scope::Constructor(..)) && params.clone().any(|p| p.is_rest);
+        self.signature(params.clone().count() + next as usize, rest);
+        for &id in captures.unwrap_or_default() {
+            let var = self.local(id);
+            var.binding.record(Event::Declare {
+                value: true,
+                repeated: false,
+            });
+            var.imported = true;
+        }
         for p in params {
             let at = next;
             next += 1;
@@ -338,8 +405,15 @@ impl<'a, 'h> Input<'a, 'h> {
             let v = narrow(&mut self.body, local.width, at);
             local.store(&mut self.body, v);
         }
+    }
+
+    fn project(&mut self, view: Definition<'h>, captures: Option<&[LocalId]>) -> Result<()> {
+        self.parameters(view, captures);
         if !self.block(view.body)? {
-            let result = self.body.constant(Ty::VOID, Provenance::Scalar);
+            let result = match self.scope {
+                Scope::Constructor(_, receiver) => receiver,
+                _ => self.body.constant(Ty::VOID, Provenance::Scalar),
+            };
             self.body.effects.push(Effect::Copy(result, Place::Result));
         }
         Ok(())
@@ -444,7 +518,12 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.expr(e)?;
                 }
                 Stmt::Return(value, _) => {
-                    let source = self.optional(value.as_ref())?;
+                    let source = match self.scope {
+                        Scope::Constructor(class, receiver) => {
+                            self.constructor_result(class, receiver, value.as_ref())?
+                        }
+                        _ => self.optional(value.as_ref())?,
+                    };
                     let source = if self.body.asynchronous {
                         self.body.resume(source, Suspension::Forward)
                     } else {
@@ -657,17 +736,25 @@ impl<'a, 'h> Input<'a, 'h> {
         let reg = if let Some(reg) = self.access(e, rhs, head) {
             reg
         } else if let Some(reference) = perry_input::Reference::bind(e, |child| self.expr(child))? {
-            if let perry_input::Reference {
-                object,
-                key: perry_input::MemberKey::Named(name, _),
-                access: perry_input::Access::Read,
-            } = &reference
-                && perry_input::collection_getter(name)
-            {
-                let target = self.method(None, name, 1)?;
-                self.body.call(target, vec![*object], None, self.handler)
-            } else {
-                self.body.project(reference, self.types)
+            use perry_input::{Access, Invocation, MemberKey};
+            match (&reference.key, &reference.access) {
+                (MemberKey::Named(name, _), Access::Read)
+                    if perry_input::collection_getter(name)
+                        || self.index.classes.has_method(Invocation::Get, name) =>
+                {
+                    let target = self.method(Invocation::Get, None, name, 1)?;
+                    self.body
+                        .call(target, vec![reference.object], None, self.handler)
+                }
+                (MemberKey::Named(name, _), Access::Assign(value))
+                    if self.index.classes.has_method(Invocation::Set, name) =>
+                {
+                    let target = self.method(Invocation::Set, None, name, 2)?;
+                    self.body
+                        .call(target, vec![reference.object, *value], None, self.handler);
+                    *value
+                }
+                _ => self.body.project(reference, self.types),
             }
         } else {
             self.operand(e, target)?
@@ -714,25 +801,25 @@ impl<'a, 'h> Input<'a, 'h> {
         if let Some(tail) = tail {
             self.body.spread(list, tail);
         }
+        Ok(self.length(list))
+    }
+
+    fn length(&mut self, list: Register) -> Register {
         let length = self.types.intern_name("length");
         let out = self.body.register();
         self.body
             .member(list, Key::Fixed(Property::Field(length)), Port::Read(out));
-        Ok(out)
+        out
     }
 
     fn method(
         &mut self,
+        invocation: perry_input::Invocation,
         method: Option<perry_input::Method<'_>>,
         name: &str,
         arity: usize,
     ) -> Result<Callee> {
         let key = self.types.intern_name(name);
-        let invocation = if method.is_some() {
-            perry_input::Invocation::Call
-        } else {
-            perry_input::Invocation::Get
-        };
         let instance = (key, invocation, arity);
         if let Some(t) = self.index.methods.get(&instance) {
             return Ok(t.clone());
@@ -745,16 +832,21 @@ impl<'a, 'h> Input<'a, 'h> {
             ..Default::default()
         };
         let mut own = signature();
-        let f = own.register();
-        own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
-        let result = if method.is_some() {
-            let args = std::iter::once(f).chain(1..count).collect();
-            own.callback(args, None, None)
+        let result = if invocation == perry_input::Invocation::Set {
+            own.member(0, Key::Fixed(Property::Field(key)), Port::Write(1));
+            1
         } else {
-            f
+            let f = own.register();
+            own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
+            if invocation == perry_input::Invocation::Call {
+                let args = std::iter::once(f).chain(1..count).collect();
+                own.callback(args, None, None)
+            } else {
+                f
+            }
         };
         let property = self.index.prepared_method(own, result);
-        let mut builtins = Vec::new();
+        let mut builtins = self.class_methods(invocation, name, count)?;
         use perry_mir::iteration::CollectionKind::{Map, Set};
         for kind in [Map, Set] {
             if let Some(script) = invocation.collection_script(kind, name) {
@@ -794,6 +886,26 @@ impl<'a, 'h> Input<'a, 'h> {
                         (count > 2).then_some(2),
                     ));
                     (Receiver::Native(ty), value)
+                }
+                perry_input::Method::Push(_) => {
+                    for value in 1..count {
+                        visitor.body.sequence(
+                            0,
+                            Property::Element,
+                            perry_mir::site::Sequence::Append,
+                            value,
+                        );
+                    }
+                    (Receiver::Array, visitor.length(0))
+                }
+                perry_input::Method::Text(op, _) => {
+                    let result = visitor.body.compute(Expression::Run(
+                        op,
+                        0,
+                        (count > 1).then_some(1),
+                        (count > 2).then_some(2),
+                    ));
+                    (Receiver::Array, result)
                 }
                 _ => return Err(Diagnostic::internal("method has no receiver selector")),
             };
@@ -964,19 +1076,42 @@ impl<'a, 'h> Input<'a, 'h> {
         use Expression::{Binary, Inspect, Print, Run};
         use perry_hir::ir::BinaryOp::Add;
         use perry_input::Method;
-        match perry_input::method(callee) {
-            Some(
-                method @ (Method::Collection(name, source)
-                | Method::Array(_, name, source)
-                | Method::Visit(_, name, source)
-                | Method::Headers(_, name, source)),
-            ) => {
-                let mut operands = Vec::with_capacity(args.len() + 1);
-                operands.push(self.expr(source)?);
-                let tail = self.arguments(&mut operands, args)?;
-                let target = self.method(Some(method), name, operands.len())?;
-                return Ok(self.body.call(target, operands, tail, self.handler));
-            }
+        if let Expr::PropertyGet {
+            object, property, ..
+        } = callee
+            && let Expr::ClassRef(name) = &**object
+            && let Some(method) = self.index.classes.static_method(name, property)
+        {
+            return self.static_call(method, args);
+        }
+        let method = perry_input::method(callee);
+        if let Expr::PropertyGet {
+            object: source,
+            property: name,
+            ..
+        } = callee
+            && (matches!(
+                method,
+                Some(
+                    Method::Collection(..)
+                        | Method::Array(..)
+                        | Method::Visit(..)
+                        | Method::Headers(..)
+                )
+            ) || self
+                .index
+                .classes
+                .has_method(perry_input::Invocation::Call, name)
+                && !matches!(method, Some(Method::Print(_))))
+        {
+            let mut operands = Vec::with_capacity(args.len() + 1);
+            operands.push(self.expr(source)?);
+            let tail = self.arguments(&mut operands, args)?;
+            let target =
+                self.method(perry_input::Invocation::Call, method, name, operands.len())?;
+            return Ok(self.body.call(target, operands, tail, self.handler));
+        }
+        match method {
             Some(Method::Text(f, obj)) => {
                 let r = self.expr(obj)?;
                 let mut params = [None; 2];
@@ -1023,7 +1158,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 let list = self.expr(e)?;
                 return self.append(list, args);
             }
-            None => {}
+            _ => {}
         }
         let name = match callee {
             Expr::FuncRef(f) => self.index.functions.get(f).map(|(f, _)| f.name.as_str()),
@@ -1031,8 +1166,9 @@ impl<'a, 'h> Input<'a, 'h> {
             _ => None,
         };
         use perry_input::Helper;
-        if let Some(h) = name.and_then(perry_input::helper)
-            && (self.receiver || !matches!(h, Helper::ObjectReceiver))
+        if let Some(h) =
+            perry_input::external_helper(callee).or_else(|| name.and_then(perry_input::helper))
+            && (self.scope.has_receiver() || !matches!(h, Helper::ObjectReceiver))
         {
             let mut operands = [None; 4];
             let mut view = None;
@@ -1286,6 +1422,20 @@ impl<'a, 'h> Input<'a, 'h> {
         }
     }
 
+    fn list(&mut self, items: &'h [Expr]) -> Result<Register> {
+        let list = self.body.fresh(self.types.list_literal());
+        for (i, item) in items.iter().enumerate() {
+            let value = self.expr(item)?;
+            self.body.sequence(
+                list,
+                Property::item(i),
+                perry_mir::site::Sequence::Append,
+                value,
+            );
+        }
+        Ok(list)
+    }
+
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
         use perry_input::Routine::*;
         if let Some(op) = self.records.action(e) {
@@ -1334,7 +1484,25 @@ impl<'a, 'h> Input<'a, 'h> {
         }
         let run = |op, x| Expression::Run(op, x, None, None);
         let op = match e {
-            Expr::This if self.receiver => return Ok(0),
+            Expr::ScopedTemp { id, value, body } => {
+                let v = self.expr(value)?;
+                let saved = self.locals.remove(id);
+                let local = Local::resolve(&mut self.locals, &mut self.body, *id);
+                local.binding.record(Event::Declare {
+                    value: true,
+                    repeated: false,
+                });
+                local.store(&mut self.body, v);
+                let result = self.expecting(body, target, None)?;
+                if let Some(local) = self.locals.remove(id) {
+                    local.finish(&mut self.body, self.index.source.declarations(), *id);
+                }
+                if let Some(previous) = saved {
+                    self.locals.insert(*id, previous);
+                }
+                return Ok(result);
+            }
+            Expr::This => return self.scope.receiver(),
             Expr::Await(inner, _) => {
                 let result = self.expr(inner)?;
                 return Ok(self.body.resume(result, Suspension::Await(self.handler)));
@@ -1359,7 +1527,7 @@ impl<'a, 'h> Input<'a, 'h> {
             } => {
                 return self.closure(
                     Definition {
-                        receiver: false,
+                        scope: Scope::Function,
                         asynchronous: *is_async,
                         name: "<closure>",
                         width: None,
@@ -1411,6 +1579,16 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::Object(entries) => {
                 return self.object(target, entries.iter().map(|(n, e)| (n.as_str(), e)));
             }
+            Expr::ClassRef(_)
+            | Expr::ClassMethodHome { .. }
+            | Expr::ObjectSuperMethodCall { .. }
+            | Expr::SuperMethodCall { .. }
+            | Expr::SuperCall(..)
+            | Expr::RegisterClassParentDynamic { .. }
+            | Expr::StaticFieldGet { .. }
+            | Expr::StaticFieldSet { .. }
+            | Expr::StaticMethodCall { .. }
+            | Expr::NewDynamic { .. } => return self.class_operand(e),
             Expr::New {
                 class_name,
                 args,
@@ -1422,6 +1600,13 @@ impl<'a, 'h> Input<'a, 'h> {
                         target,
                         fields.iter().zip(args).map(|(f, e)| (f.name.as_str(), e)),
                     );
+                }
+                if class_name.as_str() == "Array" {
+                    if let [arg] = args.as_slice() {
+                        let value = self.expr(arg)?;
+                        return Ok(self.body.compute(run(ConstructArray, value)));
+                    }
+                    return self.list(args);
                 }
                 if class_name.as_str() == "Headers" {
                     let init = args.first().map(|arg| self.expr(arg)).transpose()?;
@@ -1435,21 +1620,9 @@ impl<'a, 'h> Input<'a, 'h> {
                         _ => self.body.fresh(self.types.headers(self.ctx)),
                     });
                 }
-                unimplemented!("project a constructor call")
+                return self.construct_class(class_name, args);
             }
-            Expr::Array(items, _) => {
-                let list = self.body.fresh(self.types.list_literal());
-                for (i, item) in items.iter().enumerate() {
-                    let value = self.expr(item)?;
-                    self.body.sequence(
-                        list,
-                        Property::item(i),
-                        perry_mir::site::Sequence::Append,
-                        value,
-                    );
-                }
-                return Ok(list);
-            }
+            Expr::Array(items, _) => return self.list(items),
             Expr::IteratorToArray(value) => {
                 let source = self.expr(value)?;
                 let list = self.body.fresh(self.types.list_literal());
@@ -1614,11 +1787,20 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
             }
             Expr::InstanceOf {
-                expr,
-                ty,
-                ty_expr: None,
-                ..
-            } => {
+                expr, ty, ty_expr, ..
+            } if self.index.classes.contains(ty) => {
+                let v = self.expr(expr)?;
+                let constructor = if let Some(rhs) = ty_expr {
+                    self.expr(rhs)?
+                } else {
+                    self.class_value(self.index.classes.get(ty)?)?
+                };
+                let prototype = self.prototype(constructor);
+                Expression::Run(HasPrototype, v, Some(prototype), None)
+            }
+            Expr::InstanceOf {
+                expr, ty, ty_expr, ..
+            } if perry_input::global_constructor(ty, ty_expr.as_deref()) => {
                 let v = self.expr(expr)?;
                 let name = self.literal(&Expr::String(ty.clone().into()))?;
                 Expression::Run(InstanceOf, v, Some(name), None)
@@ -1655,12 +1837,68 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::ObjectGetOwnPropertyDescriptor(x, k) => {
                 Expression::Run(OwnDescriptor, self.expr(x)?, Some(self.expr(k)?), None)
             }
-            Expr::ObjectDefineProperty(x, k, d) => Expression::Run(
-                DefineProperty,
-                self.expr(x)?,
-                Some(self.expr(k)?),
-                Some(self.expr(d)?),
-            ),
+            Expr::ObjectDefineProperty(x, k, d) => {
+                let obj = self.expr(x)?;
+                let k = self.expr(k)?;
+                let d = self.expr(d)?;
+                self.body
+                    .compute(Expression::Run(DefineProperty, obj, Some(k), Some(d)));
+                return Ok(obj);
+            }
+            Expr::ObjectDefineProperties(x, d) | Expr::ObjectSetPrototypeOf(x, d) => {
+                let obj = self.expr(x)?;
+                let d = self.expr(d)?;
+                let op = if matches!(e, Expr::ObjectDefineProperties(..)) {
+                    DefineProperties
+                } else {
+                    SetPrototype
+                };
+                self.body.compute(Expression::Run(op, obj, Some(d), None));
+                return Ok(obj);
+            }
+            Expr::ObjectFreeze(x) | Expr::ObjectSeal(x) | Expr::ObjectPreventExtensions(x) => {
+                use perry_mir::integrity;
+                let flags = match e {
+                    Expr::ObjectFreeze(_) => integrity::FROZEN,
+                    Expr::ObjectSeal(_) => integrity::SEALED,
+                    _ => integrity::NON_EXTENSIBLE,
+                };
+                let obj = self.expr(x)?;
+                self.body.compute(run(SetIntegrity(flags), obj));
+                return Ok(obj);
+            }
+            Expr::ObjectAssign { target, sources } => {
+                let target = self.expr(target)?;
+                let inputs = sources
+                    .iter()
+                    .map(|arg| self.expr(arg))
+                    .collect::<Result<Vec<_>>>()?;
+                self.body.compute(run(RequireObject, target));
+                let object = self.body.compute(run(ToObject, target));
+                let copy = self.index.script("copyProperties")?;
+                for input in inputs {
+                    self.body.call(
+                        Callee::Direct(copy),
+                        vec![object, input],
+                        None,
+                        self.handler,
+                    );
+                }
+                return Ok(object);
+            }
+            Expr::ObjectIs(x, y) => {
+                Expression::Run(SameValue, self.expr(x)?, Some(self.expr(y)?), None)
+            }
+            Expr::ObjectIsFrozen(x) => run(IsFrozen, self.expr(x)?),
+            Expr::ObjectIsSealed(x) => run(IsSealed, self.expr(x)?),
+            Expr::ObjectIsExtensible(x) => run(IsExtensible, self.expr(x)?),
+            Expr::StructuredClone { value, options } if matches!(&**options, Expr::Undefined) => {
+                let x = self.expr(value)?;
+                let clone = self.index.script("cloneData")?;
+                return Ok(self
+                    .body
+                    .call(Callee::Direct(clone), vec![x], None, self.handler));
+            }
             Expr::ObjectGetPrototypeOf(x) => run(GetPrototype, self.expr(x)?),
             Expr::ObjectCoerce(x) => run(ToObject, self.expr(x)?),
             Expr::ObjectKeys(x) => run(ObjectKeys, self.expr(x)?),

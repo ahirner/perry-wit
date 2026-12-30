@@ -19,8 +19,14 @@ impl Names {
 use crate::{index::history, transfer::listeners};
 type Objects=Seq<OriginId>;
 type Log=Seq<Fact>;
-type Batch=Seq<(PortId,Payload)>;
-type Entries=ISet<(PortId,Datum)>;
+pub(super) type Batch=Seq<(PortId,Payload)>;
+type Entries=Seq<(PortId,Datum)>;
+pub(super) open spec fn stamp(b:Batch)->Seq<Word>{b.map_values(|e:(PortId,Payload)|e.0.word(e.1))}
+proof fn separate(a:(PortId,Payload),b:(PortId,Payload))
+    requires a.0.word(a.1)==b.0.word(b.1)
+    ensures a==b
+{}
+
 broadcast use {vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 impl Payload {
     spec fn legal(self,n:nat)->bool {
@@ -37,41 +43,34 @@ spec fn covered(b:Batch,n:nat)->bool {
     forall |i:int| 0<=i<b.len() ==> (#[trigger] b[i]).1.legal(n)
 }
 spec fn values(b:Batch,x:Objects)->Entries {
-    b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(x))).to_iset()
+    b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(x)))
 }
 spec fn datum(f:Fact)->Datum{match f {Fact::Publish(_,x)=>x,_=>arbitrary()}}
 spec fn loads(p:PortId,r:Log)->Entries {
-    r.map_values(|f:Fact|(p,datum(f))).to_iset()
-}
-proof fn more(b:Batch,x:Objects,y:Objects,p:PortId,d:Datum,v:Payload,r:Log,a:Slot)
-    requires covered(b,x.len()),x.is_prefix_of(y),v.legal(y.len()),v.read(y)==d
-    ensures covered(b.push((p,v)),y.len()),values(b.push((p,v)),y)==values(b,x).insert((p,d)),
-        loads(p,r.push(Fact::Publish(a,d)))==loads(p,r).insert((p,d))
-{
-    broadcast use Seq::<_>::lemma_push_map_commute,Seq::<_>::lemma_prefix_index_eq;
-    assert(b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(y))) =~= b.map_values(|e:(PortId,Payload)|(e.0,e.1.read(x))));
-    assert(values(b.push((p,v)),y) =~= values(b,x).insert((p,d)));
-    assert(loads(p,r.push(Fact::Publish(a,d))) =~= loads(p,r).insert((p,d)));
+    r.map_values(|f:Fact|(p,datum(f)))
 }
 
-type Roots=Seq<(u32,Slot)>;
-pub(super) open spec fn subscribed(t:Transfer,a:Roots,n:nat,r:Reader)->bool {
-    forall |i:int| 0<=i<n ==> t.watchers().contains((Node::Slot((#[trigger] a[i]).1),r))
+spec fn transport(s:Entries,n:Names,x:Objects)->Entries {
+    s.map_values(|e:(PortId,Datum)| (e.0, match e.1.object() {
+        Some(id)=>e.1.on(x[n.ids@[id.0] as int]),
+        None=>e.1,
+    }))
 }
+type Roots=Seq<(u32,Slot)>;
 pub(super) open spec fn returns(a:Roots)->bool {
     forall |i:int| 0<=i<a.len() ==> (#[trigger] a[i]).0<3
 }
 struct Query {data:Entries,reads:ISet<Node>}
 impl Query {
-    spec fn empty()->Self {Self{data:ISet::empty(),reads:ISet::empty()}}
     spec fn watch(self,n:Node)->Self { Self{reads:self.reads.insert(n),..self} }
     spec fn column(self,h:Log,p:PortId,k:Slot)->Self {
         let n=Node::Slot(k);
-        Self {data:self.data.union(loads(p,history(h,n))),..self.watch(n)}
+        Self {data:self.data+loads(p,history(h,n)),..self.watch(n)}
     }
-    spec fn args(h:Log,r:Roots)->Self decreases r.len() {
-        if r.len()==0 {Self::empty()} else {
-            Self::args(h,r.drop_last()).column(h,PortId::Register(r.last().0),r.last().1)
+    spec fn args(h:Log,r:Roots)->Self {
+        Self {
+            data:r.flat_map(|a:(u32,Slot)|loads(PortId::Register(a.0),history(h,Node::Slot(a.1)))),
+            reads:r.map_values(|a:(u32,Slot)|Node::Slot(a.1)).to_iset(),
         }
     }
     spec fn fields(self,h:Log,i:usize,m:usize,w:Log)->Self decreases w.len() {
@@ -90,58 +89,62 @@ impl Query {
             self.scan(h,x.drop_last(),m).watch(n).fields(h,(x.len()-1) as usize,m,history(h,n))
         }
     }
-    spec fn records(self,a:Transfer,b:Transfer,r:Reader,seed:Names,x:Names,out:Interface,args:Roots,n:nat)->bool {
-        &&& owned(a,b,r) && a.steady(b) && a.ready==b.ready
+    spec fn records(self,a:Transfer,b:Transfer,r:Reader,seed:Names,x:Names,out:Interface,args:Roots)->bool {
+        &&& self.tracks(a,b,r)
         &&& seed.objects@.is_prefix_of(x.objects@) && out.fits(returns(args),x.objects@.len())
-        &&& subscribed(b,args,n,r)
-        &&& seed.objects@.len()==0 ==> introduced(out.0@,x.objects@.len())
-        &&& self.tracks(a,b,r) && self.seen(out.0@,x,b,r)
+        &&& introduced(out.0@,seed.objects@.len(),x.objects@.len())
+        &&& x.valid() && values(out.0@,x.objects@)==self.data
     }
     spec fn tracks(self,t:Transfer,z:Transfer,r:Reader)->bool {
-        forall |k:Node| #[trigger] z.watchers().contains((k,r)) ==
-            (t.watchers().contains((k,r)) || self.reads.contains(k))
+        &&& t.steady(z) && t.ready==z.ready
+        &&& forall |k:Node,s:Reader| #[trigger] z.watchers().contains((k,s)) ==
+            (t.watchers().contains((k,s)) || s==r && self.reads.contains(k))
     }
-    spec fn seen(self,b:Batch,n:Names,t:Transfer,r:Reader)->bool {
-        &&& covered(b,n.objects@.len()) && n.valid()
-        &&& values(b,n.objects@)==self.data
-        &&& forall |k:Node| self.reads.contains(k) ==> #[trigger] listeners(t.readers@).contains((k,r))
+    spec fn capture(t:Transfer,x:Names,a:Roots,m:usize)->Self {
+        Self::args(t.history(),a).scan(t.history(),x.objects@,m)
     }
 }
 impl PortId {
-    spec fn parent(self) -> Option<usize> {
-        match self { Self::Register(_) => None, Self::Field(i,_) => Some(i) }
+    spec fn parent(self,base:nat) -> Option<usize> {
+        match self { Self::Register(_) => None, Self::Field(i,_) => if i<base {None} else {Some(i)} }
     }
 }
 
-spec fn introduced(b:Batch,n:nat)->bool {
-    forall |i:usize,z:Batch| i<n && b.is_prefix_of(z) ==> #[trigger] crate::law::reachable(edges(z),i)
+spec fn introduced(b:Batch,base:nat,n:nat)->bool {
+    forall |i:usize,z:Batch| base<=i<n && b.is_prefix_of(z) ==> #[trigger] crate::law::reachable(edges(z,base),i)
 }
-spec fn edges(b:Batch) -> crate::law::Rule<usize> {
+spec fn edges(b:Batch,base:nat) -> crate::law::Rule<usize> {
     |i:usize, from:Option<usize>| exists |j:int| 0<=j<b.len() && {
         let (port,x)=#[trigger] b[j];
-        port.parent()==from && (x matches Payload::Reference(_,k) && k==i)
+        port.parent(base)==from && (x matches Payload::Reference(_,k) && k==i)
     }
 }
 impl Interface {
-    /// Every object in the request has a finite path from an actual argument.
-    pub(super) closed spec fn rooted(self,n:nat)->bool {
-        forall |i:usize| i<n ==> #[trigger] crate::law::reachable(edges(self.0@),i)
+    /// Every new identity has a finite path from a root or a previously named object.
+    pub(super) closed spec fn rooted(self,base:nat,n:nat)->bool {
+        forall |i:usize| base<=i<n ==> #[trigger] crate::law::reachable(edges(self.0@,base),i)
     }
 
     pub(super) open spec fn observed(self,t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {
-        &&& t.steady(z) && t.ready==z.ready && owned(t,z,r) && subscribed(z,a,a.len(),r)
+        &&& t.steady(z) && t.ready==z.ready
+        &&& owned(t,z,r) && Self::dependencies(t,z,x,a,m,r)
         &&& x.valid() && self.fits(returns(a),x.objects@.len())
-        &&& self.captures(z,x,a,m,r) && Self::dependencies(t,z,x,a,m,r)
+        &&& self.captures(z,x,a,m,r)
     }
     pub(super) closed spec fn dependencies(t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {
-        Query::args(t.history(),a).scan(t.history(),x.objects@,m).tracks(t,z,r)
+        Query::capture(t,x,a,m).tracks(t,z,r)
     }
     pub(super) proof fn still(self,t:Transfer,z:Transfer,x:Names,a:Roots,m:usize,r:Reader)
         requires self.captures(t,x,a,m,r),t.history()==z.history(),t.watchers()<=z.watchers()
         ensures self.captures(z,x,a,m,r)
     {}
     pub(super) closed spec fn captures(self,t:Transfer,x:Names,a:Roots,m:usize,r:Reader)->bool {
-        Query::args(t.history(),a).scan(t.history(),x.objects@,m).seen(self.0@,x,t,r)
+        let q=Query::capture(t,x,a,m);
+        &&& x.valid() && covered(self.0@,x.objects@.len()) && values(self.0@,x.objects@)==q.data
+        &&& forall |k:Node| q.reads.contains(k) ==> #[trigger] listeners(t.readers@).contains((k,r))
+        &&& forall |i:InstanceId,e:Return,y:Objects,s:Store,f:Facts,g:Facts|
+            y.len()>=x.objects@.len() && #[trigger] self.sent(i,e,y,s,f,g) ==>
+                Target{frame:i,exits:e,x:y}.produces(transport(q.data,x,y),s.atoms@,f,g)
     }
 }
 }
@@ -267,8 +270,8 @@ impl Target {
             }
         }
     }
-    spec fn delivered(self,b:Batch,m:Atoms,z:Facts)->bool {
-        forall |i:int| 0<=i<b.len() ==> {let (p,v)=#[trigger] b[i];self.sends(p,v.read(self.x),m,z)}
+    spec fn produces(self,rows:Entries,m:Atoms,q:Facts,y:Facts)->bool {
+        generated(q,y,|z:Facts| rows.all(|e:(PortId,Datum)|self.sends(e.0,e.1,m,z)))
     }
 }
 impl Interface {
@@ -283,8 +286,7 @@ impl Interface {
         requires self.0@.len()==0 || self.fits(exit,n),n<=m ensures self.fits(exit,m),self.fits(false,m)
     {}
     pub(super) closed spec fn sent(self,dst:InstanceId,exits:Return,x:Objects,m:Store,q:Facts,y:Facts)->bool {
-        let t=Target{frame:dst,exits,x};
-        generated(q,y,|z:Facts|t.delivered(self.0@,m.atoms@,z))
+        Target{frame:dst,exits,x}.produces(values(self.0@,x),m.atoms@,q,y)
     }
 }
 }

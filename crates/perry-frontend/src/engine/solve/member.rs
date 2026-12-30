@@ -129,7 +129,7 @@ impl Value {
     pub(super) fn identity(self) -> Option<Object> {
         match self.origin {
             Provenance::Object(id) => Some(Object::Local(id)),
-            Provenance::Open => Some(Object::Exposed),
+            Provenance::Open | Provenance::Inherited(..) => Some(Object::Exposed),
             _ => None,
         }
     }

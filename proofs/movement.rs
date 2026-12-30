@@ -33,7 +33,7 @@ pub enum Bits {
     Case(usize,TypeHandle,Box<Bits>),
     Fault,
 }
-pub struct Image { pub ty:TypeHandle,pub bits:Bits, pub code:Seq<Step> }
+pub struct Image { pub ty:TypeHandle,pub bits:Bits, pub code:Seq<Operation> }
 impl Bits {
     pub open spec fn promote(self)->Bits { match self {Bits::Small(n)=>Bits::Float(n),_=>Bits::Fault} }
     pub open spec fn read(self)->Bits decreases self {
@@ -56,82 +56,77 @@ impl Image {
     }
 }
 impl Payload {
-    pub open spec fn compiled(self,x:Image,a:TypeHandle,b:TypeHandle)->Image decreases 1int {
+    pub open spec fn update(self,x:Bits,a:TypeHandle)->Bits {
         match self {
-            Payload::Empty|Payload::Keep=>x,
-            Payload::View=>Step::View(b).perform(x),
-            Payload::Number=>Step::Float(b).perform(x),
-            Payload::Boxed=>Step::Graph(b).perform(x),
-            Payload::Inject{case,payload:y}=>Step::Inject(case,b).perform(if a==y {x}else{Step::Float(y).perform(x)}),
+            Payload::Empty=>Bits::Fault,
+            Payload::Keep|Payload::View=>x,
+            Payload::Number=>x.promote(),
+            Payload::Boxed=>Bits::Graph(Box::new(x)),
+            Payload::Inject{case,payload:p}=>Bits::Case(case,p,Box::new(if a==p{x}else{x.promote()})),
         }
     }
 }
-impl Step {
-    pub open spec fn perform(self,x:Image)->Image decreases if self is Map {2int} else {0int} {
+impl Operation {
+    pub open spec fn perform(self,x:Image)->Image {
+        use Operation::*;
         let put=|ty,bits|Image{ty,bits,code:x.code.push(self)};
         if x.bits is Bypass {put(x.ty,x.bits)} else { match self {
-            Step::Graph(t)=>put(t,Bits::Graph(Box::new(x.bits))),
-            Step::Open(t,n)=>put(t,match x.bits {
+            Apply(Step::Graph(t))=>put(t,Bits::Graph(Box::new(x.bits))),
+            Apply(Step::Open(t,n))=>put(t,match x.bits {
                 Bits::Graph(v)=>match (*v,n) { (Bits::Float(i),Some(_))=>Bits::Small(i),_=>*v },
                 _=>Bits::Fault,
             }),
-            Step::Float(t)=>put(t,x.bits.promote()),
-            Step::Integer(t)=>put(t,match x.bits {Bits::Float(n)=>Bits::Small(n), _=>Bits::Fault}),
-            Step::View(t)|Step::Wrap(t)|Step::Extend(t)=>put(t,x.bits),
-            Step::Inject(i,t)=>put(t,Bits::Case(i,x.ty,Box::new(x.bits))),
-            Step::Map{states,source,target,payload}=>put(target,match x.bits {
+            Apply(Step::Float(t))=>put(t,x.bits.promote()),
+            Apply(Step::Integer(t))=>put(t,match x.bits {Bits::Float(n)=>Bits::Small(n), _=>Bits::Fault}),
+            Apply(Step::View(t)|Step::Wrap(t)|Step::Extend(t))=>put(t,x.bits),
+            Apply(Step::Inject(i,t))=>put(t,Bits::Case(i,x.ty,Box::new(x.bits))),
+            Map(OptionalMap{states,source,target,payload})=>put(target,match x.bits {
                 Bits::Missing(a) if crate::absence::holds(Some(states),a)=>x.bits,
-                _ if payload is Empty=>Bits::Fault,
-                _=>payload.compiled(Image{ty:source,..x},source,target).bits,
+                _=>payload.update(x.bits,source),
             }),
         }}
     }
 }
 impl Packing {
-    pub open spec fn output(self,x:Image,t:TypeHandle)->Option<Image> {
-        use Bits::*;
-        if x.bits is Bypass || x.bits is Fault {None} else {match self {
-            Packing::Alias if x.ty==t=>Some(x),
-            Packing::Dynamic=>Some(Step::Graph(t).perform(x)),
-            Packing::RecoverInteger(m) if m.source==x.ty && m.target==t && x.bits is Float=>Some(Step::Integer(t).perform(x)),
-            Packing::Open{read,graph,number} if read.source==x.ty && read.target==t=>{
-                let g=match graph{Some(h)=>Step::Graph(h).perform(x),None=>x};
-                if g.bits matches Graph(v) && !(*v is Fault || *v is Bypass)
-                    && (number is None || *v is Small || *v is Float) {
-                    Some(Step::Open(t,number).perform(g))
-                } else {None}
-            },
-            Packing::Change{from,into,payload} if from.absent.le(into.absent)
-                && (from.absent is Some || from.present==x.ty) && (into.absent is Some || into.present==t)=>{
-                let accepted=match x.bits {
-                    Missing(a)=>crate::absence::holds(from.absent,a),
-                    _=>match payload {
-                        Payload::Empty=>false,
-                        Payload::Keep=>from.present==into.present,
-                        Payload::Number=>x.bits is Small,
-                        Payload::Inject{case,payload:b}=>from.present==b || x.bits is Small,
-                        _=>true,
-                    },
+    pub open spec fn run_on(self,x:Image)->Image {
+        use Operation::*;
+        match self {
+            Packing::Empty=>x,
+            Packing::Map(m)=>Map(m).perform(x),
+            Packing::Steps{prepare,action,wrap}=>{
+                let a=match prepare {
+                    Some(Prepare::Float(t))=>Apply(Step::Float(t)).perform(x),
+                    Some(Prepare::Box(t))=>Apply(Step::Graph(t)).perform(x),
+                    None=>x,
                 };
-                if !accepted {None} else if let Some(states)=from.absent {
-                    let op=if payload is Keep {Step::Extend(t)} else {Step::Map{states,source:from.present,target:t,payload}};
-                    Some(op.perform(x))
-                } else {
-                    let y=payload.compiled(x,from.present,into.present);
-                    Some(if into.absent is Some {Step::Wrap(t).perform(y)}else{y})
-                }
-            },
-            _=>None,
-        }}
+                let b=match action {Some(op)=>Apply(op).perform(a),None=>a};
+                match wrap {Some(t)=>Apply(Step::Wrap(t)).perform(b),None=>b}
+            }
+        }
     }
-    pub open spec fn admits(self,x:Image,t:TypeHandle)->bool { self.output(x,t) is Some }
+    pub open spec fn admits(self,x:Image,t:TypeHandle)->bool {
+        let y=self.run_on(x);
+        &&& !(x.bits is Fault || x.bits is Bypass || y.bits is Fault || y.bits is Bypass)
+        &&& !(self is Empty) && y.ty==t && y.bits.read()==x.bits.read()
+        &&& self==Packing::only(Some(Step::Graph(t))) ==> Operation::Apply(Step::Open(x.ty,None)).perform(y).bits==x.bits
+        &&& matches!(self,Packing::Steps{action:Some(Step::Float(_)),..}|Packing::Map(OptionalMap{payload:Payload::Number,..})) && !(x.bits is Missing)
+            ==> Operation::Apply(Step::Integer(x.ty)).perform(y).bits==x.bits
+    }
     pub open spec fn recovers(self,x:Image,t:TypeHandle,y:Image)->bool {
-        let back=Movement{source:t,target:x.ty};
-        let restores=|p:Packing|p.output(y,x.ty) matches Some(v) && v.bits==x.bits;
-        &&& y.ty==t && self.output(x,t)==Some(y) && y.bits.read()==x.bits.read()
-        &&& self is Dynamic ==> restores(Packing::Open{read:back,graph:None,number:None})
-        &&& (self matches Packing::Change{payload:Payload::Number,..} && !(x.bits is Missing))
-            ==> restores(Packing::RecoverInteger(back))
+        self.admits(x,t) && y==self.run_on(x)
+    }
+}
+impl Payload {
+    pub open spec fn plan(self,a:TypeHandle,b:TypeHandle,wrap:Option<TypeHandle>)->Packing {
+        let prepare=if let Payload::Inject{payload:p,..}=self {if p!=a {Some(Prepare::Float(p))}else{None}}else{None};
+        let action=match self {
+            Payload::Empty|Payload::Keep=>None,
+            Payload::Number=>Some(Step::Float(b)),
+            Payload::View=>Some(Step::View(b)),
+            Payload::Boxed=>Some(Step::Graph(b)),
+            Payload::Inject{case,..}=>Some(Step::Inject(case,b)),
+        };
+        if self is Empty {Packing::Empty}else{Packing::Steps{prepare,action,wrap}}
     }
 }
 
@@ -142,7 +137,7 @@ pub trait Description: Sized {
     spec fn variant(self,a:TypeHandle,b:TypeHandle)->Option<usize>;
 }
 impl Payload {
-    spec fn carries<L:Description>(self,l:L,r:RegisterTypes,a:TypeHandle,b:TypeHandle)->bool {
+    pub open spec fn carries<L:Description>(self,l:L,r:RegisterTypes,a:TypeHandle,b:TypeHandle)->bool {
         let n=if a==r.integer {r.number} else {a};
         match self {
             Payload::Keep=>a==b,
@@ -188,11 +183,11 @@ impl Movement {
         &&& v matches Bits::Missing(m) ==> crate::absence::holds(l.shape(self.target).absent,m)
     }
 
-    pub open spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
+    pub closed spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
         &&& self.target!=r.never ==> (p matches Some(k) && (forall |x:Image|
             #[trigger] self.result_fits(l,r,x) ==> k.admits(x,self.target)))
         &&& if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target && self.source!=r.dynamic {
-            p==Some(Packing::RecoverInteger(self))
+            p==Some(Packing::only(Some(Step::Integer(self.target))))
         } else if self.opens(r) || (self.target!=r.never && self.preserves(l,r,None)) {
             p==Some(self.projection(r))
         } else {
@@ -201,29 +196,25 @@ impl Movement {
     }
 
     pub open spec fn projection(self,r:RegisterTypes)->Packing {
-        Packing::Open{read:self,graph:if self.source==r.dynamic {None}else{Some(r.dynamic)},
-            number:if self.target==r.integer{Some(r.number)}else{None}}
+        Packing::Steps{prepare:if self.source==r.dynamic {None}else{Some(Prepare::Box(r.dynamic))},
+            action:Some(Step::Open(self.target,if self.target==r.integer{Some(r.number)}else{None})),wrap:None}
     }
 
     pub open spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,p:Option<Packing>)->bool {
-        &&& (p matches Some(Packing::Alias))==(self.source==self.target)
-        &&& self.target==r.dynamic ==> p.is_some()
-        &&& self.matches_layout(l,r,p)
-        &&& p matches Some(k) ==> (forall |x:Image| #[trigger] self.inhabits(l,r,x) ==> k.admits(x,self.target))
-    }
-
-    pub closed spec fn matches_layout<L:Description>(self,l:L,r:RegisterTypes,x:Option<Packing>)->bool {
         let f=l.shape(self.source);
         let t=l.shape(self.target);
         let a=f.present;
         let b=t.present;
-        match x {
-            None=>f.absent.le(t.absent) ==> forall |p:Payload| !#[trigger] p.carries(l,r,a,b),
-            Some(Packing::RecoverInteger(_)|Packing::Open{..})=>false,
-            Some(Packing::Dynamic)=>self.target==r.dynamic,
-            Some(Packing::Change{from,into,payload})=>from==f && into==t && f.absent.le(t.absent) && payload.carries(l,r,a,b),
-            _=>true,
-        }
+        let k=self.target;
+        &&& if self.source==k {p==Some(Packing::only(None))} else if k==r.dynamic {p==Some(Packing::only(Some(Step::Graph(k))))}
+            else if let Some(v)=p {
+                f.absent.le(t.absent) &&
+                    exists |op:Payload| #[trigger] op.carries(l,r,a,b) && v==match f.absent {
+                        Some(states)=>if op is Keep {Packing::only(Some(Step::Extend(k)))}else{Packing::Map(OptionalMap{states,source:a,target:k,payload:op})},
+                        None=>op.plan(a,b,if t.absent is Some{Some(k)}else{None}),
+                    }
+            } else {f.absent.le(t.absent) ==> forall |op:Payload| !#[trigger] op.carries(l,r,a,b)}
+        &&& p matches Some(v) ==> forall |x:Image| #[trigger] self.inhabits(l,r,x) ==> v.admits(x,k) && (v==Packing::only(None))==(x.ty==k)
     }
 }
 
@@ -234,23 +225,12 @@ impl<T,V> Crossing<T,V> {
     #[verifier::prophetic]
     pub closed spec fn observed<W:Projection>(self,w:W,r:RegisterTypes,x:W::Value,y:W::Value)->bool {
         let l=w.table();
-        ||| exists |p| #[trigger] self.delivers(l,r,Transport::Direct(p)) && p.recovers(x.image(),self.target,y.image())
-        ||| self.delivers(l,r,Transport::Import) && y.snapshot(x.origin(),self.target)
-        ||| self.delivers(l,r,Transport::Export) && readback::<W::Reader>(y.instruction(),x.origin(),self.target)
-    }
-
-    /// Every port has a transfer. A guest allowed to mutate an open input
-    /// must not inherit the wire's fixed storage. An uncertain return must
-    /// reach a check against the declared output.
-    pub closed spec fn delivers<L:Description>(self,l:L,r:RegisterTypes,x:Transport)->bool {
         let edge=Movement{source:self.source,target:self.target};
-        let writable=(self.port is Parameter || self.port is Reply) && self.source!=self.target &&
-            (self.target==r.dynamic || l.shape(self.target).present==r.dynamic);
-        match x {
-            Transport::Direct(p)=>!writable && edge.preserves(l,r,Some(p)),
-            Transport::Import=>(self.port is Parameter || self.port is Reply) && (writable || edge.preserves(l,r,None)),
-            Transport::Export=>(self.port is Result || self.port is Argument) && edge.preserves(l,r,None),
-        }
+        let incoming=self.port is Parameter || self.port is Reply;
+        let copy=incoming && self.source!=self.target && (self.target==r.dynamic || l.shape(self.target).present==r.dynamic);
+        ||| !copy && (exists |p| #[trigger] edge.preserves(l,r,Some(p)) && p.recovers(x.image(),self.target,y.image()))
+        ||| incoming && (copy || edge.preserves(l,r,None)) && y.snapshot(x.origin(),self.target)
+        ||| !incoming && edge.preserves(l,r,None) && readback::<W::Reader>(y.instruction(),x.origin(),self.target)
     }
 }
 }

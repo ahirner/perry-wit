@@ -82,7 +82,7 @@ spec fn built<I:Dictionary>(t:&TypeTable,b:Body,g:Option<&Recipes>,id:Option<Chi
         },
     }
 }
-pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,s:Storage,h:TypeHandle)->bool {
+pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,m:&Recipes,s:Storage,h:TypeHandle)->bool {
     match s {
         Storage::Typed(x)=>x==h,
         Storage::Fixed(Aggregate::Record(p))=>Product::Declared(p).built::<I>(t,None,h),
@@ -90,33 +90,29 @@ pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,s:Storage,h:TypeHand
         Storage::Promise(y,_)=>exists |x| #[trigger] I::contains(t,Constructor::Promise(x),h) && I::assigned(t,Edge::Type(y),x),
         Storage::Fixed(Aggregate::Tuple(k))=>exists |fs:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Tuple(fs),h) &&
             fs@.len()==t.members(k).len() && tuple::<I>(t,t.members(k),fs@),
-        Storage::Composite(b,None)=>built::<I>(t,*b,None,None,h),
-        Storage::Composite(_,Some(g))=>attached(s,&*g.recipes) && completed::<I>(t,&*g.recipes,g.root,h),
+        Storage::Composite(b)=>built::<I>(t,*b,None,None,h),
+        Storage::Projected(root)=>completed::<I>(t,m,root,h),
     }
 }
-pub(super) open spec fn installed<I:Dictionary>(t:&TypeTable,s:Carrier<Storage>,h:TypeHandle)->bool {
+pub(super) open spec fn installed<I:Dictionary>(t:&TypeTable,m:&Recipes,s:Carrier<Storage>,h:TypeHandle)->bool {
     if s.present==Storage::Typed(t.registers.dynamic) {
-        h==t.registers.dynamic && formed::<I>(t,s.present,h)
+        h==t.registers.dynamic && formed::<I>(t,m,s.present,h)
     } else {
         match s.absent {
             Some(a)=>exists |x| #[trigger] I::contains(t,Constructor::Optional(readable(t,x),a),h) &&
-                formed::<I>(t,s.present,x),
-            None=>formed::<I>(t,s.present,h),
+                formed::<I>(t,m,s.present,x),
+            None=>formed::<I>(t,m,s.present,h),
         }
     }
-}
-pub(super) open spec fn attached(s:Storage,m:&Recipes)->bool {
-    s matches Storage::Composite(b,Some(g)) ==> *g.recipes==*m && m@.contains_key(g.root.address()) &&
-        (m@[g.root.address()] matches Some(Checked::Projected(r)) && *b==*r)
 }
 pub(super) closed spec fn completed<I:Dictionary>(t:&TypeTable,m:&Recipes,id:Child,h:TypeHandle)->bool{
     &&& m@.contains_key(id.address())
     &&& m@[id.address()] matches Some(Checked::Projected(b)) && built::<I>(t,*b,Some(m),Some(id),h)
 }
 pub(super) trait Semantics: Dictionary {
-    proof fn bind(t:&TypeTable,e:Edge,ts:Seq<Ty>,d:crate::types::Decision,h:TypeHandle)
+    proof fn bind(t:&TypeTable,m:&Recipes,e:Edge,ts:Seq<Ty>,d:crate::types::Decision,h:TypeHandle)
         requires (match e { Edge::Type(x)=>ts==t.atoms(x), Edge::Alternatives(xs)=>ts==xs@, _=>false }),
-            t.decided(ts,Need::Store,d),installed::<Self>(t,d.storage,h),
+            t.decided(ts,Need::Store,d),installed::<Self>(t,m,d.storage,h),
         ensures Self::assigned(t,e,h);
     proof fn link(t:&TypeTable,id:Child,m:&Recipes,h:TypeHandle)
         requires completed::<Self>(t,m,id,h) || Self::reserved(t,id,h) ||
@@ -124,7 +120,7 @@ pub(super) trait Semantics: Dictionary {
         ensures Self::assigned(t,Edge::Allocation(&id),h);
 }
 broadcast use {Seq::<_>::lemma_push_map_commute,vstd::seq_lib::lemma_seq_contains_after_push};
-spec fn projected(m:&Recipes,k:Child)->bool {m@.contains_key(k.address()) && (m@[k.address()] matches Some(Checked::Projected(_)))}
+pub(super) open spec fn projected(m:&Recipes,k:Child)->bool {m@.contains_key(k.address()) && (m@[k.address()] matches Some(Checked::Projected(_)))}
 impl Record {
     spec fn scanned(self,v:Set<Address>,m:&Recipes,n:Option<usize>)->bool {
         forall |i:int,k:Child| 0<=i<self.width() && (n is None || i+n.unwrap()>=self.width()) &&
@@ -167,7 +163,7 @@ impl<I:Interner> Pool<I>{
     pub(super) closed spec fn valid(self,t:&TypeTable,m:&Recipes)->bool{
         &&& hash_map_inv(m) && hash_map_inv(&self.known) && hash_map_inv(&self.local)
         &&& forall |s:Storage,k| #[trigger] s.address()==Some(k) && #[trigger] self.known@.contains_key(k)
-            ==> formed::<I>(t,s,self.known@[k])
+            ==> formed::<I>(t,m,s,self.known@[k])
         &&& forall |id:u32| #[trigger] self.known@.contains_key((0u8,id))
             ==> I::assigned(t,Edge::Type(Ty(id)),self.known@[(0u8,id)])
         &&& self.local@.dom().subset_of(m@.dom())

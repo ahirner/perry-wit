@@ -115,7 +115,7 @@ impl Candidates {
         &&& forall |i:int,j:int| live(self.items@,i) && live(self.items@,j) && i<n && j<n ==>
             (#[trigger] d[i]==#[trigger] d[j])==(self.key(c,i)==self.key(c,j))
     }
-    pub(super) open spec fn catalog(self,c:Rank,d:Rank,m:Map<Partition,Vec<usize>>)->bool {
+    pub(super) open spec fn catalog(self,c:Rank,d:Rank,m:Map<Partition,crate::engine::postings::Offsets>)->bool {
         forall |p:Partition,i:usize| #![trigger m[p]@.contains(i)] #![trigger self.group(c,i as int),m.contains_key(p)]
         m.contains_key(p) && m[p]@.contains(i) <==>
         i<d.len() && d[i as int]==i && self.group(c,i as int)==p

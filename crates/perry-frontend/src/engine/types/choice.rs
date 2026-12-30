@@ -1,7 +1,6 @@
 use super::{Aggregate, PropertiesId, Record, Ty, TyKind, TypeTable, representation::Branch};
 use crate::engine::{HashMap, types::Child};
 use perry_mir::{Primitive, domain::Class, site};
-use std::rc::Rc;
 pub(crate) type Decision = site::Decision<Ty, perry_mir::Carrier<Storage>>;
 pub(crate) type Site = site::Decision<Ty>;
 pub(crate) type Access = site::Access<Ty>;
@@ -9,20 +8,16 @@ pub(crate) enum Storage {
     Typed(pliron::r#type::TypeHandle),
     Fixed(Aggregate),
     Promise(Ty, Ty),
-    Composite(Rc<Body>, Option<Projection>),
+    Composite(Box<Body>),
+    Projected(Child),
 }
 
 pub(crate) enum Checked {
     Fixed,
-    Projected(Rc<Body>),
+    Projected(Box<Body>),
 }
 
 pub(crate) type Recipes = HashMap<((u32, u32), u64), Option<Checked>>;
-
-pub(crate) struct Projection {
-    pub(crate) root: Child,
-    pub(crate) recipes: Rc<Recipes>,
-}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Child {
@@ -115,7 +110,7 @@ impl TypeTable {
                     Storage::Typed(types.dynamic)
                 }
                 (Class::Tagged, _) | (Class::Record, None) => match self.combined(b.class, arms) {
-                    Some(body) => Storage::Composite(Rc::new(body), None),
+                    Some(body) => Storage::Composite(Box::new(body)),
                     None => Storage::Typed(types.dynamic),
                 },
                 (_, Some(i)) => match self.kind(Ty::from_refinement(i)) {

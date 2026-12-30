@@ -14,13 +14,12 @@ use crate::engine::construction::Interner;
 use crate::engine::postings::Offsets;
 use crate::engine::relation::OriginId;
 use crate::engine::types::{
-    Aggregate, Body, Cell, Checked, Child, Columns, Fields, Filter, Need, Projection, Recipes,
-    Site, Storage, Ty, TyKind, TypeTable, extend_types,
+    Aggregate, Body, Cell, Checked, Child, Columns, Fields, Filter, Need, Recipes, Site, Storage,
+    Ty, TyKind, TypeTable, extend_types,
 };
 #[cfg(verus_keep_ghost)]
 use perry_mir::Carrier;
 use perry_mir::capture::{Capture, Mode};
-use std::rc::Rc;
 
 type Identity = (u32, u32);
 #[derive(Clone, Copy)]
@@ -54,11 +53,11 @@ pub(super) struct Checks {
     arms: Vec<Ty>,
     kept: Vec<bool>,
     fields: super::root::Directories,
-    recipes: Rc<Recipes>,
+    recipes: Recipes,
 }
 
 impl Checks {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.book()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec),verus_spec(returns self.recipes()))]
     pub(super) fn recipes(&self) -> &Recipes {
         &self.recipes
     }
@@ -135,6 +134,29 @@ pub(super) enum Evidence {
 }
 
 impl Fact {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==offered(t,self,*c)))]
+    fn offers(self, t: &TypeTable, c: &super::body::Callee) -> bool {
+        proof_decl! {reveal(offered);}
+        match c {
+            super::body::Callee::Override { owner, name, .. } => match self {
+                Fact::Publish(_, Datum::Value(v)) => {
+                    v.origin != Provenance::Inherited(*owner, *name)
+                        && matches!(
+                            t.kind(v.ty),
+                            TyKind::Func(_)
+                                | TyKind::Dynamic
+                                | TyKind::Open
+                                | TyKind::Signature { .. }
+                                | TyKind::ClassConstructor(_)
+                        )
+                }
+                _ => true,
+            },
+            super::body::Callee::Member { .. } => self.contributes(t),
+            _ => true,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==payload(t,self)))]
     fn contributes(self, t: &TypeTable) -> bool {
         !matches!(self,Fact::Publish(_,Datum::Value(x)) if matches!(t.kind(x.ty),
@@ -153,19 +175,26 @@ impl Evidence {
             _ => None,
         }
     }
+}
 
+impl Fact {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.callable(t,*c)))]
-    pub(super) fn template(
-        self,
-        t: &TypeTable,
-        c: &super::body::Callee,
-    ) -> Option<super::TemplateId> {
+    fn template(self, t: &TypeTable, c: &super::body::Callee) -> Option<super::TemplateId> {
         use super::body::Callee;
         use crate::engine::types::FuncIdentity;
-        let Self::One(v) = self else { return None };
+        let Self::Publish(_, Datum::Value(v)) = self else {
+            return None;
+        };
         let kind = t.kind(v.ty);
         match c {
             Callee::Direct(t) => return Some(*t),
+            Callee::Override { shadowed, .. } => {
+                return if matches!(kind, TyKind::Func(_)) {
+                    Some(*shadowed)
+                } else {
+                    None
+                };
+            }
             Callee::Member { builtins, property } => {
                 use super::body::Receiver;
                 let key = match kind {
@@ -399,6 +428,7 @@ impl Index {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).through(t,n as int),n<old(self)@.len(),
         ensures final(self).through(t,n+1),final(self)@.no_duplicates(),out.0==old(self)@[n as int],
             rules(t).step(old(self).log(),final(self).log(),n as int,out.1)))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn record(&mut self, n: usize, t: &TypeTable) -> (Fact, usize) {
         let a = self.entries.read(n);
         let key = self.register(n, a, t);
@@ -414,7 +444,8 @@ impl Index {
             }
             let ghost accept=|b:Fact|a.candidate(t,b);
             assert(p.take(0) =~=Seq::<Fact>::empty());
-            reveal(Seq::filter);
+            assert(crate::law::row(p.take(0),a,r.query)==Seq::<Fact>::empty() &&
+                r.count(p.take(0),a)==r.active(a,a) as nat) by {reveal(Seq::filter);}
             let ghost mut pos=0int;
         }
         if let Fact::Declare(i, part, key) = a {
@@ -425,10 +456,8 @@ impl Index {
         let (mut i, mut j) = (0, 0);
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant crate::root::current(&self.fields,t),0<=pos<=p.len(),cursor(x@,i as int,pos),cursor(y@,j as int,pos),
-                row(p.take(pos),a,r.query).len()==i+j,r.image(p.take(pos),a,facts(h),facts(self.entries@.items)),
-                h.is_prefix_of(self.entries@.items),self.entries@.items.no_duplicates(),self.entries@.items.len()<=usize::MAX,
-                self.entries@.offers==old(self).entries@.offers+r.count(p.take(pos),a)<=old(self).entries@.offers+r.active(a,a) as nat+i+j,
-                self.entries@.reads == old(self).entries@.reads.push(a) + row(p.take(pos),a,r.query),
+                self.entries@.items.no_duplicates(),self.entries@.items.len()<=usize::MAX,
+                r.observed(old(self).entries@,self.entries@,p.take(pos),a,i+j),
             decreases x.len()-i + (y.len()-j),
         ))]
         while i < x.len() || j < y.len() {
@@ -443,7 +472,7 @@ impl Index {
                 k
             };
             proof_decl! {
-                gap(p,t,a,x@,y@,u,v,pos,at as int,facts(h),facts(self.entries@.items));
+                gap(p,t,a,x@,y@,u,v,pos,at as int,old(self).entries@,self.entries@);
                 assert(accept(p[at as int]));
                 let ghost prev=facts(self.entries@.items);
             }
@@ -465,7 +494,7 @@ impl Index {
             }
         }
         proof_decl! {
-            gap(p,t,a,x@,y@,i as int,j as int,pos,p.len() as int,facts(h),facts(self.entries@.items));
+            gap(p,t,a,x@,y@,i as int,j as int,pos,p.len() as int,old(self).entries@,self.entries@);
             assert(self.entries@.items.take(n+1) =~= p.push(a));
         }
         (a, i + j)
@@ -491,8 +520,8 @@ impl Index {
         ensures old(self).same(*final(self)),
            !(query is Layout) ==> final(self).reads().len()==old(self).reads().len()+old(self)@.len(),
            match query {
-              Query::Layout=>out.current(*final(self),t) && hash_map_inv(out.book()),
-              Query::Escape(_)=>out.solves(*old(self),t,query)
+              Query::Layout=>out.current(final(self)@,t) && hash_map_inv(out.recipes()),
+              Query::Escape(_)=>out.solves(old(self)@,t,query)
            }
     ))]
     pub(super) fn check(&mut self, t: &TypeTable, query: Query) -> Checks {
@@ -573,12 +602,12 @@ impl Index {
             arms,
             kept,
             fields,
-            recipes: Rc::new(recipes),
+            recipes,
         }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),ensures
-        old(self).same(*final(self)),out.valid(*final(self),t),
+        old(self).same(*final(self)),out.valid(final(self)@,t),
         final(self).reads().len()==old(self).reads().len()+2*old(self)@.len()))]
     pub(super) fn lifetimes(&mut self, t: &TypeTable) -> Lifetimes {
         Lifetimes {
@@ -587,7 +616,7 @@ impl Index {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(t),checks.valid(*self,t),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(t),checks.valid(self@,t),
         ensures binding.selects(self@,t,frame,out)))]
     pub(super) fn capture(
         &self,
@@ -645,7 +674,7 @@ impl Index {
         capture
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(_t),checks.valid(*self,_t),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(_t),checks.valid(self@,_t),
         ensures out==lifetime(self@,o,_t)))]
     fn lifetime(&self, o: Object, checks: &Lifetimes, _t: &TypeTable) -> (bool, bool) {
         let xs = postings(&self.positions, Node::Object(o));
@@ -670,23 +699,18 @@ impl Index {
         proof_decl! {
             reveal(dispatch);
             let ghost xs=published(self@,slot);
-            let ghost consider=|f:Fact|*c !is Member || payload(t,f);
+            let ghost consider=|f:Fact|offered(t,f,*c);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self.valid(t),old(self).same(*self),
-            offsets@.map_values(|i:usize|self@[i as int])==xs,
-            sorted(self@,offsets@),xs.len()==offsets@.len(),
             pending==(xs.take(j as int).filter(consider).len()==0),
-            answer==dispatch(xs.take(j as int),t,*c),
+            answer==if pending {None} else {dispatch(xs.take(j as int),t,*c)},
             self.reads().len()==old(self).reads().len()+j
         ))]
         for j in 0..offsets.len() {
             let item = self.entries.read(offsets[j]);
-            if !matches!(c, super::body::Callee::Member { .. }) || item.contributes(t) {
-                let offer = match item {
-                    Fact::Publish(_, Datum::Value(v)) => Evidence::One(v).template(t, c),
-                    _ => None,
-                };
+            if item.offers(t, c) {
+                let offer = item.template(t, c);
                 if pending {
                     pending = false;
                     answer = offer;
@@ -696,11 +720,18 @@ impl Index {
             }
             proof_decl! {
                 let ghost row=xs.take(j as int).filter(consider);
-                let ghost f=|v:Fact|evidence(seq![v]).callable(t,*c);
+                let ghost f=|v:Fact|v.callable(t,*c);
                 crate::law::extend(row,item,|v:Fact|f(v)==f(row.push(item)[0]));
             }
         }
-        answer
+        if pending && !offsets.is_empty() {
+            match c {
+                super::body::Callee::Override { inherited, .. } => Some(*inherited),
+                _ => None,
+            }
+        } else {
+            answer
+        }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
@@ -719,10 +750,10 @@ impl Index {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(*old(self),t),old(render).sealed(t,old(checks).book()),
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),old(checks).current(old(self)@,t),old(render).sealed(t,old(checks).recipes()),
         prior matches Some(a) ==> a.source==slot && a.authorized::<I>(old(self)@,t),
-        ensures old(self).same(*final(self)),final(checks).current(*final(self),t),
-            out is Ok ==> final(render).sealed(t,final(checks).book()),
+        ensures old(self).same(*final(self)),final(checks).current(final(self)@,t),
+            out is Ok ==> final(render).sealed(t,final(checks).recipes()),
             out matches Ok((_,v)) ==> (prior matches Some(a) ==> v.site.storage==a.site.storage),
             out matches Ok((e,plan)) ==> e==evidence(published(old(self)@,slot)) && chooses::<I>(old(self)@,slot,t,need,plan,plan.kept)
     ))]
@@ -760,10 +791,8 @@ impl Index {
         proof_decl! {let ghost base=d;let ghost p=self@;}
         let object = content.child();
         let reachable = if object.is_some()
-            || matches!(
-                d.storage.present,
-                Storage::Fixed(_) | Storage::Composite(_, _)
-            ) {
+            || matches!(d.storage.present, Storage::Fixed(_) | Storage::Composite(_))
+        {
             let xs = postings(&self.positions, Node::Slot(slot));
             xs.is_empty() || checks.kept[xs[0]]
         } else {
@@ -777,18 +806,14 @@ impl Index {
                 p.lemma_filter_contains_rev(|a:Fact|owner(a)==Some(Node::Slot(slot)),xs[0]);
                 assert(p[p.index_of(xs[0])]==xs[0]);
             }
-            if let Some(Some(Checked::Projected(body))) = checks.recipes.get(&root.address()) {
-                let links = Projection {
-                    root,
-                    recipes: checks.recipes.clone(),
-                };
-                d.storage.present = Storage::Composite(body.clone(), Some(links));
+            if let Some(Some(Checked::Projected(_))) = checks.recipes.get(&root.address()) {
+                d.storage.present = Storage::Projected(root);
             }
         }
         proof_decl! {assert(restored(p,slot,t,base.storage,d.storage)); }
         let kept = match d.storage.present {
             Storage::Fixed(shape) => reachable && self.supports(slot, t, shape, checks),
-            Storage::Composite(_, _) => reachable,
+            Storage::Composite(_) | Storage::Projected(_) => reachable,
             _ => true,
         };
         if !kept {
@@ -799,7 +824,7 @@ impl Index {
             assert(selection(p,slot,t,d.storage,kept));
         }
         let addressing = Addressing::for_storage(t, &d.storage, &mut checks.fields);
-        let handle = render.intern(t, checks.recipes(), &d.storage)?;
+        let handle = render.intern(t, &checks.recipes, &d.storage)?;
         let site = Site::at(handle, d.access);
         let plan = RegisterPlan {
             source: slot,
@@ -812,8 +837,8 @@ impl Index {
         Ok((value, plan))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(*old(self),t),
-        ensures old(self).fields==final(self).fields,final(checks).book()==old(checks).book(),old(self).same(*final(self)),final(checks).current(*final(self),t),out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(t),old(checks).current(old(self)@,t),
+        ensures old(self).fields==final(self).fields,final(checks).recipes==old(checks).recipes,old(self).same(*final(self)),final(checks).current(final(self)@,t),out==safe(old(self)@,slot,t,Storage::Fixed(layout))))]
     fn supports(
         &mut self,
         slot: Slot,
@@ -826,7 +851,7 @@ impl Index {
             let ghost row=published(self@,slot);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self@==old(self)@,self.probes()==old(self).probes(),self.positions==old(self).positions,checks.current(*self,t),
+            self@==old(self)@,self.probes()==old(self).probes(),self.positions==old(self).positions,checks.current(self@,t),
             forall |i:int| 0<=i<j ==> valid_origin(old(self)@,#[trigger] row[i],t,layout)
         ))]
         for j in 0..v.len() {
@@ -901,6 +926,7 @@ impl Log<Fact> {
         ensures old(self)@.items==final(self)@.items,old(self)@.offers==final(self)@.offers,
             assessed(old(self)@.items,t,o,k,out)
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn project(
         &mut self,
         m: &Positions,
@@ -918,8 +944,7 @@ impl Log<Fact> {
         let v = postings(m, Node::Object(o));
         proof_decl! {
             let ghost p=self@.items;
-            let ghost xs=writes(p,o);
-            assert(v@.map_values(|i:usize|p[i as int])==writers(p,o));
+            let ghost xs=writes(t,p,o);
             assert(initial.accumulated(t,k,xs.take(0))) by { reveal(terms); }
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
@@ -927,12 +952,11 @@ impl Log<Fact> {
         ))]
         for j in 0..v.len() {
             proof_decl! {
-                assert(writers(p,o)[j as int]==p[v@[j as int] as int]);
                 p.lemma_filter_pred(|f:Fact|owner(f)==Some(Node::Object(o)),j as int);
                 let ghost entry=xs[j as int];
-                let ghost prior=initial;
                 let ghost prefix=xs.take(j as int);
                 assert(xs.take(j+1) =~= prefix.push(entry));
+                let ghost prior=initial;
             }
             let Fact::Site(w) = self.read(v[j]) else {
                 unreachable!()
@@ -941,13 +965,13 @@ impl Log<Fact> {
                 unreachable!()
             };
             let (evidence, present, _) = self.gather(m, source, t, values);
-            proof_decl! { assert(entry==(w.property,published(p,source))); }
+            proof_decl! { assert(entry==(w.property,t.sample(published(p,source)))); }
             if let Initial::Fixed(layout, names) = &mut initial {
                 if !Self::admits(names, j, w.property, t, *layout, values) {
                     return None;
                 }
                 proof_decl! {
-                    crate::law::extend(prefix,entry,|a:Write|fits(t,*layout,a.0,crate::index::values(t,a.1)));
+                    crate::law::extend(prefix,entry,|a:Write|fits(t,*layout,a.0,a.1.values));
                 }
                 continue;
             }
@@ -990,7 +1014,7 @@ impl Log<Fact> {
                         return None;
                     };
                     items.include(values, child);
-                    proof_decl! { assert(writes_cell(entry,None)); }
+                    proof_decl! {assert(writes_cell(entry,None));}
                 }
                 _ => return None,
             }
@@ -1003,7 +1027,6 @@ impl Log<Fact> {
                         if let Initial::Record(prev)=prior {assert(r.has(n)==prev.has(n));}
                     }
                 }
-                assert(initial.accumulated(t,k,xs.take(j+1)));
             }
         }
         proof_decl! { assert(xs.take(v@.len() as int) =~= xs); assert(initial.accumulated(t,k,xs)); }
@@ -1024,13 +1047,13 @@ impl Log<Fact> {
             assert(complete(t,k,xs));
             unique(t,k,xs,body);
         }
-        Some(Checked::Projected(Rc::new(body)))
+        Some(Checked::Projected(Box::new(body)))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(one=>requires hash_map_inv(m),indexed(old(self)@.items,m@,t),
-        ensures old(self)@.items==final(self)@.items,old(self)@.offers==final(self)@.offers,one.0==evidence(published(old(self)@.items,slot)),one.1==data(old(self)@.items,slot),
+        ensures old(self)@.items==final(self)@.items,old(self)@.offers==final(self)@.offers,
+            t.sample(published(old(self)@.items,slot))==(Sample{values:final(out)@.to_set(),single:one.0,data:one.1}),
             one.2==resident(old(self)@.items,slot,t),
-            final(out)@.to_set()==alternatives(old(self)@.items,slot,t),
             final(self)@.reads==old(self)@.reads+published(old(self)@.items,slot)
     ))]
     fn gather(
@@ -1050,10 +1073,10 @@ impl Log<Fact> {
         let mut content = Evidence::Pending;
         let mut present = true;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            one==evidence(xs.take(j as int)),
+            t.sample(xs.take(j as int)).single==one,t.sample(xs.take(j as int)).data==present,
+            out@.to_set()==t.data.flatten(ids.take(j as int)),
             content==evidence(xs.take(j as int).filter(|f|payload(t,f))),
-            present==all_data(xs.take(j as int)),
-            self@.items==old(self)@.items,self@.offers==old(self)@.offers,ordered(out@),out@.to_set()==t.data.flatten(ids.take(j as int)),
+            self@.items==old(self)@.items,self@.offers==old(self)@.offers,ordered(out@),
             self@.reads==old(self)@.reads+xs.take(j as int)
         ))]
         for j in 0..v.len() {

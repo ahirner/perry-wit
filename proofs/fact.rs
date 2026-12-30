@@ -34,6 +34,11 @@ pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool
         (Property::Field(n),TyKind::RecordLiteral(p)|TyKind::Fixed(Aggregate::Record(p)))=>{
             !t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) && d==Datum::Value(Value::scalar(Ty::VOID))
         },
+        (Property::Field(n),TyKind::Instance(owner,p))=>{
+            d==Datum::Value(if t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) {
+                Value::scalar(Ty::VOID)
+            } else {Value::dynamic(Provenance::Inherited(owner,n))})
+        },
         (Property::Field(n),_) if (list || k is Literal || k==TyKind::Scalar(Primitive::String)) && t.spelling(n)==b"length"@ =>
             d==Datum::Value(Value::scalar(Ty::NUMBER)),
         (Property::Item(_)|Property::Index,_)=>if list {d==Datum::Value(Value::scalar(Ty::VOID))} else {open},
@@ -168,8 +173,9 @@ impl<A> Rules<A> {
         row(h,a,|x:A,y:A|self.active(x,y)).len()+self.active(a,a) as nat
     }
     pub(super) open spec fn step(self,l:Trace<A>,r:Trace<A>,i:int,visits:usize)->bool {
-        let p=l.items.take(i);
-        let a=l.items[i];
+        self.observed(l,r,l.items.take(i),l.items[i],visits as int)
+    }
+    pub(super) open spec fn observed(self,l:Trace<A>,r:Trace<A>,p:Seq<A>,a:A,visits:int)->bool {
         let seen=row(p,a,self.query);
         &&& l.items.is_prefix_of(r.items)
         &&& self.image(p,a,facts(l.items),facts(r.items))

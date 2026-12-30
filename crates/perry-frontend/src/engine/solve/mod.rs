@@ -112,11 +112,14 @@ impl<'h> Program<'h, '_> {
     }
 
     fn enter(&mut self, graph: &mut Frames, template: TemplateId) -> Result<InstanceId> {
-        while let Some(body) = self.index.next(self.ctx, self.types, self.code.len())? {
+        while let Some(body) =
+            input::summary(&mut self.index, self.ctx, self.types, self.code.len())?
+        {
             self.code.push(body);
         }
         if template == TemplateId::INIT {
-            self.index.initialize(&mut self.code[0], self.types)?;
+            self.index
+                .initialize(&mut self.code[0], self.ctx, self.types)?;
         }
         Ok(graph.allocate(template))
     }
@@ -130,6 +133,13 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
             for c in &b.calls {
                 match &c.callee {
                     body::Callee::Direct(t) => successors.push(t.index()),
+                    body::Callee::Override {
+                        inherited,
+                        shadowed,
+                        ..
+                    } => {
+                        successors.extend([inherited.index(), shadowed.index()]);
+                    }
                     body::Callee::Member { builtins, property } => {
                         successors.extend(builtins.iter().map(|(_, t)| t.index()));
                         successors.push(property.index());

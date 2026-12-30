@@ -10,17 +10,18 @@ pub(super) closed spec fn contains(t:&crate::TypeTable,s:Carrier<Storage>,k:Prop
             t.data.props(p).any(|f:crate::ObjectProp|f.name==n),
         (Storage::Fixed(Aggregate::Tuple(p)),Property::Item(i))=>i<t.members(p).len(),
         (Storage::Fixed(Aggregate::Array(_)),Property::Item(_))=>true,
-        (Storage::Composite(b,_),_)=>match (*b,k) {
+        (Storage::Projected(c),_)=>match (t.form(c.ty),k) {
+            (crate::TyKind::ListLiteral,Property::Item(_))=>true,
+            (crate::TyKind::RecordLiteral(p),Property::Field(n))=>t.data.props(p).any(|x:crate::ObjectProp|x.name==n),
+            _=>false,
+        },
+        (Storage::Composite(b),_)=>match (*b,k) {
             (Body::List(_),Property::Item(_))=>true,
             (Body::Values(tags,r),Property::Field(n))=>tags@.len()==0 && r.has(n),
             _=>false,
         },
         _=>false,
     }
-}
-pub(super) open spec fn aligned(t:&TypeTable,s:Storage)->bool {
-    s matches Storage::Composite(b,Some(a)) ==> (*b matches Body::Values(_,r) ==>
-         (t.form(a.root.ty) matches crate::TyKind::RecordLiteral(p) ==> (forall |n| #[trigger] r.has(n)==t.data.props(p).any(|x:crate::ObjectProp|x.name==n))))
 }
 pub(super) open spec fn table(m:&HashMap<u32,bool>,xs:Seq<crate::ObjectProp>)->bool {
     hash_map_inv(m) && forall |n:crate::NameId| #[trigger] m@.contains_key(n.at() as u32)==xs.any(|f:crate::ObjectProp|f.name==n) &&

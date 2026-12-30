@@ -122,23 +122,52 @@ impl Effect {
             }
             Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
             Self::Compute(e, r) => {
-                if let Expression::Update(_, src, before) = e {
-                    q.push(Fact::Consume(
+                use perry_input::Routine;
+                match e {
+                    Expression::Update(_, src, before) => q.push(Fact::Consume(
                         b.local(src),
                         Use::Unary(Apply::Numeric, b.local(before)),
-                    ));
-                }
-                if let Expression::Run(perry_input::Routine::DefineProperty, x, Some(k), Some(d)) =
-                    e
-                {
-                    q.push(Fact::Consume(
+                    )),
+                    Expression::Run(Routine::DefineProperty, x, Some(k), Some(d)) => {
+                        q.push(Fact::Consume(
+                            b.local(x),
+                            Use::Select(
+                                Key::Computed(b.local(k)),
+                                Part::Redefined,
+                                Port::Write(b.local(d)),
+                            ),
+                        ))
+                    }
+                    Expression::Run(
+                        Routine::DefineProperties | Routine::SetPrototype,
+                        x,
+                        Some(d),
+                        _,
+                    ) => q.push(Fact::Consume(
                         b.local(x),
                         Use::Select(
-                            Key::Computed(b.local(k)),
+                            Key::Fixed(Property::Any),
                             Part::Redefined,
                             Port::Write(b.local(d)),
                         ),
-                    ));
+                    )),
+                    Expression::Run(Routine::SetIntegrity(_), x, ..) => q.push(Fact::Consume(
+                        b.local(x),
+                        Use::Select(
+                            Key::Fixed(Property::Any),
+                            Part::Restricted,
+                            Port::Write(b.local(x)),
+                        ),
+                    )),
+                    Expression::Run(Routine::ToObject, x, ..) => q.push(Fact::Consume(
+                        b.local(x),
+                        Use::Select(
+                            Key::Fixed(Property::Any),
+                            Part::Redefined,
+                            Port::Write(b.local(r)),
+                        ),
+                    )),
+                    _ => {}
                 }
                 let site = OriginId((b.0, i as u32));
                 proof_decl! {evaluate(b,e,r,site);}

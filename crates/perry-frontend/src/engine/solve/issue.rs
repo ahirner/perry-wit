@@ -66,25 +66,18 @@ pub(super) struct Assignment {
     pub(super) packing: Option<Packing>,
 }
 
-pub(super) enum Landing<V> {
-    Local(Register, V),
-    Return(V),
-    Throw(Option<Register>, V),
-}
-
 impl Assignment {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires
+        v.image().ty==self.movement.source,
         self.place is Exception ==> self.packing.is_some(),
         self.packing matches Some(p) ==> p.admits(v.image(),self.movement.target),
-        ensures self.lands(v,out)))]
-    pub(super) fn deliver<W: Write>(&self, w: W, v: W::Value) -> Option<Landing<W::Value>> {
-        let v = self.packing?.write(w, v, self.movement.target)?;
-        match self.place {
-            Place::Local(k) => Some(Landing::Local(k, v)),
-            Place::Result => Some(Landing::Return(v)),
-            Place::Exception(handler) => Some(Landing::Throw(handler, v)),
-            _ => None,
+        ensures out.is_some()==(!(self.place is Outside) && self.packing.is_some()),
+            out matches Some((d,y)) ==> d==self.place && self.packing.unwrap().recovers(v.image(),self.movement.target,y.image())))]
+    pub(super) fn deliver<W: Write>(&self, w: W, v: W::Value) -> Option<(Place, W::Value)> {
+        if matches!(self.place, Place::Outside) {
+            return None;
         }
+        Some((self.place, self.packing?.write(w, v)?))
     }
 }
 
@@ -146,10 +139,11 @@ impl Callable {
 
 pub(super) trait CallWriter {
     type Value: Observation;
+    type Context: Layouts;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Call(target,ty)))]
-    fn call(self, target: InstanceId, ty: TypeHandle) -> Self::Value;
+    fn call(self, ctx: &mut Self::Context, target: InstanceId, ty: TypeHandle) -> Self::Value;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Start(target,ty)))]
-    fn start(self, target: InstanceId, ty: TypeHandle) -> Self::Value;
+    fn start(self, ctx: &mut Self::Context, target: InstanceId, ty: TypeHandle) -> Self::Value;
 }
 
 pub(super) struct Applied<'a> {
@@ -167,17 +161,6 @@ pub(super) struct Argument {
 }
 
 impl Applied<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.delivers(out.term())))]
-    pub(super) fn receive<W: CallWriter>(&self, writer: W) -> W::Value {
-        let target = self.callee.owner;
-        let ty = self.callee.result.storage;
-        if self.call.body.asynchronous {
-            writer.start(target, ty)
-        } else {
-            writer.call(target, ty)
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),i<self.call.length(),ensures
         self.supplied(*layouts,i,out)))]
     pub(super) fn argument(&self, layouts: &impl Layouts, i: usize) -> Argument {
@@ -227,31 +210,42 @@ impl Applied<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
-        self.continuation(*layouts,out)))]
-    pub(super) fn reply(&self, layouts: &impl Layouts) -> Option<Assignment> {
-        let r = self.call.site.result;
+        self.continuation(*old(ctx),out.0.term(),out.1)))]
+    pub(super) fn receive<W: CallWriter>(
+        &self,
+        writer: W,
+        ctx: &mut W::Context,
+    ) -> (W::Value, Option<Assignment>) {
+        let target = self.callee.owner;
         let ty = self.callee.result.storage;
-        let source = if self.call.returns_promise() {
-            layouts.promise(ty)
-        } else if ty == self.types.registers().never {
-            return None;
+        let pending = self.call.returns_promise();
+        let types = self.types.registers();
+        let reply = if pending || ty != types.never {
+            let r = self.call.site.result;
+            let movement = Movement {
+                source: if pending { ctx.promise(ty) } else { ty },
+                target: self.caller.registers[r as usize].site.storage,
+            };
+            Some(Assignment {
+                place: Place::Local(r),
+                movement,
+                packing: movement.packing(ctx, types),
+            })
         } else {
-            ty
+            None
         };
-        let movement = Movement {
-            source,
-            target: self.caller.registers[r as usize].site.storage,
+        let result = if pending {
+            writer.start(ctx, target, ty)
+        } else {
+            writer.call(ctx, target, ty)
         };
-        Some(Assignment {
-            place: Place::Local(r),
-            movement,
-            packing: movement.packing(layouts, self.types.registers()),
-        })
+        (result, reply)
     }
 }
 
 pub(super) enum Allocation {
     Record(PropertiesId),
+    Instance(u32, PropertiesId),
     Closure(FuncIdentity),
     Array,
     Witness(TyKind),
@@ -445,7 +439,7 @@ impl<'a> Instructions<'a> {
         }
         let frames = self.dispatch.frames;
         let (owner, pc) = self.plan.receiver?.original(&frames.origins)?.0;
-        let actor = *frames.groups.get(&owner)?.first()?;
+        let actor = *frames.groups.get(&owner)?.as_slice().first()?;
         let i = *frames.positions.get(actor.index())?;
         let plan = frames.plans.get(i)?;
         let parent = Self::new(self.dispatch, plan.owner);
@@ -587,6 +581,7 @@ impl<'a> Instructions<'a> {
                 match self.dispatch.types.kind(t) {
                     TyKind::Func(f) => Allocation::Closure(f),
                     TyKind::RecordLiteral(p) => Allocation::Record(p),
+                    TyKind::Instance(id, fields) => Allocation::Instance(id, fields),
                     TyKind::ListLiteral => Allocation::Array,
                     other => Allocation::Witness(other),
                 },

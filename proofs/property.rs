@@ -38,7 +38,7 @@ spec fn representative(t:&TypeTable,p:Property)->Name {
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;
     match (stored, query) {
-        (_, Has(q)) => match stored {Prototype=>true, Member(_,k)|Absent(k)=>overlap(t,k,q),_=>false},
+        (_, Has(q)) => match stored {Prototype=>true, Member(Part::Restricted,_)=>false, Member(_,k)|Absent(k)=>overlap(t,k,q),_=>false},
         (_, Holes) => stored matches Absent(k) && overlap(t, k, Property::Element),
         (Member(Part::Redefined,k),Member(Part::Data,q)) => overlap(t,k,q),
         (Member(x, k), Member(y, q)) => x == y && overlap(t, k, q),

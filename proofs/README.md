@@ -89,7 +89,8 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Subscriptions](packet.rs) | R3 | A query adds exactly its root slots, the objects it reaches and the field sources it reads. An indirect call also watches its target register. Empty rows remain observable. | Assumes the supplied call and its bound slots. |
-| [Notifications](transfer.rs) | R3 | A new observation on a watched slot or object schedules its readers. Earlier subscriptions survive registration. | Each reader names a call or a module read. The kernel consumes pending readers before planning. |
+| [Notifications](transfer.rs) | R3 | The pending set contains exactly the previous requests and readers watching a new slot publication or object write. Registration keeps prior subscriptions. | Each reader names a call or a module read. The kernel consumes pending readers before planning. |
+| [Request reuse](kernel.rs) | R3 | Each non-root frame has a unique pair of template and entry request. Recursive members inherit the request of their group. The [weighted bound](requests.rs) counts each pair once, including superseded frames. | Assumes the component map and an input family covering the admitted requests. The number and size of different requests and the cost of replay remain separate. |
 | [Final decisions](kernel.rs) | R3 | [Admission](requests.rs) agrees with the required template and argument observations at every site. Adding supported requests that preserve existing requirements preserves these answers and acceptance. | Compares the required observations after propagation. It excludes generated identifiers and assumes successful interning. |
 | [Reader queue](worklist.rs) | R2 | Taking the head removes exactly that reader from the pending set. A reader can be reactivated immediately. An empty queue has no pending reader. | Marks and queue agree at entry. The kernel checks each removed reader against its caller and site. |
 | [WIT field names](names.rs) | R3 | `wit_field` interns the guest spelling of each wire key. [Argument expansion](arguments.rs) writes each field on its own object at that key. The SDK and ABI use the same case conversion. | The interner preserves UTF-8 bytes. The WIT visitor supplies the declared names and types. |
@@ -153,11 +154,11 @@ These are checks on the named operations. The last column names the contract exp
 | --- | --- | --- |
 | `Layouts` | Forget an environment, reuse a cell, redirect an unrelated class, reverse the merge result or bypass the representative | Heap layouts |
 | `FramePlan::transmit`, `Crossing::send` | Change the port, ignore the source handle, skip a move, alias a snapshot or bypass validation | WIT dispatch |
-| `Packing::write`, `Payload::present`, `Payload::emit_optional` | Drop boxing or promotion, inject the wrong tag, lose an omitted argument, exchange markers, use the source sentinel or trap on a present payload | Guest copies |
+| `Packing::write`, `Payload::steps`, `Packing::run` | Drop boxing or promotion, inject the wrong tag, lose an omitted argument, exchange markers, use the source sentinel or trap on a present payload | Guest copies |
 | `wide::lower` | Lose a sign or high limb, exchange signed bounds, skip a range check or accept a foreign reference | 64-bit WIT output |
-| `Crossing::project` | Decode an export with JSON omission rules or the source descriptor | Wire conversion |
+| `Crossing::send` | Decode an export with JSON omission rules or the source descriptor | Wire conversion |
 | `Node::checked`, `convert` | Change a payload, drop a child, accept an unknown case, invert a status, wrap a nested value as success, read a different field or store into the wrong position | Wire conversion |
-| `Applied::receive`, `Applied::reply`, `Instructions::next` | Drop a rejecting promise, invent a normal return, read a promise as a record, forward an explicit await or use the caller as the target | Call outcomes |
+| `Applied::receive`, `Instructions::next` | Drop a rejecting promise, invent a normal return, read a promise as a record, forward an explicit await or use the caller as the target | Call outcomes |
 | `AbsenceStorage::after` | Keep the absences of growing storage | Absent entries |
 | `AbsenceStorage::shares` | Share fixed storage that admits different absences | Absent entries |
 | `AbsenceStorage::shares` | Keep iterators apart whose collections admit different absences | Absent entries |
@@ -175,7 +176,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Entry::signature` | Leave initialization synchronous, start before readiness or drop the unit payload | Async task signatures |
 | `Summary::resume`, `Summary::call`, `Summary::boundary` | Read a cached module operand across a potential intervening write | Lexical projection |
 | `Callable::load` | Read another slot or bypass the function check | Callback invocation |
-| `Summary::argument`, `Dispatch::invoke`, `Invocation::argument`, `Applied::reply` | Lose the first spread, switch caller, use another argument position or return into the wrong frame | Call bindings and guest copies |
+| `Summary::argument`, `Dispatch::invoke`, `Invocation::argument`, `Applied::receive` | Lose the first spread, switch caller, use another argument position or return into the wrong frame | Call bindings and guest copies |
 | `Instructions::new`, `Instructions::next`, `Branch::carry` | Use another frame’s targets, drop a member access, repeat an instruction or skip the first iteration | Instruction order |
 | `FramePlan::member`, `Decision::command` | Replace membership by a load, conflate assignment and reflective writes or swap the target and receiver | Typed operations |
 | `Summary::project` | Ignore the explicit receiver, lose the computed key or supply the status independently of the edit | HIR references |
@@ -210,6 +211,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Link::bind`, `Kernel::start`, `Kernel::load`, `Module::resolve`, `Tables::restore` | Redirect a module read, skip a subscription or its values, conflate two objects, lose the original identity at reentry, check only the group leader or send a write to the wrong group | Module bindings |
 | `Interface::observe`, `Names::bind`, `Interface::send` | Drop a property or subscription, lose an alias, send a write to another object or exchange exits | Relative objects |
 | `Effect::instantiate` | Merge allocations across frames or drop a member | Program closure |
+| `Interface::signature`, `Kernel::enter` | Conflate a relative reference and a literal, drop a request operand or allocate a duplicate member | Request reuse |
 | `Kernel::enter`, `Kernel::apply`, `Tables::restore`, `feedback` | Ignore a request, omit the input or reply, cross fresh names between calls, drop a recursive argument or exchange exits | Program closure |
 | `Kernel::close` | Accept an incomplete target table or reject a supported extension | Final decisions |
 | `Instructions::next`, `ValueClass::from_tag` | Lose a function or array, replace a record with an array, change the destination, function identity or runtime function tag | Allocation readback |
@@ -239,7 +241,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Pool::project`, `enqueue`, `Pool::resolve` | Skip a child, change its identity, finish out of order, bypass a reservation or reuse a tuple as a record | Nested storage |
 | `Pool::assemble`, `Pool::base`, `Product::build`, `Pool::intern` | Rename a field, erase optionality, replace a list with a promise, drop a case payload or erase a closure environment | MIR constructors |
 | `Pool::signature`, `FramePlan::crossing`, `Instruction::cross` | Substitute a result or operand, skip a result, reverse the handles or change the WIT port | Root decisions |
-| `Crossing::transport` | Keep a fixed view of a writable input, skip an optional child, swap ports, pass an unchecked result or force every result through a decoder | Root decisions |
+| `Crossing::send` | Keep a fixed view of a writable input, skip an optional child, swap ports, pass an unchecked result or force every result through a decoder | Root decisions |
 | `Instructions::next`, `Assignment::deliver`, `Movement::reading`, `Movement::packing` | Drop a refined read, skip its graph, change the graph handle, rebox a reference, lose integer recovery, narrow an unchecked number, drop a throw, redirect a return, overwrite a different local, force an exception handle, skip a conversion, reverse presence inclusion, change either endpoint, pick case zero or forge a compatible view | Guest copies |
 | `Transfer::plan` | Skip input validation, use the result type on a parameter, validate a guest annotation, bypass the layout builder, lose absence or validation, substitute the first register or accept a different element type | Root decisions |
 | `TypeTable::find_field` | Index a different name, repeat an offset or skip the write filter | Named fields |

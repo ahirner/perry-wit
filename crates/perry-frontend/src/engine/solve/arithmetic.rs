@@ -131,16 +131,22 @@ pub(super) fn result_of(
         StartIterator | Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => {
             Value::scalar(Ty::NUMBER)
         }
-        InstanceOf | HasBrand | MatchingArrays | HeaderHas | StartsWith | EndsWith | Includes
-        | Boolean | ArrayIsArray => Value::scalar(Ty::BOOLEAN),
+        InstanceOf | HasBrand | HasPrototype | MatchingArrays | HeaderHas | StartsWith
+        | EndsWith | Includes | Boolean | ArrayIsArray | IsSealed | IsFrozen | IsExtensible
+        | SameValue | Enumerable => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
         NewError | JsonParse | ObjectCreate | OwnNames | OwnSymbols | OwnDescriptor
         | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Object(site)),
         NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | CollectionSlot
-        | HeaderGet | PropertyKey | GetPrototype | DefineProperty | InstallPrototypes
-        | ToObject => Value::dynamic(Provenance::Open),
+        | HeaderGet | PropertyKey | GetPrototype | BuiltinPrototype | DefineClass
+        | ConstructArray | CopyKeys | InstallPrototypes | ToObject => {
+            Value::dynamic(Provenance::Open)
+        }
         RequireObject | RetireEntry | SetCollectionSlot | HeaderSet | HeaderAppend
-        | HeaderDelete | Define | CopyProperties => Value::scalar(Ty::VOID),
+        | HeaderDelete | LinkPrototype | DefineMethod | Define | CopyProperties
+        | DefineProperty | DefineProperties | SetPrototype | SetIntegrity(_) => {
+            Value::scalar(Ty::VOID)
+        }
         Join => Value::scalar(Ty::STRING),
         JsonStringify => Value::scalar(Ty::DYNAMIC),
         ObjectString | String | Template | TypeOf | Upper | Lower | Trim | TrimStart | TrimEnd

@@ -1,20 +1,22 @@
 /// Short posting lists stay inside the index.
-pub(super) enum Offsets {
+pub(super) type Offsets = Postings<usize>;
+
+pub(super) enum Postings<T> {
     Empty,
-    One(usize),
-    Two([usize; 2]),
-    Many(Vec<usize>),
+    One(T),
+    Two([T; 2]),
+    Many(Vec<T>),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Offsets {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==Seq::<usize>::empty()))]
+impl<T: Copy> Postings<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==Seq::<T>::empty()))]
     pub(super) fn empty() -> Self {
         Self::Empty
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self@))]
-    pub(super) fn as_slice(&self) -> &[usize] {
+    pub(super) fn as_slice(&self) -> &[T] {
         match self {
             Self::Empty => &[],
             Self::One(i) => std::slice::from_ref(i),
@@ -24,7 +26,7 @@ impl Offsets {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@==old(self)@.push(i)))]
-    pub(super) fn push(&mut self, i: usize) {
+    pub(super) fn push(&mut self, i: T) {
         match self {
             Self::Empty => *self = Self::One(i),
             Self::One(a) => *self = Self::Two([*a, i]),

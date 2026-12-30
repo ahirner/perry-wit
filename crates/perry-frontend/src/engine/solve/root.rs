@@ -72,7 +72,7 @@ impl Addressing {
         set
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),aligned(t,s.present),ensures current(final(dirs),t),out.exact(t,*s)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires current(old(dirs),t),ensures current(final(dirs),t),out.exact(t,*s)))]
     pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Directories) -> Self {
         let mut names = HashMap::default();
         match &s.present {
@@ -88,14 +88,18 @@ impl Addressing {
             }
             Storage::Fixed(Aggregate::Tuple(id)) => return Self::Tuple(t.ty_slice(*id).len()),
             Storage::Fixed(Aggregate::Array(_)) => return Self::Array,
-            Storage::Composite(b, links) => match &**b {
+            Storage::Projected(k) => {
+                return match t.kind(k.ty) {
+                    crate::engine::types::TyKind::ListLiteral => Self::Array,
+                    crate::engine::types::TyKind::RecordLiteral(p) => {
+                        Self::Fields(Self::declared(t, p, dirs))
+                    }
+                    _ => Self::General,
+                };
+            }
+            Storage::Composite(b) => match &**b {
                 Body::List(_) => return Self::Array,
                 Body::Values(tags, row) if tags.is_empty() => {
-                    if let Some(g) = links {
-                        if let crate::engine::types::TyKind::RecordLiteral(p) = t.kind(g.root.ty) {
-                            return Self::Fields(Self::declared(t, p, dirs));
-                        }
-                    }
                     let cols = &row.fields;
                     names.reserve(cols.len());
                     #[cfg_attr(verus_keep_ghost,verus_spec(invariant

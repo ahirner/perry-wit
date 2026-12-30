@@ -6,6 +6,7 @@ use crate::engine::types::{NameId, Ty, TypeTable};
 pub(super) enum Part {
     Data,
     Redefined,
+    Restricted,
     Presence,
     Gap,
     Absent,
@@ -97,6 +98,7 @@ impl Selector {
         use Selector::*;
         match (self, other) {
             (Has(_), Prototype) => true,
+            (Has(_), Member(Part::Restricted, _)) => false,
             (Has(a), Member(_, b) | Absent(b)) => a.overlaps(b, types),
             (Holes, Absent(k)) => k.overlaps(Property::Element, types),
             (Has(_) | Holes, _) => false,
@@ -143,6 +145,7 @@ pub(super) enum Provenance {
     Scalar,
     Missing,
     Object(OriginId),
+    Inherited(u32, NameId),
     Open,
     Key(Property),
 }

@@ -70,7 +70,7 @@ impl TypeTable {
         self.stores(s,out.storage) && need.boundary(out.access) && self.authorizes(s,need,out.access)
     }
     pub(crate) open spec fn stores(self,s:Seq<Ty>,d:crate::Carrier<Storage>)->bool {
-        &&& !(d.present matches Storage::Composite(_,Some(_)))
+        &&& d.present !is Projected
         &&& exists |v:Values| #[trigger] self.coverage(s,v,d)
     }
     pub(crate) closed spec fn coverage(self,s:Seq<Ty>,v:Values,d:crate::Carrier<Storage>)->bool {
@@ -91,7 +91,7 @@ impl TypeTable {
                 TyKind::BoxedReason=>stored==Storage::Typed(m.exception),
                 _=>stored==Storage::Typed(m.dynamic),
             }
-        } else if let Storage::Composite(body,None)=d.present {
+        } else if let Storage::Composite(body)=d.present {
             v.present.is_some() && self.combination(c,s,*body)
         } else {
             let m=self.registers;

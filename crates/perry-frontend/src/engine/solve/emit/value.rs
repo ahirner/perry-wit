@@ -1,7 +1,7 @@
 use crate::engine::types::TyKind;
 use perry_mir::{
     self as mir, Absent,
-    movement::{Packing, Step, Write},
+    movement::{Operation, Packing, Step, Write},
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -117,7 +117,7 @@ pub(super) fn pack(
     };
     let writer = Builder { ctx, block };
     let out = packing
-        .write(writer, Ok(v), target)
+        .write(writer, Ok(v))
         .ok_or_else(|| Diagnostic::internal("uninhabited source of a movement"))??;
     checked(ctx, out, target)
 }
@@ -130,10 +130,20 @@ pub(super) struct Builder<'a> {
 impl Write for Builder<'_> {
     type Value = Result<Value>;
 
-    fn apply(&mut self, op: Step, v: Self::Value) -> Self::Value {
+    fn apply(&mut self, op: Operation, v: Self::Value) -> Self::Value {
         let ctx = &mut *self.ctx;
         let block = self.block;
         let v = v?;
+        let op = match op {
+            Operation::Apply(op) => op,
+            Operation::Map(m) => {
+                return Ok(put(
+                    block,
+                    mir::OptionalMapOp::new(ctx, v, m.target, m.payload),
+                    ctx,
+                ));
+            }
+        };
         Ok(match op {
             Step::Open(t, number) => {
                 let value = put(
@@ -149,9 +159,6 @@ impl Write for Builder<'_> {
             }
             Step::Graph(_) => put(block, mir::JsonBoxOp::new(ctx, v), ctx),
             Step::Extend(t) => put(block, mir::OptionalCastOp::new(ctx, v, t), ctx),
-            Step::Map {
-                target, payload, ..
-            } => put(block, mir::OptionalMapOp::new(ctx, v, target, payload), ctx),
             Step::Float(t) | Step::Integer(t) => cast(block, ctx, v, t),
             Step::View(t) => put(block, mir::AggregateViewOp::new(ctx, v, t), ctx),
             Step::Wrap(t) => put(block, mir::WrapOp::with_type(ctx, v, t), ctx),

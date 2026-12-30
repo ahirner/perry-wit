@@ -7,7 +7,7 @@ use super::{
     property::{Provenance, Value},
     root::{Conversion, FramePlan},
 };
-use crate::engine::types::Aggregate;
+use crate::engine::{postings::Postings, types::Aggregate};
 
 use super::InstanceId;
 #[cfg(any(test, verus_keep_ghost))]
@@ -50,7 +50,7 @@ pub(super) struct Emission<'a> {
 
 pub(super) struct Bodies {
     pub(super) origins: Vec<crate::engine::relation::OriginId>,
-    pub(super) groups: HashMap<u32, Vec<InstanceId>>,
+    pub(super) groups: HashMap<u32, Postings<InstanceId>>,
     pub(super) plans: Vec<FramePlan>,
     pub(super) positions: Vec<usize>,
 }
@@ -62,7 +62,7 @@ impl Bodies {
 }
 
 pub(super) struct Transfer {
-    pub(super) readers: HashMap<Bucket, Vec<Reader>>,
+    pub(super) readers: HashMap<Bucket, Postings<Reader>>,
     pub(super) index: Index,
     pub(super) ready: Worklist<Reader>,
     #[cfg(test)]
@@ -120,7 +120,7 @@ impl Transfer {
             }
             if let Some((node, _)) = a.relation() {
                 if let Some(readers) = self.readers.get(&node.bucket()) {
-                    notify(&mut self.ready, readers);
+                    notify(&mut self.ready, readers.as_slice());
                 }
             }
             proof_decl! {
@@ -133,12 +133,9 @@ impl Transfer {
                         let j=old(self).history().index_of(a);assert(self.history()[j]==a);
                     }
                 }
-                assert forall |r:Reader| #[trigger] self.ready@.contains(r) && !old(self).ready@.contains(r)
-                    implies exists |f:Fact| #[trigger] old(self).causes(*self,r,f) by {
-                    if h.ready@.contains(r) {
-                        let f=choose |f:Fact| #[trigger] old(self).causes(h,r,f);
-                        assert(old(self).causes(*self,r,f));
-                    } else {assert(old(self).causes(*self,r,a));}
+                assert forall |r:Reader| #[trigger] self.ready@.contains(r) ==
+                    (old(self).ready@.contains(r) || z.any(|f:Fact|old(self).causes(r,f))) by {
+                    crate::law::extend(p,a,|f:Fact|old(self).causes(r,f));
                 }
                 system.advance(start,h.index.log(),self.index.log(),i as int,_visited);
             }
@@ -172,15 +169,15 @@ impl Transfer {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires d.ready(),d.resolved(),
     old(work).valid(),derived::<I>(old(index)@,d,old(work).nodes@),i<old(work).nodes@.len(),
-    old(index).valid(d.types),old(checks).current(*old(index),d.types),old(render).sealed(d.types,old(checks).book()),
-    *old(lifetimes) matches Some(l) ==> l.valid(*old(index),d.types),
+    old(index).valid(d.types),old(checks).current(old(index)@,d.types),old(render).sealed(d.types,old(checks).recipes()),
+    *old(lifetimes) matches Some(l) ==> l.valid(old(index)@,d.types),
     ensures out matches Ok(p) ==> {
         let w=final(work).nodes@;
         &&& final(work).valid() && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(index)@,d,w)
         &&& Observations(old(index)@).arranges::<I>(d,w,i as int,p)
-        &&& old(index).same(*final(index)) && final(checks).current(*final(index),d.types)
-        &&& final(render).sealed(d.types,final(checks).book())
-        &&& *final(lifetimes) matches Some(l) ==> l.valid(*final(index),d.types)
+        &&& old(index).same(*final(index)) && final(checks).current(final(index)@,d.types)
+        &&& final(render).sealed(d.types,final(checks).recipes())
+        &&& *final(lifetimes) matches Some(l) ==> l.valid(final(index)@,d.types)
     }
 ))]
 fn frame<I: Interner>(
@@ -208,7 +205,7 @@ fn frame<I: Interner>(
     let mut registers = Vec::with_capacity(requests.len());
     let mut receiver = None;
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            checks.current(*index,t),render.sealed(t,checks.book()),*lifetimes matches Some(l) ==> l.valid(*index,t),old(index).same(*index),
+            checks.current(index@,t),render.sealed(t,checks.recipes()),*lifetimes matches Some(l) ==> l.valid(index@,t),old(index).same(*index),
             forall |k:int| 0<=k<j && k<summary.arity ==> (#[trigger] node.key(old(index)@,d).1[k] matches Some(h) ==> registers@[k].site.storage==h),
             receiver == obs.receiver(d,*node,j as int),
             obs.planned::<I>(d,*node,params@,requests@.take(j as int),t,registers@),registers@.len()==j
@@ -314,7 +311,7 @@ fn frame<I: Interner>(
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant
         work.valid(),derived::<I>(old(index)@,d,work.nodes@),
         old(work).nodes@.is_prefix_of(work.nodes@),calls@.len()==j,
-        checks.current(*index,t),*lifetimes matches Some(l) ==> l.valid(*index,t),
+        checks.current(index@,t),*lifetimes matches Some(l) ==> l.valid(index@,t),
         old(index).same(*index),obs.routes(d,work.nodes@,owner,registers@,calls@)
     ))]
     for j in 0..summary.calls.len() {
@@ -334,13 +331,8 @@ fn frame<I: Interner>(
         boundary,
     };
     proof_decl! {
-        assert(d.fits(x.key(old(index)@,d),plan.layout()));
-        assert(obs.planned::<I>(d,x,inputs(contract,t),requests@,t,plan.registers@));
-        assert(obs.receiver(d,x,plan.registers@.len() as int)==receiver);
         assert(chooses::<I>(old(index)@,slot,t,requirement(contract),offered,kept));
         assert(obs.result_at::<I>(d,x,plan,offered));
-        assert(obs.delivered::<I>(d,x,plan));
-        assert(obs.arranges::<I>(d,work.nodes@,i as int,plan));
     }
     Ok(plan)
 }
@@ -380,7 +372,7 @@ impl Transfer {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self.valid(t),self.index@==old(self).index@,self.readers==old(self).readers,self.ready==old(self).ready,
-            checks.current(self.index,t),render.sealed(t,checks.book()),lifetimes matches Some(l) ==> l.valid(self.index,t),
+            checks.current(self.index@,t),render.sealed(t,checks.recipes()),lifetimes matches Some(l) ==> l.valid(self.index@,t),
             work.valid(),derived::<I>(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@),
             decreases u32::MAX-i))]
         while i < work.nodes.len() {
@@ -449,8 +441,11 @@ impl Transfer {
         forall |t:&TypeTable| #[trigger] old(self).valid(t) ==> final(self).valid(t),
         final(self).watchers()==old(self).watchers().insert((slot,r))))]
     pub(super) fn subscribe(&mut self, slot: Node, r: Reader, _t: &TypeTable) {
-        let readers = self.readers.entry(slot.bucket()).or_insert(Vec::new());
-        if !readers.contains(&r) {
+        let readers = self
+            .readers
+            .entry(slot.bucket())
+            .or_insert(Postings::empty());
+        if !readers.as_slice().contains(&r) {
             readers.push(r);
         }
         proof_decl! {
@@ -473,7 +468,7 @@ impl Candidates {
     fn pack(
         self,
         origins: Vec<crate::engine::relation::OriginId>,
-        groups: HashMap<u32, Vec<InstanceId>>,
+        groups: HashMap<u32, Postings<InstanceId>>,
     ) -> Bodies {
         let mut positions = self.partition();
         proof_decl! { let ghost leaders=positions@; }

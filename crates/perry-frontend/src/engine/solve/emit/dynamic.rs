@@ -52,6 +52,18 @@ impl Code<'_> {
         };
         Ok(Some(match member.edit {
             Edit::Data(Port::Read(_)) | Edit::ReflectGet(_) => self.lookup(ctx, obj, key),
+            Edit::ReflectSet(v, _) => {
+                let target = if member.base == member.receiver {
+                    obj
+                } else {
+                    let target = read(ctx, member.base)?;
+                    self.json(ctx, target)
+                };
+                let value = read(ctx, v)?;
+                let value = self.json(ctx, value);
+                let result = self.service(ctx, I::JsonReflectWrite, vec![target, key, value, obj]);
+                self.truth(ctx, result)
+            }
             Edit::Data(Port::Write(v)) => {
                 let x = read(ctx, v)?;
                 let x = self.json(ctx, x);

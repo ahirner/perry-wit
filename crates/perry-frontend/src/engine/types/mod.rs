@@ -7,7 +7,7 @@ mod literals;
 mod records;
 pub(crate) use records::{Cell, Child, Columns, Record};
 mod representation;
-pub(crate) use choice::{Body, Checked, Need, Projection, Recipes, Site, Storage};
+pub(crate) use choice::{Body, Checked, Need, Recipes, Site, Storage};
 pub(crate) use representation::Label;
 mod unions;
 mod values;
@@ -127,6 +127,10 @@ impl TypeTable {
     pub(crate) fn record_literal(&mut self, fields: &[ObjectProp]) -> Ty {
         let keys = self.intern_properties(fields);
         self.intern_kind(TyKind::RecordLiteral(keys))
+    }
+    pub(crate) fn instance(&mut self, class: u32, fields: &[ObjectProp]) -> Ty {
+        let keys = self.intern_properties(fields);
+        self.intern_kind(TyKind::Instance(class, keys))
     }
 
     pub(crate) fn promise(&mut self, inner: Ty) -> Ty {
@@ -530,7 +534,7 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         },
     );
     let perry_mir::Carrier {
-        present: Storage::Composite(body, _),
+        present: Storage::Composite(body),
         absent: None,
     } = t.decide(t.alternatives(&ty), Need::Store).storage
     else {
@@ -576,7 +580,7 @@ fn closed_results_require_a_discriminant_and_total_payloads() {
         let row = t.object(&fields, None);
         assert!(matches!(
             t.decide(&[row, failure], Need::Store).storage,
-            perry_mir::Carrier{present:Storage::Composite(body,_),absent:None} if matches!(&*body, Body::Values(c,_) if c.is_empty())
+            perry_mir::Carrier{present:Storage::Composite(body),absent:None} if matches!(&*body, Body::Values(c,_) if c.is_empty())
         ));
     }
 }
@@ -628,7 +632,7 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let merged = |types: &mut TypeTable, a, b| {
         let joined = types.union(&[a, b]);
         let perry_mir::Carrier {
-            present: Storage::Composite(body, _),
+            present: Storage::Composite(body),
             absent: None,
         } = types
             .decide(types.alternatives(&joined), Need::Store)

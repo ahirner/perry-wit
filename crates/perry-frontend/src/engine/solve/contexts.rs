@@ -6,6 +6,7 @@ use super::{
     root::RegisterPlan,
 };
 use crate::engine::{
+    postings::Postings,
     relation::{OriginId, Place},
     types::{TyKind, TypeTable},
 };
@@ -19,7 +20,7 @@ pub(super) struct Context {
 
 pub(super) struct Contexts {
     pub(super) nodes: Vec<Context>,
-    pub(super) groups: HashMap<u32, Vec<InstanceId>>,
+    pub(super) groups: HashMap<u32, Postings<InstanceId>>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -35,6 +36,7 @@ impl Index {
                 t.kind(ty),
                 TyKind::Fixed(_)
                     | TyKind::RecordLiteral(_)
+                    | TyKind::Instance(..)
                     | TyKind::ListLiteral
                     | TyKind::PromiseView
             ) =>
@@ -141,7 +143,9 @@ impl Contexts {
                 via: None,
                 aliases: HashMap::default(),
             });
-            work.groups.insert(actor.0, vec![actor]);
+            let mut ids = Postings::empty();
+            ids.push(actor);
+            work.groups.insert(actor.0, ids);
         }
         work
     }
@@ -180,10 +184,10 @@ impl Contexts {
             let ghost owner=w[i as int].actor;
             assert(request.basis(d));
         }
-        let group = self.groups.entry(actor.0).or_insert(Vec::new());
+        let group = self.groups.entry(actor.0).or_insert(Postings::empty());
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(index).same(*index)))]
-        for h in 0..group.len() {
-            let id = group[h];
+        for h in 0..group.as_slice().len() {
+            let id = group.as_slice()[h];
             let seen = &self.nodes[id.index()];
             proof_decl! {assert(g.contains_key(actor.0));assert(g[actor.0]@[h as int]==id);}
             if index.matches(d, &request, seen) {

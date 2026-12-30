@@ -17,6 +17,12 @@ pub(super) enum Callee {
         builtins: std::rc::Rc<Vec<(Receiver, TemplateId)>>,
         property: TemplateId,
     },
+    Override {
+        owner: u32,
+        name: crate::engine::types::NameId,
+        inherited: TemplateId,
+        shadowed: TemplateId,
+    },
 }
 
 pub(super) struct Call {

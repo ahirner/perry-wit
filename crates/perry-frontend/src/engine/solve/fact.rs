@@ -172,15 +172,22 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             );
             if let (
                 Property::Field(n),
-                TyKind::RecordLiteral(id) | TyKind::Fixed(Aggregate::Record(id)),
+                TyKind::RecordLiteral(id)
+                | TyKind::Instance(_, id)
+                | TyKind::Fixed(Aggregate::Record(id)),
             ) = (key, k)
             {
                 let fields = Addressing::declared(t, id, dirs);
-                return if fields.get(&(n.index() as u32)) == Some(&true) {
-                    None
-                } else {
-                    Some(Publish(out, Datum::Value(Value::scalar(Ty::VOID))))
+                let known = fields.get(&(n.index() as u32)) == Some(&true);
+                let fallback = match k {
+                    TyKind::Instance(owner, _) if !known => {
+                        Value::dynamic(Provenance::Inherited(owner, n))
+                    }
+                    TyKind::Instance(..) => Value::scalar(Ty::VOID),
+                    _ if known => return None,
+                    _ => Value::scalar(Ty::VOID),
                 };
+                return Some(Publish(out, Datum::Value(fallback)));
             }
             match key {
                 Property::Field(n)

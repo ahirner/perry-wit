@@ -335,15 +335,15 @@ impl<I: Interner> Pool<I> {
         let d = t.decide(terms, Need::Store);
         let present = self.base(t, m, &d.storage.present, depth - 1)?;
         let h = self.finish(t, present, t.wrapper(&d.storage))?;
-        proof_decl! { assert(formed::<I>(t,d.storage.present,present)); I::bind(t,e,terms@,d,h); }
+        proof_decl! { assert(formed::<I>(t,m,d.storage.present,present)); I::bind(t,m,e,terms@,d,h); }
         if let Some(k) = key {
             self.known.insert(k, h);
         }
         Ok(h)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),!(s matches Storage::Composite(_,Some(_))),
-        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> formed::<I>(t,*s,h),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),!(*s is Projected),
+        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> formed::<I>(t,m,*s,h),
         decreases depth,6int))]
     fn base(
         &mut self,
@@ -375,7 +375,8 @@ impl<I: Interner> Pool<I> {
                 let x = self.resolve(t, m, Edge::Type(*value), depth)?;
                 self.raw.put(t, Constructor::Promise(x))?
             }
-            Storage::Composite(body, _) => self.assemble(body, t, m, None, depth)?,
+            Storage::Composite(body) => self.assemble(body, t, m, None, depth)?,
+            Storage::Projected(_) => return Err(I::invalid()),
         };
         if let Some(k) = key {
             self.known.insert(k, h);
@@ -399,8 +400,8 @@ impl<I: Interner> Pool<I> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),attached(c.present,m),
-        ensures out is Ok ==> final(self).sealed(t,m),out matches Ok(h) ==> installed::<I>(t,*c,h)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),c.present matches Storage::Projected(root) ==> projected(m,root),
+        ensures out is Ok ==> final(self).sealed(t,m),out matches Ok(h) ==> installed::<I>(t,m,*c,h)))]
     pub(super) fn intern(
         &mut self,
         t: &TypeTable,
@@ -408,10 +409,10 @@ impl<I: Interner> Pool<I> {
         c: &Carrier<Storage>,
     ) -> Result<TypeHandle, I::Error> {
         let h = match &c.present {
-            Storage::Composite(_, Some(g)) => self.project(t, m, g.root)?,
+            Storage::Projected(root) => self.project(t, m, *root)?,
             _ => self.base(t, m, &c.present, u32::MAX as u64 + 1)?,
         };
-        proof_decl! { assert(formed::<I>(t,c.present,h)); }
+        proof_decl! { assert(formed::<I>(t,m,c.present,h)); }
         self.finish(t, h, t.wrapper(c))
     }
 

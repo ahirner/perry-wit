@@ -119,7 +119,8 @@ impl Candidates {
         ensures self.refines(prev@,next@,self.items@.len())))]
     fn refine(&self, prev: &[usize]) -> Vec<usize> {
         let mut next = Vec::with_capacity(self.items.len());
-        let mut buckets: super::HashMap<(u32, usize), Vec<usize>> = super::HashMap::default();
+        let mut buckets: super::HashMap<(u32, usize), crate::engine::postings::Offsets> =
+            super::HashMap::default();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             vstd::std_specs::hash::hash_map_inv(&buckets),
             self.refines(prev@,next@,i as nat),self.catalog(prev@,next@,buckets@)
@@ -128,7 +129,9 @@ impl Candidates {
             let layout = &self.items[i];
             let key = (layout.template.0, prev[i]);
             proof_decl! {let ghost m=buckets@; let ghost d=next@;}
-            let group = buckets.entry(key).or_insert(Vec::new());
+            let group = buckets
+                .entry(key)
+                .or_insert(crate::engine::postings::Offsets::empty());
             proof_decl! {
                 let ghost a=self.items@;let ghost c=prev@;let ghost index=i as int;
                 let ghost choice=self.key(c,index); let ghost before=group@;
@@ -137,8 +140,8 @@ impl Candidates {
             #[cfg_attr(verus_keep_ghost,verus_spec(invariant
                 r==i,forall |h:int| 0<=h<j ==> self.key(c,#[trigger] group@[h] as int)!=choice
             ))]
-            for j in 0..group.len() {
-                let k = group[j];
+            for j in 0..group.as_slice().len() {
+                let k = group.as_slice()[j];
                 proof_decl! {assert(group@.contains(k));assert(live(self.items@,k as int));}
                 if layout.same(&self.items[k], prev) {
                     r = k;

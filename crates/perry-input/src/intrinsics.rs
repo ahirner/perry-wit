@@ -1025,6 +1025,29 @@ pub enum Helper {
     Layouts,
 }
 
+pub fn external_helper(callee: &perry_hir::ir::Expr) -> Option<Helper> {
+    use perry_hir::ir::Expr;
+    match callee {
+        Expr::ExternFuncRef { name, .. }
+            if name.as_str() == "js_object_literal_to_property_key" =>
+        {
+            Some(Helper::Operation(crate::Routine::PropertyKey))
+        }
+        _ => None,
+    }
+}
+
+pub fn global_constructor(ty: &str, operand: Option<&perry_hir::ir::Expr>) -> bool {
+    use perry_hir::ir::Expr;
+    match operand {
+        None => true,
+        Some(Expr::PropertyGet {
+            object, property, ..
+        }) => matches!(&**object, Expr::GlobalGet(0)) && property.as_str() == ty,
+        _ => false,
+    }
+}
+
 pub fn helper(name: &str) -> Option<Helper> {
     use crate::Routine::*;
     Some(match crate::source::runtime_member(name)? {
@@ -1033,6 +1056,9 @@ pub fn helper(name: &str) -> Option<Helper> {
         "matchingArrayLayouts" => Helper::Layouts,
         "collection_slot" => Helper::Operation(CollectionSlot),
         "set_collection_slot" => Helper::Operation(SetCollectionSlot),
+        "json_copy_keys" => Helper::Operation(CopyKeys),
+        "json_set" => Helper::Operation(Define),
+        "json_enumerable_property" => Helper::Operation(Enumerable),
         "json_has_brand" => Helper::Operation(HasBrand),
         "instanceOf" => Helper::Operation(InstanceOf),
         "makeIterator" => Helper::Iterator,
@@ -1045,6 +1071,7 @@ pub fn helper(name: &str) -> Option<Helper> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Invocation {
     Get,
+    Set,
     Call,
 }
 
@@ -1062,6 +1089,7 @@ impl Invocation {
         let key = match self {
             Self::Call => Name(name),
             Self::Get => Getter(name),
+            Self::Set => return None,
         };
         script_member(&[home], key)
     }

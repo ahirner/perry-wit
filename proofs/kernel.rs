@@ -8,6 +8,7 @@ impl Kernel {
     }
 }
 type Site = (u32,usize);
+type Receipt=(u32,Seq<OriginId>);
 type EntryView = (TemplateId,Seq<Option<crate::Ty>>);
 impl Kernel {
     spec fn formal(self, owner:u32, reg:u32) -> Option<crate::Ty> {
@@ -88,7 +89,7 @@ impl Kernel {
         let d=Dispatch { frames:&self.frames,code,types };
         let roots=base.frames.items@.len() as usize;
         &&& exists |p:Self,b:Tables| #[trigger] p.sealed(base,b,code@,g,types) && self.installed(p)
-            && (out matches Some(image) ==> b.selected(p.frames,Tables::bound_sites(p.frames,
+            && (out matches Some(image) ==> b.selected(Tables::receipts(p.frames,
                 ISet::new(|s:Site|p.frames.graph(code@).site(s) && self.frames.active@[s.0 as int])),image.origins@))
         &&& d.ready() && self.observations(d,out is Some).exact() && (out matches Some(v) ==> {
             let e=crate::transfer::Emission { frames:&v,code,types };
@@ -121,8 +122,8 @@ impl Kernel {
         let id=InstanceId(i as u32);
         let k=self.frames.items@[i];
         let s=c[k.0 as int];
-        &&& b==Tables{cells:b.cells,members:b.members,..a} && b.cells@==a.cells@.push(cell)
-        &&& hash_map_inv(&b.members) && b.members@==a.members@.insert((cell.group,k.0),id)
+        &&& b==Tables{cells:b.cells,memo:b.memo,..a} && b.cells@==a.cells@.push(cell)
+        &&& hash_map_inv(&b.memo) && b.index()==if i<a.roots {a.index().insert((k.0,false,0usize,seq![]),id.0)} else {a.index()}
         &&& self.rows.pending()==h.rows.pending().union(tasks(id,s,s.calls@.len(),s.links@.len()))
         &&& generated(h.agenda@,self.agenda@,|z:Facts|instance(s,t,id,cell.group,z))
     }
@@ -145,7 +146,10 @@ spec fn entered(a:Tables,b:Tables,id:InstanceId,t:&TypeTable,s:Summary,key:Inter
 
 type Templates=Seq<TemplateId>;
 type Roots=Seq<(u32,Slot)>;
-type Cache=(u32,usize,usize);
+type Cache=(u32,bool,usize,Seq<crate::packet::Word>);
+type Signature=(u32,usize,crate::packet::Batch);
+type Memo=Map<Cache,u32>;
+broadcast use {vstd::std_specs::vec::lemma_vec_obeys_deep_eq,vstd::std_specs::vec::lemma_vec_obeys_view_eq};
 spec fn task(r:Reader,c:Code,ids:Templates)->bool {
     let b=c[candidate(ids,r.0)];
     r.0.0<ids.len() && tasks(r.0,b,b.calls@.len(),b.links@.len()).contains(r)
@@ -154,6 +158,7 @@ spec fn usable(c:Code)->bool {
     defined(c) && forall |i:int,j:int| 0<=i<c.len() && 0<=j<c[i].calls@.len() ==>
         (match (#[trigger] c[i].calls@[j]).callee {
             crate::body::Callee::Direct(id) => id.0<c.len(),
+            crate::body::Callee::Override{inherited,shadowed,..}=>inherited.0<c.len() && shadowed.0<c.len(),
             crate::body::Callee::Member{builtins,property} => property.0<c.len() && (forall |r:int| 0<=r<builtins@.len() ==> (#[trigger] builtins@[r]).1.0<c.len()),
             crate::body::Callee::Callback => true,
         })
@@ -161,6 +166,7 @@ spec fn usable(c:Code)->bool {
 impl Application {
     spec fn width(self)->nat {if self.formals==0 {0} else {(self.formals-1) as nat}}
     spec fn lower(self)->int {self.limit-self.width()}
+    spec fn precedes(self,b:Self)->bool { self.limit<=b.lower() }
     spec fn legal(self,ids:Templates)->bool {
         &&& self.group<ids.len()
         &&& self.formals<=self.names.objects@.len() && self.names.valid()
@@ -192,7 +198,7 @@ impl Read {
         let x=self.from.objects@;
         &&& link.address matches crate::body::Address::Module(id) &&
             self.data.observed(h,t,self.from,seq![(link.local,Slot::module_input(id))],0,r)
-        &&& self.data.rooted(x.len()) && self.to.len()==x.len()
+        &&& self.data.rooted(0,x.len()) && self.to.len()==x.len()
         &&& forall |j:int| 0<=j<x.len() ==> b.module.names(b.store,b.cells@,a.cells@[i].group,x[j],#[trigger] self.to[j])
         &&& self.data.sent(r.0,None,self.to,b.store,q,self.posted)
         &&& z==if x.len()==0 {self.posted} else {
@@ -209,13 +215,70 @@ impl Tables {
             &&& 0<=c.lower() && c.limit<=n
             &&& forall |k:int| 0<=k<c.width() ==> (#[trigger] c.names.objects@[k]).0.0==u32::MAX && c.names.objects@[k].0.1==c.lower()+k
         }
-        &&& forall |i:int,j:int| 0<=i<j<v.len() ==> (#[trigger] v[i]).limit<=(#[trigger] v[j]).lower()
+        &&& forall |i:int,j:int| 0<=i<j<v.len() ==> #[trigger] v[i].precedes(v[j])
+    }
+    spec fn index(self)->Memo { self.memo.deep_view() }
+    spec fn cached(m:Memo,s:Signature,g:usize)->bool {
+        g<=u32::MAX && m.get((s.0,true,s.1,crate::packet::stamp(s.2)))==Some(g as u32)
     }
     spec fn uses(self,t:TemplateId,n:nat,q:Interface,i:InstanceId)->bool {
-        let k=(t.0,n as usize,q.0@.len() as usize);
-        self.memo@.contains_key(k) && exists |j:int| 0<=j<self.memo@[k]@.len() && {
-            let p=#[trigger] self.memo@[k]@[j];p.0.0@==q.0@ && p.1==i
+        Self::cached(self.index(),(t.0,n as usize,q.0@),i.0 as usize)
+    }
+    spec fn member(self,ids:Templates,g:usize,t:TemplateId)->Option<u32> {
+        if g>0 && ids[g as int]==t {Some(g as u32)} else {self.index().get((t.0,false,g,seq![]))}
+    }
+    spec fn keeps(self,b:Self)->bool {
+        &&& self.index().submap_of(b.index()) && self.roots==b.roots
+        &&& forall |i:int| 0<=i<self.cells@.len() ==> (#[trigger] b.cells@[i]).group==self.cells@[i].group
+    }
+    #[verifier::opaque]
+    spec fn charged(self,ids:Templates,i:int)->bool {
+        let g=self.cells@[i].group;
+        &&& self.cells@[g as int].group==g && self.member(ids,g,ids[i])==Some(i as u32)
+        &&& g>0 ==> exists |s:Signature| #[trigger] Self::cached(self.index(),s,g)
+    }
+    proof fn carry(self,b:Self,x:Templates,y:Templates)
+        requires self.valid(x),self.keeps(b),x.is_prefix_of(y)
+        ensures forall |i:int| self.roots<=i<self.cells@.len() ==> #[trigger] b.charged(y,i)
+    {
+        reveal(Tables::charged);
+        assert forall |i:int| self.roots<=i<self.cells@.len() implies #[trigger] b.charged(y,i) by {
+            assert(self.charged(x,i));
+            let g=self.cells@[i].group;
+            if g>0 {
+                let s=self.ticket(g).unwrap();
+                assert(Self::cached(self.index(),s,g) && Self::cached(b.index(),s,g));
+            }
         }
+    }
+    spec fn ticket(self,g:usize)->Option<Signature> {
+        if g==0 {None} else {Some(choose |s:Signature| #[trigger] Self::cached(self.index(),s,g))}
+    }
+    spec fn issued(self,ids:Templates,r:nat)->Seq<(u32,Option<Signature>)> {
+        Seq::new((ids.len()-r) as nat,|j:int| (ids[r+j].0,self.ticket(self.cells@[r+j].group)))
+    }
+    /// Charge every non-root frame once to its template and its group's
+    /// normalized request. Recursive members inherit the same request.
+    proof fn budget(self,ids:Templates)
+        requires self.valid(ids),self.roots<=self.cells@.len()==ids.len()<=u32::MAX
+        ensures crate::requests::linear(self.issued(ids,self.roots as nat))
+    {
+        reveal(Tables::charged);
+        let r=self.roots;
+        let xs=self.issued(ids,r as nat);
+        assert forall |i:int,j:int| 0<=i<xs.len() && 0<=j<xs.len() && i!=j implies #[trigger] xs[i]!=#[trigger] xs[j] by {
+            assert(self.charged(ids,r+i) && self.charged(ids,r+j));
+            let a=self.cells@[r+i].group;
+            let b=self.cells@[r+j].group;
+            if self.ticket(a)==self.ticket(b) {
+                if a>0 {
+                    let s=self.ticket(a).unwrap();
+                    assert(Self::cached(self.index(),s,a) && Self::cached(self.index(),s,b));
+                }
+                assert(a==b);
+            }
+        }
+        crate::requests::charge_once(xs);
     }
     spec fn has(self,t:TemplateId,n:nat,q:Interface)->bool {
         exists |i:InstanceId| #[trigger] self.uses(t,n,q,i)
@@ -223,16 +286,20 @@ impl Tables {
     spec fn valid(self,ids:Templates)->bool {
         let n=self.cells@.len();
         &&& self.partition() && n<=ids.len() && self.store.valid() && self.module.valid(self.store.source@.len())
-        &&& self.separate() && hash_map_inv(&self.memo) && hash_map_inv(&self.members)
-        &&& forall |i:int| 0<=i<n ==> (#[trigger] self.cells@[i]).legal(ids)
-        &&& forall |k:(usize,u32)| self.members@.contains_key(k) ==> {
-            let i=(#[trigger] self.members@[k]).0 as int;
-            i<n && ids[i].0==k.1 && self.cells@[i].group==k.0
+        &&& self.separate() && hash_map_inv(&self.memo)
+        &&& forall |i:int| 0<=i<n ==> {
+            let c=#[trigger] self.cells@[i];
+            let g=c.group;
+            &&& c.legal(ids) && g<=i
+            &&& i<self.roots ==> g==0
         }
-        &&& forall |k:Cache,j:int| self.memo@.contains_key(k) && 0<=j<self.memo@[k]@.len() ==> {
-            let (q,x)=#[trigger] self.memo@[k]@[j];
-            let i=x.0 as int;
-            i<n && ids[i].0==k.0 && self.cells@[i].formals==k.1+1 && q.0@.len()==k.2
+        &&& forall |i:int| self.roots<=i<n ==> #[trigger] self.charged(ids,i)
+        &&& forall |k:Cache| self.index().contains_key(k) ==> {
+            let i=#[trigger] self.index()[k] as int;
+            &&& i<n && ids[i].0==k.0
+            &&& if k.1 {
+                self.cells@[i].group==i && self.cells@[i].formals==k.2+1 && exists |q:Interface| #[trigger] crate::packet::stamp(q.0@)==k.3 && q.fits(false,k.2 as nat)
+            } else {self.cells@[i].group==k.2 && k.3.len()==0}
         }
     }
 }
@@ -260,6 +327,8 @@ impl Kernel {
     }
     spec fn sealed(self,base:Self,b:Tables,c:Code,g:Seq<usize>,t:&TypeTable)->bool {
         &&& self.active(c,t,b) && self.rows.ready@==ISet::empty() && self.answers(c,g,t)
+        &&& b.roots==base.frames.items@.len()
+        &&& crate::requests::linear(b.issued(self.frames.items@,base.frames.items@.len()))
         &&& base.frames.items@.is_prefix_of(self.frames.items@) && base.rows.facts().union(base.agenda@)<=self.rows.facts()
         &&& base.roots(c,t,base.frames.items@.len() as int,self.rows.facts())
     }
@@ -267,6 +336,7 @@ impl Kernel {
     /// assignment are unchanged and its whole batch remains in the solution.
     spec fn action(self,h:Self,a:Tables,b:Tables,r:Reader,c:Code,g:Seq<usize>,t:&TypeTable)->bool {
         &&& task(r,c,h.frames.items@) && h.progress(self,r,c)
+        &&& a.keeps(b)
         &&& match r.2 {
             Topic::Call=>self.decided(c,t,r) && self.delivered(h,a,b,c,g,r,t),
             Topic::Binding=>{
@@ -332,7 +402,7 @@ impl Kernel {
         &&& self.rows.watchers()<=z.rows.watchers()
     }
     spec fn active(self,c:Code,t:&TypeTable,b:Tables)->bool {
-        self.run(c,t,b) && b.cells@.len()==self.frames.items@.len()
+        self.run(c,t,b) && b.roots<=b.cells@.len()==self.frames.items@.len()
     }
     spec fn run(self,c:Code,t:&TypeTable,b:Tables)->bool {
         let ids=self.frames.items@;
@@ -408,8 +478,11 @@ impl Tables {
     spec fn scanned(f:Frames,c:Code,x:Seq<u32>,i:u32,n:int)->ISet<Site>{
         ISet::new(|s:Site|f.graph(c).site(s) && (x.contains(s.0) || (s.0==i && s.1<n)))
     }
-    spec fn bound_sites(f:Frames,sites:ISet<Site>)->ISet<Site> {
-        ISet::new(|s:Site|sites.contains(s) && f.edges@.contains_key(s) && f.edges@[s].inputs@.len()>0)
+    spec fn receipt(f:Frames,s:Site)->Receipt {
+        match f.edges@.get(s) {Some(e)=>(e.target.0,e.inputs@),None=>(0,seq![])}
+    }
+    spec fn receipts(f:Frames,sites:ISet<Site>)->ISet<Receipt> {
+        sites.map(|s:Site|Self::receipt(f,s))
     }
     spec fn frontier(self,f:Frames,c:Code,r:usize,x:Seq<bool>,q:Seq<u32>,scanned:ISet<Site>,ok:bool,v:Seq<OriginId>)->bool {
         &&& x.len()==f.items@.len() && v.len()==self.store.source@.len() && q.no_duplicates()
@@ -420,45 +493,47 @@ impl Tables {
         &&& forall |s:Site| #[trigger] scanned.contains(s) && f.edges@.contains_key(s)
             ==> x[f.edges@[s].target.0 as int]
         &&& ok == scanned.subset_of(f.edges@.dom())
-        &&& self.selected(f,Self::bound_sites(f,scanned),v)
+        &&& self.selected(Self::receipts(f,scanned),v)
     }
-    spec fn row(self,f:Frames,s:Site)->Application { self.cells@[f.edges@[s].target.0 as int] }
-    spec fn untouched(self,f:Frames,m:ISet<Site>,k:int)->bool {
-        m.all(|s:Site| !(self.row(f,s).lower()<=k<self.row(f,s).limit))
+    spec fn slice(self,k:u32,v:Seq<OriginId>)->Receipt {
+        let c=self.cells@[k as int];
+        (k,v.subrange(c.lower(),c.limit as int))
     }
-    spec fn image(self,f:Frames,m:ISet<Site>,s:Site,v:Seq<OriginId>)->bool {
-        let c=self.row(f,s);
-        m.map(|p:Site|(f.edges@[p].target,f.edges@[p].inputs@))
-            .contains((f.edges@[s].target,v.subrange(c.lower(),c.limit as int)))
+    spec fn intact(self,b:ISet<Receipt>,i:int)->bool {
+        b.all(|p:Receipt|p.1.len()==0 || {
+            let c=self.cells@[p.0 as int];
+            !(c.lower()<=i<c.limit)
+        })
     }
     #[verifier::opaque]
-    spec fn selected(self,f:Frames,m:ISet<Site>,v:Seq<OriginId>)->bool {
+    spec fn selected(self,b:ISet<Receipt>,v:Seq<OriginId>)->bool {
         &&& v.len()==self.store.source@.len()
-        &&& forall |s:Site| #[trigger] m.contains(s) ==> self.image(f,m,s,v)
-        &&& forall |k:int| 0<=k<v.len() && #[trigger] self.untouched(f,m,k) ==> v[k]==self.store.source@[k]
+        &&& forall |p:Receipt| #[trigger] b.contains(p) && p.1.len()>0 ==> p.0<self.cells@.len() && b.contains(self.slice(p.0,v))
+        &&& forall |i:int| 0<=i<v.len() && #[trigger] self.intact(b,i) ==> v[i]==self.store.source@[i]
     }
-    proof fn install(self,f:Frames,m:ISet<Site>,s:Site,u:Seq<OriginId>,v:Seq<OriginId>)
-        requires self.partition(),self.bound(f),self.selected(f,m,u),f.edges@.contains_key(s),f.edges@[s].inputs@.len()>0,
-            forall |k:Site| #[trigger] m.contains(k) ==> f.edges@.contains_key(k),
-            v.len()==u.len(), v.subrange(self.row(f,s).lower(),self.row(f,s).limit as int)==f.edges@[s].inputs@,
-            forall |i:int| 0<=i<v.len() && !(self.row(f,s).lower()<=i<self.row(f,s).limit) ==> #[trigger] v[i]==u[i]
-        ensures self.selected(f,m.insert(s),v)
+    proof fn install(self,b:ISet<Receipt>,p:Receipt,u:Seq<OriginId>,v:Seq<OriginId>)
+        requires self.partition(),self.selected(b,u),v.len()==u.len(),
+            if p.1.len()==0 {u==v} else {
+                let c=self.cells@[p.0 as int];
+                &&& p.0<self.cells@.len() && self.slice(p.0,v)==p
+                &&& forall |i:int| 0<=i<v.len() && !(c.lower()<=i<c.limit) ==> #[trigger] v[i]==u[i]
+            }
+        ensures self.selected(b.insert(p),v)
     {
         reveal(Tables::ranges);
         reveal(Tables::selected);
-        broadcast use ISet::<_>::lemma_iset_map_insert_commute,ISet::<_>::lemma_iset_all_subset;
-        let c=self.row(f,s);
-        let b=m.insert(s);
-        assert(m<=b);
-        assert(b.contains(s));
-        assert forall |i:int| 0<=i<v.len() && #[trigger] self.untouched(f,b,i) implies v[i]==self.store.source@[i] by {
-            assert(self.untouched(f,m,i));
+        broadcast use ISet::<_>::lemma_iset_all_subset;
+        let a=b.insert(p);
+        assert(b<=a);
+        assert forall |i:int| 0<=i<v.len() && #[trigger] self.intact(a,i) implies v[i]==self.store.source@[i] by {
+            assert(a.contains(p));assert(self.intact(b,i));
         }
-        assert forall |k:Site| #[trigger] b.contains(k) implies self.image(f,b,k,v) by {
-            if f.edges@[k].target!=f.edges@[s].target {
-                let p=self.row(f,k);
-                assert(c.limit<=p.lower() || p.limit<=c.lower());
-                assert(v.subrange(p.lower(),p.limit as int)=~=u.subrange(p.lower(),p.limit as int));
+        assert forall |k:Receipt| #[trigger] a.contains(k) && k.1.len()>0 implies k.0<self.cells@.len() && a.contains(self.slice(k.0,v)) by {
+            if k.0!=p.0 {
+                let c=self.cells@[p.0 as int];
+                let z=self.cells@[k.0 as int];
+                if u!=v {assert(c.precedes(z) || z.precedes(c));}
+                assert(self.slice(k.0,v).1=~=self.slice(k.0,u).1);
             }
         }
     }
@@ -470,12 +545,13 @@ impl ApplicationStep {
         let k=id.0 as int;
         let c=b.cells@[k];
         &&& self.key.captures(rows,self.names,v.inputs(v.length()),0,r)
-        &&& self.key.rooted(f.len())
+        &&& self.key.rooted(0,f.len())
         &&& edge.target==id && edge.inputs@==f
         &&& w.uses(v.template,f.len(),self.key,id)
-        &&& entered(Tables{args:w.args,..a},w,id,t,*v.body,self.key,f,start,self.q)
+        &&& entered(a,w,id,t,*v.body,self.key,f,start,self.q)
         &&& c.formals==f.len()+1 && w.cells@[k].names.objects@.is_prefix_of(c.names.objects@)
         &&& self.reply.captures(rows,c.names,id.ports(),c.formals,r)
+        &&& self.reply.rooted(w.cells@[k].names.objects@.len(),c.names.objects@.len())
         &&& binds(f,b.created@,a.cells@[r.0.0 as int].group,r,c.names.objects@,w.module,b.module,b.store,b.cells@,self.actual) && self.actual.len()==c.names.objects@.len()
         &&& edge.fields@==self.reply.links(c.names.objects@,self.actual,b.store)
         &&& self.exits@==v.exits() && self.reply.sent(r.0,Some(self.exits),self.actual,b.store,self.q,y)
@@ -510,7 +586,7 @@ impl Kernel {
                 let v=self.binding(c,r,id);
                 let q=v.promise(h.agenda@);
                 if self.recursive(r,g,id) {
-                    e.inputs@.len()==0 && e.fields@.len()==0 && self.recurrence(a,r,id,v,t,q) && b.members@.get((a.cells@[r.0.0 as int].group,v.template.0))==Some(id)
+                    e.inputs@.len()==0 && e.fields@.len()==0 && self.recurrence(a,r,id,v,t,q) && b.member(self.frames.items@,a.cells@[r.0.0 as int].group,v.template)==Some(id.0)
                 } else {
                     Self::exchange(self.rows,self.agenda@,a,b,r,id,v,t,q,e)
                 }
