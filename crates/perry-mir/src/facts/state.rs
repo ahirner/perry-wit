@@ -2,7 +2,6 @@ use super::{Integer, Interval, demand::Demand};
 use crate::types::Carrier;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Range {
     #[default]
     Bottom,
@@ -13,7 +12,6 @@ pub(super) enum Range {
 /// Literal integer values are eligible for specialization, but do not themselves impose
 /// wrapping semantics on an unconstrained TypeScript computation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     #[default]
     Bottom,
@@ -25,7 +23,6 @@ pub(super) enum Fact {
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Outcomes(u8);
 
 impl Outcomes {
@@ -60,7 +57,6 @@ impl ValueState {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.demand is Original { ValueFacts{domain:Fact::Original,..self.facts} } else {self.facts}))]
     pub(super) fn facts(&self) -> ValueFacts {
         match self.demand {
             Demand::Original => ValueFacts {
@@ -85,7 +81,6 @@ pub(super) struct ValueFacts {
 }
 
 impl ValueFacts {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self!=other))]
     pub(super) fn differs(self, other: Self) -> bool {
         self.domain != other.domain
             || self.range != other.range
@@ -96,7 +91,6 @@ impl ValueFacts {
             || self.expanded != other.expanded
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self{domain:Fact::Bottom,expanded:false,..self})))]
     pub(super) fn parameter(self) -> Self {
         Self {
             domain: Fact::Bottom,

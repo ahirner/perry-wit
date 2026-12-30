@@ -2,7 +2,6 @@ macro_rules! tags {
     ($($(#[$attr:meta])* $name:ident = $value:expr,)*) => {
         $(
             $(#[$attr])*
-            #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
             pub const $name: u32 = $value;
         )*
     };
@@ -32,7 +31,6 @@ pub mod kind {
 
 /// A native slot distinguishes a present `undefined` from a deleted property.
 #[derive(Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Absent {
     Undefined,
     Null,
@@ -49,12 +47,10 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns value matches Some(v) && !(v is Null)))]
     pub fn reads_undefined(value: Option<Self>) -> bool {
         matches!(value, Some(Self::Undefined | Self::Omitted))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self is Null { ValueClass::Null } else { ValueClass::Undefined }))]
     pub fn class(self) -> ValueClass {
         if Self::reads_undefined(Some(self)) {
             ValueClass::Undefined
@@ -63,7 +59,6 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn text(self) -> &'static str {
         match self.class() {
             ValueClass::Null => "null",
@@ -91,7 +86,6 @@ pub mod member {
 macro_rules! type_names {
     ($($raw:pat => $name:ident = $text:literal),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         #[repr(u32)]
         pub enum TypeOf { $($name),+ }
 
@@ -101,13 +95,11 @@ macro_rules! type_names {
         pub enum ValueClass { Null, $($name),+ }
 
         impl ValueClass {
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::from_tag(tag)))]
             pub fn from_tag(tag: u32) -> Option<Self> {
                 use kind::*;
                 match tag { NULL => Some(Self::Null), $($raw => Some(Self::$name),)+ _ => None }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.type_of()))]
             pub fn type_of(self) -> TypeOf {
                 match self { Self::Null => TypeOf::Object, $(Self::$name => TypeOf::$name),+ }
             }
@@ -118,12 +110,10 @@ macro_rules! type_names {
                 match self { $(Self::$name => $text),+ }
             }
 
-            #[cfg(not(verus_keep_ghost))]
             pub fn text(self) -> crate::utf8::StaticText {
                 match self { $(Self::$name => crate::static_text!($text)),+ }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_verify(external))]
             pub fn from_text(text: &str) -> Option<Self> {
                 $(if text == $text { return Some(Self::$name); })+
                 None

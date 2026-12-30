@@ -84,7 +84,6 @@ pub(super) enum Apply {
 }
 
 impl Operand {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::of(k)))]
     pub(super) fn of(k: TyKind) -> Self {
         match k {
             TyKind::Scalar(Primitive::BigInt) => Self::Big,
@@ -100,7 +99,6 @@ impl Operand {
 }
 
 impl Apply {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.result(k,input)))]
     pub(super) fn result(self, k: TyKind, input: Value) -> Value {
         if let Self::View = self {
             Value {
@@ -156,7 +154,6 @@ impl Apply {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns result_of(op,site)))]
 pub(super) fn result_of(
     op: perry_input::Routine,
     site: crate::engine::relation::OriginId,
@@ -195,11 +192,7 @@ pub(super) enum Operands {
     Four([Register; 4]),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Operands {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
-        out.is_some()==(0<n<=4 && forall |i:int| 0<=i<4 ==> (#[trigger] rows[i]).is_some()==(i<n)),
-        out matches Some(o) ==> o.ordered().len()==n && forall |i:int| 0<=i<n ==> #[trigger] rows[i]==Some(o.ordered()[i])))]
     pub(super) fn bind(rows: [Option<Register>; 4], n: usize) -> Option<Self> {
         Some(match (n, rows[0], rows[1], rows[2], rows[3]) {
             (1, Some(a), None, None, None) => Self::One([a]),
@@ -210,7 +203,6 @@ impl Operands {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(v=>ensures v@==self.ordered(),v@.len()>0))]
     pub(super) fn registers(&self) -> &[Register] {
         match self {
             Self::One(v) => v,

@@ -2,15 +2,13 @@ use super::{LocalId, TemplateId, Ty, member::Member};
 use crate::engine::relation::{Place, Register};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Receiver {
     Array,
     Text,
     Native(Ty),
 }
 
-#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Callee {
     Direct(TemplateId),
     Callback(Option<Register>, Option<(TemplateId, u32)>),

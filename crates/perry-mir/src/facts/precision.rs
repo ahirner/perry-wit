@@ -6,7 +6,6 @@ use super::{
 use crate::binary::BinaryKind;
 
 /// A declared integer instruction already wraps. This decision applies to operations on Number.
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures admissible(kind,usage,inputs,exact,candidate,out)))]
 fn specialize(
     kind: BinaryKind,
     usage: Demand,
@@ -43,7 +42,6 @@ fn specialize(
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures covers(args,out)))]
 fn product(args: [Range; 2]) -> Range {
     let [Range::Bounds(a), Range::Bounds(b)] = args else {
         return if matches!(args, [Range::Bottom, _] | [_, Range::Bottom]) {
@@ -68,15 +66,9 @@ fn product(args: [Range; 2]) -> Range {
         lower: ll.min(lu).min(ul).min(uu),
         upper: ll.max(lu).max(ul).max(uu),
     };
-    #[cfg(verus_keep_ghost)]
-    proof_decl! { assert(args =~= [Range::Bounds(a),Range::Bounds(b)]); extrema(a,b,span); }
     Range::Bounds(span)
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures
-    admissible(kind,usage,inputs,out.0,candidate,out.1),
-    (kind is Mul && out.1 is Some) ==> exact_for_all(inputs,usage,out.1.unwrap())
-))]
 pub(super) fn decide(
     kind: BinaryKind,
     usage: Demand,
@@ -87,14 +79,9 @@ pub(super) fn decide(
 ) -> (Range, Option<Integer>) {
     let span = arithmetic_range(kind, inputs[0], inputs[1]);
     let register = specialize(kind, usage, inputs, span, candidate, previous, expanded);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        Interval::consecutive();
-    }
     (span, register)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures kind is Mul ==> covers([lhs,rhs],out)))]
 pub(super) fn arithmetic_range(kind: BinaryKind, lhs: Range, rhs: Range) -> Range {
     if matches!(kind, BinaryKind::Mul) {
         return product([lhs, rhs]);

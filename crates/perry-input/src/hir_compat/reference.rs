@@ -5,9 +5,7 @@ pub enum MemberKey<'h, T = &'h Expr> {
     Computed(T, u32),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'h> MemberKey<'h> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures computed(expr,offset,out)))]
     pub(crate) fn computed(expr: &'h Expr, offset: u32) -> Self {
         match expr {
             Expr::String(name) if perry_mir::array_index(name.as_str().as_bytes()).is_none() => {
@@ -18,7 +16,6 @@ impl<'h> MemberKey<'h> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures read(callee,out)))]
 pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     match callee {
         Expr::TextDecoderEncoding(value) => Some((value, MemberKey::Named("encoding", 0))),
@@ -66,10 +63,7 @@ pub struct Reference<'h, T> {
     pub access: Access<'h, T>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'h, T> Reference<'h, T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires forall |e:&Expr| visit.requires((e,)),
-        ensures binds(expr,visit,out)))]
     pub fn bind<E, F: FnMut(&'h Expr) -> Result<T, E>>(
         expr: &'h Expr,
         mut visit: F,

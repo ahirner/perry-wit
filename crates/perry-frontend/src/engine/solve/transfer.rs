@@ -10,7 +10,7 @@ use super::{
 use crate::engine::{postings::Postings, types::Aggregate};
 
 use super::InstanceId;
-#[cfg(any(test, verus_keep_ghost))]
+#[cfg(test)]
 use super::fact::Fact;
 use crate::engine::construction::Interner;
 use crate::engine::relation::Place;
@@ -21,7 +21,6 @@ use perry_mir::worklist::Worklist;
 use super::member::Access;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Reader(pub(super) InstanceId, pub(super) usize);
 
 #[derive(Clone, Copy)]
@@ -37,7 +36,6 @@ pub(super) struct Bodies {
     pub(super) positions: Vec<usize>,
 }
 impl Bodies {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.has(id),ensures *out==self.chosen(id)))]
     pub(super) fn body(&self, id: InstanceId) -> &FramePlan {
         &self.plans[self.positions[id.index()]]
     }
@@ -53,12 +51,9 @@ pub(super) struct Transfer {
     pub(super) probes: usize,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Default for Transfer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.initial()))]
     fn default() -> Self {
         let index = Index::empty();
-        proof_decl! {assert(index@ =~= Seq::<Fact>::empty());}
         Self {
             readers: HashMap::default(),
             index,
@@ -72,27 +67,10 @@ impl Default for Transfer {
 }
 
 impl Transfer {
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).start(types),
-        ensures old(self).saturated(*final(self),*old(q),*final(q),types),old(self).informs(*final(self)),final(self).start(types),final(q).size()==0,
-            crate::fact::solution(types,old(self).facts().union(old(q)@),final(self).facts())
-    ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
         let mut i = self.index.seed(&q.pending, types);
         q.pending.clear();
-        proof_decl! {
-            old(q).scope();
-            let ghost start=old(self).index.cut(old(q).pending@);
-            start.start(types,self.index.log());
-            assert(self.history().take(i as int) =~= old(self).history());
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant self.index.through(types,i as int),self.ready.sound(),i<=self.history().len(),
-                start.progress(types,self.index.log(),i as int),old(self).notified(*self,self.history().take(i as int)),
-            decreases usize::MAX-i
-        ))]
         while i < self.index.len() {
-            proof_decl! { let ghost h=*self; }
             let (a, _visited) = self.index.record(i, types);
             #[cfg(test)]
             if matches!(a, Fact::Site(_)) {
@@ -103,34 +81,14 @@ impl Transfer {
                     notify(&mut self.ready, readers.as_slice());
                 }
             }
-            proof_decl! {
-                let ghost p=h.history().take(i as int);
-                let ghost z=self.history().take(i+1);
-                assert(z =~= p.push(a));
-                assert(old(self).history().is_prefix_of(z));
-                let ghost base=old(self).history().len() as int;
-                assert(z.skip(base) =~= p.skip(base).push(a));
-                assert forall |r:Reader| #[trigger] self.ready@.contains(r) ==
-                    (old(self).ready@.contains(r) || z.skip(base).any(|f:Fact|old(self).causes(r,f))) by {
-                    crate::law::extend(p.skip(base),a,|f:Fact|old(self).causes(r,f));
-                }
-                start.advance(types,h.index.log(),self.index.log(),i as int,_visited);
-            }
             i += 1;
         }
         #[cfg(test)]
         {
             self.offers = self.index.offers;
         }
-        proof_decl! {
-            self.index.drained(types);
-            start.finish(types,self.index.log());
-            crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
-        }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).ready.sound(),
-        ensures old(self).scheduled(*final(self),out),old(self).steady(*final(self))))]
     pub(super) fn take(&mut self) -> Option<Reader> {
         self.ready.take()
     }
@@ -142,17 +100,6 @@ struct Layouts<I> {
     render: crate::engine::construction::Pool<I>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires d.ready(),d.resolved(),
-    old(work).valid(d.frames.items@.len()),derived::<I>(old(index)@,d,old(work).nodes@),i<old(work).nodes@.len(),
-    old(index).valid(d.types),old(layouts).current(old(index)@,d.types),
-    ensures out matches Ok(p) ==> {
-        let w=final(work).nodes@;
-        &&& final(work).valid(d.frames.items@.len()) && old(work).nodes@.is_prefix_of(w) && derived::<I>(old(index)@,d,w)
-        &&& Observations(old(index)@).arranges::<I>(d,w,i as int,p)
-        &&& old(index).same(*final(index)) && final(layouts).current(final(index)@,d.types)
-    }
-))]
 fn frame<I: Interner>(
     index: &mut Index,
     d: &Dispatch<'_>,
@@ -163,7 +110,6 @@ fn frame<I: Interner>(
     let id = InstanceId(i as u32);
     let node = &work.nodes[i];
     let owner = node.actor;
-    proof_decl! {reveal(Observations::delivered);let ghost obs=Observations(old(index)@);let ghost x=*node;}
     let t = d.types;
     let summary = &d.code[d.frames.items[owner.index()].index()];
     let original = owner.resolve(Place::Result);
@@ -175,12 +121,6 @@ fn frame<I: Interner>(
     };
     let mut registers = Vec::with_capacity(requests.len());
     let mut receiver = None;
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            layouts.current(index@,t),old(index).same(*index),
-            forall |k:int| 0<=k<j && k<summary.arity ==> (#[trigger] node.key(old(index)@,d).1[k] matches Some(h) ==> registers@[k].site.storage==h),
-            obs.receives(d,*node,j as int,receiver),
-            obs.planned::<I>(d,*node,params@,requests@.take(j as int),t,registers@),registers@.len()==j
-        ))]
     for j in 0..requests.len() {
         let local = owner.local(j as u32);
         let prior = if j < summary.arity as usize {
@@ -214,10 +154,6 @@ fn frame<I: Interner>(
                 _ => None,
             };
         }
-        proof_decl! {
-            assert(at==node.at(old(index)@,d,j as u32));
-            assert(need==request(params@,j as int,req));
-        }
         registers.push(plan);
     }
     let demand = if summary.asynchronous {
@@ -242,7 +178,6 @@ fn frame<I: Interner>(
         &mut layouts.checks,
         &mut layouts.render,
     )?;
-    proof_decl! {let ghost offered=plan;}
     let kept = plan.kept;
     let result = plan.site;
     let boundary = match contract {
@@ -280,10 +215,6 @@ fn frame<I: Interner>(
     if !summary.bindings.is_empty() && layouts.lifetimes.is_none() {
         layouts.lifetimes = Some(index.lifetimes(t));
     }
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            captures@.len()==j,
-            forall |k:int| 0<=k<j ==> summary.bindings@[k].selects(index@,t,owner,#[trigger] captures@[k])
-        ))]
     for j in 0..summary.bindings.len() {
         let plan = index.capture(
             &summary.bindings[j],
@@ -295,18 +226,6 @@ fn frame<I: Interner>(
     }
     let registers = std::rc::Rc::new(registers);
     let mut calls = Vec::with_capacity(summary.calls.len());
-    proof_decl! {
-        assert forall |a:RegisterPlan| #[trigger] registers@.contains(a) implies a.authorized::<I>(old(index)@,t) by {
-            let k=registers@.index_of(a);
-            assert(chooses::<I>(old(index)@,a.source,t,request(params@,k,requests@[k]),a,a.kept));
-        }
-    }
-    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-        work.valid(d.frames.items@.len()),derived::<I>(old(index)@,d,work.nodes@),
-        old(work).nodes@.is_prefix_of(work.nodes@),calls@.len()==j,
-        layouts.current(index@,t),
-        old(index).same(*index),obs.routes(d,work.nodes@,owner,registers@,calls@)
-    ))]
     for j in 0..summary.calls.len() {
         let out = work
             .require::<I>(d, index, &registers, i, j)
@@ -323,24 +242,10 @@ fn frame<I: Interner>(
         result: result.command(id.resolve(Place::Result), true),
         boundary,
     };
-    proof_decl! {
-        assert(chooses::<I>(old(index)@,slot,t,requirement(contract),offered,kept));
-        assert(obs.result_at::<I>(d,x,plan,offered));
-    }
     Ok(plan)
 }
 
 impl Transfer {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(d.types),d.ready(),d.resolved(),old(self).certified(d),
-        roots<=d.frames.items@.len(),d.frames.wired(d.code@),d.frames.graph(d.code@).reachable(roots,d.frames.active@),
-        ensures out is Ok ==> old(self).history()==final(self).history() && old(self).ready==final(self).ready && old(self).readers==final(self).readers,
-        out matches Ok(v) ==> {
-            &&& d.resolved() && v.compact()
-            &&& (Emission{frames:&v,code:d.code,types:d.types}).ready()
-            &&& final(self).valid(d.types) && old(self).handoff::<I>(d,v,roots)
-        }
-    ))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn plan<I: Interner>(
         &mut self,
         d: &Dispatch<'_>,
@@ -358,38 +263,13 @@ impl Transfer {
 
         let mut work = Contexts::new(roots, n);
         let mut i = 0;
-        proof_decl! {
-            assert(derived::<I>(old(self).index@,d,work.nodes@)) by {
-                reveal(Context::follows);
-                let ghost live=|i:u32|d.frames.active@[i as int];
-                assert(d.frames.graph(d.code@).covers(roots,live));
-                assert forall |u:int| 0<=u<work.nodes@.len() implies (#[trigger] work.nodes@[u]).basis(d) by {
-                    assert(live(u as u32));
-                }
-            }
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            self.valid(t),self.index@==old(self).index@,self.readers==old(self).readers,self.ready==old(self).ready,
-            layouts.current(self.index@,t),
-            work.valid(d.frames.items@.len()),derived::<I>(old(self).index@,d,work.nodes@),crate::contexts::starts(work.nodes@,roots),plans@.len()==i,old(self).staged::<I>(d,work.nodes@,plans@),
-            decreases u32::MAX-i))]
         while i < work.nodes.len() {
-            proof_decl! {let ghost before=work.nodes@;}
             let plan = frame::<I>(&mut self.index, d, &mut work, i, &mut layouts)?;
             plans.push(plan);
-            proof_decl! {
-                assert forall |u:int| 0<=u<roots implies (#[trigger] work.nodes@[u]).actor==InstanceId(u as u32) && work.nodes@[u].initial()
-                    by {assert(before[u]==work.nodes@[u]);}
-            }
             i += 1;
-        }
-        proof_decl! {
-            let ghost w=work;
-            let ghost ps=plans@;
         }
         let candidates = Candidates { items: plans };
         let out = candidates.pack(work.groups);
-        proof_decl! {old(self).realize::<I>(d,w,ps,out,roots);}
         Ok(out)
     }
 
@@ -407,19 +287,13 @@ impl Transfer {
     }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(ensures final(ready)@==old(ready)@.union(readers@.to_iset()),old(ready).sound()==>final(ready).sound()))]
 fn notify(ready: &mut Worklist<Reader>, readers: &[Reader]) {
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant ready@==old(ready)@.union(readers@.take(i as int).to_iset()),old(ready).sound()==>ready.sound()))]
     for i in 0..readers.len() {
         ready.insert(readers[i]);
     }
 }
 
 impl Transfer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(_t),ensures
-        final(self).valid(_t),old(self).index==final(self).index,old(self).ready==final(self).ready,
-        forall |t:&TypeTable| #[trigger] old(self).valid(t) ==> final(self).valid(t),
-        final(self).watchers()==old(self).watchers().insert((slot,r))))]
     pub(super) fn subscribe(&mut self, slot: Node, r: Reader, _t: &TypeTable) {
         let readers = self
             .readers
@@ -428,34 +302,18 @@ impl Transfer {
         if !readers.as_slice().contains(&r) {
             readers.push(r);
         }
-        proof_decl! {
-            assert(self.watchers() =~= old(self).watchers().insert((slot,r)));
-        }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),ensures
-        old(self).steady(*final(self)), old(self).readers==final(self).readers,old(self).ready==final(self).ready,
-        out==old(self).at(slot)))]
     pub(super) fn lookup(&mut self, slot: Slot, t: &TypeTable) -> Evidence {
         self.index.elements(slot, t)
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Candidates {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.graph(),self.items@.len()<=u32::MAX,
-        forall |i:int| live(self.items@,i) ==> (#[trigger] self.items@[i]).owner.0==i,
-        ensures out.groups==groups,out.represents(self.items@),out.compact()))]
     fn pack(self, groups: Vec<Postings<InstanceId>>) -> Bodies {
         let mut positions = self.partition();
-        proof_decl! { let ghost leaders=positions@; }
         let plans = self.items;
         let mut unique = Vec::new();
         let mut i = 0;
-        #[cfg_attr(verus_keep_ghost,verus_spec(it=>invariant
-            it.iter.obeys_prophetic_iter_laws(),it.seq()==plans@,i==it.index@,
-            picks(plans@,leaders,positions@,unique@,i as int),
-            forall |j:int| i<=j<plans@.len() ==> #[trigger] positions@[j]==leaders[j]
-        ))]
         for candidate in plans {
             let leader = positions[i];
             positions[i] = if leader == i {
@@ -472,7 +330,6 @@ impl Candidates {
             plans: unique,
             positions,
         };
-        proof_decl! { self.project(leaders,out); }
         out
     }
 }

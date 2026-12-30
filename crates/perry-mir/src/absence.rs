@@ -1,11 +1,7 @@
 use crate::{Absent, join::Monotone};
 
 /// Absence states admitted by a statically typed value.
-#[cfg_attr(
-    not(verus_keep_ghost),
-    pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")
-)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+#[pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum Absence {
     Undefined,
@@ -19,9 +15,7 @@ impl Monotone for Absence {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absence {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if loose { Self::Both } else { state(value) }))]
     pub fn matching(value: Absent, loose: bool) -> Self {
         match (value.class(), loose) {
             (_, true) => Self::Both,
@@ -39,8 +33,6 @@ impl Absence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(v=>ensures holds(Some(self),v),
-        v==if self is Undefined {Absent::Undefined} else {Absent::Null}))]
     pub fn prefer_null(self) -> Absent {
         if self.admits(Absent::Null) {
             Absent::Null
@@ -49,12 +41,10 @@ impl Absence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns holds(Some(self), value)))]
     pub fn admits(self, value: Absent) -> bool {
         Self::matching(value, false).is_subset_of(self)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns forall |v: Absent| #[trigger] holds(Some(self), v) ==> encoded(v, position).is_some() && holds(target, encoded(v, position).unwrap())))]
     pub(crate) fn serializes_into(self, position: i32, target: Option<Self>) -> bool {
         use Absent::*;
         let undefined = Undefined.serialized(position);
@@ -65,7 +55,6 @@ impl Absence {
 
     /// The absence of an element that a pattern reads at `position`. The type of its source fixes
     /// `length` or admits any.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures missing(position, length, out)))]
     pub fn beyond(position: Option<usize>, length: Option<usize>) -> Option<Self> {
         match (position, length) {
             (Some(position), Some(length)) if position < length => None,
@@ -74,7 +63,6 @@ impl Absence {
     }
 
     /// The states still possible when testing membership in `test` yields `truth`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures refined(self, test, truth, out)))]
     pub fn refine(self, test: Self, truth: bool) -> Option<Self> {
         let state = match (test, truth) {
             (Self::Both, true) => return Some(self),
@@ -103,7 +91,6 @@ pub enum AbsenceStorage {
 
 impl AbsenceStorage {
     /// The absences of storage that has `own` and into which code writes `written`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(own, written, out)))]
     pub fn after(self, own: Option<Absence>, written: Option<Absence>) -> Option<Absence> {
         match self {
             Self::Fixed | Self::ReadOnly => own,
@@ -112,7 +99,6 @@ impl AbsenceStorage {
     }
 
     /// Whether objects that hold the absences `a` and `b` can share one type that admits both.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shareable(a, b)))]
     pub fn shares(self, a: Option<Absence>, b: Option<Absence>) -> bool {
         !matches!(self, Self::Fixed) || a.is_subset_of(b) && b.is_subset_of(a)
     }

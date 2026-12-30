@@ -2,15 +2,12 @@ use pliron::utils::table::HSet;
 use std::collections::VecDeque;
 use std::hash::Hash;
 
-#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(T))]
 pub struct Worklist<T> {
     pending: VecDeque<T>,
     marks: HSet<T>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Eq + Hash + Copy> Default for Worklist<T> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.sound(),out.order().len()==0,out@ =~= ISet::empty()))]
     fn default() -> Self {
         Self {
             pending: VecDeque::new(),
@@ -20,25 +17,16 @@ impl<T: Eq + Hash + Copy> Default for Worklist<T> {
 }
 
 impl<T: Eq + Hash + Copy> Worklist<T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@ == old(self)@.insert(job), old(self).sound() ==> final(self).sound() && final(self).order()==with(old(self).order(), Some(job))))]
     pub fn insert(&mut self, job: T) {
         if self.marks.insert(job) {
             self.pending.push_back(job);
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires old(self).sound(),
-        ensures final(self).sound(), old(self).fifo(*final(self), out),
-    ))]
     pub fn take(&mut self) -> Option<T> {
         let Some(job) = self.pending.pop_front() else {
             return None;
         };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            assert(old(self).pending@ =~= seq![job]+self.pending@);
-        }
         self.marks.remove(&job);
         Some(job)
     }

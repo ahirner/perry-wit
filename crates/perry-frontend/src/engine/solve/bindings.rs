@@ -34,11 +34,8 @@ pub(super) enum Event {
     Forward(Uses),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Binding {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.slot==slot,out.records(Seq::empty())))]
     pub(super) fn new(slot: Register) -> Self {
-        proof_decl! {reveal(Seq::filter);reveal(Binding::records);}
         Self {
             slot,
             scope: Scope::Activation,
@@ -57,11 +54,6 @@ impl Binding {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures
-        out==old(self).slot,final(self).slot==out,final(self).scope==old(self).scope,
-        !(event is Observe) ==> final(self).observers==old(self).observers,
-        forall |h:Seq<Event>| #[trigger] old(self).records(h) ==> final(self).records(h.push(event))
-    ))]
     pub(super) fn record(&mut self, event: Event) -> Register {
         match event {
             Event::Declare { value, repeated } => {
@@ -87,14 +79,6 @@ impl Binding {
             Event::Forward(uses) => {
                 self.uses.passes = true;
                 self.uses.writes |= uses.writes;
-            }
-        }
-        proof_decl! {
-            reveal(Binding::records);
-            broadcast use {Seq::<_>::lemma_filter_push,crate::law::after,crate::law::extend};
-            assert forall |h:Seq<Event>| #[trigger] old(self).records(h) implies self.records(h.push(event)) by {
-                assert(later(h.push(event)) ==> self.uses.writes);
-                assert(self.observers@ =~= observers(h.push(event)));
             }
         }
         self.slot

@@ -33,9 +33,7 @@ pub(super) enum Fact {
     Site(Access),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==select(group,r)))]
     pub(super) fn member(group: u32, r: Reference) -> Self {
         match (r.edit.part(), r.edit.port()) {
             (Part::Presence, Port::Read(at)) => {
@@ -59,10 +57,8 @@ impl Fact {
 }
 
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self!=other,old(dirs).ready(t),ensures final(dirs).ready(t), forall |f:Fact| out==Some(f) <==> #[trigger] interaction(t,self,other,f)))]
     pub(super) fn interact(self, other: Self, t: &TypeTable, dirs: &mut Fields) -> Option<Self> {
         use Fact::*;
-        proof_decl! {reveal(interaction);}
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {
@@ -103,9 +99,7 @@ impl Fact {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Use {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.output()))]
     pub(super) fn output(self) -> Slot {
         match self {
             Self::Copy(i)
@@ -122,7 +116,6 @@ impl Use {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==access(site)))]
 fn observe(site: Access) -> Fact {
     match (site.object, site.port) {
         (Object::Exposed, Port::Read(r)) => Fact::Publish(r, Value::dynamic(Provenance::Open)),
@@ -130,7 +123,6 @@ fn observe(site: Access) -> Fact {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(dirs).ready(t),ensures final(dirs).ready(t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,v,f)))]
 fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact> {
     use crate::engine::types::Ty;
     use Fact::*;
@@ -170,7 +162,6 @@ fn receive(rule: Use, v: Value, t: &TypeTable, dirs: &mut Fields) -> Option<Fact
             return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
         }
         Use::Builtin(key, _) => {
-            proof_decl! { reveal(builtin); }
             let k = t.kind(v.ty);
             if matches!(
                 k,

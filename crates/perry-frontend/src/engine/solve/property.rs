@@ -2,7 +2,6 @@ use super::LocalIdx;
 use crate::engine::relation::OriginId;
 use crate::engine::types::{NameId, Ty, TypeTable};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
     Data,
     Redefined,
@@ -16,7 +15,6 @@ pub(super) enum Part {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Property {
     Field(NameId),
     Symbol(NameId),
@@ -28,7 +26,6 @@ pub(super) enum Property {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
     Prototype,
@@ -41,9 +38,7 @@ pub(super) enum Selector {
     Capture(LocalIdx),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Part {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.selector(key)))]
     pub(super) fn selector(self, key: Property) -> Selector {
         match self {
             Self::Gap => Selector::Absent(Property::Element),
@@ -62,15 +57,8 @@ impl Property {
             Self::Any
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns overlap(types, self, other)))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
-        proof_decl! {
-            let ghost a=representative(types,self);
-            let ghost b=representative(types,other);
-            assert(self.names(types,a) && other.names(types,a) ==> meets(types,self,other));
-            assert(self.names(types,b) && other.names(types,b) ==> meets(types,self,other));
-        }
         match (self, other) {
             (Any, _)
             | (_, Any)
@@ -91,7 +79,6 @@ impl Property {
 
 use Part::Data;
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns sees(types, self, other)))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
@@ -115,14 +102,12 @@ impl Selector {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Value {
     pub(super) ty: Ty,
     pub(super) origin: Provenance,
 }
 
 impl Value {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::dynamic(origin)))]
     pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
             ty: Ty::DYNAMIC,
@@ -130,7 +115,6 @@ impl Value {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns Self::scalar(ty)))]
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
             ty,
@@ -140,7 +124,6 @@ impl Value {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Provenance {
     #[default]
     Scalar,

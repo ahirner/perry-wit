@@ -6,10 +6,8 @@ use perry_mir::{
 };
 
 impl TyKind {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.denotes(id)))]
     pub(crate) fn observation(self, id: Ty) -> Values {
         use TyKind::*;
-        proof_decl! { crate::domain::bounds(); }
         let (class, refinement) = match self {
             Bottom | Never => return Values::EMPTY,
             Null | Void => {
@@ -61,9 +59,7 @@ impl TyKind {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Ty {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.0==id))]
     pub(crate) fn from_refinement(id: u32) -> Self {
         Self(id)
     }

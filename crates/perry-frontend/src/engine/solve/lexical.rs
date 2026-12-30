@@ -4,8 +4,6 @@ use super::{
     bindings::{Binding, Event, Observer},
     body::{Address, Link, Summary},
 };
-#[cfg(verus_keep_ghost)]
-use crate::engine::relation::LOCAL_LIMIT;
 use crate::engine::relation::Place;
 use crate::engine::relation::Register;
 use perry_hir::ir::{Expr, Stmt};
@@ -13,9 +11,6 @@ use perry_input::{Binding as Kind, LocalDeclaration};
 use perry_mir::{capture::Scope, site::Extent};
 use std::collections::hash_map::Entry;
 
-#[cfg_attr(verus_keep_ghost,verus_spec(requires hash_map_inv(old(vars)),
-        old(body).requests@.len()<LOCAL_LIMIT,forall |i:LocalId| old(vars)@.contains_key(i) ==> (#[trigger] old(vars)@[i]).binding.slot<old(body).requests@.len(),
-        ensures old(body).enters(*final(body),src@,init,old(vars)@,final(vars)@,head)))]
 pub(super) fn begin_loop(
     body: &mut Summary,
     src: &[Option<LocalDeclaration>],
@@ -33,16 +28,11 @@ pub(super) fn begin_loop(
                 local.binding.slot = body.iterate(local.binding.slot, Extent::Live);
                 body.block = body.effects.len();
                 local.version = None;
-                proof_decl! {
-                    assert(old(vars)@[*id].binding.slot<old(body).requests@.len());
-                    assert(old(body).enters(*body,src@,init,old(vars)@,vars@,head));
-                }
                 return;
             }
         }
     }
     body.boundary(Branch::Loop(head));
-    proof_decl! { assert(vars@==old(vars)@); }
 }
 
 pub(super) struct Local {
@@ -52,7 +42,6 @@ pub(super) struct Local {
     pub(super) version: Option<(usize, usize, Register)>,
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(r=>ensures r==kind(src@,id)))]
 fn declaration(src: &[Option<LocalDeclaration>], id: LocalId) -> Option<Kind> {
     match src.get(id as usize) {
         Some(Some(d)) => d.kind,
@@ -60,9 +49,7 @@ fn declaration(src: &[Option<LocalDeclaration>], id: LocalId) -> Option<Kind> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Local {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.induction(head,prior,test,step)))]
     pub(super) fn counter(
         &self,
         head: Register,
@@ -97,7 +84,6 @@ impl Local {
             && matches!(step,Expr::Update{id:i,op:UpdateOp::Increment,..} if i==id)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(ensures final(body).effects@==self.snapshot(*old(body),at,limit), *final(body)==(Summary{effects:final(body).effects,..*old(body)})))]
     pub(super) fn seal(&self, body: &mut Summary, at: usize, limit: super::arithmetic::Limit) {
         let v = &self.binding;
         if v.uses.writes || !v.observers.is_empty() || at >= body.effects.len() {
@@ -111,10 +97,6 @@ impl Local {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        linked(src@,id,self,*old(body),*final(body)),
-        final(body).bindings@==if self.binding.observers@.len()==0 {old(body).bindings@} else {old(body).bindings@.push(self.binding)}
-    ))]
     pub(super) fn finish(self, body: &mut Summary, src: &[Option<LocalDeclaration>], id: LocalId) {
         #[cfg(test)]
         body.locals.insert(id, self.binding.slot);
@@ -132,13 +114,6 @@ impl Local {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(old(vars)),old(body).requests@.len()<LOCAL_LIMIT,
-        ensures hash_map_inv(final(vars)),final(vars)@==old(vars)@.insert(id,*final(out)),
-        *final(body)==(Summary{requests:final(body).requests,..*old(body)}),
-        if old(vars)@.contains_key(id) {*out==old(vars)@[id] && final(body).requests==old(body).requests}
-        else {out.binding.slot==old(body).requests@.len() && out.binding.records(seq![]) && !out.imported && out.width is None && out.version is None &&
-            final(body).requests@==old(body).requests@.push(Ty::OPEN)}
-    ))]
     pub(super) fn resolve<'a>(
         vars: &'a mut HashMap<LocalId, Local>,
         body: &mut Summary,
@@ -155,19 +130,12 @@ impl Local {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        *final(self)==(Local{version:Some((old(body).block,old(body).calls@.len() as usize,value)),..*old(self)}),old(body).calls@.len()<=usize::MAX,
-        old(body).emits(*final(body),None,Effect::Copy(value,Place::Local(old(self).binding.slot)))
-    ))]
     pub(super) fn store(&mut self, body: &mut Summary, value: Register) {
         body.effects
             .push(Effect::Copy(value, Place::Local(self.binding.slot)));
         self.version = Some((body.block, body.calls.len(), value));
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(slot=>ensures slot==old(self).binding.slot,
-        *final(self)==(Local{binding:Binding{scope:final(self).binding.scope,..old(self).binding},..*old(self)}),
-        generation(src@,id,slot,*old(head),*final(head),lexical,nested,final(self).binding.scope)))]
     pub(super) fn declare(
         &mut self,
         src: &[Option<LocalDeclaration>],
@@ -187,11 +155,6 @@ impl Local {
     }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires hash_map_inv(old(vars)),old(body).requests@.len()<=LOCAL_LIMIT-3,e is LocalSet ==> rhs is Some,
-        e matches Expr::LocalGet(i) ==> (old(vars)@.contains_key(*i) ==> old(vars)@[*i].binding.slot < old(body).requests@.len()),
-    ensures hash_map_inv(final(vars)),accessed(src@,e,rhs,head,old(vars)@,final(vars)@,*old(body),*final(body),out)
-))]
 pub(super) fn project_local(
     vars: &mut HashMap<LocalId, Local>,
     body: &mut Summary,
@@ -208,10 +171,6 @@ pub(super) fn project_local(
     };
     let local = Local::resolve(vars, body, id);
     let at = local.binding.record(access);
-    proof_decl! {
-        assert(seq![access] =~= Seq::<Event>::empty().push(access));
-        assert forall |h:Seq<Event>| #[trigger] h.push(access) =~= h+seq![access] by {}
-    }
     match e {
         Expr::LocalSet(..) => {
             let value = rhs.expect("assignment operand");
@@ -245,13 +204,6 @@ pub(super) fn project_local(
     }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(at=>
-    requires old(owner).requests@.len()<LOCAL_LIMIT,old(owner).effects@.len()<u32::MAX,old(child).arity>0,
-        hash_map_inv(old(locals)),hash_map_inv(nested),available(captures@,old(locals)@,nested@),
-    ensures at==old(owner).requests@.len(),final(owner).requests@==old(owner).requests@.push(Ty::OPEN),
-        connected(*old(owner),*old(child),old(locals)@,*final(owner),*final(child),final(locals)@,nested@,captures@,ty,at,repeated),
-        hash_map_inv(final(locals))
-))]
 pub(super) fn enclose(
     owner: &mut Summary,
     locals: &mut HashMap<LocalId, Local>,
@@ -264,17 +216,8 @@ pub(super) fn enclose(
     let allocation = u32::try_from(owner.effects.len()).expect("effect limit");
     let at = owner.fresh(ty);
     let env = 0;
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-        hash_map_inv(locals),
-        connected(*old(owner),*old(child),old(locals)@,*owner,*child,locals@,nested@,captures@.take(i as int),ty,at,repeated)
-    ))]
     for i in 0..captures.len() {
         let id = captures[i];
-        proof_decl! {
-            let ghost l=old(locals)@;
-            let ghost ks=captures@.take(i+1);
-            let ghost pri=locals@;
-        }
         let var = &nested.get(&id).expect("declared capture").binding;
         let uses = var.uses;
         child.links.push(Link {
@@ -302,12 +245,6 @@ pub(super) fn enclose(
         } else {
             Event::Observe(Observer { allocation, uses }, repeated)
         });
-        proof_decl! {
-            assert(l.dom()=~=locals@.dom());
-            assert forall |k| #[trigger] l.contains_key(k) implies registered(l[k],locals@[k],nested@,ks,k,allocation,repeated) by {
-                assert(registered(l[k],pri[k],nested@,captures@.take(i as int),k,allocation,repeated));
-            }
-        }
     }
     at
 }

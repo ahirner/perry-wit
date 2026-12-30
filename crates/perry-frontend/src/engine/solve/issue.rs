@@ -30,8 +30,6 @@ pub(super) enum Start {
 }
 
 impl Entry<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires code@.len()>0,
-        ensures self.starts(code@[0],exported,unit,out)))]
     pub(super) fn signature(
         self,
         code: &[Summary],
@@ -67,12 +65,6 @@ pub(super) struct Assignment {
 }
 
 impl Assignment {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires
-        self.movement.accepts(w.table(),*types,self.mode,v.image()),
-        self.place is Exception ==> self.terminal(*types),
-        ensures out.is_some()==(!(self.place is Outside) && self.movement.executable(w.table(),*types,self.mode)),
-            self.place is Exception ==> out is Some,
-            out matches Some((d,y)) ==> d==self.place && self.movement.delivers(w.table(),*types,self.mode,v.image(),y.image())))]
     pub(super) fn deliver<W: Write>(
         &self,
         mut w: W,
@@ -89,16 +81,13 @@ impl Assignment {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Observation;
 
 pub(super) trait Continuation {
     type Value: Observation + Copy;
     type Exit: Observation;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures v.term() matches Term::Produced(t,_) && t==out))]
     fn storage(&self, v: Self::Value) -> TypeHandle;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Stop(Box::new(v.term()))))]
     fn stop(self, v: Self::Value) -> Self::Exit;
 }
 
@@ -107,7 +96,6 @@ pub(super) enum Progress<W: Continuation> {
     End(W::Exit),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.resumes(block,x,never)))]
 pub(super) fn resume<W: Continuation>(block: W, x: W::Value, never: TypeHandle) -> Progress<W> {
     if block.storage(x) == never {
         Progress::End(block.stop(x))
@@ -116,8 +104,6 @@ pub(super) fn resume<W: Continuation>(block: W, x: W::Value, never: TypeHandle) 
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires next.requires((block,source)),
-    ensures sequential(block,source,never,next,out)))]
 pub(super) fn traverse<W: Continuation, E, F: FnOnce(W, W::Value) -> Result<(W, W::Value), E>>(
     block: W,
     source: W::Value,
@@ -134,9 +120,7 @@ pub(super) fn traverse<W: Continuation, E, F: FnOnce(W, W::Value) -> Result<(W, 
 
 pub(super) trait FunctionReader {
     type Value: Observation;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Read(source,optional)))]
     fn read(&mut self, source: Register, optional: bool) -> Self::Value;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.term()==Term::Check(Box::new(value.term()))))]
     fn require(self, value: Self::Value) -> Self::Value;
 }
 
@@ -146,10 +130,8 @@ pub(super) struct Callable {
 }
 
 impl Callable {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.guards(out.term())))]
     pub(super) fn load<W: FunctionReader>(self, mut writer: W) -> W::Value {
         let value = writer.read(self.source, self.optional);
-        proof_decl! { reveal_with_fuel(Term::load, 2); }
         writer.require(value)
     }
 }
@@ -157,9 +139,7 @@ impl Callable {
 pub(super) trait CallWriter {
     type Value: Observation;
     type Context: Layouts;
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Call(target,ty)))]
     fn call(self, ctx: &mut Self::Context, target: InstanceId, ty: TypeHandle) -> Self::Value;
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.term()==Term::Start(target,ty)))]
     fn start(self, ctx: &mut Self::Context, target: InstanceId, ty: TypeHandle) -> Self::Value;
 }
 
@@ -177,8 +157,6 @@ pub(super) enum Argument {
 }
 
 impl Applied<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),i<self.call.length(),ensures
-        self.supplied(i,out)))]
     pub(super) fn argument(&self, i: usize) -> Argument {
         let (formal, actual) = self.call.argument(i);
         let location = &self.callee.registers[formal as usize];
@@ -217,7 +195,6 @@ impl Applied<'_> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.suffix(out)))]
     pub(super) fn rest(&self) -> Option<super::root::Traversal<'_>> {
         use super::root::{Iterand, Traversal};
         let list = self.call.site.spread?;
@@ -232,8 +209,6 @@ impl Applied<'_> {
         ))
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
-        self.continuation(*old(ctx),out.0.term(),out.1)))]
     pub(super) fn receive<W: CallWriter>(
         &self,
         writer: W,
@@ -279,7 +254,6 @@ pub(super) enum Domain {
     Dynamic,
 }
 
-#[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Trace;
 
 pub(super) enum Action<V> {
@@ -292,13 +266,9 @@ pub(super) enum Action<V> {
 
 pub(super) trait ArithmeticWriter: Trace {
     type Value: Copy;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((op,out))))]
     fn write(&mut self, op: Action<Self::Value>) -> Self::Value;
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires d is Number || d is Dynamic || d is BigInt,
-    ensures advances(*old(w),*final(w),op,d,x,out)))]
 pub(super) fn advance<W: ArithmeticWriter>(
     w: &mut W,
     op: UpdateOp,
@@ -326,8 +296,6 @@ pub(super) struct Calculation {
 }
 
 impl FramePlan {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires Effect::Compute(e,r).defined(self.registers@.len()),
-        ensures out.agrees(*self,*t,e,r)))]
     fn calculation(&self, t: &perry_mir::RegisterTypes, e: Expression, r: Register) -> Calculation {
         use Domain::*;
         use Expression::*;
@@ -386,7 +354,6 @@ impl FramePlan {
 }
 
 impl Branch {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures self.preserves(c,escaped,out)))]
     pub(super) fn carry(self, c: Capture, escaped: bool) -> Option<capture::Instruction<()>> {
         let action = capture::Access::Cross(match self {
             Self::Loop(Some(k)) => Edge::First(k),
@@ -415,10 +382,7 @@ pub(super) struct Instructions<'a> {
     pc: usize,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Instructions<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires dispatch.ready(), owner.0<dispatch.frames.positions@.len(),
-        ensures out.starts(&dispatch,owner),out.valid()))]
     pub(super) fn new(dispatch: Emission<'a>, owner: InstanceId) -> Self {
         let plan = dispatch.frames.body(owner);
         Self {
@@ -428,13 +392,10 @@ impl<'a> Instructions<'a> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures *out==self.body()))]
     fn summary(&self) -> &'a Summary {
         &self.dispatch.code[self.plan.template.index()]
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(),
-        ensures final(self).valid(),old(self).admits(*final(self),out@)))]
     pub(super) fn inputs(&mut self) -> &'a [Effect] {
         if self.pc != 0 {
             return &[];
@@ -445,8 +406,6 @@ impl<'a> Instructions<'a> {
         source.effects.split_at(n).0
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
-        ensures out==self.factory(),out matches Some((_,_,b)) ==> b.valid()))]
     pub(super) fn environment(&self) -> Option<(OriginId, super::TemplateId, Self)> {
         if self.summary().environment.is_empty() {
             return None;
@@ -469,14 +428,10 @@ impl<'a> Instructions<'a> {
         Some((OriginId((plan.owner.0, pc)), t, parent))
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
-        ensures self.carries(r,out),decreases self.level()))]
     pub(super) fn captured(&self, r: Register) -> Option<Captured> {
         let owner = self.plan.owner;
         let storage = self.plan.registers.get(r as usize)?.site.storage;
         let environment = &self.summary().environment;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            forall |j:int| 0<=j<i ==> (#[trigger] environment@[j]).inner!=r))]
         for i in 0..environment.len() {
             let binding = environment[i];
             if binding.inner == r {
@@ -487,8 +442,6 @@ impl<'a> Instructions<'a> {
                 return parent.captured(binding.outer);
             }
         }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            forall |j:int| 0<=j<i ==> (#[trigger] self.plan.captures@[j]).slot!=r))]
         for i in 0..self.plan.captures.len() {
             let b = self.plan.captures[i];
             if b.slot == r {
@@ -508,8 +461,6 @@ impl<'a> Instructions<'a> {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(),ensures
-        final(self).valid(),old(self).advances(*final(self),out)))]
     pub(super) fn next(&mut self) -> Option<(u32, Instruction<'a>)> {
         let pc = self.pc;
         let source = self.summary();

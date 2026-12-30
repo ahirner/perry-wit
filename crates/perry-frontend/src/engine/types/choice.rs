@@ -19,9 +19,7 @@ pub(crate) enum Checked {
 
 pub(crate) type Recipes = HashMap<((u32, u32), u64), Option<Checked>>;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Child {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.address()))]
     pub(crate) fn address(self) -> ((u32, u32), u64) {
         (self.origin.0, self.ty.0 as u64)
     }
@@ -42,19 +40,14 @@ pub(crate) enum Need {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures *out==self.registers))]
     pub(crate) fn registers(&self) -> &perry_mir::RegisterTypes {
         &self.registers
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.registers.dynamic))]
     pub(crate) fn dynamic(&self) -> pliron::r#type::TypeHandle {
         self.registers.dynamic
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures
-        if s.present==Storage::Typed(self.registers.dynamic) { out is None } else { out==s.absent }
-    ))]
     pub(crate) fn wrapper(&self, s: &perry_mir::Carrier<Storage>) -> Option<perry_mir::Absence> {
         match s.present {
             Storage::Typed(h) if h == self.registers.dynamic => None,
@@ -62,7 +55,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.general(need,d)))]
     pub(crate) fn generalize(&self, need: Need, mut d: Decision) -> Decision {
         d.storage.present = Storage::Typed(self.registers.dynamic);
         if let Need::Guest(request) = need {
@@ -71,7 +63,6 @@ impl TypeTable {
         d
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.scalar(p)))]
     pub(crate) fn primitive(&self, p: Primitive) -> pliron::r#type::TypeHandle {
         match p {
             Primitive::Boolean => self.registers.boolean,
@@ -82,7 +73,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.permits_access(arms@,need,seen,out)))]
     fn permission(&self, arms: &[Ty], seen: perry_mir::domain::Values, need: Need) -> Access {
         match need {
             Need::Wit(t) => Access::Validate(t),
@@ -92,13 +82,10 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.authorizes(arms@,need,out)))]
     pub(crate) fn authorization(&self, arms: &[Ty], need: Need) -> Access {
         self.permission(arms, self.enclose(arms), need)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.decided(arms@,need,out),
-        out.storage.present matches Storage::Composite(b) ==> *b matches Body::Values(_,r) ==> r.keyed()))]
     pub(crate) fn decide(&self, arms: &[Ty], need: Need) -> Decision {
         let seen = self.enclose(arms);
         let read = seen.read();
@@ -130,27 +117,15 @@ impl TypeTable {
             absent: read.absent,
         };
         let access = self.permission(arms, seen, need);
-        proof_decl! { assert(self.coverage(arms@,seen,storage)); }
         Decision { storage, access }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out matches Some(body) ==> self.combination(payload,arms@,body),
-        out matches Some(Body::Values(_,r)) ==> r.keyed(),
-        self.supported(payload,arms@) ==> out.is_some()
-    ))]
     fn combined(&self, payload: Class, arms: &[Ty]) -> Option<Body> {
         let mut records: Vec<PropertiesId> = Vec::new();
         let mut cases: Vec<Primitive> = Vec::new();
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            self.collected(payload,arms@.take(i as int),records@,cases@)
-        ))]
         for i in 0..arms.len() {
             let item = arms[i];
             let kind = self.kind(item);
-            proof_decl! {
-                assert(arms@.contains(item));
-            }
             if matches!(
                 kind,
                 TyKind::Void | TyKind::Null | TyKind::Bottom | TyKind::Never
@@ -178,7 +153,6 @@ impl TypeTable {
                 _ => return None,
             }
         }
-        proof_decl! { assert(self.collected(payload,arms@,records@,cases@)); }
         match payload {
             Class::Tagged | Class::Record => {
                 if payload == Class::Record {

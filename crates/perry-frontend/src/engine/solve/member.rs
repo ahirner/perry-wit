@@ -31,9 +31,7 @@ pub(super) enum Edit<I> {
     Sequence(Sequence, I),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Copy> Edit<I> {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.sequence()))]
     pub(super) fn sequence(self) -> Option<Sequence> {
         match self {
             Self::Sequence(step, _) => Some(step),
@@ -41,7 +39,6 @@ impl<I: Copy> Edit<I> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.part()))]
     pub(super) fn part(self) -> Part {
         match self {
             Self::Sequence(Sequence::Hole, _) | Self::Delete(..) => Part::Absent,
@@ -50,7 +47,6 @@ impl<I: Copy> Edit<I> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.port()))]
     pub(super) fn port(self) -> Port<I> {
         match self {
             Self::Data(p) => p,
@@ -60,7 +56,6 @@ impl<I: Copy> Edit<I> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.status()))]
     pub(super) fn status(self) -> Option<I> {
         match self {
             Self::Delete(_, r) | Self::ReflectSet(_, r) => Some(r),
@@ -78,7 +73,6 @@ pub(super) struct Member<I = Register, K = Key<I>> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Object {
     Local(OriginId),
     Exposed,
@@ -92,9 +86,7 @@ pub(super) struct Access {
     pub(super) port: Port<Slot>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Access {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out==self.destination()))]
     pub(super) fn writeback(self) -> Option<OriginId> {
         match (self.object, self.port) {
             (Object::Local(o), Port::Write(_)) if self.group != 0 && o.shared() => Some(o),
@@ -102,7 +94,6 @@ impl Access {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out=>ensures out==self.storage()))]
     pub(super) fn owner(self) -> Object {
         if self.writeback().is_some() {
             Object::Local(OriginId::module(self.group as usize))
@@ -113,7 +104,6 @@ impl Access {
 }
 
 impl Member {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(out => ensures self.faithful(frame,out),self.resolves(frame,out),out==self.bind(frame)))]
     pub(super) fn bind(self, frame: InstanceId) -> Reference {
         Reference {
             base: frame.local(self.base),
@@ -137,7 +127,6 @@ impl Member {
 }
 
 impl<I: Copy, K> Member<I, K> {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.storage()))]
     pub(super) fn storage(self) -> I {
         match self.edit.port() {
             Port::Read(_) => self.base,
@@ -146,7 +135,6 @@ impl<I: Copy, K> Member<I, K> {
     }
 }
 impl Value {
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns identity(self)))]
     pub(super) fn identity(self) -> Option<Object> {
         match self.origin {
             Provenance::Object(id) => Some(Object::Local(id)),

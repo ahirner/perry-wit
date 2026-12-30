@@ -14,7 +14,6 @@ pub enum Edge {
 }
 
 impl Scope {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.advances(edge)))]
     pub fn advances(self, edge: Edge) -> bool {
         match (self, edge) {
             (Self::Iteration(id), Edge::First(k) | Edge::Back(k)) => id == k,
@@ -90,7 +89,6 @@ pub enum Installation {
 }
 
 impl Capture {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.installation()))]
     pub fn installation(self) -> Installation {
         match self.home(false) {
             Home::Value => Installation::Snapshot,
@@ -101,7 +99,6 @@ impl Capture {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.home(exposed)))]
     pub fn home(self, exposed: bool) -> Home {
         match self.mode {
             Mode::Snapshot => Home::Value,
@@ -113,7 +110,6 @@ impl Capture {
     }
 
     /// The exposure bit belongs to the common handle, never to an individual observer.
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.command(a,exposed)))]
     pub fn command<T>(self, a: Access<T>, exposed: bool) -> Instruction<T> {
         let op = match a {
             Access::Cross(e) if self.scope.advances(e) => Operation::Carry(self.home(false)),

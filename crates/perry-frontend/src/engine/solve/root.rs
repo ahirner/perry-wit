@@ -23,9 +23,7 @@ pub(super) enum Addressing {
     General,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Addressing {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns *self))]
     pub(super) fn share(&self) -> Self {
         match self {
             Self::Fields(names) => Self::Fields(names.clone()),
@@ -38,9 +36,6 @@ impl Addressing {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(dirs).ready(t),
-        s.present matches Storage::Composite(b) ==> *b matches Body::Values(_,r) ==> r.keyed(),
-        ensures final(dirs).ready(t),out.exact(t,*s)))]
     pub(super) fn for_storage(t: &TypeTable, s: &Carrier<Storage>, dirs: &mut Fields) -> Self {
         match &s.present {
             Storage::Typed(h)
@@ -70,7 +65,6 @@ impl Addressing {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires self.valid(),returns self.permits(key)))]
     fn accepts(&self, key: Property) -> bool {
         match (self, key) {
             (Self::Fields(names), Property::Field(n)) => names.contains_key(&n.index()),
@@ -107,9 +101,7 @@ pub(super) enum Getter {
     Width,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Getter {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==getter(t,h,n)))]
     pub(super) fn select(
         t: &TypeTable,
         h: pliron::r#type::TypeHandle,
@@ -139,9 +131,6 @@ impl Getter {
             return None;
         };
         let views = t.ty_slice(t.views);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant
-            forall |j:int| 0<=j<i ==> t.form(#[trigger] views[j])!=Native(h)
-        ))]
         for i in 0..views.len() {
             if matches!(t.kind(views[i]),Native(k) if k==h) {
                 return Some(getter);
@@ -164,7 +153,6 @@ pub(super) enum Iterand<'a> {
 }
 
 impl Iterand<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.storage()))]
     pub(super) fn storage(self) -> Slot {
         match self {
             Self::Member(m) => m.command.value.storage(),
@@ -172,7 +160,6 @@ impl Iterand<'_> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.indexed()))]
     pub(super) fn indexed(self) -> bool {
         matches!(self, Self::Member(m) if !matches!(m.command.route,perry_mir::site::Route::General))
     }
@@ -187,9 +174,7 @@ pub(super) struct Traversal<'a> {
     pub step: UpdateOp,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Traversal<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out.scans(source,destination,extent,first)))]
     pub(super) fn new(
         source: Iterand<'a>,
         destination: Slot,
@@ -204,14 +189,11 @@ impl<'a> Traversal<'a> {
             guard: CompareOp::Lt,
             step: UpdateOp::Increment,
         };
-        proof_decl! {cursor.spread();}
         cursor
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl MemberInstruction {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures self.iterates(out)))]
     pub(super) fn traversal(&self) -> Option<Traversal<'_>> {
         let Edit::Sequence(Sequence::Each(extent), destination) = self.command.value.edit else {
             return None;
@@ -247,10 +229,7 @@ pub(super) struct FramePlan {
     pub(super) boundary: Option<(crate::engine::construction::Signature, Conversion)>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl FramePlan {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.source==self.result.storage,
-        out.target==if self.result.storage==t.registers.integer {t.registers.number} else {self.result.storage}))]
     pub(super) fn source_result(&self, t: &TypeTable) -> perry_mir::movement::Movement {
         let source = self.result.storage;
         let types = t.registers();
@@ -264,13 +243,6 @@ impl FramePlan {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires
-        actual==v.image().ty,
-        self.at_wire(port) matches Some(c) ==> (actual==c.source ==> c.inhabits(w.table(),*types,v.image())),
-        ensures match self.at_wire(port) {
-            Some(c) if c.source==actual=>out matches Some((t,y)) && t==c.target && c.observed::<W>(w,*types,v,y),
-            _=>out.is_none(),
-        }))]
     pub(super) fn transmit<W: Projection>(
         &self,
         port: Wire,
@@ -286,7 +258,6 @@ impl FramePlan {
         Some((c.target, c.send(w, v, types)?))
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.at_wire(port)))]
     pub(super) fn crossing(&self, port: Wire) -> Option<Crossing<Ty, Slot>> {
         match &self.boundary {
             Some((s, _)) => match port {
@@ -306,10 +277,6 @@ impl FramePlan {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires m.base<self.registers@.len(),m.receiver<self.registers@.len(),
-        m.key matches Key::Computed(k) ==> k<self.registers@.len(),
-        self.registers@[m.base as int].addressing.valid(),self.registers@[m.receiver as int].addressing.valid(),
-        ensures self.addresses(t,m,out)))]
     pub(super) fn member(&self, t: &TypeTable, m: Member) -> MemberInstruction {
         let r = m.bind(self.owner);
         let at = r.storage();

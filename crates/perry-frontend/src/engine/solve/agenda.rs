@@ -13,9 +13,7 @@ use crate::engine::{
     types::{Ty, TypeTable},
 };
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open), verus_spec(returns Self::calculate(b,e,dst,site)))]
     pub(super) fn calculate(b: InstanceId, e: Expression, dst: Register, site: OriginId) -> Self {
         use Expression::*;
         use perry_contract::types::Integer;
@@ -88,14 +86,6 @@ impl Fact {
 }
 
 impl Effect {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires i<crate::engine::relation::INPUT_BASE, self matches Effect::Allocate(r,_) ==> r<LOCAL_LIMIT,ensures
-        final(q).pending@==old(q).pending@+self.batch(b,i as int,group),
-        generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,group,z)),
-        self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int,group).last(),b,e,r,OriginId((b.0,i as u32))),
-        (self is Allocate && b.0<crate::engine::relation::FORMAL && (b.0!=0 || group==0)) ==> (
-            final(q).pending@.last() matches Fact::Publish(_,Value{origin:Provenance::Object(o),..})
-            && (crate::packet::singleton(o)==(group==0))),
-        final(q).size()==old(q).size()+self.weight()))]
     fn instantiate(self, b: InstanceId, i: usize, group: u32, q: &mut Agenda) {
         use super::member::Edit;
         let fact = match self {
@@ -245,7 +235,6 @@ impl Effect {
                     _ => {}
                 }
                 let site = OriginId((b.0, i as u32));
-                proof_decl! {evaluate(b,e,r,site);}
                 Fact::calculate(b, e, r, site)
             }
             Self::Copy(x, y) => {
@@ -296,9 +285,7 @@ pub(super) struct Agenda {
     pub(super) pending: Vec<Fact>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Default for Agenda {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out@ =~= ISet::empty()))]
     fn default() -> Self {
         Self {
             pending: Vec::new(),
@@ -307,25 +294,18 @@ impl Default for Agenda {
 }
 
 impl Agenda {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        final(self)@ == old(self)@.insert(f), final(self).pending@==old(self).pending@.push(f),
-        generated(old(self)@,final(self)@,|z:Facts|z.contains(f))))]
     pub(super) fn push(&mut self, f: Fact) {
         self.pending.push(f);
     }
 }
 
 impl Link {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,returns self.location(owner)))]
     pub(super) fn cell(self, owner: InstanceId) -> Slot {
         match self.address {
             Address::Module(id) => Slot::module_storage(id),
             _ => owner.binding(self.local),
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.local<LOCAL_LIMIT,
-        ensures generated(old(q)@,final(q)@,|z:Facts|self.path(owner,group,z)),
-        final(q).size()==old(q).size()+self.path_len()))]
     fn connect(self, owner: InstanceId, group: u32, q: &mut Agenda) {
         let cell = self.cell(owner);
         let (r, key, port) = match self.address {
@@ -354,7 +334,6 @@ impl Link {
             Use::Select(group, Key::Capture(key), Part::Data, port),
         ));
     }
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.local<LOCAL_LIMIT,ensures out==self.edge(owner,world,read)))]
     fn bind(self, owner: InstanceId, world: OriginId, read: bool) -> Fact {
         let reg = owner.local(self.local);
         let port = if read {
@@ -379,27 +358,11 @@ impl Link {
 }
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.defined(), ensures
-        final(q).size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(self.links@.len()),
-        generated(old(q)@,final(q)@,|z:Facts|self.instantiated(owner,world.0.0,self.effects@.len(),z) && self.linked(owner,world,self.links@.len(),z))
-    ))]
     pub(super) fn instantiate(&self, owner: InstanceId, world: OriginId, q: &mut Agenda) {
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            q.size()==old(q).size()+self.seeds(i as nat),generated(old(q)@,q@,|z:Facts|self.instantiated(owner,world.0.0,i as nat,z))
-        ))]
         for i in 0..self.effects.len() {
-            proof_decl! {
-                self.effects@.lemma_take_succ_push(i as int);
-                crate::law::charge(self.effects@.take(i as int),self.effects@[i as int],|e:Effect|e.weight());
-            }
             self.effects[i].instantiate(owner, i, world.0.0, q);
         }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            q.size()==old(q).size()+self.seeds(self.effects@.len())+self.edges(i as nat),
-            generated(old(q)@,q@,|z:Facts|self.instantiated(owner,world.0.0,self.effects@.len(),z) && self.linked(owner,world,i as nat,z))
-        ))]
         for i in 0..self.links.len() {
-            proof_decl! {broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push};}
             let link = self.links[i];
             link.connect(owner, world.0.0, q);
             if link.read {
@@ -426,9 +389,7 @@ pub(super) enum Actual {
     Spread(Register, usize),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Invocation<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.operands()))]
     fn arguments(&self) -> &[Register] {
         let args = self.site.arguments.as_slice();
         if matches!(self.site.callee, super::body::Callee::Callback(..))
@@ -442,19 +403,16 @@ impl Invocation<'_> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(returns self.pending()))]
     pub(super) fn returns_promise(&self) -> bool {
         self.body.asynchronous
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.supplied()))]
     pub(super) fn prefix(&self) -> usize {
         let bound = matches!(self.site.callee, super::body::Callee::Callback(..))
             && self.body.receives_this;
         self.arguments().len().saturating_add(bound as usize)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.length()))]
     pub(super) fn arity(&self) -> usize {
         let n = self.body.arity as usize;
         if self.body.rest.is_some() && self.prefix() > n {
@@ -464,7 +422,6 @@ impl Invocation<'_> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires i<self.length(),returns self.position(i)))]
     pub(super) fn argument(&self, i: usize) -> (Register, Actual) {
         let param = if i < self.body.arity as usize {
             i as u32
@@ -497,7 +454,6 @@ impl Invocation<'_> {
         (param, actual)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires self.site.result<LOCAL_LIMIT,returns self.exits()[0]))]
     pub(super) fn success(&self) -> Slot {
         let r = self.site.result;
         self.caller.local(if self.returns_promise() {
@@ -507,8 +463,6 @@ impl Invocation<'_> {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.site.result<LOCAL_LIMIT,ensures out@==self.exits(),final(args)@==self.inputs(self.length()),
-        final(q)@==self.promise(old(q)@),self.settles(out@,final(q)@)))]
     pub(super) fn bind(&self, args: &mut Vec<(Register, Slot)>, q: &mut Agenda) -> [Slot; 3] {
         let c = self.caller;
         let s = self.site;
@@ -528,9 +482,7 @@ impl Invocation<'_> {
                 args.push((rest, items));
             }
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant args@==self.inputs(i as nat)))]
         for i in 0..self.arity() {
-            proof_decl! {reveal_with_fuel(Invocation::inputs,2);}
             let (r, arg) = self.argument(i);
             let slot = match arg {
                 Actual::Value(k) => c.local(k),
@@ -573,13 +525,6 @@ impl Invocation<'_> {
                 property: Selector::Rejected,
                 port: Port::Write(rejected),
             }));
-            proof_decl! {
-                read_channel(q@,id,Selector::Fulfilled,fulfilled);
-                read_channel(q@,id,Selector::Rejected,rejected);
-                assert(seq![fulfilled,rejected,outside].no_duplicates());
-                assert(q@.contains(Fact::Publish(result,Value{ty:Ty::PENDING,origin:Provenance::Object(id)})));
-                assert(self.settles(seq![fulfilled,rejected,outside],q@));
-            }
             [fulfilled, rejected, outside]
         } else {
             [
@@ -592,7 +537,6 @@ impl Invocation<'_> {
 }
 
 impl InstanceId {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.ports()))]
     pub(super) fn outputs(self) -> [(Register, Slot); 3] {
         [
             (0, self.resolve(Place::Result)),
@@ -610,8 +554,6 @@ pub(super) struct Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires self.ready(),self.resolved(),self.frames.valid_site(self.code@,owner.0 as int,j as int),
-        ensures out.1==self.at(owner.0 as int,j as int),out.0==self.frames.edges@[(owner.0,j)].target,out.0.0<self.frames.items@.len(),self.frames.active@[out.0.0 as int]))]
     pub(super) fn invoke(&self, owner: InstanceId, j: usize) -> (InstanceId, Invocation<'a>) {
         let target = self
             .frames

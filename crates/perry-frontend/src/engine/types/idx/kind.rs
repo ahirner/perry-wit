@@ -11,7 +11,6 @@ pub(crate) enum FuncIdentity {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) enum Aggregate {
     Record(PropertiesId),
     Tuple(TypeListId),

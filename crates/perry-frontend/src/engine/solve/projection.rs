@@ -14,16 +14,10 @@ use perry_input::{Access, MemberKey, Reference};
 use perry_mir::site::{Extent, Sequence};
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures exists |n| #[trigger] final(types).spelling(n)==vstd::utf8::encode_utf8("globalThis"@) &&
-            old(self).emits(*final(self),Some(r),Effect::Compute(Expression::Realm(registry,n),r))))]
     pub(super) fn realm(&mut self, types: &mut TypeTable, registry: Register) -> Register {
         self.compute(Expression::Realm(registry, types.intern_name("globalThis")))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures (Summary{block:final(self).block,..*old(self)}).emits(*final(self),Some(r),Effect::Resume(operand,mode,r)),
-        if mode is Await {final(self).interrupts(*old(self))} else {final(self).block==old(self).block}))]
     pub(super) fn resume(&mut self, operand: Register, mode: super::body::Suspension) -> Register {
         let r = self.register();
         self.effects.push(Effect::Resume(operand, mode, r));
@@ -33,8 +27,6 @@ impl Summary {
         r
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires fields@.len()==values@.len(),old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).appended(*final(self),Some(r),old(self).effects@.push(Effect::Allocate(r,ty))+initializers(r,fields@,values@))))]
     pub(super) fn construct(
         &mut self,
         ty: Ty,
@@ -42,22 +34,16 @@ impl Summary {
         values: &[Register],
     ) -> Register {
         let obj = self.fresh(ty);
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            old(self).appended(*self,Some(obj),old(self).effects@.push(Effect::Allocate(obj,ty))+initializers(obj,fields@,values@).take(i as int))
-        ))]
         for i in 0..fields.len() {
             self.member(
                 obj,
                 Key::Fixed(Property::Field(fields[i].name)),
                 Port::Write(values[i]),
             );
-            proof_decl! {broadcast use {Seq::<_>::lemma_take_succ_push,Seq::<_>::push_distributes_over_add};}
         }
-        proof_decl! {broadcast use Seq::<_>::lemma_take_len;}
         obj
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.test_bound(t)))]
     pub(super) fn limit(&self, t: &TypeTable) -> Option<super::arithmetic::Limit> {
         use super::arithmetic::{Bound, Limit};
         let n = self.effects.len();
@@ -82,41 +68,23 @@ impl Summary {
         Some(Limit(Bound::Value, end))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).interrupts(*old(self)),final(self).block==old(self).effects@.len()+1,
-        (Summary{block:final(self).block,..*old(self)}).emits(*final(self),None,Effect::Control(branch)),
-        old(self).ordered() ==> final(self).ordered()))]
     pub(super) fn boundary(&mut self, branch: Branch) {
         self.effects.push(Effect::Control(branch));
         self.block = self.effects.len();
-        proof_decl! {broadcast use Seq::<_>::lemma_filter_push;}
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).emits(*final(self),Some(r),visit(list,mode,r)),
-            forall |b:crate::InstanceId,group:u32| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,group,
-                Fact::Consume(b.at(list),Use::Select(0,Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
-    ))]
     pub(super) fn iterate(&mut self, list: Register, mode: Extent) -> Register {
         let r = self.register();
         self.sequence(list, Property::Element, Sequence::Each(mode), r);
         r
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,
-        !(mode is Resume), ensures old(self).spreads(*final(self),src,dst,mode)))]
     pub(super) fn collect(&mut self, dst: Register, src: Register, mode: Extent) {
         let item = self.iterate(src, mode);
         self.sequence(dst, Property::Element, Sequence::Append, item);
         self.boundary(Branch::End);
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).requests@.len()<LOCAL_LIMIT,!(item is Hole) ==> input is Some,
-        ensures match item {
-            ArrayElement::Spread(_)=>old(self).spreads(*final(self),input.unwrap(),list,Extent::Live),
-            _=>old(self).element_at(*final(self),list,key,item,input),
-        }
-    ))]
     pub(super) fn element(
         &mut self,
         list: Register,
@@ -141,8 +109,6 @@ impl Summary {
         self.sequence(list, key, step, operand);
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).emits(*final(self),None,
-        Effect::Access(Member{base:list,receiver:list,key:Key::Fixed(key),edit:Edit::Sequence(step,operand)}))))]
     pub(super) fn sequence(
         &mut self,
         list: Register,
@@ -158,25 +124,18 @@ impl Summary {
         }));
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
-        ensures old(self).advances(*final(self),old(self).requests@,src,op,pair,false)))]
     pub(super) fn advance(&mut self, src: Register, op: UpdateOp) -> (Register, Register) {
         let before = self.register();
         let after = self.compute(Expression::Update(op, src, before));
         (before, after)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(pair=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
-        ensures old(self).advances(*final(self),old(self).requests@,dst,op,pair,true)))]
     pub(super) fn update(&mut self, dst: Register, op: UpdateOp) -> (Register, Register) {
         let (before, after) = self.advance(dst, op);
         self.effects.push(Effect::Copy(after, Place::Local(dst)));
         (before, after)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(output=>requires old(self).requests@.len()<=LOCAL_LIMIT-2,
-        !matches!(action,Resolution::Extract(..)|Resolution::Data(..)),
-        ensures old(self).resolves_property(*final(self),final(t),action,output)))]
     pub(super) fn resolve(
         &mut self,
         t: &mut TypeTable,
@@ -189,16 +148,12 @@ impl Summary {
         (pair, callback)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).emits(*final(self),Some(r),Effect::Compute(e,r))))]
     pub(super) fn compute(&mut self, e: Expression) -> Register {
         let result = self.register();
         self.effects.push(Effect::Compute(e, result));
         result
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<=LOCAL_LIMIT-2,
-        ensures old(self).supplies(*final(self),old(args)@,final(args)@,*old(tail),*final(tail),r,spread,ty)))]
     pub(super) fn argument(
         &mut self,
         args: &mut Vec<Register>,
@@ -224,10 +179,6 @@ impl Summary {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures final(self).interrupts(*old(self)),old(self).ordered() ==> final(self).ordered(),
-        (Summary{calls:final(self).calls,..*old(self)}).emits(*final(self),Some(r),Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,handler,result:r})))]
     pub(super) fn call(
         &mut self,
         callee: Callee,
@@ -236,7 +187,6 @@ impl Summary {
         handler: Option<Register>,
     ) -> Register {
         let result = self.register();
-        proof_decl! {broadcast use Seq::<_>::lemma_filter_push;}
         self.effects.push(Effect::Invoke(self.calls.len()));
         self.calls.push(Call {
             callee,
@@ -248,16 +198,12 @@ impl Summary {
         result
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).emits(*final(self),Some(r),Effect::Allocate(r,ty))))]
     pub(super) fn fresh(&mut self, ty: Ty) -> Register {
         let id = self.register();
         self.effects.push(Effect::Allocate(id, ty));
         id
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).emits(*final(self),None,
-        Effect::Access(Member{base:object,receiver:object,key,edit:Edit::Data(port)}))))]
     pub(super) fn member(&mut self, object: Register, key: Key<Register>, port: Port<Register>) {
         self.effects.push(Effect::Access(Member {
             base: object,
@@ -267,15 +213,10 @@ impl Summary {
         }));
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).emits(*final(self),Some(r),Effect::Compute(Expression::Constant(Value::scalar(ty)),r))))]
     pub(super) fn scalar(&mut self, ty: Ty) -> Register {
         self.compute(Expression::Constant(Value::scalar(ty)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(i=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
-        *final(self)==(Summary{requests:final(self).requests,..*old(self)}),
-        old(self).appended(*final(self),Some(i),old(self).effects@)))]
     pub(super) fn register(&mut self) -> Register {
         let i = self.requests.len();
         assert!(
@@ -286,8 +227,6 @@ impl Summary {
         i as Register
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()<=LOCAL_LIMIT-3,
-        ensures old(self).projects(*final(self),r,final(types),out)))]
     pub(super) fn project(
         &mut self,
         r: Reference<'_, Register>,
@@ -341,11 +280,6 @@ impl Summary {
 }
 
 impl Summary {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()+1<LOCAL_LIMIT, arguments@.len()>0,old(self).block<=old(self).effects@.len(),
-        ensures out==old(self).requests@.len()+1, final(self).block>old(self).block,
-        final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32,None)).push(Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee==Callee::Callback(receiver,None),final(self).calls@.last().handler==handler,final(self).calls@.last().spread==spread,final(self).calls@.last().result==out,
-        final(self).calls@.last().arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
     pub(super) fn callback(
         &mut self,
         receiver: Option<Register>,

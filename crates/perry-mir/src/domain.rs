@@ -2,7 +2,6 @@ use crate::{Absence, join::Monotone};
 
 use crate::Primitive;
 
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Class {
     Scalar(Primitive),
@@ -18,7 +17,6 @@ pub enum Class {
 }
 
 impl Class {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Tagged)))]
     fn taggable(self) -> bool {
         matches!(self, Self::Scalar(_) | Self::Record | Self::Tagged)
     }
@@ -41,7 +39,6 @@ impl Monotone for Class {
 
 /// A refinement names a literal or layout in the producer's immutable table.
 /// Object identity belongs to the access relation, independent of layout.
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Bound {
     pub class: Class,
@@ -63,7 +60,6 @@ impl Monotone for Bound {
 
 /// A missing property is observable through membership even when reading it
 /// produces the same value as reading an explicit undefined.
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Values {
     pub present: Option<Bound>,
@@ -96,7 +92,6 @@ impl Values {
         missing: true,
     };
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.reads(out)))]
     pub fn read(self) -> Self {
         let absent = if self.missing {
             self.absent.join(Some(Absence::Undefined))
@@ -110,7 +105,6 @@ impl Values {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.le(out), incoming.le(out), if growing { forall |v:Self| v.le(out) } else { least(self,incoming,out) }))]
     pub fn extend(self, incoming: Self, growing: bool) -> Self {
         if growing {
             Self::UNKNOWN
@@ -122,7 +116,6 @@ impl Values {
 
 /// IEEE binary64 can use an i32 register exactly when its significand has no
 /// fractional bits at this exponent. Negative zero must retain its sign.
-#[cfg_attr(verus_keep_ghost, verus_spec(returns exact_i32(bits)))]
 pub fn fits_i32(bits: u64) -> bool {
     let exponent = (bits >> 52) & 0x7ff;
     bits == 0

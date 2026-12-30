@@ -3,7 +3,6 @@ use crate::join::Monotone;
 use crate::worklist::Worklist;
 
 /// The declared WIT integer domain at `position`, if the signature has one there.
-#[cfg_attr(verus_keep_ghost, verus_spec(returns fixed(domains@, position)))]
 pub(super) fn declared(domains: &[Option<Integer>], position: usize) -> Option<Integer> {
     domains.get(position).copied().unwrap_or(None)
 }
@@ -32,7 +31,6 @@ pub(super) struct Dependency {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Job {
     Body(usize),
     Operation(usize, usize),
@@ -54,18 +52,15 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).waiting() == old(self).waiting(), final(self).jobs() == with(old(self).jobs(), Some(job))))]
     pub(super) fn insert(&mut self, job: Job) {
         self.pending.insert(job);
     }
 
     /// Give the call at `index` of context `id` a context once nothing else is pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures final(self).sound(), final(self).jobs() == old(self).jobs(), final(self).waiting() == with(old(self).waiting(), Some((id, index)))))]
     pub(super) fn wait(&mut self, id: usize, index: usize) {
         self.waiting.insert((id, index));
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), old(self).serves(*final(self), job)))]
     pub(super) fn pop(&mut self) -> Option<Step> {
         if let Some(job) = self.pending.take() {
             return Some(Step::Ready(job));
@@ -74,7 +69,6 @@ impl Queue {
         Some(Step::Unreached(id, index))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures old(self).routes(*final(self), id, edge, started, change.0, change.1, specialize, out)))]
     pub(super) fn revisit(
         &mut self,
         id: usize,
@@ -107,7 +101,6 @@ impl Queue {
         observed && matches!(edge.port, Port::Input(..) | Port::Output(..))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures old(self).requests(*final(self), child, position, domains@, *old(demand), *final(demand), incoming)))]
     pub(super) fn request(
         &mut self,
         child: usize,

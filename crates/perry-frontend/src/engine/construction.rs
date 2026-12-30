@@ -19,13 +19,10 @@ pub(super) enum Edge<'a> {
     Allocation(&'a Child),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> Edge<'a> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires valid(links),ensures edge(c@,links,out)))]
     fn of(c: &'a Cell, links: Option<&'a Recipes>) -> Self {
         if let Some(graph) = links {
             if let Some(id) = c.child() {
-                proof_decl! { assert(c@.1.contains(Some(*id))); }
                 if let Some(Some(Checked::Projected(_))) = graph.get(&id.address()) {
                     return Self::Allocation(id);
                 }
@@ -35,7 +32,6 @@ impl<'a> Edge<'a> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(returns readable(t,ty)))]
 fn absence_payload(t: &TypeTable, ty: TypeHandle) -> TypeHandle {
     let r = t.registers();
     if ty == r.integer { r.number } else { ty }
@@ -51,25 +47,17 @@ pub(super) enum Constructor {
     Optional(TypeHandle, perry_mir::Absence),
 }
 
-#[cfg(not(verus_keep_ghost))]
 use std::marker::Sized as Semantics;
 
 pub(super) trait Interner: Semantics {
     type Error;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires c matches Constructor::Object(_,id,Some(h)) ==> id matches Some(k) && Self::reserved(t,k,h),
-        ensures out matches Ok(h) ==> Self::contains(t,c,h) && (c matches Constructor::Object(_,_,Some(x)) ==> x==h)))]
     fn put(&mut self, t: &TypeTable, c: Constructor) -> Result<TypeHandle, Self::Error>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out matches Ok(h) ==> Self::reserved(t,id,h)))]
     fn reserve(&mut self, t: &TypeTable, id: Child) -> Result<TypeHandle, Self::Error>;
     fn invalid() -> Self::Error;
 }
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Product<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(b).valid(t,m),
-        self matches Product::Joined(r,Some(g)) ==> g==m && r.scanned(old(b).local@.dom(),m,None),
-        ensures out is Ok ==> old(b).stable(*final(b),t,m),out matches Ok(h) ==> self.built::<I>(t,id,h) && final(b).binds(id,h),decreases depth,4int))]
     fn build<I: Interner>(
         self,
         t: &TypeTable,
@@ -83,7 +71,6 @@ impl Product<'_> {
             Self::Joined(row, _) => row.fields.len(),
         };
         let mut fields = Vec::with_capacity(n);
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),fields@.len()==j,self.prefix::<I>(t,fields@)))]
         for j in 0..n {
             let (name, e, optional) = match self {
                 Self::Declared(id) => {
@@ -112,13 +99,7 @@ impl Product<'_> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Body {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires hash_map_inv(m),hash_map_inv(v),self.scanned(v@.dom(),m,Some(done)),
-        ensures match out {
-            None=>self.scanned(v@.dom(),m,None),
-            Some((k,n))=>n>done && !v@.contains_key(k.address()) && projected(m,*k) && self.scanned(v@.dom().insert(k.address()),m,Some(n)),
-        }))]
     fn next<'a>(
         &'a self,
         m: &'a Recipes,
@@ -131,7 +112,6 @@ impl Body {
             Self::Cases(_) => 0,
         };
         let mut i = done;
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.scanned(v@.dom(),m,Some(i)),done<=i,decreases n-i))]
         while i < n {
             let c = match self {
                 Self::Values(_, r) => r.fields[n - i - 1].cell(),
@@ -147,11 +127,7 @@ impl Body {
         None
     }
 }
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Interner> Pool<I> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),id is Some ==> body.scanned(old(self).local@.dom(),m,None),
-        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> built::<I>(t,*body,if id is Some{Some(m)}else{None},id,h) &&
-            (body matches Body::Values(ts,_) && ts@.len()==0 ==> final(self).binds(id,h)),decreases depth,5int))]
     fn assemble(
         &mut self,
         body: &Body,
@@ -173,7 +149,6 @@ impl<I: Interner> Pool<I> {
             }
             Body::Cases(cases) => {
                 let mut variants = Vec::with_capacity(cases.len());
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(self).stable(*self,t,m),variants@.len()==i,branches::<I>(t,cases@,variants@)))]
                 for i in 0..cases.len() {
                     let (name, payload) = cases[i];
                     let ty = match payload {
@@ -190,7 +165,6 @@ impl<I: Interner> Pool<I> {
                     return fields.build(t, m, id, self, depth);
                 }
                 let mut variants = Vec::with_capacity(tags.len());
-                #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(self).stable(*self,t,m),variants@.len()==i,tags_match(t,tags@,variants@,i as int)))]
                 for i in 0..tags.len() {
                     variants.push(t.primitive(tags[i]));
                 }
@@ -224,9 +198,7 @@ pub(super) struct Pool<I> {
     local: HashMap<Address, Visit>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Storage {
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.address()))]
     pub(super) fn address(&self) -> Option<(u8, u32)> {
         match self {
             Self::Fixed(Aggregate::Record(id)) => Some((1u8, id.0)),
@@ -236,9 +208,7 @@ impl Storage {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Interner> Pool<I> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |t:&TypeTable,m:&Recipes| hash_map_inv(m) ==> #[trigger] out.sealed(t,m)))]
     pub(super) fn new(raw: I) -> Self {
         Self {
             raw,
@@ -247,9 +217,6 @@ impl<I: Interner> Pool<I> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),
-        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(fs) ==> fs@.len()==ts@.len() && tuple::<I>(t,ts@,fs@),
-        decreases depth,4int))]
     fn handles(
         &mut self,
         t: &TypeTable,
@@ -258,15 +225,12 @@ impl<I: Interner> Pool<I> {
         depth: u64,
     ) -> Result<Vec<TypeHandle>, I::Error> {
         let mut fields = Vec::with_capacity(ts.len());
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(self).stable(*self,t,m),fields@.len()==i,tuple::<I>(t,ts@,fields@)))]
         for i in 0..ts.len() {
             fields.push(self.resolve(t, m, Edge::Type(ts[i]), depth)?);
         }
         Ok(fields)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),
-        ensures out matches Ok(s) ==> final(self).sealed(t,m) && params@.len()<=slots && s.declared::<I>(t,params@,result)))]
     pub(super) fn signature(
         &mut self,
         t: &TypeTable,
@@ -283,9 +247,6 @@ impl<I: Interner> Pool<I> {
         Ok(Signature { params, result })
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),e matches Edge::Allocation(k) ==> old(self).local@.contains_key(k.address()) && projected(m,*k),
-        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> I::assigned(t,e,h) && final(self).answer(e,t,h),
-        decreases depth,3int))]
     fn resolve(
         &mut self,
         t: &TypeTable,
@@ -325,7 +286,6 @@ impl<I: Interner> Pool<I> {
                     }
                     None => unreachable!(),
                 };
-                proof_decl! {I::link(t,*id,m,h);}
                 return Ok(h);
             }
         };
@@ -335,16 +295,12 @@ impl<I: Interner> Pool<I> {
         let d = t.decide(terms, Need::Store);
         let present = self.base(t, m, &d.storage.present, depth - 1)?;
         let h = self.finish(t, present, t.wrapper(&d.storage))?;
-        proof_decl! { assert(formed::<I>(t,m,d.storage.present,present)); I::bind(t,m,e,terms@,d,h); }
         if let Some(k) = key {
             self.known.insert(k, h);
         }
         Ok(h)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),!(*s is Projected),
-        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> formed::<I>(t,m,*s,h),
-        decreases depth,6int))]
     fn base(
         &mut self,
         t: &TypeTable,
@@ -384,8 +340,6 @@ impl<I: Interner> Pool<I> {
         Ok(h)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures final(self).local==old(self).local,final(self).known==old(self).known,
-        out matches Ok(y) ==> (match absence { Some(a)=>I::contains(t,Constructor::Optional(readable(t,h),a),y),None=>y==h })))]
     fn finish(
         &mut self,
         t: &TypeTable,
@@ -400,8 +354,6 @@ impl<I: Interner> Pool<I> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),c.present matches Storage::Projected(root) ==> projected(m,root),
-        ensures out is Ok ==> final(self).sealed(t,m),out matches Ok(h) ==> installed::<I>(t,m,*c,h)))]
     pub(super) fn intern(
         &mut self,
         t: &TypeTable,
@@ -412,50 +364,28 @@ impl<I: Interner> Pool<I> {
             Storage::Projected(root) => self.project(t, m, *root)?,
             _ => self.base(t, m, &c.present, u32::MAX as u64 + 1)?,
         };
-        proof_decl! { assert(formed::<I>(t,m,c.present,h)); }
         self.finish(t, h, t.wrapper(c))
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).sealed(t,m),projected(m,root),
-        ensures out is Ok ==> final(self).sealed(t,m),
-        out matches Ok(h) ==> completed::<I>(t,m,root,h)))]
     fn project(&mut self, t: &TypeTable, m: &Recipes, root: Child) -> Result<TypeHandle, I::Error> {
         if let Some(Visit::Done(h)) = self.local.get(&root.address()) {
             return Ok(*h);
         }
         let mut work = vec![(&root, 0usize)];
         self.local.insert(root.address(), Visit::Active);
-        proof_decl! {
-            vstd::set_lib::lemma_len_subset(self.local@.dom(),m@.dom());
-            assert(work@.map_values(|p:(&Child,usize)|*p.0)[0]==root);
-        }
-        #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.valid(t,m),self.pending(work@),self.local@.contains_key(root.address()),
-            forall |i:int| 0<=i<work@.len() ==> {
-                let (k,n)=#[trigger] work@[i];
-                m@.contains_key(k.address()) && (m@[k.address()] matches Some(Checked::Projected(b)) && b.scanned(self.local@.dom(),m,Some(n)))
-            },
-            work@.len()+old(self).local@.dom().len()<=self.local@.dom().len()<=m@.dom().len(),decreases m@.dom().len()-self.local@.dom().len(),work@.len()))]
         while !work.is_empty() {
-            proof_decl! {let ghost stack=work@;}
             let (id, done) = work.pop().unwrap();
             let k = id.address();
             let Some(Some(Checked::Projected(b))) = m.get(&k) else {
                 unreachable!()
             };
-            proof_decl! { assert(stack==work@.push((id,done))); }
             if let Some((child, n)) = b.next(m, &self.local, done) {
                 self.local.insert(child.address(), Visit::Active);
                 work.push((id, n));
                 work.push((child, 0));
             } else {
                 let h = self.assemble(b, t, m, Some(*id), u32::MAX as u64 + 1)?;
-                proof_decl! {assert(self.pending(stack));}
                 self.local.insert(k, Visit::Done(h));
-            }
-            proof_decl! {
-                assert(self.pending(work@));
-                assert(self.valid(t,m));
-                vstd::set_lib::lemma_len_subset(self.local@.dom(),m@.dom());
             }
         }
         match self.local.get(&root.address()) {

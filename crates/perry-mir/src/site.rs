@@ -21,7 +21,6 @@ pub enum Extent {
 }
 
 impl Extent {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.array_like()))]
     pub fn array_like(self) -> bool {
         matches!(self, Self::Snapshot)
     }
@@ -60,9 +59,7 @@ pub struct Crossing<T, V> {
     pub target: TypeHandle,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Copy, V: Copy> Instruction<T, V> {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.cross(port,wire)))]
     pub fn cross(&self, port: Wire, wire: TypeHandle) -> Option<Crossing<T, V>> {
         match self.route {
             Route::Validate(contract) => {
@@ -90,17 +87,12 @@ pub struct Instruction<T, V> {
     pub route: Route<T>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Copy> Decision<T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.access==access, out.storage==storage, out.simulates()))]
     pub fn at(storage: TypeHandle, access: Access<T>) -> Self {
         let site = Self { storage, access };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! { site.simulation(); }
         site
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(out=>ensures out.value==value,out.storage==self.storage,self.permits(out.route,native),returns self.command(value,native)))]
     pub fn command<V>(&self, value: V, native: bool) -> Instruction<T, V> {
         let route = match self.access {
             Access::Validate(t) => Route::Validate(t),

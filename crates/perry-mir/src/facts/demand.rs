@@ -2,7 +2,6 @@ use super::Integer;
 use crate::join::Monotone;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Width {
     Fixed(Integer),
     Mixed,
@@ -23,7 +22,6 @@ impl Monotone for Width {
 /// Requirements join by width and observation strength. Retaining the source carrier is
 /// terminal. Later integer consumers convert at their uses instead of retyping the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Demand {
     #[default]
     None,
@@ -33,7 +31,6 @@ pub(super) enum Demand {
 }
 
 impl Demand {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.width()))]
     pub(super) fn requirement(self) -> Option<Width> {
         match self {
             Self::Truncated(width) => Some(width),

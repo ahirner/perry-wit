@@ -13,7 +13,7 @@ mod values;
 use perry_mir::join::Monotone;
 mod wit;
 use crate::{Absence, TypeName};
-#[cfg(any(test, verus_keep_ghost))]
+#[cfg(test)]
 pub(crate) use choice::{Access, Decision};
 pub(crate) use idx::*;
 use perry_hir::types::Type as HirType;
