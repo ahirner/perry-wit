@@ -95,15 +95,19 @@ impl FramePlan {
 }
 
 verus! {
+type Bound=spec_fn(Slot,Seq<char>)->nat;
+type Seek=spec_fn(Slot,Extent,nat)->Option<nat>;
+type Elements=Seq<Option<int>>;
+spec fn prefix(p:Elements,a:Elements,u:int,n:int)->Elements {
+    p+a.take(n).map_values(|v:Option<int>|Some(v.unwrap_or(u)))
+}
 impl Traversal<'_> {
-    /// Decode the typed cursor at any finite prefix. The observation is either
-    /// exhaustion or a read on one receiver and the next position.
-    spec fn visit(self, j:nat, initial:spec_fn(Slot,Seq<char>)->nat, current:spec_fn(Slot,Seq<char>)->nat)
-        ->Option<(Slot,Slot,int,int)> {
+    /// Observe the receiver, destination, selected position and continuation.
+    spec fn visit(self,j:nat,entry:Bound,live:Bound,seek:Seek)->Option<(Slot,Slot,int,int)> {
         let source=self.member.command.value.storage();
         let delta=match self.step {UpdateOp::Increment=>1, UpdateOp::Decrement=>-1};
         let i=self.first+j*delta;
-        let n=(if self.extent is Live { current }else{initial})(source,self.length@);
+        let n=(if self.extent is Live {live}else{entry})(source,self.length@);
         let take=match self.guard {
             CompareOp::Lt=>i<n, CompareOp::Le=>i<=n, CompareOp::Gt=>i>n, CompareOp::Ge=>i>=n,
             CompareOp::Eq|CompareOp::LooseEq=>i==n, CompareOp::Ne|CompareOp::LooseNe=>i!=n,
@@ -111,21 +115,19 @@ impl Traversal<'_> {
         if take {Some((source,self.destination,i,i+delta))}else{None}
     }
 
-}
-type Elements=Seq<Option<int>>;
-spec fn prefix(p:Elements,a:Elements,u:int,n:int)->Elements {
-    p+a.take(n).map_values(|v:Option<int>|Some(v.unwrap_or(u)))
-}
-impl Traversal<'_> {
-    spec fn visits(self,base:Slot,dst:Slot,mode:Extent)->bool {
-        forall |j:nat,initial:spec_fn(Slot,Seq<char>)->nat,current:spec_fn(Slot,Seq<char>)->nat|
-            #[trigger] self.visit(j,initial,current)==
-                if j<(if mode is Live {current(base,"length"@)}else{initial(base,"length"@)}) {
-                    Some((base,dst,j as int,j as int+1))
-                }else{None}
+    /// Indexed receivers yield all positions up to length. An opaque iterable
+    /// may skip deleted entries or have no length property at all.
+    spec fn visits(self,base:Slot,dst:Slot,mode:Extent,opaque:bool)->bool {
+        forall |j:nat,entry:Bound,live:Bound,next:Seek|
+            #![trigger self.visit(j,entry,live,next)]
+            opaque || next(base,mode,j)==(if j<(if mode is Live {live}else{entry})(base,"length"@) {Some(j)} else {None}) ==>
+            self.visit(j,entry,live,next)==match next(base,mode,j){
+                Some(i)=>Some((base,dst,i as int,i as int+1)),
+                None=>None,
+            }
     }
     spec fn extends(self,p:Elements,a:Elements,u:int,j:nat)->bool {
-        let v=self.visit(j,|_,_|a.len(),|_,_|p.len()+j);
+        let v=self.visit(j,|_,_|a.len(),|_,_|p.len()+j,|_,_,i:nat|if i<a.len(){Some(i)}else{None});
         &&& prefix(p,a,u,0)==p
         &&& if j==a.len() { v is None } else {
             v matches Some((_,_,i,k)) && 0<=i<a.len() && k==j+1 &&
@@ -133,7 +135,7 @@ impl Traversal<'_> {
         }
     }
     proof fn spread(self,base:Slot,dst:Slot)
-        requires self.visits(base,dst,Extent::Snapshot)
+        requires self.visits(base,dst,Extent::Snapshot,false)
         ensures forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] self.extends(p,a,u,j)
     {
         broadcast use {Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
@@ -147,7 +149,7 @@ impl MemberInstruction {
     pub(super) closed spec fn iterates(self,x:Option<Traversal>)->bool {
         match self.command.value.edit {
             Edit::Sequence(Sequence::Each(mode),dst) => x matches Some(t) && *t.member==self &&
-                t.visits(self.command.value.base,dst,mode) &&
+                t.visits(self.command.value.base,dst,mode,self.command.route is General) &&
                 (mode is Snapshot ==> forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] t.extends(p,a,u,j)),
             _=>x is None,
         }

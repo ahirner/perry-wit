@@ -1312,3 +1312,24 @@ export function run(i: number): number {
         &[("run", &[0.], 0.), ("run", &[1.], 1.), ("run", &[3.], -1.)],
     )
 }
+
+#[test]
+fn shared_iterator_preserves_progress_across_consumers() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(n: number): number {
+    const m = new Map<number, number>();
+    m.set(0, n);
+    m.set(1, n + 1);
+    const values = m.values();
+    let result = 0;
+    for (const v of values) { result = +v; break; }
+    m.set(2, n + 2);
+    for (const v of values) { result = 10 * result + (+v); }
+    for (const v of values) { result = -1; }
+    return result;
+}
+"#,
+        &[("run", &[2.], 234.)],
+    )
+}
