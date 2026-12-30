@@ -1,8 +1,19 @@
 use super::{LocalId, TemplateId, Ty, Value, member::Member};
 use crate::engine::relation::{Place, Register};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Callee {
+    Direct(TemplateId),
+    Callback,
+    Member {
+        array: TemplateId,
+        property: TemplateId,
+    },
+}
+
 pub(super) struct Call {
-    pub(super) callee: Option<TemplateId>,
+    pub(super) callee: Callee,
     pub(super) arguments: Vec<Register>,
     pub(super) spread: Option<Register>,
     pub(super) result: Register,

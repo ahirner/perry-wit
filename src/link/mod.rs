@@ -71,8 +71,8 @@ fn link_helpers(core_wasm: Vec<u8>) -> Result<Vec<u8>> {
 
 /// The `perry-std` entry that the import `name` reaches when it is one through which `perry-std`
 /// calls the code only an error's dynamic view runs. Calls within a library cannot be cut, so
-/// these go through imports, which a program where no error can become dynamic stubs with a trap
-/// ([perry_mir::error_views]). Each import is named apart from its entry, which the library
+/// these go through imports. Codegen identifies operations that expose error properties.
+/// Each import is named apart from its entry, which the library
 /// would otherwise call directly.
 fn error_view_entry(name: &str) -> Option<&'static str> {
     Some(match name {

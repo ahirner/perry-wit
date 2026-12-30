@@ -188,7 +188,9 @@ impl FramePlan {
             Magnitude(_) => BigInt,
             Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
-            DateNow | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => Number,
+            DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
+                Number
+            }
             Unary(UnaryOp::Not, _) => Direct,
             _ if result == t.bigint => BigInt,
             _ if result == t.dynamic => Dynamic,

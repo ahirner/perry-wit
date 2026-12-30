@@ -24,7 +24,7 @@ fn recursive_set_includes_each_back_edge_once() {
         };
         let template = TemplateId(1);
         let site = Call {
-            callee: Some(template),
+            callee: super::body::Callee::Direct(template),
             arguments: vec![0],
             spread: None,
             result: 1,

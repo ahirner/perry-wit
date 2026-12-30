@@ -111,7 +111,7 @@ impl Node {
             (Shape::Atom(t), Data::Atom(k, bits)) if t == k => Cell::Bits(bits),
             (Shape::Record, Data::Object) => Cell::Record,
             (Shape::Tuple, Data::Array(n)) if self.width == n => Cell::Tuple,
-            (Shape::List, Data::Array(n)) if self.width == n => Cell::List,
+            (Shape::List | Shape::Atom(Scalar::Bytes), Data::Array(_)) => Cell::List,
             (Shape::Variant, Data::Object) => {
                 let name = c.label();
                 #[cfg_attr(verus_keep_ghost, verus_spec(invariant c.input().arm matches Some(a) ==> index<=a.index))]
@@ -140,8 +140,8 @@ pub trait Cursor: Input + Sized {
     fn case(&self, name: u32, i: u32) -> Option<bool>;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.input().key(key.position(),key), ensures out.input()==self.input().children[key.position() as int]))]
     fn child(&self, key: Key) -> Self;
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.output()==(Tree{head:h,children:Seq::empty()})))]
-    fn start(&self, h: Cell) -> Self::Built;
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires len==self.input().children.len(), ensures out.output()==(Tree{head:h,children:Seq::empty()})))]
+    fn start(&self, h: Cell, len: u32) -> Self::Built;
     #[cfg_attr(verus_keep_ghost,verus_spec(requires old(dst).output().children.len()==i,
         ensures final(dst).output()==old(dst).output().push(value.output())))]
     fn store(&self, dst: &mut Self::Built, i: u32, value: Self::Built);
@@ -152,8 +152,11 @@ pub trait Cursor: Input + Sized {
 pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
     let n = c.inspect();
     let h = n.checked(c)?;
-    let mut dst = c.start(h);
     let len = match h {
+        Cell::List => match n.data {
+            Data::Array(len) => len,
+            _ => return Err(Invalid),
+        },
         Cell::None | Cell::Bits(_) => 0,
         Cell::Case(a) => {
             if a.payload {
@@ -162,8 +165,9 @@ pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
                 0
             }
         }
-        _ => n.width,
+        Cell::Record | Cell::Tuple => n.width,
     };
+    let mut dst = c.start(h, len);
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant len==c.input().children.len(),
         c.input().prefix(dst.output(),i as int)))]
     for i in 0..len {

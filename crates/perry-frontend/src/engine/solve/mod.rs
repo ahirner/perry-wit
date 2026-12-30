@@ -117,7 +117,14 @@ fn order(code: &[body::Summary]) -> Vec<usize> {
         .map(|b| {
             b.calls
                 .iter()
-                .filter_map(|c| c.callee.map(|t| t.index()))
+                .flat_map(|c| match c.callee {
+                    body::Callee::Direct(t) => [Some(t.index()), None],
+                    body::Callee::Member { array, property } => {
+                        [Some(array.index()), Some(property.index())]
+                    }
+                    body::Callee::Callback => [None, None],
+                })
+                .flatten()
                 .collect()
         })
         .collect();

@@ -121,7 +121,7 @@ pub use diagnostics::{
 pub use effects::{Effects, Failure, Summary, allocates, allocation};
 pub use exceptions::{
     CatchOp, CaughtOp, ErrorNewOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
-    TypedExceptionOp, UnreachableOp, branch_on_throw, error_views, mark_error_views, set_exit_only,
+    TypedExceptionOp, UnreachableOp, branch_on_throw, set_exit_only,
 };
 pub use facts::{
     FactLimits, Inference, ProgramFacts, constrain_signature, specialized_implementation,

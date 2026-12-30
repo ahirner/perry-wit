@@ -113,6 +113,16 @@ impl Flow {
         Ok(())
     }
 
+    pub(super) fn position(&self) -> Option<Value> {
+        match self.stack.last()? {
+            Scope::Loop {
+                cursor: Some((position, _)),
+                ..
+            } => Some(*position),
+            _ => None,
+        }
+    }
+
     pub(super) fn each(
         &mut self,
         ctx: &mut Context,

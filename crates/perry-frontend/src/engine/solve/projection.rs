@@ -1,6 +1,6 @@
 use super::{
-    TemplateId, Ty, TypeTable,
-    body::{Branch, Call, Summary},
+    Ty, TypeTable,
+    body::{Branch, Call, Callee, Summary},
     member::{Edit, Key, Member, Port},
     property::{Property, Provenance, Value},
 };
@@ -199,7 +199,7 @@ impl Summary {
         final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,result:out})))]
     pub(super) fn call(
         &mut self,
-        callee: Option<TemplateId>,
+        callee: Callee,
         arguments: Vec<Register>,
         spread: Option<Register>,
     ) -> Register {
@@ -305,7 +305,7 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).requests@.len()+1<LOCAL_LIMIT, arguments@.len()>0,old(self).block<=old(self).effects@.len(),
         ensures out==old(self).requests@.len()+1, final(self).block>old(self).block,
         final(self).effects@==old(self).effects@.push(Effect::Callable(arguments@[0],old(self).requests@.len() as u32)).push(Effect::Invoke(old(self).calls@.len() as usize)),
-        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee is None,
+        final(self).calls@.len()==old(self).calls@.len()+1,final(self).calls@.last().callee is Callback,
         final(self).calls@.last().arguments@==arguments@.update(0,old(self).requests@.len() as u32)))]
     pub(super) fn callback(
         &mut self,
@@ -316,7 +316,7 @@ impl Summary {
         let at = self.register();
         self.effects.push(Effect::Callable(args[0], at));
         args[0] = at;
-        let result = self.call(None, args, spread);
+        let result = self.call(Callee::Callback, args, spread);
         self.block = self.effects.len();
         result
     }

@@ -1,7 +1,7 @@
 use super::{
     HashMap, Idx, LocalId, TemplateId, Ty, TypeTable,
     bindings::Event,
-    body::{Address, Branch, Link, Summary},
+    body::{Address, Branch, Callee, Link, Summary},
     lexical::{Local, begin_loop, enclose, project_local},
     member::{Key, Port},
     property::{Property, Provenance},
@@ -20,7 +20,8 @@ use perry_hir::{ir::Param, types::FuncId};
 
 pub(super) struct ModuleIndex<'h> {
     source: &'h super::Bodies,
-    closures: HashMap<TemplateId, Summary>,
+    prepared: HashMap<TemplateId, Summary>,
+    methods: HashMap<(crate::engine::types::NameId, usize), Callee>,
     literals: perry_input::LiteralShapes<'h>,
     functions: HashMap<FuncId, (&'h perry_hir::ir::Function, Option<TemplateId>)>,
     bodies: Vec<Definition<'h>>,
@@ -46,11 +47,26 @@ impl<'h> ModuleIndex<'h> {
         };
         Self {
             source: hir,
-            closures: HashMap::default(),
+            prepared: HashMap::default(),
+            methods: HashMap::default(),
             bodies: vec![init],
             functions: hir.functions.iter().map(|f| (f.id, (f, None))).collect(),
             literals: perry_input::LiteralShapes::new(&hir.classes),
         }
+    }
+
+    fn prepared_method(&mut self, mut body: Summary, result: Register) -> TemplateId {
+        body.effects.push(Effect::Copy(result, Place::Result));
+        let id = TemplateId(u32::try_from(self.bodies.len()).expect("template limit"));
+        self.bodies.push(Definition {
+            asynchronous: false,
+            name: "<method>",
+            width: None,
+            body: &[],
+            params: &[],
+        });
+        self.prepared.insert(id, body);
+        id
     }
 
     fn function_slot(&self, id: TemplateId) -> Result<Address> {
@@ -118,7 +134,7 @@ impl<'h> ModuleIndex<'h> {
         let Some(&view) = self.bodies.get(compiled) else {
             return Ok(None);
         };
-        if let Some(summary) = self.closures.remove(&TemplateId(compiled as u32)) {
+        if let Some(summary) = self.prepared.remove(&TemplateId(compiled as u32)) {
             return Ok(Some(summary));
         }
         let mut input = Input::new(ctx, types, self);
@@ -250,7 +266,7 @@ impl<'a, 'h> Input<'a, 'h> {
             )
         };
         let summary = child.finish();
-        self.index.closures.insert(template, summary);
+        self.index.prepared.insert(template, summary);
         Ok(at)
     }
 
@@ -536,6 +552,186 @@ impl<'a, 'h> Input<'a, 'h> {
         out
     }
 
+    fn method(&mut self, op: perry_input::ArrayVisit, name: &str, arity: usize) -> Result<Callee> {
+        let key = self.types.intern_name(name);
+        if let Some(t) = self.index.methods.get(&(key, arity)) {
+            return Ok(*t);
+        }
+        let count =
+            u32::try_from(arity).map_err(|_| Diagnostic::internal("too many method arguments"))?;
+        let signature = || Summary {
+            arity: count,
+            requests: vec![Ty::OPEN; arity],
+            ..Default::default()
+        };
+        let mut own = signature();
+        let f = own.register();
+        own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
+        let args = std::iter::once(f).chain(1..count).collect();
+        let result = own.callback(args, None);
+        let property = self.index.prepared_method(own, result);
+        let mut visitor = Input::new(self.ctx, self.types, self.index);
+        visitor.body = signature();
+        let f = if count > 1 {
+            1
+        } else {
+            visitor.body.constant(Ty::VOID, Provenance::Scalar)
+        };
+        let value = visitor.visit(op, 0, f, (count > 2).then_some(2))?;
+        let visit = visitor.finish();
+        let array = self.index.prepared_method(visit, value);
+        let target = Callee::Member { array, property };
+        self.index.methods.insert((key, arity), target);
+        Ok(target)
+    }
+
+    fn error(
+        &mut self,
+        kind: &str,
+        message: Option<Register>,
+        options: Option<Register>,
+    ) -> Result<Expression> {
+        let class = self.literal(&Expr::String(kind.into()))?;
+        Ok(Expression::Run(
+            perry_input::Routine::NewError,
+            class,
+            message,
+            options,
+        ))
+    }
+
+    fn visit(
+        &mut self,
+        method: perry_input::ArrayVisit,
+        list: Register,
+        callback: Register,
+        seed: Option<Register>,
+    ) -> Result<Register> {
+        use super::member::{Edit, Member};
+        use perry_input::ArrayVisit as V;
+        use perry_mir::site::{Extent, Sequence};
+        let mut started = None;
+        let initial = match method {
+            V::Map | V::Filter => self.body.fresh(self.types.list_literal()),
+            V::ForEach | V::Find => self.body.constant(Ty::VOID, Provenance::Scalar),
+            V::Some | V::Every => self.literal(&Expr::Bool(matches!(method, V::Every)))?,
+            V::FindIndex => self.literal(&Expr::Number(-1.))?,
+            V::Reduce => match seed {
+                Some(seed) => seed,
+                None => {
+                    let flag = self.body.register();
+                    let no = self.literal(&Expr::Bool(false))?;
+                    self.body.effects.push(Effect::Copy(no, Place::Local(flag)));
+                    started = Some(flag);
+                    self.body.register()
+                }
+            },
+        };
+        let result = if started.is_some() || matches!(method, V::Map | V::Filter | V::ForEach) {
+            initial
+        } else {
+            let r = self.body.register();
+            self.body
+                .effects
+                .push(Effect::Copy(initial, Place::Local(r)));
+            r
+        };
+        let item = self.body.iterate(list, Sequence::Each(Extent::Snapshot));
+        let index = self.body.compute(Expression::Position);
+        let present = !matches!(method, V::Find | V::FindIndex);
+        if present {
+            let r = self.body.register();
+            self.body.effects.push(Effect::Access(Member {
+                base: list,
+                receiver: list,
+                key: Key::Computed(index),
+                edit: Edit::Has(r),
+            }));
+            self.body.boundary(Branch::If(r));
+        }
+        if let Some(flag) = started {
+            self.body.boundary(Branch::If(flag));
+        }
+        let args = if matches!(method, V::Reduce) {
+            vec![callback, result, item, index, list]
+        } else {
+            vec![callback, item, index, list]
+        };
+        let value = self.body.callback(args, None);
+        match method {
+            V::Map => self
+                .body
+                .sequence(result, Property::Element, Sequence::Append, value),
+            V::Filter => {
+                self.body.boundary(Branch::If(value));
+                self.body
+                    .sequence(result, Property::Element, Sequence::Append, item);
+                self.body.boundary(Branch::End);
+            }
+            V::ForEach => {}
+            V::Reduce => {
+                self.body
+                    .effects
+                    .push(Effect::Copy(value, Place::Local(result)));
+                if let Some(flag) = started {
+                    self.body.boundary(Branch::Else);
+                    self.body
+                        .effects
+                        .push(Effect::Copy(item, Place::Local(result)));
+                    let yes = self.literal(&Expr::Bool(true))?;
+                    self.body
+                        .effects
+                        .push(Effect::Copy(yes, Place::Local(flag)));
+                    self.body.boundary(Branch::End);
+                }
+            }
+            V::Some | V::Every | V::Find | V::FindIndex => {
+                let test = if matches!(method, V::Every) {
+                    self.body
+                        .compute(Expression::Unary(perry_hir::ir::UnaryOp::Not, value))
+                } else {
+                    value
+                };
+                self.body.boundary(Branch::If(test));
+                let found = match method {
+                    V::Find => item,
+                    V::FindIndex => index,
+                    _ => self.literal(&Expr::Bool(matches!(method, V::Some)))?,
+                };
+                self.body
+                    .effects
+                    .push(Effect::Copy(found, Place::Local(result)));
+                self.body.boundary(Branch::Break(None));
+                self.body.boundary(Branch::End);
+            }
+        }
+        if matches!(method, V::Map) {
+            self.body.boundary(Branch::Else);
+            self.body
+                .element(result, Property::Element, &ArrayElement::Hole, None);
+        }
+        if present {
+            self.body.boundary(Branch::End);
+        }
+        self.body.boundary(Branch::End);
+        if let Some(flag) = started {
+            let empty = self
+                .body
+                .compute(Expression::Unary(perry_hir::ir::UnaryOp::Not, flag));
+            self.body.boundary(Branch::If(empty));
+            let message = self.literal(&Expr::String(
+                "Reduce of empty array with no initial value".into(),
+            ))?;
+            let error = self.error("TypeError", Some(message), None)?;
+            let exception = self.body.compute(error);
+            self.body
+                .effects
+                .push(Effect::Copy(exception, Place::Exception));
+            self.body.boundary(Branch::End);
+        }
+        Ok(result)
+    }
+
     fn call(
         &mut self,
         callee: &'h Expr,
@@ -545,6 +741,17 @@ impl<'a, 'h> Input<'a, 'h> {
         use perry_hir::ir::BinaryOp::Add;
         use perry_input::Method;
         match perry_input::method(callee) {
+            Some(Method::Visit(op, name, source)) => {
+                let mut operands = Vec::with_capacity(args.len() + 1);
+                operands.push(self.expr(source)?);
+                let mut tail = None;
+                for (arg, spread) in args {
+                    let r = self.argument(arg, spread)?;
+                    self.body.argument(&mut operands, &mut tail, r, spread);
+                }
+                let target = self.method(op, name, operands.len())?;
+                return Ok(self.body.call(target, operands, tail));
+            }
             Some(Method::Text(f, obj)) => {
                 let r = self.expr(obj)?;
                 let mut params = [None; 2];
@@ -622,7 +829,7 @@ impl<'a, 'h> Input<'a, 'h> {
             self.body.argument(&mut arguments, &mut spread, at, expand);
         }
         Ok(match callee {
-            Some(target) => self.body.call(Some(target), arguments, spread),
+            Some(target) => self.body.call(Callee::Direct(target), arguments, spread),
             None => self.body.callback(arguments, spread),
         })
     }
@@ -670,6 +877,12 @@ impl<'a, 'h> Input<'a, 'h> {
 
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
         use perry_input::Routine::*;
+        if let Some((method, receiver, callback, initial)) = perry_input::ArrayVisit::from_hir(e) {
+            let list = self.expr(receiver)?;
+            let callable = self.expr(callback)?;
+            let seed = initial.map(|e| self.expr(e)).transpose()?;
+            return self.visit(method, list, callable, seed);
+        }
         let run = |op, x| Expression::Run(op, x, None, None);
         let op = match e {
             Expr::FuncRef(id) => {
@@ -846,6 +1059,50 @@ impl<'a, 'h> Input<'a, 'h> {
                 op, left, right, ..
             } => Expression::Binary(*op, self.expr(left)?, self.expr(right)?),
             Expr::Unary { op, operand } => Expression::Unary(*op, self.expr(operand)?),
+            Expr::ErrorNew(message, _) => {
+                let message = message.as_deref().map(|x| self.expr(x)).transpose()?;
+                self.error("Error", message, None)?
+            }
+            Expr::TypeErrorNew(m, _)
+            | Expr::RangeErrorNew(m, _)
+            | Expr::ReferenceErrorNew(m, _)
+            | Expr::SyntaxErrorNew(m, _) => {
+                let name = match e {
+                    Expr::TypeErrorNew(..) => "TypeError",
+                    Expr::RangeErrorNew(..) => "RangeError",
+                    Expr::ReferenceErrorNew(..) => "ReferenceError",
+                    _ => "SyntaxError",
+                };
+                let message = self.expr(m)?;
+                self.error(name, Some(message), None)?
+            }
+            Expr::ErrorMessage(x) => {
+                let base = self.expr(x)?;
+                let dest = self.body.register();
+                let key = self.types.intern_name("message");
+                self.body
+                    .member(base, Key::Fixed(Property::Field(key)), Port::Read(dest));
+                return Ok(dest);
+            }
+            Expr::JsonParse(x) | Expr::JsonParseTyped { text: x, .. } => {
+                run(JsonParse, self.expr(x)?)
+            }
+            Expr::JsonStringify(x) => run(JsonStringify, self.expr(x)?),
+            Expr::JsonStringifyFull(x, replacer, space)
+                if matches!(**replacer, Expr::Null | Expr::Undefined)
+                    && matches!(**space, Expr::Null | Expr::Undefined) =>
+            {
+                run(JsonStringify, self.expr(x)?)
+            }
+            Expr::ArrayIsArray(x) => run(ArrayIsArray, self.expr(x)?),
+            Expr::ObjectKeys(x) => run(ObjectKeys, self.expr(x)?),
+            Expr::ForInKeys(x) => run(ForInKeys, self.expr(x)?),
+            Expr::ObjectCreate(x, y) => Expression::Run(
+                ObjectCreate,
+                self.expr(x)?,
+                y.as_deref().map(|arg| self.expr(arg)).transpose()?,
+                None,
+            ),
             Expr::NumberCoerce(x) => run(Number, self.expr(x)?),
             Expr::BooleanCoerce(x) => run(Boolean, self.expr(x)?),
             Expr::StringCoerce(x) => run(String, self.expr(x)?),

@@ -59,7 +59,7 @@ impl Calculation {
             Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
-            DateNow|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
+            DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
             _ if class(r)==t.bigint=>self.domain is BigInt,
             _ if class(r)==t.dynamic=>self.domain is Dynamic,
             Binary(BinaryOp::Add,..) if class(r)==t.string=>self.domain is String,

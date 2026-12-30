@@ -113,7 +113,7 @@ pub(crate) fn lower(
         uses_fetch: false,
         uses_json_bodies: false,
         bigint_values: false,
-        error_views: perry_mir::error_views(ctx, root),
+        error_views: false,
         boxed_elements: BoxedElements::Bytes,
         thrown_numbers: ThrownNumber::None,
         thrown_bigints: false,
@@ -125,25 +125,7 @@ pub(crate) fn lower(
         exception_sites: HashMap::new(),
         json_copy_plans: HashMap::new(),
         json_results: [None; 2],
-        retains_json: functions.iter().any(|function| {
-            perry_mir::block_operations(ctx, function).any(|(_, op)| {
-                if Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)
-                    .is_some_and(|set| set.updates_order(ctx))
-                {
-                    return true;
-                }
-                perry_mir::is_any::<(
-                    perry_mir::JsonDecodeOp,
-                    perry_mir::WitResultOp,
-                    perry_mir::JsonCopyOp,
-                    perry_mir::NativeJsonOp,
-                    perry_mir::JsonBoxOp,
-                )>(ctx, op)
-                    || Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx).is_some_and(|op| {
-                        matches!(op.intrinsic(ctx), perry_mir::Intrinsic::JsonSpread)
-                    })
-            })
-        }),
+        retains_json: false,
         leased: HashSet::new(),
         collectible: !layouts.resources.is_empty()
             || matches!(exports, Exports::RawChecked)
@@ -174,12 +156,7 @@ pub(crate) fn lower(
     for function in &functions {
         state.leased.extend(lease::leased(ctx, function, &live));
     }
-    collect_record_field_uses(
-        ctx,
-        &functions,
-        &mut state.read_record_fields,
-        &mut state.opaque_records,
-    );
+    collect_observations(ctx, &functions, &mut state);
     if let Some(report) = allocation_report {
         memory::explain_tiers(ctx, mir, &functions, &state, report)?;
     }
@@ -267,14 +244,10 @@ pub(crate) fn lower(
     Ok((state.wasm, state.data.into_bytes(), memory, features))
 }
 
-/// Record which `RecordType` fields are read by `FieldGetOp` and which `RecordType`s escape to
-/// exports, foreign imports, JSON/stringify, aggregate widening, or intrinsics.
-fn collect_record_field_uses(
-    ctx: &Context,
-    functions: &[FuncOp],
-    read_fields: &mut HashSet<(TypeHandle, String)>,
-    opaque: &mut HashSet<TypeHandle>,
-) {
+fn collect_observations(ctx: &Context, functions: &[FuncOp], state: &mut ModuleState<'_>) {
+    use perry_mir::Intrinsic;
+    let opaque = &mut state.opaque_records;
+    let read_fields = &mut state.read_record_fields;
     use pliron::r#type::Typed;
     fn mark_nested(ctx: &Context, ty: TypeHandle, opaque: &mut HashSet<TypeHandle>) {
         if let Some(opt) = perry_mir::optional_value(ctx, ty) {
@@ -324,6 +297,24 @@ fn collect_record_field_uses(
                     perry_mir::present_type(ctx, op.deref(ctx).get_operand(0).get_type(ctx));
                 read_fields.insert((record, get.field(ctx)));
                 continue;
+            }
+            if let Some(call) = Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx) {
+                match call.intrinsic(ctx) {
+                    Intrinsic::JsonNewError | Intrinsic::ExceptionView => state.error_views = true,
+                    Intrinsic::JsonSpread => state.retains_json = true,
+                    _ => {}
+                }
+            }
+            if !state.retains_json {
+                state.retains_json = Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)
+                    .is_some_and(|set| set.updates_order(ctx))
+                    || perry_mir::is_any::<(
+                        perry_mir::JsonDecodeOp,
+                        perry_mir::WitResultOp,
+                        perry_mir::JsonCopyOp,
+                        perry_mir::NativeJsonOp,
+                        perry_mir::JsonBoxOp,
+                    )>(ctx, op);
             }
             let escapes = Operation::get_op::<perry_mir::ForeignOp>(op, ctx)
                 .is_some_and(|f| f.phase(ctx) != perry_mir::Phase::Finish)

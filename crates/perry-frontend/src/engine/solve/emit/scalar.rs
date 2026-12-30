@@ -214,6 +214,7 @@ impl Code<'_> {
         self,
         ctx: &mut Context,
         calc: Calculation,
+        position: Option<Value>,
         mut read: impl FnMut(&mut Context, Register) -> Result<Value>,
     ) -> Result<Value> {
         use Expression::*;
@@ -266,8 +267,12 @@ impl Code<'_> {
                 let x = read(ctx, r)?;
                 let y = a.map(|i| read(ctx, i)).transpose()?;
                 let z = b.map(|i| read(ctx, i)).transpose()?;
-                self.run(ctx, op, x, y, z)?
+                let value = self.run(ctx, op, x, y, z)?;
+                self.adapt(ctx, value, calc.result)?
             }
+            Position => position.ok_or_else(|| {
+                perry_wit_diagnostics::Diagnostic::internal("index outside traversal")
+            })?,
             DateNow => self.service(ctx, I::DateNow, vec![]),
             Inspect(r) => {
                 let v = read(ctx, r)?;

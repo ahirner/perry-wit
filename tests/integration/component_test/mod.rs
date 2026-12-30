@@ -350,7 +350,7 @@ fn push_preserves_the_declared_variant_across_payload_sources() -> Result<()> {
         r#"
 package test:lists;
 world boundary {
-    variant item { names(list<string>), label(string) }
+    variant item { names(list<string>), label(string), bytes(list<u8>) }
     export run: func(text: string, bits: list<bool>) -> list<item>;
 }
 "#
@@ -363,6 +363,7 @@ export function run(text: string, bits: boolean[]): Item[] {
     const items: Item[] = [];
     items.push({ tag: "names", val: JSON.parse(text) });
     items.push({ tag: "names", val: bits.map(b => String(b)) });
+    items.push({ tag: "bytes", val: JSON.parse("[3,240]") });
     return items;
 }
 "#,
@@ -373,6 +374,7 @@ export function run(text: string, bits: boolean[]): Item[] {
         &vec![
             Item::Names(vec!["a".into()]),
             Item::Names(vec!["false".into(), "true".into()]),
+            Item::Bytes(vec![3, 240]),
         ],
     )
 }

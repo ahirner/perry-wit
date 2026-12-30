@@ -326,6 +326,26 @@ console.log(update === get(), make() === make(), left.n, right.n);
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn array_callbacks_observe_the_receiver_and_the_initial_extent() -> Result<()> {
+    let run = execute(
+        r#"
+function apply(receiver: any, f: any) { return receiver.map(f); }
+const list = [2, , 4];
+const result = apply(list, (n: number, i: number, source: number[]) => {
+    source.push(8);
+    return n + i;
+});
+const custom = apply({map: (n: number) => n + 1}, 8);
+console.log(result.length, 1 in result, result[2], list.length, custom);
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "3 false 6 5 9\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn capturing_an_uninitialized_binding_does_not_read_it() -> Result<()> {
     for (action, output) in [("", "rhs\n15\n"), ("read();", ""), ("write();", "rhs\n")] {
         let run = execute(&format!(

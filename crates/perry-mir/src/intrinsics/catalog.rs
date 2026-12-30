@@ -86,7 +86,7 @@ macro_rules! intrinsic_catalog {
 
                 ExceptionIs = "exception_is" (Exception, Index) -> (Bool), Pure, None;
                 ExceptionSetCause = "exception_set_cause" (Exception, Json) -> (), Effectful, None;
-                // Without error views ([crate::error_views]) an error's struct holds all its
+                // Without error views an error's struct holds all its
                 // properties, which this and the `Plain` reads read.
                 ExceptionCausePlain = "exception_cause_plain" (Exception) -> (Json), Effectful, None;
                 ModuleInitialize = "module_initialize" () -> (PromiseVoid), Effectful, Conservative;

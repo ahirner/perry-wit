@@ -1,6 +1,6 @@
 //! Load TypeScript and bind entry-module exports to world declarations.
 mod binding;
-pub use intrinsics::{Method, method};
+pub use intrinsics::{ArrayVisit, Method, method};
 mod hir_compat;
 mod intrinsics;
 mod operation;

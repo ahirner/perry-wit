@@ -114,11 +114,28 @@ pub(super) enum Evidence {
 }
 
 impl Evidence {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.callable(t)))]
-    pub(super) fn template(self, t: &TypeTable) -> Option<super::TemplateId> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.callable(t,c)))]
+    pub(super) fn template(
+        self,
+        t: &TypeTable,
+        c: super::body::Callee,
+    ) -> Option<super::TemplateId> {
+        use super::body::Callee;
         use crate::engine::types::FuncIdentity;
         let Self::One(v) = self else { return None };
-        match t.kind(v.ty) {
+        let kind = t.kind(v.ty);
+        match c {
+            Callee::Direct(t) => return Some(t),
+            Callee::Member { array, property } => {
+                return Some(match kind {
+                    TyKind::ListLiteral
+                    | TyKind::Fixed(Aggregate::Array(_) | Aggregate::Tuple(_)) => array,
+                    _ => property,
+                });
+            }
+            Callee::Callback => {}
+        }
+        match kind {
             TyKind::Func(
                 FuncIdentity::Capturing(k) | FuncIdentity::Fresh(k) | FuncIdentity::Static(k),
             ) => Some(k),

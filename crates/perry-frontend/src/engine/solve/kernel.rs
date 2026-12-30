@@ -373,8 +373,8 @@ impl Kernel {
         let c = &body.calls[j];
         let site = c;
         let template = match c.callee {
-            Some(id) => id,
-            None => {
+            super::body::Callee::Direct(id) => id,
+            target => {
                 let slot = owner.local(site.arguments[0]);
                 self.rows
                     .subscribe(super::index::Node::Slot(slot), job, types);
@@ -382,7 +382,7 @@ impl Kernel {
                     assert(self.rows.watchers().contains((super::index::Node::Slot(slot),job)));
                     assert(self.rows.listens(super::index::Node::Slot(slot),job));
                 }
-                let Some(t) = self.rows.lookup(slot, types).template(types) else {
+                let Some(t) = self.rows.lookup(slot, types).template(types, target) else {
                     self.frames.edges.link(owner, j, body.calls.len(), None);
                     proof_decl! {assert(self.issued(job) is None);assert(self.decided(code@,types,job));}
                     return Some(());
@@ -495,10 +495,10 @@ impl Kernel {
             assert(self.issued(job)==Some(template));
             assert(self.binding(code@,job,id)==call);
             assert(self.recursive(job,groups@,id)==(groups@[template.0 as int]==groups@[here.0 as int]));
-            if c.callee is None {
+            if c.callee !is Direct {
                 let x=owner.at(site.arguments@[0]);
                 assert(self.rows.watchers().contains((super::index::Node::Slot(x),job)));
-                assert(self.rows.at(x).callable(types)==Some(template));
+                assert(self.rows.at(x).callable(types,c.callee)==Some(template));
             }
             assert(self.decided(code@,types,job));
             assert(self.frames.wired(code@));

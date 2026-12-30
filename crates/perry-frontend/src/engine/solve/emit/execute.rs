@@ -259,7 +259,9 @@ pub(super) fn body(
             Effect::Control(..) => unreachable!(),
             Effect::Compute(calc, r) => {
                 let expression = calc.expression;
-                let v = code.compute(ctx, calc, |ctx, k| regs.read(block, ctx, k))?;
+                let v = code.compute(ctx, calc, flow.position(), |ctx, k| {
+                    regs.read(block, ctx, k)
+                })?;
                 if let crate::engine::solve::arithmetic::Expression::Update(op, _, old) = expression
                 {
                     regs.store(

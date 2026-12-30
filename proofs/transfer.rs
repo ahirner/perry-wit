@@ -269,7 +269,7 @@ impl Transfer {
             #[trigger] d.frames.edges@.contains_key((i,j)) ==> self.linked(d,i,j)
     }
     pub(super) open spec fn target(self,t:&TypeTable,i:InstanceId,c:crate::body::Call)->Option<crate::TemplateId> {
-        match c.callee { Some(k)=>Some(k), None=>self.at(i.at(c.arguments@[0])).callable(t) }
+        match c.callee { crate::body::Callee::Direct(k)=>Some(k), other=>self.at(i.at(c.arguments@[0])).callable(t,other) }
     }
     pub(super) open spec fn linked(self,d:&Dispatch,i:u32,j:usize)->bool{
         d.assigned(i,j) && self.target(d.types,InstanceId(i),d.summary(i as int).calls@[j as int])==Some(d.at(i as int,j as int).template)

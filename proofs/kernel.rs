@@ -147,7 +147,11 @@ spec fn task(r:Reader,c:Code,ids:Templates)->bool {
 }
 spec fn usable(c:Code,t:&TypeTable)->bool {
     defined(c) && forall |i:int,j:int| 0<=i<c.len() && 0<=j<c[i].calls@.len() ==>
-        ((#[trigger] c[i].calls@[j]).callee matches Some(id) ==> id.0<c.len())
+        (match (#[trigger] c[i].calls@[j]).callee {
+            crate::body::Callee::Direct(id) => id.0<c.len(),
+            crate::body::Callee::Member{array,property} => array.0<c.len() && property.0<c.len(),
+            crate::body::Callee::Callback => true,
+        })
 }
 impl Application {
     spec fn width(self)->nat {if self.formals==0 {0} else {(self.formals-1) as nat}}
@@ -258,7 +262,7 @@ impl Kernel {
         } else {
         let call=b.calls@[r.1 as int];
         self.issued(r)==self.rows.target(t,r.0,call) &&
-        (call.callee is None ==> self.rows.listens(crate::index::Node::Slot(r.0.at(call.arguments@[0])),r))
+        (call.callee !is Direct ==> self.rows.listens(crate::index::Node::Slot(r.0.at(call.arguments@[0])),r))
         }
     }
     spec fn current(self,c:Code,t:&TypeTable)->bool {
@@ -272,7 +276,7 @@ impl Kernel {
             implies z.decided(c,t,r) by {
             assert(self.decided(c,t,r));
             let x=c[self.frames.items@[r.0.0 as int].0 as int].calls@[r.1 as int];
-            if r.2==Topic::Call && x.callee is None {
+            if r.2==Topic::Call && x.callee !is Direct {
                 let i=r.0.at(x.arguments@[0]);
                 assert(self.rows.listens(crate::index::Node::Slot(i),r));
                 assert(z.rows.at(i)==self.rows.at(i));
@@ -310,7 +314,7 @@ impl Kernel {
                     assert(j<self.frames.items@.len() && self.frames.items@[j]==z.frames.items@[j]);
                 }
                 let x=c[self.frames.items@[i].0 as int].calls@[s.1 as int];
-                if x.callee is None {
+                if x.callee !is Direct {
                     let n=crate::index::Node::Slot(s.0.at(x.arguments@[0]));
                     assert(h.rows.watchers().contains((n,s)));
                     assert(z.rows.watchers().contains((n,s)));

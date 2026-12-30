@@ -66,10 +66,7 @@ impl Cursor for Member {
             d::JSON_VARIANT => Shape::Variant,
             _ => Shape::Unsupported,
         };
-        let width = match (shape, data) {
-            (Shape::List, Data::Array(n)) => n,
-            _ => detail,
-        };
+
         let reply = if kind == d::JSON_VARIANT && detail == 2 && is_result(s, detail) {
             let status = if matches!(data, Data::Object) {
                 let flag = unsafe { std_json_field(self.value, keys::OK.node()) };
@@ -93,7 +90,7 @@ impl Cursor for Member {
             shape,
             optional: self.desc & d::ABSENCE_MASK != 0,
             data,
-            width,
+            width: detail,
         }
     }
 
@@ -124,12 +121,13 @@ impl Cursor for Member {
                     (word(f, 4), std_json_field(self.value, pointer(f, 0)))
                 }
                 Key::Item(i) => {
-                    let f = if word(s, 0) == d::ARRAY {
-                        s
-                    } else {
-                        field_descriptor(s, i)
+                    static NUMBER: [u32; 2] = [d::NUMBER, 0];
+                    let item = match word(s, 0) {
+                        d::JSON_BYTES => NUMBER.as_ptr() as u32,
+                        d::ARRAY => word(s, 4),
+                        _ => word(field_descriptor(s, i), 4),
                     };
-                    (word(f, 4), own_element(self.value, i).unwrap_or(null_mut()))
+                    (item, own_element(self.value, i).unwrap_or(null_mut()))
                 }
                 Key::Returned => (word(field_descriptor(s, 1), 4), self.value),
                 Key::Success => (
@@ -153,7 +151,7 @@ impl Cursor for Member {
         }
     }
 
-    fn start(&self, h: Cell) -> Slot {
+    fn start(&self, h: Cell, len: u32) -> Slot {
         let s = self.schema();
         // SAFETY: each layout comes from the same descriptor as the checked header.
         unsafe {
@@ -181,12 +179,12 @@ impl Cursor for Member {
                         pointer(metadata, 4),
                     )))
                 }
+                Cell::List if word(s, 0) == d::JSON_BYTES => {
+                    u64::from(address(crate::bytes::std_bytes_new(f64::from(len))))
+                }
                 Cell::List => {
                     let kind = array::Elements::decode(word(s, 8));
-                    u64::from(address(perry_rt_sys::empty_array(
-                        array_length(self.value).expect("checked list"),
-                        kind,
-                    )))
+                    u64::from(address(perry_rt_sys::empty_array(len, kind)))
                 }
                 Cell::Case(a) => {
                     let metadata = field_descriptor(s, word(s, 4));
@@ -213,6 +211,9 @@ impl Cursor for Member {
         // SAFETY: the result is fresh, each position is written once in order.
         unsafe {
             let at = match word(s, 0) {
+                d::JSON_BYTES => {
+                    return Elements::bytes(origin).set(i, f64::from_bits(value.raw.bits));
+                }
                 d::ARRAY => {
                     let list = &mut *origin.cast::<array::Header>();
                     list.len = i + 1;

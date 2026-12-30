@@ -33,8 +33,8 @@ spec fn domain(e:Expression,x:TyKind,y:TyKind)->Datum {
     let number=Datum::Value(Value::scalar(Ty::NUMBER));
     let signed=Datum::Value(Value::scalar(Ty::INT32));
     match e {
-        DateNow|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
-        Run(op,..)=>Datum::Value(Value::scalar(crate::arithmetic::result_of(op))),
+        DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>number,
+        Run(op,..)=>Datum::Value(crate::arithmetic::result_of(op)),
         Inspect(_)=>Datum::Value(Value::scalar(Ty::STRING)),
         Print(..)=>Datum::Value(Value::scalar(Ty::VOID)),
         Compare(..)|Unary(UnaryOp::Not,_)=>Datum::Value(Value::scalar(Ty::BOOLEAN)),
@@ -56,7 +56,7 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
         Expression::Binary(_,r,s)|Expression::Imul(r,s)|Expression::Compare(_,r,s)=>v(r,x) && v(s,y),
         Expression::Run(..)=>true,
         Expression::Math(_,a,b)=>(a matches Some(r) ==> v(r,x)) && (b matches Some(s) ==> v(s,y)),
-        Expression::DateNow|Expression::Magnitude(_)=>true,
+        Expression::DateNow|Expression::Position|Expression::Magnitude(_)=>true,
     }
 }
 spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value)->Fact {
@@ -128,7 +128,7 @@ impl Effect {
                 Expression::Update(_,x,y)|Expression::Binary(_,x,y)|Expression::Imul(x,y)|Expression::Compare(_,x,y)=>x<n && y<n,
                 Expression::Run(_,r,x,y)=>r<n && (x matches Some(i) ==> i<n) && (y matches Some(i) ==> i<n),
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
-                Expression::DateNow|Expression::Magnitude(_)=>true,
+                Expression::DateNow|Expression::Position|Expression::Magnitude(_)=>true,
             },
             Effect::Callable(x,y)|Effect::Gather(_,x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
@@ -194,7 +194,7 @@ impl Call {
     }
     pub(super) open spec fn actuals(self,body:Summary)->Seq<Register> {
         let args=self.arguments@;
-        if self.callee is None && body.environment@.len()==0 && args.len()>0 {
+        if self.callee is Callback && body.environment@.len()==0 && args.len()>0 {
             args.skip(1)
         } else {args}
     }
@@ -312,7 +312,7 @@ impl Summary {
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
         &&& self.arity<=self.requests@.len()
         &&& self.rest matches Some(r) ==> r<self.requests@.len()
-        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).defined(self.requests@.len()) && (self.calls@[j].callee is None ==> self.calls@[j].arguments@.len()>0)
+        &&& forall |j:int| 0<=j<self.calls@.len() ==> (#[trigger] self.calls@[j]).defined(self.requests@.len()) && (self.calls@[j].callee !is Direct ==> self.calls@[j].arguments@.len()>0)
     }
 }
 impl<'a> Dispatch<'a> {

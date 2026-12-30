@@ -938,7 +938,48 @@ crate::operation::math! { builtins
     ObjectPrototype, Name("propertyIsEnumerable"), 1, Script("objectPropertyIsEnumerable");
 }
 
+pub enum ArrayVisit {
+    Map,
+    Filter,
+    ForEach,
+    Some,
+    Every,
+    Find,
+    FindIndex,
+    Reduce,
+}
+
+impl ArrayVisit {
+    pub fn from_hir(
+        e: &perry_hir::ir::Expr,
+    ) -> Option<(
+        Self,
+        &perry_hir::ir::Expr,
+        &perry_hir::ir::Expr,
+        Option<&perry_hir::ir::Expr>,
+    )> {
+        use perry_hir::ir::Expr::*;
+        let (op, receiver, callback, initial) = match e {
+            ArrayMap { array, callback } => (Self::Map, array, callback, None),
+            ArrayFilter { array, callback } => (Self::Filter, array, callback, None),
+            ArrayForEach { array, callback } => (Self::ForEach, array, callback, None),
+            ArraySome { array, callback } => (Self::Some, array, callback, None),
+            ArrayEvery { array, callback } => (Self::Every, array, callback, None),
+            ArrayFind { array, callback } => (Self::Find, array, callback, None),
+            ArrayFindIndex { array, callback } => (Self::FindIndex, array, callback, None),
+            ArrayReduce {
+                array,
+                callback,
+                initial,
+            } => (Self::Reduce, array, callback, initial.as_deref()),
+            _ => return None,
+        };
+        Some((op, receiver, callback, initial))
+    }
+}
+
 pub enum Method<'h> {
+    Visit(ArrayVisit, &'h str, &'h perry_hir::ir::Expr),
     Text(crate::Routine, &'h perry_hir::ir::Expr),
     Print(crate::Stream),
     Push(&'h perry_hir::ir::Expr),
@@ -957,6 +998,20 @@ pub fn method(callee: &perry_hir::ir::Expr) -> Option<Method<'_>> {
         (Expr::GlobalGet(0), "error" | "warn") => Method::Print(crate::Stream::Stderr),
         (obj, "push") => Method::Push(obj),
         (obj, key) if !matches!(obj, Expr::GlobalGet(..)) => {
+            let visit = match key {
+                "map" => Some(ArrayVisit::Map),
+                "filter" => Some(ArrayVisit::Filter),
+                "forEach" => Some(ArrayVisit::ForEach),
+                "every" => Some(ArrayVisit::Every),
+                "some" => Some(ArrayVisit::Some),
+                "find" => Some(ArrayVisit::Find),
+                "findIndex" => Some(ArrayVisit::FindIndex),
+                "reduce" => Some(ArrayVisit::Reduce),
+                _ => None,
+            };
+            if let Some(v) = visit {
+                return Some(Method::Visit(v, key, obj));
+            }
             use crate::Routine::*;
             Method::Text(
                 match key {

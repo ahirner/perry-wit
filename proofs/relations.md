@@ -20,6 +20,14 @@ For the collecting semantics, a query asks whether a consequence holds in every 
 
 For the execution semantics, a source step and its typed implementation must have the same visible result or exception and leave related states. The empty prefix preserves the initial state. If each step preserves the relation, replacing any traversed prefix preserves every allowed continuation. This includes a jump back to an earlier instruction. The statement concerns every finite prefix, so it requires no bound on recursion or the number of loop visits. A silent implementation step can change temporary values only while preserving the relation. Progress must be justified separately to rule out unbounded silent execution.
 
+## Indexed callbacks
+
+A callback observes the element, original index and original receiver in that order. A reduction also receives the current accumulator first. The traversal captures the upper bound after evaluating the arguments. Earlier callbacks can change the value or presence at a future index. No append can extend that bound. Mapping preserves holes, filtering compacts successful values, and the first decisive result of a search prevents every later call. A search by predicate observes an absent element as `undefined`. Other callbacks skip absent elements. A throw stops the traversal with the same exception and retains earlier effects.
+
+## Operations on unknown values
+
+A routine observes its arguments in source order, exactly once. Its successful result must belong to the result domain for every possible input. A throw leaves no normal result. A type argument on a parser cannot establish any fact about the parsed object. A text encoder can return a string or `undefined`. Reading any member of an unknown object may observe a value from the environment, including absence, even when no local write has yet been seen. The ordinary write relation still carries known aliases to later reads. A checked output must reject every incompatible observation.
+
 A named function denotes the same callable wherever it is referenced. A reference supplies no new binding for `this` or for module cells. Direct and indirect invocations with the same arguments and environment must have identical finite observations, including effects and thrown values. The implicit operand of a call through a closure carries its environment. It never occupies the first user argument.
 
 ## Iteration

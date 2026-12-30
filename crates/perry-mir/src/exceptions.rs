@@ -259,23 +259,3 @@ pub fn branch_on_throw(
         .get_operation()
         .insert_at_back(block, ctx);
 }
-
-pliron::dict_key!(ERROR_VIEWS, "perry_error_views");
-
-/// Marks `module` as a program in which an error can become a dynamic value, whose own
-/// properties dynamic code can change. Elsewhere an error's struct holds all its properties,
-/// which typed operations can read directly.
-pub fn mark_error_views(ctx: &mut Context, module: Ptr<Operation>) {
-    let marker = pliron::builtin::attributes::UnitAttr::new();
-    module
-        .deref_mut(ctx)
-        .attributes
-        .set(ERROR_VIEWS.clone(), marker);
-}
-
-/// Whether [mark_error_views] marked `module`.
-pub fn error_views(ctx: &Context, module: Ptr<Operation>) -> bool {
-    (module.deref(ctx).attributes)
-        .get::<pliron::builtin::attributes::UnitAttr>(&ERROR_VIEWS)
-        .is_some()
-}

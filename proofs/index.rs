@@ -115,15 +115,21 @@ pub(super) open spec fn arm(f:Fact)->Ty {
     match f { Fact::Publish(_,Datum::Value(v))=>v.ty, _=>Ty::NEVER }
 }
 impl Evidence {
-    pub(super) open spec fn callable(self,t:&TypeTable)->Option<crate::TemplateId> {
-        use crate::FuncIdentity::*;
-        match self {
-            Evidence::One(v)=>match t.form(v.ty) {
-                TyKind::Func(Capturing(k)|Fresh(k)|Static(k))=>Some(k),
-                _=>None,
-            },
-            _=>None,
-        }
+    pub(super) open spec fn callable(self,t:&TypeTable,c:crate::body::Callee)->Option<crate::TemplateId> {
+        use crate::{FuncIdentity::*,body::Callee};
+        if let Evidence::One(v)=self {
+            let k=t.form(v.ty);
+            match c {
+                Callee::Direct(id)=>Some(id),
+                Callee::Callback=>match k {
+                    TyKind::Func(Capturing(f)|Fresh(f)|Static(f))=>Some(f),
+                    _=>None,
+                },
+                Callee::Member{array,property} =>
+                    if k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) { Some(array) }
+                    else { Some(property) },
+            }
+        } else {None}
     }
 }
 pub(super) open spec fn evidence(v:Row)->Evidence {

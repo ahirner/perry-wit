@@ -27,13 +27,10 @@ impl Fact {
                 Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
             }
             Unary(UnaryOp::BitNot, r) => Self::Consume(b.local(r), Use::Unary(Apply::Signed, out)),
-            DateNow | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
+            DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Self::Publish(out, Datum::Value(Value::scalar(Ty::NUMBER)))
             }
-            Run(op, ..) => Self::Publish(
-                out,
-                Datum::Value(Value::scalar(super::arithmetic::result_of(op))),
-            ),
+            Run(op, ..) => Self::Publish(out, Datum::Value(super::arithmetic::result_of(op))),
             Inspect(_) => Self::Publish(out, Datum::Value(Value::scalar(Ty::STRING))),
             Print(..) => Self::Publish(out, Datum::Value(Value::scalar(Ty::VOID))),
             Compare(..) | Unary(UnaryOp::Not, _) => {
@@ -278,7 +275,10 @@ impl Invocation<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out@==self.operands()))]
     pub(super) fn arguments(&self) -> &[Register] {
         let args = self.site.arguments.as_slice();
-        if self.site.callee.is_none() && self.body.environment.is_empty() && !args.is_empty() {
+        if matches!(self.site.callee, super::body::Callee::Callback)
+            && self.body.environment.is_empty()
+            && !args.is_empty()
+        {
             args.split_at(1).1
         } else {
             args

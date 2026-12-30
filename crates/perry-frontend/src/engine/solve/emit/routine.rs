@@ -20,6 +20,43 @@ impl Code<'_> {
             None => self.literal(ctx, default),
         };
         Ok(match op {
+            NewError => {
+                let name = self.display(ctx, x);
+                let mut input = |v| match v {
+                    Some(v) => self.json(ctx, v),
+                    None => self.service(ctx, I::JsonUndefined, vec![]),
+                };
+                let message = input(y);
+                let options = input(z);
+                self.service(ctx, I::JsonNewError, vec![message, options, name])
+            }
+            JsonParse => {
+                let text = self.display(ctx, x);
+                self.service(ctx, I::JsonParse, vec![text])
+            }
+            JsonStringify => {
+                let input = self.json(ctx, x);
+                put(self.block, mir::JsonStringifyOp::new(ctx, input), ctx)
+            }
+            ObjectCreate => {
+                let proto = self.json(ctx, x);
+                match y {
+                    Some(v) => {
+                        let props = self.json(ctx, v);
+                        self.service(ctx, I::JsonCreateWith, vec![proto, props])
+                    }
+                    None => self.service(ctx, I::JsonCreate, vec![proto]),
+                }
+            }
+            ObjectKeys | ForInKeys | ArrayIsArray => {
+                let f = match op {
+                    ObjectKeys => I::JsonKeys,
+                    ForInKeys => I::JsonForInKeys,
+                    _ => I::JsonIsArray,
+                };
+                let object = self.json(ctx, x);
+                self.service(ctx, f, vec![object])
+            }
             Number if t == self.types.bigint => self.service(ctx, I::BigIntToNumber, vec![x]),
             Number if t == self.types.dynamic => self.service(ctx, I::JsonNumberCall, vec![x]),
             Number => self.number(ctx, x),

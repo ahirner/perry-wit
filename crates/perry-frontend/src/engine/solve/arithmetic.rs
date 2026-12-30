@@ -19,6 +19,7 @@ pub(super) enum Expression {
     Imul(Register, Register),
     Compare(CompareOp, Register, Register),
     Magnitude(crate::TypeName),
+    Position,
     DateNow,
     Run(
         perry_input::Routine,
@@ -119,12 +120,17 @@ impl Apply {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns result_of(op)))]
-pub(super) fn result_of(op: perry_input::Routine) -> Ty {
+pub(super) fn result_of(op: perry_input::Routine) -> Value {
     use perry_input::Routine::*;
     match op {
-        Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => Ty::NUMBER,
-        StartsWith | EndsWith | Includes | Boolean => Ty::BOOLEAN,
-        BigInt => Ty::BIGINT,
-        _ => Ty::STRING,
+        Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => Value::scalar(Ty::NUMBER),
+        StartsWith | EndsWith | Includes | Boolean | ArrayIsArray => Value::scalar(Ty::BOOLEAN),
+        BigInt => Value::scalar(Ty::BIGINT),
+        NewError | JsonParse | ObjectCreate | ObjectKeys | ForInKeys => {
+            Value::dynamic(Provenance::Open)
+        }
+        JsonStringify => Value::scalar(Ty::DYNAMIC),
+        String | Template | TypeOf | Upper | Lower | Trim | TrimStart | TrimEnd | CharAt
+        | Repeat | Slice | Substring | FromCodePoint | FromCharCode => Value::scalar(Ty::STRING),
     }
 }
