@@ -187,7 +187,6 @@ pub(in crate::engine) trait TypeContext {
         mapped
     }
 
-    /// Returns whether a slot changed.
     fn map_object(&mut self, object: Ty, map: impl FnMut(&mut Self, Ty) -> Ty) -> bool {
         let Some(layout) = self.types().layout(object) else {
             return false;

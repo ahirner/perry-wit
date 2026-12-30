@@ -2,7 +2,6 @@ verus! {
 use crate::form::{Content, admits, held, keeps};
 broadcast use { crate::form::laws::lists, laws::tail };
 use laws::among;
-/// Whether an argument at the position can have the value. A missing argument is `undefined`.
 spec fn reaches(inputs: Seq<Ty>, at: int, width: int, p: int, v: Content) -> bool { if p < at { admits(inputs[p], v) } else { among(inputs, at, v) || p < width && v is Undefined } }
 pub(super) closed spec fn binds(inputs: Seq<Ty>, at: int, width: int, out: Seq<Ty>) -> bool {
     out.len() >= width && forall |p: int, v: Content| 0 <= p && #[trigger] reaches(inputs, at, width, p, v) ==> if p < width { admits(out[p], v) } else { among(out, width, v) }

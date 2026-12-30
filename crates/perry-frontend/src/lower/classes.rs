@@ -322,7 +322,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let present = self.truthy(ctx, class)?;
                 let done = self.enter_case(ctx, present);
                 let env = self.function_environment(ctx, class);
-                // The class can be the one of an earlier iteration.
                 self.refresh_class_captures(ctx, env, captures, |b, id| {
                     let locals = &b.shapes.specialization.instances.locals;
                     matches!(

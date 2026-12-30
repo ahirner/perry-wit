@@ -7,7 +7,6 @@ pub(crate) struct Carrier<T> {
     pub absent: Option<Absence>,
 }
 
-/// Where a value of a type holds an absence: beside its present value, or in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holder {
     Marker,

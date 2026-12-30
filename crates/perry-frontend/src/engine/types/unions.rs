@@ -35,7 +35,6 @@ impl TypeTable {
         }
     }
 
-    /// Where an index into `ty` finds its item, given the slot that its layout has for items.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures reads(self.look(ty), slot, out)))]
     pub(in crate::engine) fn item(&self, ty: Ty, slot: Option<Ty>) -> Item {
         match (slot, self.kind(ty)) {
@@ -55,13 +54,10 @@ impl TypeTable {
     }
 }
 
-/// How an item is read and written.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::engine) enum Item {
     Slot(Ty),
-    /// Only the boxed form of the object can find the item.
     Boxed,
-    /// The compiler links a built-in member only for a constant key.
     Builtin,
     Unknown,
 }
@@ -86,7 +82,6 @@ fn extend(types: &TypeTable, members: &mut Vec<Ty>, ty: Ty) {
 
 const MAX_OBJECT_ARMS: usize = 256;
 
-/// The members of which a union has one for each kind.
 struct Merged {
     number: Ty,
     boolean: Ty,

@@ -62,7 +62,6 @@ impl Receiver {
 pub(crate) struct Instance {
     pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
-    /// It can run without a call that supplies its parameters.
     pub(crate) detached: bool,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
@@ -348,7 +347,6 @@ pub(crate) enum SiteResolution {
         env: Option<FuncIdentity>,
     },
     ResultType(Ty),
-    /// New dynamic objects with unknown keys. All of them share the origin of this site.
     DynamicData,
     VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
@@ -435,9 +433,7 @@ impl SiteResolution {
 pub(crate) struct SiteEntry {
     pub(crate) narrowed: Option<Ty>,
     pub(crate) throw_payload: Option<Ty>,
-    /// The function that the expression evaluates to, if its value needs no storage.
     pub(crate) function: Option<FuncIdentity>,
-    /// The iteration protocol reads the value, which takes its dynamic form.
     pub(crate) protocol: bool,
     pub(crate) resolution: Option<SiteResolution>,
     pub(crate) object: Option<Ty>,

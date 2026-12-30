@@ -175,7 +175,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Whether a function returns the cases of a WIT result, rather than the success payload.
     fn is_explicit_result(&self, ty: Ty) -> bool {
         self.types.alternatives(ty).iter().any(|&arm| {
             self.types.closed_record(arm).is_some_and(|props| {
@@ -185,7 +184,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// The slots of a declared record can have widened in the guest.
     fn inbound(&mut self, ty: Ty, host: Ty) -> Ty {
         let written = self.declared_type(ty);
         if self.types.is_text_or_bytes(written) {
@@ -200,8 +198,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The form of a result at the boundary. A part that the host admits keeps its own. Any other
-    /// takes that of the host, and the adapter checks its value.
     fn outbound(&mut self, ty: Ty, host: Ty) -> Ty {
         let (present, absence) = self.types.strip_nullish(ty);
         let (wanted, admitted) = self.types.strip_nullish(host);
@@ -241,7 +237,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Whether every value of `ty` has the outer form that `host` describes.
     fn admits(&self, host: Ty, ty: Ty) -> bool {
         let types = &self.types;
         let (arms, choices) = (types.alternatives(ty), types.alternatives(host));
@@ -257,7 +252,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// Whether the layout of `ty` tells `choice` from the other choices of a host type.
     fn names_choice(&self, choice: Ty, ty: Ty) -> bool {
         let types = &self.types;
         let (TyKind::Layout(Layout::Record(own)), TyKind::Layout(Layout::Record(wanted))) =
@@ -334,7 +328,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Dynamic code can have written an absence that the declared type excludes.
     fn declared_slots(&mut self, ty: Ty, layout: Layout) -> Layout {
         let declared = self.types.layout(self.types.annotation(ty));
         self.map_slots(layout, declared, |solver, slot, declared| match declared {

@@ -96,7 +96,6 @@ pub uninterp spec fn root(object: ObjectId) -> nat;
 pub uninterp spec fn settled<K>(kind: K) -> K;
 pub trait Kind: Sized {
     type Layout;
-    /// The kind of an object with this layout, or of one that holds nothing yet.
     spec fn held(layout: Option<Self::Layout>) -> Self;
     spec fn built_in() -> Seq<Self>;
     spec fn sound(self) -> bool;
@@ -118,7 +117,6 @@ pub broadcast proof fn follows<K: Kind>(t: &Table<K>, ty: Ty)
 {}
 pub struct Objects { pub outgrown: Vec<Ty> }
 pub struct Table<K> { pub scratch: Vec<Ty>, pub objects: Objects, pub kinds: PhantomData<K> }
-/// The types whose slots can have become wider.
 impl<K> View for Table<K> { type V = Seq<Ty>; open spec fn view(&self) -> Seq<Ty> { self.objects.outgrown@ } }
 impl<K: Kind> Table<K> {
     pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;

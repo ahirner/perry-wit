@@ -5,7 +5,6 @@ spec fn share(t: &TypeTable, members: Seq<Ty>, storage: Option<Storage>, scalar:
     forall |i: int| 0 <= i < members.len() ==> (t.look(#[trigger] members[i]).storage(members[i]) matches Some(s) ==> storage == Some(s)) && (word(t.look(members[i])) ==> scalar)
 }
 spec fn object(kind: TyKind) -> bool { kind is Layout || kind is Native || kind is Regex || kind is Timer }
-/// The kinds hold no two objects with different representations.
 spec fn alike(t: &TypeTable, a: Ty, b: Ty) -> bool {
     match (t.look(a), t.look(b)) {
         (TyKind::Layout(x), TyKind::Layout(y)) => match (x, y) {
@@ -17,7 +16,6 @@ spec fn alike(t: &TypeTable, a: Ty, b: Ty) -> bool {
         (x, y) => object(x) && object(y) ==> x == y || x is Regex && y is Regex,
     }
 }
-/// Without a box, one representation holds every member. Beside a word, it is that of a record or of bytes.
 pub(super) closed spec fn native(t: &TypeTable, s: Seq<Ty>, out: UnionFamily) -> bool {
     out is Boxed || (forall |i: int, j: int| 0 <= i < s.len() && 0 <= j < s.len() ==> alike(t, #[trigger] s[i], #[trigger] s[j]))
         && forall |i: int| 0 <= i < s.len() ==> match t.look(#[trigger] s[i]) {

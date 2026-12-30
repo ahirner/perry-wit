@@ -11,7 +11,6 @@ pub(crate) open spec fn admitted<T>(present: Option<T>, absent: Option<Absence>,
 pub(crate) open spec fn projection<K, T>(c: Carrier<T>, cases: Seq<(K, Option<Carrier<T>>)>) -> Seq<(K, bool)> {
     cases.filter_map(|x: (K, Option<Carrier<T>>)| if admitted(Some(c.present), c.absent, x.1) { Some((x.0, x.1.is_some())) } else { None })
 }
-/// The carrier takes each of the first `n` cases that has a listed tag.
 pub(crate) open spec fn selected<K: Eq + Hash, T>(tags: Option<&HashSet<K>>, s: Seq<(K, Option<Carrier<T>>)>, n: int, out: Option<Carrier<Option<T>>>) -> bool {
     out matches Some(c) ==> forall |i: int| 0 <= i < n && (tags matches Some(t) ==> exists |k: K| #[trigger] t@.contains(k) && s[i].0.eq_spec(&k)) ==> admitted(c.present, c.absent, #[trigger] s[i].1)
 }

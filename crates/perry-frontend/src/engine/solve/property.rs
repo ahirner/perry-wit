@@ -14,33 +14,25 @@ pub(in crate::engine) enum Property {
     AnySymbol,
     Item(u32),
     Element,
-    /// Any property but those under a symbol.
     Text,
     Any,
-    /// The keys or the values of a collection, which no property names.
     Entry(u32),
 }
 
-/// How a write changes an object under a key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Change {
     Value,
-    /// A deletion, or a hole in an array.
     Absent,
-    /// A value with attributes, which no typed layout can represent.
     Descriptor,
-    /// A definition that can be an accessor.
     Accessor,
     Prototype,
     Integrity,
-    /// Parsed data can hold members that its type does not declare.
     Undeclared,
 }
 
 pub(super) type Edit = (Change, Property);
 
-/// The edit under a key that no caller chooses. Some changes concern the whole object.
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(ensures forall |t: &TypeTable, probe: Probe| #[trigger] decides(t, probe, edit) ==> decides(t, probe, filed(edit)), returns filed(edit)))]
 pub(super) fn filed(edit: Edit) -> Edit {
     match edit {
@@ -52,19 +44,14 @@ pub(super) fn filed(edit: Edit) -> Edit {
     }
 }
 
-/// A question about an object that an edit can answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
-    /// Whether the object can have a property that its layout does not show.
     Member(Property),
-    /// Whether a guarded read of the property can differ from the test.
     Overwritten(Property),
     Prototype,
     Holes,
-    /// Whether the object itself can have attributes or an accessor under the property.
     Descriptor(Property),
-    /// Whether a read of the property can run code.
     Accessor(Property),
 }
 
@@ -103,13 +90,10 @@ impl Probe {
     }
 }
 
-/// The objects that a published edit can have changed, from the fewest questions to the most.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Reach {
-    /// Objects that a type or their creation names.
     Named,
-    /// Every object that dynamic code can hold.
     Dynamic,
 }
 
@@ -120,7 +104,6 @@ impl Reach {
     }
 }
 
-/// The edits of the program by the name of their key.
 #[derive(Default)]
 pub(super) struct Edits(Vec<Vec<(Reach, Edit)>>);
 
@@ -153,7 +136,6 @@ impl Edits {
         subs.announce(jobs, Fact::Published);
     }
 
-    /// Whether an edit of at least `reach` answers the question.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), ensures self.answered(types, reach, probe, *old(subs), *final(subs), reader, out)))]
     pub(super) fn answer(
         &self,
@@ -198,7 +180,6 @@ fn touches(row: &[(Reach, Edit)], types: &TypeTable, reach: Reach, probe: Probe)
 
 #[cfg(not(verus_keep_ghost))]
 impl Edits {
-    /// Whether every edit that dynamic code published satisfies `test`.
     pub(super) fn all(
         &self,
         subs: &mut Subscriptions,
@@ -225,7 +206,6 @@ impl Property {
         matches!(self, Self::Item(_) | Self::Element)
     }
 
-    /// Whether every list has the property, where `length` is the key of its length.
     pub(super) fn is_of_list(self, length: Self) -> bool {
         self.names_element() || self == length
     }
@@ -266,7 +246,6 @@ impl Property {
         }
     }
 
-    /// The least length of a list of which this key names only items.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && !(k is Entry) ==> item(k, out as nat) || out == u32::MAX))]
     fn extent(self, types: &TypeTable) -> u32 {
         let position = match self {
@@ -293,7 +272,6 @@ impl Property {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Needs {
-    /// What the storage of an object needs after an edit.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
     pub(super) fn of(edit: Edit, types: &TypeTable) -> Self {
         let (change, key) = edit;
@@ -311,7 +289,6 @@ impl Needs {
         Self { length, properties }
     }
 
-    /// What the storage of an object needs after dynamic code edits it.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
     pub(super) fn of_dynamic(edit: Edit, types: &TypeTable) -> Self {
         let needs = Self::of(edit, types);
@@ -322,13 +299,10 @@ impl Needs {
     }
 }
 
-/// What the storage of an object needs after a write.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Needs {
-    /// The least length of a list that the write neither resizes nor leaves with a hole.
     length: u32,
-    /// Attributes, accessors, symbol keys, a prototype or an integrity level.
     properties: bool,
 }
 
@@ -353,7 +327,6 @@ impl Needs {
         }
     }
 
-    /// The layout that an object with `layout` has to take.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_none() ==> self.met(layout), out matches Some(next) ==> !self.met(layout) && self.met(next)))]
     pub(super) fn reshaped(self, types: &TypeTable, layout: Layout) -> Option<Layout> {
         match layout {

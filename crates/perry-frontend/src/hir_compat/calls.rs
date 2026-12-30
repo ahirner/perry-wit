@@ -175,7 +175,6 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     }
 }
 
-/// The binding or function whose declaration decides the type of a read.
 pub(crate) fn declared_source(mut read: &Expr) -> Option<&Expr> {
     loop {
         read = match read {

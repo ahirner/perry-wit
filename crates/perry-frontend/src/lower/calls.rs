@@ -692,7 +692,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(value))
     }
 
-    /// Clones a value that holds no object but itself.
     pub(super) fn clone_layout(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = value.get_type(ctx);
         if optional_parts(ctx, ty).is_some() {

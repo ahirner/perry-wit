@@ -1,4 +1,3 @@
-//! The objects that values and declarations name, and the slots that receive values.
 use super::*;
 use crate::engine::types::TypeContext;
 use perry_mir::iteration::IterableRecord;
@@ -10,14 +9,11 @@ pub(super) struct ArgumentKey(pub(super) Ty);
 struct Outer {
     objects: Vec<Ty>,
     shares_empty: bool,
-    /// The descriptions of objects outside of any cycle, which are alike on every path.
     acyclic: HashMap<Ty, Ty>,
     met_cycle: bool,
 }
 
 impl<'h> Solver<'h, '_> {
-    /// The type of a value that `ty` describes. Its objects are those that `current` names in
-    /// the same places, or new ones.
     pub(super) fn realize(&mut self, current: Ty, ty: Ty) -> Ty {
         let outer = self.types.enter_write(true);
         let realized = self.realize_within(current, ty, &mut Vec::new());
@@ -148,7 +144,6 @@ impl<'h> Solver<'h, '_> {
         Ok(object)
     }
 
-    /// The array that the expression creates. It also holds what code writes into it later.
     pub(super) fn created_array(
         &mut self,
         inst: InstanceId,
@@ -161,7 +156,6 @@ impl<'h> Solver<'h, '_> {
         Ok(array)
     }
 
-    /// The collection that the expression creates. Its entries decide the slots declared `any`.
     pub(super) fn created_collection(
         &mut self,
         inst: InstanceId,
@@ -203,7 +197,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Record objects that meet in a slot share one machine record, unless a variant can hold each.
     fn record_arms(&self, union: Ty) -> Vec<Ty> {
         let mut arms = self.types.alternatives(union).to_vec();
         arms.retain(|arm| arm.absence().is_none());
@@ -224,7 +217,6 @@ impl<'h> Solver<'h, '_> {
         if shared { arms } else { Vec::new() }
     }
 
-    /// Whether `slot` holds `object` without a record between.
     fn nests(&self, slot: Ty, object: Ty) -> bool {
         let mut seen = BitSet::default();
         let mut pending = vec![slot];
@@ -241,7 +233,6 @@ impl<'h> Solver<'h, '_> {
         false
     }
 
-    /// Choose the machine layouts at the fixed point. Returns whether a slot changed.
     pub(super) fn choose_formats(&mut self) -> bool {
         for object in self.types.objects() {
             self.box_slots(object);
@@ -262,8 +253,6 @@ impl<'h> Solver<'h, '_> {
         !self.facts.pending.is_empty()
     }
 
-    /// Choose the machine record of the objects that meet in one slot. A field has one slot in
-    /// it, whichever objects have the field.
     fn share_records(&mut self) {
         let mut groups = pliron::utils::union_find::UnionFind::default();
         let mut pending = Vec::new();
@@ -307,7 +296,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether a write adds a field that the record of the object lacks.
     fn grows_field(&self, object: Ty, name: crate::engine::types::NameId) -> bool {
         let lacks =
             |record| (self.types.object_slice(record).iter()).all(|field| field.name != name);
@@ -398,7 +386,6 @@ impl<'h> Solver<'h, '_> {
         pushed
     }
 
-    /// Let the collection hold what the slots of its iterator hold.
     pub(super) fn share_slots(&mut self, collection: Ty, iterator: Ty) {
         let slots: Vec<_> = self.types.children(self.types.kind(iterator)).collect();
         for arm in self.types.alternatives(collection).to_vec() {
@@ -430,8 +417,6 @@ impl<'h> Solver<'h, '_> {
         kind.is_array() || matches!(kind, TyKind::Layout(Layout::Tuple(_)))
     }
 
-    /// Whether the annotation of a slot fixes its layout. A primitive and a native object have
-    /// one layout in the whole program. Every other object fixes its own.
     pub(super) fn fixes_slot(&mut self, ty: Ty) -> bool {
         if !self.types.fixes_layout(ty) || self.types.is_vacant(ty) {
             return false;
@@ -442,7 +427,6 @@ impl<'h> Solver<'h, '_> {
             })
     }
 
-    /// The type of a slot declared as `declared` that receives `value`. A value keeps its objects.
     pub(super) fn stored_layout(&mut self, declared: Ty, value: Ty) -> Ty {
         if value == Ty::DYNAMIC && self.types.kind(declared).dynamic_view().is_some() {
             return declared;
@@ -481,7 +465,6 @@ impl<'h> Solver<'h, '_> {
         ArgumentKey(self.described(inputs, &mut Outer::default()))
     }
 
-    /// A key that also names every object by its structure to which nothing was written.
     pub(super) fn shared_key(&mut self, inputs: Ty) -> ArgumentKey {
         let mut outer = Outer {
             shares_empty: true,
@@ -500,8 +483,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The structure of `ty` without its locations. The one object of a declaration keeps its
-    /// own, and so does an object that nothing was written to.
     fn described(&mut self, ty: Ty, outer: &mut Outer) -> Ty {
         let ty = self.types.canonical(ty);
         if let Some(callee) = self.types.callee(ty) {
@@ -619,7 +600,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether a descriptor can reach a field that the new object is written or stored with.
     fn redefines_field(&mut self, reader: InstanceId, object: Ty, written: &[ObjectProp]) -> bool {
         let object = self.types.canonical(object);
         let stored = (self.types.carrier(object)).or_else(|| self.types.closed_record(object));

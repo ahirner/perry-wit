@@ -1,15 +1,12 @@
-//! The writes and calls of each expression, on the objects that its operands are.
 use super::effects::{Actual, Added, Call, Place, Stored};
 use super::property::{Change, Edit, Needs, Probe};
 use super::writes::At;
 use super::*;
 use crate::engine::types::ExprIdx;
 
-/// The arguments of a call, with the expression of each that has one of its own.
 pub(super) struct Inputs<'e> {
     pub(super) receiver: Option<(&'e Expr, Ty)>,
     pub(super) args: Vec<(Option<&'e Expr>, Ty)>,
-    /// Where arguments of unknown number begin.
     pub(super) spread: Option<usize>,
 }
 
@@ -42,7 +39,6 @@ impl<'h> Solver<'h, '_> {
         self.heap.initializers.insert(local, value);
     }
 
-    /// The object that a value of unknown type is, where `expr` evaluates to that value.
     fn place_of(&self, owner: InstanceId, expr: &Expr) -> Place {
         if self.types.receivers(self.operand(expr)).is_some() {
             return Place::Dynamic;
@@ -124,7 +120,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The objects that a value of type `ty` can be, one place for each.
     fn places(&self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Vec<Place> {
         let mut places = Vec::new();
         for &arm in self.types.alternatives(ty) {
@@ -150,7 +145,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// One argument as the callee can name it, for each object that it can be.
     fn actuals(&mut self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Vec<Actual> {
         let parameter = self.supplied_parameter(owner, expr);
         let key = match (self.types.kind(ty), parameter) {
@@ -189,7 +183,6 @@ impl<'h> Solver<'h, '_> {
         inputs
     }
 
-    /// `owner` runs `target`, which writes what it writes on the given objects.
     pub(super) fn link_call(
         &mut self,
         at @ (owner, site): At,
@@ -266,7 +259,6 @@ impl<'h> Solver<'h, '_> {
         );
     }
 
-    /// `expr` of type `receiver` in `owner` changes under a key.
     pub(super) fn edit(
         &mut self,
         at @ (owner, _): At,
@@ -348,7 +340,6 @@ impl<'h> Solver<'h, '_> {
         })
     }
 
-    /// The keys that a member access of `owner` can name, one for each literal alternative.
     fn property_keys(
         &mut self,
         owner: InstanceId,
@@ -371,7 +362,6 @@ impl<'h> Solver<'h, '_> {
         self.property_key(receiver, key).into_iter().collect()
     }
 
-    /// Records what evaluating `expr`, whose operands have run, writes.
     pub(super) fn record_effects(
         &mut self,
         owner: InstanceId,
@@ -450,8 +440,6 @@ impl<'h> Solver<'h, '_> {
         self.edit(at, (array, ty), (Change::Absent, Property::Element), None);
     }
 
-    /// The property of `target` that a key names changes. A list that gets a value past its end
-    /// or a longer length also gets holes.
     fn edit_property(
         &mut self,
         at: At,
@@ -488,8 +476,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// How a definition changes a property. In the runtime, one that grants every attribute stores
-    /// its value as an assignment does.
     fn definition<'e>(&self, owner: InstanceId, descriptor: &'e Expr) -> (Change, Option<&'e Expr>)
     where
         'h: 'e,
@@ -514,7 +500,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// `target` takes the own properties of `source`, or the ones that its descriptors define.
     fn copy_properties(
         &mut self,
         at @ (owner, _): At,
@@ -656,7 +641,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Links the calls that the expression resolved to.
     fn link_site(
         &mut self,
         at @ (owner, _): At,

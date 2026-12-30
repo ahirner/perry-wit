@@ -434,8 +434,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(inst_id)
     }
 
-    /// The argument of a recursive call that adds an object to the argument of an outer call.
-    /// The two are one object, which then contains itself. Other growing values are dynamic.
     fn recursive_argument(
         &mut self,
         template: TemplateId,

@@ -2,7 +2,6 @@ use crate::{adapters::{before, items}, algebra::scalar, form::{Content, admits, 
 verus! {
 broadcast use crate::form::laws::lists;
 pub(super) open spec fn merges(s: Seq<Ty>, from: Seq<Ty>, z: Seq<Ty>) -> bool { canonical(z) && forall |v: Content| #[trigger] held(z, v) == (held(s, v) || held(from, v)) }
-/// The item is unknown only if the type has no value yet.
 pub(super) open spec fn reads(kind: TyKind, slot: Option<Ty>, item: Item) -> bool {
     match slot { Some(ty) => item == Item::Slot(ty), None => !(item is Slot) && (kind is Union ==> item is Boxed) && (item is Unknown ==> kind matches (TyKind::Bottom | TyKind::Never | TyKind::Open)) }
 }
@@ -15,7 +14,6 @@ impl Merged {
     }
     spec fn absorbs(&self, before: &Self, ty: Ty, taken: bool) -> bool { forall |v: Content| before.holds(v) || taken && admits(ty, v) ==> #[trigger] self.holds(v) }
 }
-/// The first `n` members are among the `kept` ones or merged.
 spec fn reducing(from: Seq<Ty>, now: Seq<Ty>, n: int, kept: int, merged: Merged) -> bool {
     &&& 0 <= kept <= n <= now.len() == from.len() && from.take(n).len() == n && canonical(now.take(kept)) && merged.valid()
     &&& forall |j: int| n <= j < now.len() ==> #[trigger] now[j] == from[j]

@@ -54,7 +54,6 @@ pub(super) fn kind(ctx: &Context, value: Value) -> Result<Kind> {
         .ok_or_else(|| Diagnostic::unsupported("unsupported value type in expression"))
 }
 
-/// Which side of a WIT boundary receives a value. Only the guest can observe the order of keys.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Side {
     Host,
@@ -598,7 +597,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let converted = self.boundary_variant(ctx, value, tag, &cases, wanted, side)?;
             return self.fit(ctx, converted, target);
         }
-        // A program that edits its variants keeps each as a record of `tag` and `val`.
         let kinds = [ty, wanted].map(|ty| Kind::of(ctx, ty));
         if ty != wanted
             && matches!(
@@ -612,8 +610,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, value, target)
     }
 
-    /// Moves a value into or out of a finite union. The boundary copies objects, so the one in
-    /// the union can have another layout.
     fn boundary_alternative(
         &mut self,
         ctx: &mut Context,
@@ -686,7 +682,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// Whether an edit can have added a field of `wanted` that the layout of `ty` lacks.
     fn gained_field(&self, ctx: &Context, ty: TypeHandle, wanted: TypeHandle) -> bool {
         let gained = &self.shapes.specialization.instances.generated_calls.gained;
         let [Some(own), Some(wanted)] =
@@ -1047,7 +1042,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 }
 
-/// Whether a dictionary has to supply the fields of a record.
 fn names_entries(ctx: &Context, source: TypeHandle, wanted: TypeHandle) -> bool {
     collections::dict_entry_types(ctx, source).is_some()
         && perry_mir::typed::<RecordType>(ctx, wanted)

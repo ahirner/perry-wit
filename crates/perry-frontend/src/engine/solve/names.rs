@@ -1,6 +1,3 @@
-//! What the names in a written type stand for. An interface or an alias of a record is one
-//! object for each list of its arguments, a class is its instance, and any other alias is its
-//! target.
 use super::declared::Arguments;
 use super::*;
 use crate::engine::types::{PropertiesId, TypeContext};
@@ -11,14 +8,12 @@ use perry_hir::{
 };
 use std::rc::Rc;
 
-/// How often a declaration can apply itself to new arguments before the result is dynamic.
 const NESTED_APPLICATIONS: usize = 4;
 const INHERITED_DEPTH: usize = 32;
 const MATCHED_DEPTH: usize = 8;
 
 type Application = (TypeName, Ty);
 
-/// The declarations whose bodies a written type is part of, the innermost first.
 pub(super) struct Within {
     name: TypeName,
     outer: Option<Rc<Within>>,
@@ -48,7 +43,6 @@ impl Scope<'_> {
     }
 }
 
-/// The source of the slots of an object until [`Solver::settle_names`] resolves them.
 enum Body<'h> {
     Written(Scope<'h>, &'h HirType),
     Interface(Scope<'h>, &'h Interface),
@@ -64,14 +58,12 @@ enum Selected {
 struct Active {
     application: Application,
     names_itself: bool,
-    /// The target depends on an outer alias that is not resolved yet.
     provisional: bool,
 }
 
 #[derive(Default)]
 pub(super) struct NamedTypes<'h> {
     applications: indexmap::IndexMap<Application, Ty>,
-    /// The meaning of each written type that is outside of any type parameters.
     closed: HashMap<(*const HirType, Ty), Ty>,
     active: Vec<Active>,
     objects: Vec<(Ty, Body<'h>)>,
@@ -124,8 +116,6 @@ impl<'h> Solver<'h, '_> {
         self.types.enter_write(outer);
     }
 
-    /// In the target of an alias that names itself, `placed` makes each list and record an object,
-    /// whose slots can then name the alias.
     fn resolve(&mut self, scope: &Scope<'h>, ty: &'h HirType, placed: bool) -> Ty {
         if let Some(ty) = Ty::primitive(ty) {
             return ty;
@@ -297,7 +287,6 @@ impl<'h> Solver<'h, '_> {
         (name, self.types.tuple(&arguments))
     }
 
-    /// The arguments can have become one with other objects since the name was applied.
     fn applied(&mut self, application: Application) -> Option<Ty> {
         if let Some(&ty) = self.names.applications.get(&application) {
             return Some(self.types.canonical(ty));
@@ -360,8 +349,6 @@ impl<'h> Solver<'h, '_> {
         ty
     }
 
-    /// Whether values of the written type have different layouts, as the instances of a class and
-    /// its subclasses do. A slot of that type takes the layout of its values.
     pub(super) fn names_no_layout(&self, ty: &HirType, depth: usize) -> bool {
         let (HirType::Named(name) | HirType::Generic { base: name, .. }) = ty else {
             return matches!(ty, HirType::Union(arms) if arms.iter().any(|arm| self.names_no_layout(arm, depth)));
@@ -573,7 +560,6 @@ impl<'h> Solver<'h, '_> {
         ty
     }
 
-    /// The fields follow with [Self::settle_names].
     pub(super) fn class_instance(
         &mut self,
         class: ClassId,
@@ -662,7 +648,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// One object can stand for several declared records, of which only some match.
     fn matches(&mut self, selected: Selected, ty: Ty, pattern: Ty, depth: usize) -> bool {
         let members = self.types.alternatives(ty).to_vec();
         let patterns = self.types.alternatives(pattern).to_vec();
@@ -789,7 +774,6 @@ impl<'h> Solver<'h, '_> {
         if left == right {
             return Some(left);
         }
-        // A join makes two objects one.
         if self.types.may_reference(left) && self.types.may_reference(right) {
             return None;
         }
@@ -839,7 +823,6 @@ fn record_utility(name: &str) -> bool {
     )
 }
 
-/// Whether the result of the utility type is its argument or a part of it.
 fn selects_type(name: &str) -> bool {
     matches!(
         name,

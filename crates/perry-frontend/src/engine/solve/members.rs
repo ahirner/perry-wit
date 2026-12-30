@@ -269,7 +269,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    /// Whether a slot of type `ty` holds a boxed value, which the runtime reads and writes.
     pub(super) fn is_boxed(&self, ty: Ty) -> bool {
         matches!(self.types.form(ty), TyKind::Dynamic | TyKind::Union(_)) && self.boxed_members(ty)
     }
@@ -655,8 +654,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::DYNAMIC)
     }
 
-    /// Rejects a member that the standard defines and the compiler does not implement, unless
-    /// guest code may give the receiver one of that name. JavaScript sources read `undefined`.
     pub(super) fn check_standard_member(
         &mut self,
         reader: InstanceId,
@@ -708,7 +705,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.native_error(receiver) && !matches!(property, Some("payload" | "val"))
     }
 
-    /// The alternatives that the guards leave, if they exclude any.
     fn guarded_alternatives(
         &mut self,
         path: &crate::narrowing::Path<'h>,
@@ -727,7 +723,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         (kept.len() < arms).then_some(kept)
     }
 
-    /// What the slots of `arms` hold under the name, if nothing else can supply the member.
     fn guarded_payload(&mut self, inst: InstanceId, arms: &[Ty], property: &str) -> Option<Ty> {
         let mut payload = Ty::BOTTOM;
         for &arm in arms {
@@ -763,7 +758,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn read_record(&mut self, inst: InstanceId, record: Ty, property: &str) -> Read {
         let name = self.types.intern_name(property);
         let probe = match self.types.read_field(record, name, false) {
-            // A write under the name reaches the slot.
             Read::Field(ty) if self.types.may_be_undefined(ty) => Probe::Prototype,
             Read::Absent => Probe::Member(Property::Field(name)),
             read => return read,

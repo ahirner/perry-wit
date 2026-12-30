@@ -851,7 +851,6 @@ impl FunctionBuilder<'_, '_> {
 /// The first step of a typed write as the algorithm Node runs takes it.
 enum Step {
     Overwrite,
-    /// A write of this field, which the record can lack.
     Field(String),
     /// A write of the element at this index, which overwrites it when present.
     Element(Value),

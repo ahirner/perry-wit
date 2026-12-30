@@ -38,8 +38,6 @@ impl WitKey {
     }
 }
 
-/// The type that the host takes in place of `ty`: also `undefined` for `null`, and also text
-/// for bytes.
 pub(in crate::engine) fn host_input<C: TypeContext + ?Sized>(
     types: &mut C,
     ctx: &Context,
@@ -264,8 +262,6 @@ impl TypeTable {
         })
     }
 
-    /// The declared type of an import's parameter. A resource method takes a WIT result as a
-    /// variant.
     pub(crate) fn import_parameter(
         &mut self,
         ctx: &Context,

@@ -548,7 +548,6 @@ fn contains_class(block: &ast::BlockStmt) -> bool {
     classes.0
 }
 
-/// How many arrays of one item `value` nests.
 fn array_nesting(value: Option<&ast::Expr>) -> usize {
     match value {
         Some(ast::Expr::Array(array)) => match &array.elems[..] {

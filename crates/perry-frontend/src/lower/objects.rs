@@ -3,7 +3,6 @@ use super::{Context, FunctionBuilder, TypeHandle, Value};
 use crate::adapters::lowering::object;
 
 impl FunctionBuilder<'_, '_> {
-    /// The object at the type of the slot that stores it, or nothing if the slot cannot hold it.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(stored) ==> object(stored) == object(value)))]
     pub(super) fn stored_object(
         &mut self,

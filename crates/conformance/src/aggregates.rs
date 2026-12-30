@@ -115,7 +115,6 @@ impl Extra {
     }
 }
 
-/// `parseInt` texts of integers near and beyond `2^53`, including radix-wrapping cases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WideInteger {
     /// `"9007199254740993"`, radix `10` (`2^53 + 1`)

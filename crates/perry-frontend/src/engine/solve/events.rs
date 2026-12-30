@@ -35,14 +35,10 @@ pub(super) enum Fact {
     Flag(Flag),
     Storage(LocId),
     Object(Ty),
-    /// The edits of an object, and whether dynamic code can hold it.
     Edits(Ty),
-    /// The writes of a function and of those that it calls.
     Effects(InstanceId),
-    /// The writes and the calls of each expression in a function.
     Writes(InstanceId),
     Property(Option<NameId>),
-    /// The published edits under any key.
     Published,
     ClassInstances(ClassId),
     Exception(Ty),
@@ -60,7 +56,6 @@ pub(super) enum Flag {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
-    /// The program assigns the property to a class instance that declares no such field.
     Assigned(NameId),
 }
 

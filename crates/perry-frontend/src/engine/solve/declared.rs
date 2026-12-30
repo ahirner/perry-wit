@@ -1,8 +1,6 @@
-//! The types that the source writes, under the type arguments of each instance.
 use super::*;
 use perry_hir::types::TypeParam;
 
-/// The type arguments of a body by the names of their parameters, the innermost first.
 pub(super) type Arguments<'h> = std::rc::Rc<[(&'h str, Ty)]>;
 
 impl<'h> Solver<'h, '_> {
@@ -19,7 +17,6 @@ impl<'h> Solver<'h, '_> {
         body.map_or_else(Default::default, |id| self.type_bindings[id].clone())
     }
 
-    /// Values decide a type that HIR infers as unknown.
     pub(super) fn declared_in(&mut self, arguments: &Arguments<'h>, local: LocalIdx) -> Ty {
         let row = self.index.locals.rows[local];
         if !row.annotated() {
@@ -78,8 +75,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// A built-in method of a value without slots returns no value of the program, so that the
-    /// library declares its result.
     fn library_result(
         &mut self,
         body: InstanceId,

@@ -1,4 +1,3 @@
-//! Boxed access to typed array elements.
 use super::*;
 
 pub(super) fn elements(origin: *mut u8, schema: u32) -> Option<Elements> {

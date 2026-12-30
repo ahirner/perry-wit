@@ -1,6 +1,5 @@
 use super::{Ty, TypeTable};
 
-/// The type of an argument that any one of `inputs` describes.
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keeps(inputs@, seq![out])))]
 pub(in crate::engine) fn element(types: &mut TypeTable, inputs: &[Ty]) -> Ty {
     let mut joined = Ty::BOTTOM;
@@ -11,8 +10,6 @@ pub(in crate::engine) fn element(types: &mut TypeTable, inputs: &[Ty]) -> Ty {
     joined
 }
 
-/// The inputs of `width` parameters, then those of a rest parameter. The inputs from `spread` on
-/// stand for any number of arguments. A parameter without an argument is undefined.
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires spread matches Some(at) ==> at <= inputs@.len(), ensures binds(inputs@, spread.unwrap_or(inputs.len()) as int, width as int, out@)))]
 pub(in crate::engine) fn parameters(
     types: &mut TypeTable,

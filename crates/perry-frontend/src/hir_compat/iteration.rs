@@ -24,10 +24,7 @@ enum LocalSlot {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
     ClassCell(crate::engine::types::NameId),
-    PerIteration {
-        /// How many arrays of one item the initializer nests in the source.
-        nesting: usize,
-    },
+    PerIteration { nesting: usize },
     Element,
     Step,
     Guard,

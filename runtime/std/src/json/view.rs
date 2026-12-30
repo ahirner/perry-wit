@@ -151,7 +151,6 @@ unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
     }
 }
 
-/// Allocate an empty tuple in the native layout that `schema` describes.
 unsafe fn native_tuple(schema: *mut u8) -> *mut u8 {
     unsafe {
         let count = word(schema, 4);
@@ -827,7 +826,6 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
     }
 }
 
-/// A typed dictionary behind a view: rows of a key and a value.
 #[derive(Clone, Copy)]
 pub(super) struct Dictionary {
     rows: *mut array::Header,
@@ -865,7 +863,6 @@ impl Dictionary {
         Some(field(row, entry, 1))
     }
 
-    /// Whether the dictionary can hold `value`, which it then does under `key`.
     pub(super) fn set(self, key: Json, value: Json) -> bool {
         // SAFETY: the rows and their schema are live.
         unsafe {

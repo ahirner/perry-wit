@@ -439,7 +439,6 @@
     @input.GRAPH@
     (local.set $source (call $graph-data (local.get $source)))
     (local.set $bits (i64.extend_i32_u (local.get $source)))
-    ;; Only a member can be omitted. A value on its own reads as undefined.
     (local.set $absent (select (i32.const @descriptor.OMITTED_REF@) (i32.const @descriptor.UNDEFINED_REF@) (local.get $position)))
     (if (local.get $source)
       (then (if (i32.or (i32.eqz (i32.load (local.get $source)))

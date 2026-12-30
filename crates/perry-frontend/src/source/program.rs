@@ -604,7 +604,6 @@ pub(crate) struct InstanceFunction<'s> {
 }
 
 pub(crate) struct InstanceClass<'s> {
-    /// The type of its instances, if code can hold one.
     pub(crate) instance: Option<crate::engine::types::Ty>,
     pub(crate) declaration: &'s Class,
     pub(crate) name: String,

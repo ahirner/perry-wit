@@ -1,4 +1,3 @@
-//! Lower numeric conversions and semantic widths.
 mod math;
 
 use crate::{
@@ -344,7 +343,6 @@ impl FunctionLowering<'_, '_> {
         self.join_value(ctx, join, rem)
     }
 
-    /// The parameters of a function that the host calls.
     pub(super) fn host_parameters(&mut self, ctx: &mut Context) -> Vec<Value> {
         self.parameters(ctx)
             .into_iter()
@@ -358,7 +356,6 @@ impl FunctionLowering<'_, '_> {
             .collect()
     }
 
-    /// A number from the host whose bits no marked value uses.
     pub(super) fn host_number(&mut self, ctx: &mut Context, number: Value) -> Value {
         if !self.state.record_layouts.marks_numbers {
             return number;

@@ -16,7 +16,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// A symbol stays one, since it equals the key of no entry.
     fn lookup_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
         if key.get_type(ctx).deref(ctx).is::<JsonType>() {
             self.property_key(ctx, key)

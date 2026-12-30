@@ -41,7 +41,6 @@ impl JsonSchema {
         Self::supports_input(ctx, root, Usage::Graph)
     }
 
-    /// Whether a dynamic value holds the type as it is. Decoding any other type builds an object.
     pub fn unboxes(ctx: &Context, root: TypeHandle) -> bool {
         match Self::of(ctx, root) {
             Some(Self::Array(_) | Self::Record(_) | Self::Dictionary { .. } | Self::Variant(_)) => {

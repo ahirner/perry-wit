@@ -965,7 +965,6 @@ struct Rename {
     types: HashMap<ast::Id, ast::Ident>,
     names: HashMap<ast::Id, ast::Ident>,
     namespaces: HashMap<ast::Id, Namespace>,
-    /// The default imports of built-in modules whose default export is an object of the others.
     module_objects: HashMap<ast::Id, Namespace>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }

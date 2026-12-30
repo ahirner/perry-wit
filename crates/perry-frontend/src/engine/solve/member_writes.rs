@@ -195,7 +195,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     let id = self.class_insts[class].class;
                     let getter = (self.index).prototype_member(id, property, MemberKind::Getter);
-                    // The runtime refuses the write once it finds the accessor on the prototype.
                     if getter.is_some() {
                         self.make_dynamic(obj_def);
                     }

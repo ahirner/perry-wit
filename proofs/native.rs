@@ -3,15 +3,12 @@ use crate::json::ValueClass;
 pub open spec fn held(total: int, unit: StringUnit) -> Option<u32> {
     if total <= match unit { StringUnit::Bytes => u32::MAX as int / 4, StringUnit::Utf16 => MAX_STRING_UNITS as int } { Some(total as u32) } else { None }
 }
-/// An allocation can hold this many slots of a dense array.
 pub open spec fn stored(slots: int) -> bool { (slots * 8 + 8 + 1023) / 1024 * 1024 <= i32::MAX }
-/// The interval has exactly the lengths, or the indices if each needs one more slot.
 pub open spec fn dense(i: Interval, needed: int) -> bool { i.lower == 0 && i.upper >= 0 && stored(i.upper + needed) && !stored(i.upper + needed + 1) }
 pub enum Member { Number(u64), Boolean(bool), Reference(ValueClass, u32), Absent(Absent) }
 pub open spec fn is_nan(bits: u64) -> bool { bits % 0x8000_0000_0000_0000 > 0x7ff0_0000_0000_0000 }
 pub open spec fn packed(head: u32, payload: u64) -> u64 { (head * 0x1_0000_0000 + payload) as u64 }
 impl Repr {
-    /// Whether the slot has this word for the member. Quieting can change the bits of a NaN.
     pub open spec fn stores(self, optional: bool, quiets: bool, member: Member, word: u64) -> bool {
         match member {
             Member::Number(bits) => (self is F64 || self is Boxed) && if quiets && is_nan(bits) { word % 0x8000_0000_0000_0000 >= 0x7ff8_0000_0000_0000 } else { word == packed(NUMBER_HEAD, bits) },
@@ -22,7 +19,6 @@ impl Repr {
         }
     }
 }
-/// Every NaN is one number. A union also tells the class of a boolean or a reference.
 pub proof fn a_word_identifies_its_member(repr: Repr, optional: bool, quiets: bool, a: Member, b: Member, word: u64)
     requires repr.marks_numbers(optional) ==> quiets, repr.stores(optional, quiets, a, word), repr.stores(optional, quiets, b, word),
     ensures

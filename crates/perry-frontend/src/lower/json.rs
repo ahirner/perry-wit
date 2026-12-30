@@ -237,7 +237,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(perry_mir::JsonDecodeOp::new(ctx, input, target), ctx))
     }
 
-    /// The value that `box_json` took. An object keeps its identity, where decoding can copy it.
     pub(super) fn unbox_json(
         &mut self,
         ctx: &mut Context,

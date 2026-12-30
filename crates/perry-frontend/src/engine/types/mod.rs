@@ -36,14 +36,12 @@ pub(super) use wit::host_input;
 
 struct TypeInfo {
     kind: TyKind,
-    /// The type that replaced this one when the objects it names became one.
     current: Cell<Ty>,
     this: Ty,
     seen: Cell<u32>,
     open: bool,
     partial: bool,
     names_object: bool,
-    /// The types with this one in a slot, if this one can still be replaced.
     holders: Vec<Ty>,
 }
 
@@ -144,7 +142,6 @@ impl TypeTable {
         self.canonical(ty)
     }
 
-    /// Name the slots of `ty` by their current types, so that equal types are one.
     fn refresh(&mut self, ty: Ty) {
         if self.canonical(ty) != ty {
             return;
@@ -177,7 +174,6 @@ impl TypeTable {
         self.entries.ids()
     }
 
-    /// The type that names the same objects now.
     pub(crate) fn canonical(&self, mut ty: Ty) -> Ty {
         loop {
             let next = self.entries[ty].current.get();
@@ -190,7 +186,6 @@ impl TypeTable {
         }
     }
 
-    /// The form of a type. An object is its location.
     pub(crate) fn form(&self, ty: Ty) -> TyKind {
         self.entries[self.canonical(ty)].kind
     }
@@ -203,7 +198,6 @@ impl TypeTable {
         (&info.this, info.kind)
     }
 
-    /// The form of a type, with the current layout of an object.
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
         match self.choices(ty) {
             (&this, TyKind::At(object)) => {
@@ -353,7 +347,6 @@ impl TypeTable {
         }
     }
 
-    /// The slot of an optional field stores `undefined` without its type naming it.
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
         let mut props = props.to_vec();
         for field in props.iter_mut().filter(|field| field.optional) {
@@ -472,7 +465,6 @@ impl TypeTable {
             .chain(last)
     }
 
-    /// The declaration of a class settles the fields of its instances.
     fn stores_children(kind: TyKind) -> bool {
         !matches!(
             kind,
@@ -490,7 +482,6 @@ impl TypeTable {
         self.entries[self.canonical(ty)].partial
     }
 
-    /// Whether inference can still refine a slot of `ty` that holds nothing yet.
     pub(crate) fn is_unsettled(&self, ty: Ty) -> bool {
         self.holds(ty, &mut |types, ty| types.is_open(ty))
     }
@@ -502,7 +493,6 @@ impl TypeTable {
         }
     }
 
-    /// Whether the description `haystack` names `needle`, outside the layouts of objects.
     pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {
         let needle = self.canonical(needle);
         self.reaches(haystack, Self::form, &mut |_, ty| ty == needle)

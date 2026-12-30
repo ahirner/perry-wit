@@ -14,7 +14,6 @@ pub mod model {
     pub open spec fn floor() -> int { i128::MIN as int }
     pub open spec fn ceiling() -> int { i128::MAX as int }
     pub open spec fn modeled(v: int) -> bool { -ceiling() < v < ceiling() }
-    /// An open end stands for every value that is farther than `margin`.
     pub open spec fn far(margin: int, end: i128, v: int) -> bool { if end == ceiling() { margin < v } else if end == floor() { v < -margin } else { v == end } }
     pub open spec fn point(v: int) -> Interval { let end = min(max(floor(), v), ceiling()) as i128; Interval { lower: end, upper: end } }
     pub open spec fn single(out: Option<i128>) -> Option<Interval> { match out { Some(v) => Some(point(v as int)), None => None } }
@@ -25,7 +24,6 @@ pub mod model {
     }
     pub open spec fn agree(bits: Option<Integer>, x: int, y: int) -> bool { match bits { Some(r) => r.wrapped(x) == r.wrapped(y), None => x == y } }
     impl Precision {
-        /// A double saturates in a 64-bit register and wraps in a narrower one.
         pub open spec fn converted(self, r: Integer, v: int) -> int {
             if self is Exact || r.bits() < 64 { r.wrapped(v) } else { max(r.limits().lower as int, min(v, r.limits().upper as int)) }
         }
@@ -46,7 +44,6 @@ pub mod model {
         pub open spec fn shifts(self) -> bool { self is Shl || self is Shr }
         pub open spec fn reads_high_bits(self) -> bool { self is Div || self is Rem || self is Shr }
         pub open spec fn accepts_second(self, y: int) -> bool { (self is Div || self is Rem ==> 1 <= y) && (self.shifts() ==> 0 <= y) }
-        /// An operand at or beyond an end can be infinite. Such a pair must not give NaN.
         pub open spec fn within(self, x: int, y: int) -> bool {
             self.accepts_second(y) && match self {
                 Self::Add => modeled(x) || modeled(y) || (x < 0) == (y < 0),
@@ -70,7 +67,6 @@ pub mod model {
             forall |x: int, y: int| a(x) && b(y) && self.applies(x, y) ==> out(#[trigger] self.exact(x, y))
         }
         pub open spec fn accepts(self, a: Cases<int>, b: Cases<int>) -> bool { forall |x: int, y: int| a(x) && b(y) ==> #[trigger] self.within(x, y) }
-        /// Two operands give a result in the interval. A remainder can take any value that is nearer to zero.
         pub open spec fn gives(self, x: int, y: int, i: Interval) -> bool {
             self.within(x, y) && if self is Rem { forall |r: int| #[trigger] between(0, r, x) && -y < r < y ==> i.values()(r) } else { i.values()(self.exact(x, y)) }
         }
@@ -127,7 +123,6 @@ mod laws {
         requires op.reads_high_bits() && op.accepts_second(y) || op is And && modeled(x) && modeled(y) && 0 <= x,
         ensures between(x, #[trigger] op.exact(x, y), if op is Shr && x < 0 { -1int } else { 0 }),
     { if op is Shr { powers(y as nat); quotients(x, pow2(y as nat) as int); } else if op is And { ends_are_filled(Integer::U8); bits(op, x, y, i128::MAX); } else { lemma_mod_decreases(abs(x), y as nat); } }
-    /// The corners bound every result, unless they span everything.
     pub(super) broadcast proof fn boxes(op: Operator, a: Interval, b: Interval, i: Interval)
         requires #[trigger] op.gives_corners(a, b, i), a.opens(), b.opens(), !op.is_bitwise(),
         ensures op.maps(a.values(), b.values(), i.values()), i != Interval::FULL ==> op.accepts(a.values(), b.values()),

@@ -3,7 +3,6 @@ use super::*;
 use crate::engine::types::{ExprIdx, Fitting, PropertiesId};
 use crate::source::constructors;
 
-/// The types of the expressions that the body under evaluation has run.
 #[derive(Default)]
 pub(super) struct Operands {
     types: IdxVec<ExprIdx, Option<Ty>>,
@@ -33,8 +32,6 @@ impl Operands {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    /// The objects of the declared record types that the literal can have, and the one that it
-    /// writes.
     pub(super) fn destination(
         &mut self,
         expr: &'h Expr,
@@ -136,7 +133,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.literal_type(expr).unwrap_or(ty))
     }
 
-    /// The type that `expr` evaluated to in the body under evaluation.
     pub(super) fn operand(&self, expr: &Expr) -> Ty {
         let index = self.index.expressions.index(expr);
         index.map_or(Ty::BOTTOM, |index| self.operands.get(index))
@@ -153,7 +149,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.array_annotation(ty)
             && self.reconfigured_array(owner, ty)
         {
-            // A list has no storage for sparse items.
             let literal = matches!(
                 expr,
                 Expr::Array(..) | Expr::ArraySpread(_) | Expr::New { .. }
@@ -385,8 +380,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
-        // A global binding reaches its homes. The global object as a receiver reaches none, and
-        // in the runtime module it takes names that the callers reach.
         if let Some(name) = hir_compat::global_name(expr)
             && (name != "globalThis" || !self.index.in_runtime(self.instances[s.inst].template))
         {

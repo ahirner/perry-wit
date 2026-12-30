@@ -1,8 +1,6 @@
 //! Function identities, erased dispatch members, and callback type contracts.
 use super::*;
 
-/// The members of a value that a declaration has to accept. TypeScript also narrows a value by
-/// casts and guards that the solver does not follow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::engine) enum Fitting {
     Every,

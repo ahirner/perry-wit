@@ -223,7 +223,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((helper, needs_recv, result))
     }
 
-    /// The slots of the object `stored` also hold what other code writes there.
     pub(super) fn fresh_result_type(&mut self, expr: &'h Expr, stored: Ty) -> Ty {
         match expr {
             Expr::Null => return Ty::NULL,

@@ -3,13 +3,10 @@ use super::{
 };
 use perry_mir::Absence;
 
-/// How code reads a named member of a record, or of any record of a union.
 pub(in crate::engine) enum Read {
     Field(Ty),
     Absent,
-    /// A prototype or a write can supply what the slots lack.
     Supplied,
-    /// Another object than a record or a dictionary can be read.
     Foreign,
 }
 
@@ -25,7 +22,6 @@ impl Ty {
 }
 
 impl TypeTable {
-    /// The current layout of an object, or the layout that a type without a location describes.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.look(ty) { TyKind::Layout(layout) => Some(layout), _ => None }))]
     pub(crate) fn layout(&self, ty: Ty) -> Option<Layout> {
         match self.kind(ty) {
@@ -41,7 +37,6 @@ impl TypeTable {
         }
     }
 
-    /// `added` tells whether a prototype or a write can supply the member where the slots lack it.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
     pub(in crate::engine) fn read_field(&mut self, ty: Ty, name: NameId, added: bool) -> Read {
         let mut values: Vec<Ty> = Vec::new();
@@ -76,14 +71,12 @@ impl TypeTable {
         } else {
             read
         };
-        // A slot that holds `undefined` does not tell whether the object has the member.
         if added && self.may_be_undefined(read) {
             return Read::Supplied;
         }
         Read::Field(read)
     }
 
-    /// Whether a write changes the slot at `position`. `None` stands for a key that can name any member.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |name: NameId| (key is None || key == Some(name)) && #[trigger] uses(self.look(object), name, position as int) ==> out))]
     pub(in crate::engine) fn writes(
         &self,
@@ -103,7 +96,6 @@ impl TypeTable {
         }
     }
 
-    /// The slot of a dictionary that also holds the members of a record.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(final(self)@, item, out), stores_all(final(self)@, types(fields), out), final(self).extends(old(self))))]
     pub(in crate::engine) fn join_members(&mut self, fields: PropertiesId, item: Ty) -> Ty {
         let mut joined = item;
@@ -114,7 +106,6 @@ impl TypeTable {
         joined
     }
 
-    /// A slot for every field of either record. A field that one record lacks is optional.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(final(self)@, props(left), props(out)), carries(final(self)@, props(right), props(out)), final(self).extends(old(self))))]
     pub(in crate::engine) fn join_fields(
         &mut self,
@@ -155,7 +146,6 @@ impl TypeTable {
         self.intern_properties(&fields)
     }
 
-    /// The field of a literal after a copy of `copied`. A source that is nullish `skips` the copy.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out)))]
     pub(in crate::engine) fn copied_field(
         &mut self,

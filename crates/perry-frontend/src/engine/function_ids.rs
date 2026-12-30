@@ -1,6 +1,5 @@
 use super::BitSet;
 
-/// The ids of all functions that are emitted. The source uses ids up to the first `last`.
 #[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(super) struct FunctionIds {
     last: u32,

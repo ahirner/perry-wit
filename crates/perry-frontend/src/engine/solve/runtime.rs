@@ -63,7 +63,6 @@ pub(crate) struct GeneratedCalls {
     pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
     pub(super) iterations: Sites<IteratorTargets>,
     pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
-    /// The fields that a host type asks for and that only an edit gave to an object.
     pub(crate) gained: std::collections::BTreeSet<String>,
 }
 
@@ -161,7 +160,6 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    /// The decoder of a value that leaves the component runs no accessors, so it reads a copy.
     pub(super) fn plan_decoded(&mut self, reader: InstanceId, ty: Ty) -> Result<()> {
         let mut parts = Vec::new();
         self.types.holds(ty, &mut |_, part| {
@@ -175,7 +173,6 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    /// Finds the fields of `host` that a value has outside its layout.
     pub(super) fn plan_gained(&mut self, reader: InstanceId, ty: Ty, host: Ty) {
         let mut pending = vec![(ty, host)];
         let mut seen = std::collections::HashSet::new();
@@ -355,7 +352,6 @@ impl<'h> Solver<'h, '_> {
         Ok(Iteration::Protocol)
     }
 
-    /// Reads the protocol of the built-in iterators that dynamic code can hold, if any.
     fn reads_iterators(&mut self, caller: InstanceId) -> bool {
         let mut reads = false;
         for home in [
@@ -372,7 +368,6 @@ impl<'h> Solver<'h, '_> {
         reads
     }
 
-    /// The type of the items that the native iteration of `source` yields.
     pub(super) fn iterated_item(&mut self, source: Ty) -> Option<Ty> {
         builtins::iterated_element(self.types, source)
     }

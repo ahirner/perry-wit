@@ -1,6 +1,5 @@
 use crate::{Absence, adapters::{Kind, ObjectProp, float, form, items, ordered, props, root, settled, whole}, law::Order};
 verus! {
-/// A value at run time. An object is the location that holds it.
 pub(crate) enum Content {
     Undefined, Null, Boolean(bool), Number(u64), BigInt(int), String(TypeName), Symbol(nat), Regex(RegexShape),
     Caught(Box<Content>), Object(nat), Other(TyKind, nat),
@@ -32,7 +31,6 @@ pub(crate) open spec fn alternatives(ty: Ty) -> Seq<Ty> { match kind_of(ty) { Ty
 pub(crate) open spec fn integral(kind: TyKind) -> bool {
     match kind { TyKind::Int32 => true, TyKind::NumberLiteral(n) => whole(float(n)) matches Some(i) && i32::MIN <= i <= i32::MAX, _ => false }
 }
-/// Whether a location of one kind holds the value itself. A union holds what its members hold.
 pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
     match (kind_of(ty), v) {
         (TyKind::Open | TyKind::Dynamic | TyKind::BoxedReason, _) => true,
@@ -52,7 +50,6 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
 pub(crate) open spec fn admits(ty: Ty, v: Content) -> bool decreases v, 1nat { exists |i: int| 0 <= i < alternatives(ty).len() && fits(#[trigger] alternatives(ty)[i], v) }
 pub(crate) open spec fn held(s: Seq<Ty>, v: Content) -> bool { exists |i: int| 0 <= i < s.len() && admits(#[trigger] s[i], v) }
 pub(crate) open spec fn within(a: Ty, b: Ty) -> bool { forall |v: Content| #![trigger admits(a, v)] #![trigger admits(b, v)] admits(a, v) ==> admits(b, v) }
-/// The second list holds each value of the first. Unless it holds everything, it names no other object or function.
 pub(crate) open spec fn keeps(a: Seq<Ty>, b: Seq<Ty>) -> bool {
     forall |v: Content| #![trigger held(a, v)] #![trigger held(b, v)] if held(a, v) { held(b, v) } else { held(b, v) && (v is Object || v is Other) ==> forall |w: Content| held(b, w) }
 }
@@ -63,7 +60,6 @@ pub(crate) open spec fn every(ty: Ty, p: spec_fn(TyKind) -> bool) -> bool { fora
 pub(crate) open spec fn nullish(ty: Ty) -> bool { every(ty, |kind: TyKind| kind is Void || kind is Null) }
 pub(crate) open spec fn refers(ty: Ty) -> bool { !every(ty, |kind: TyKind| !kind.refers()) }
 pub(crate) open spec fn named(ty: Ty) -> bool { every(ty, |kind: TyKind| !kind.unnamed()) }
-/// The value is a primitive other than a symbol.
 pub(crate) open spec fn textual(v: Content) -> bool { v is Undefined || v is Null || v is Boolean || v is Number || v is BigInt || v is String }
 pub(crate) open spec fn identified(v: Content) -> bool { !textual(v) && !(v is Symbol) }
 pub(crate) open spec fn carries(v: Content, r: nat) -> bool decreases v { match v { Content::Object(o) => o == r, Content::Caught(thrown) => carries(*thrown, r), _ => false } }

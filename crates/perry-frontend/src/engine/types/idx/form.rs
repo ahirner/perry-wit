@@ -44,7 +44,6 @@ pub(crate) enum Layout {
     Array(Ty),
     Tuple(TypeListId),
     Record(PropertiesId),
-    /// An object that accepts new members. One slot holds every member.
     Dictionary(Ty),
     Collection {
         class: Collection,
@@ -83,15 +82,12 @@ pub(crate) enum TyKind {
     Symbol,
     Timer,
     Native(BuiltinHome),
-    /// A number or bigint that the host takes in this domain.
     Integer(Integer),
     Literal(TypeName),
     Regex(RegexShape),
     WitCarrier(pliron::r#type::TypeHandle),
     Variant(CasesId),
-    /// The object at a location. [TypeTable::kind](super::TypeTable::kind) reads its layout.
     At(ObjectId),
-    /// Without a location it describes a value or a declared type.
     Layout(Layout),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
@@ -134,13 +130,11 @@ impl TyKind {
             && !matches!(self, Self::Void | Self::Null | Self::Never | Self::Symbol)
     }
 
-    /// A throw keeps the value as it is unless dynamic code reads what is thrown.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.thrown_as_is()))]
     pub(crate) fn thrown_as_is(self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_) | Layout::Record(_)))
     }
 
-    /// The value can hold an object whose location the type does not name.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.unnamed()))]
     pub(crate) fn unnamed(self) -> bool {
         matches!(

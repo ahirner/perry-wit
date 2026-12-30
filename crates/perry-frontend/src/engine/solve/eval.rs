@@ -949,7 +949,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Whether the function has waited before anything in `body` can throw.
     fn waits_first(&mut self, body: &[Stmt]) -> bool {
         let value = match body.first() {
             Some(Stmt::Expr(Expr::LocalSet(_, value))) => value.as_ref(),

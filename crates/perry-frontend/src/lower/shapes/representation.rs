@@ -1,4 +1,3 @@
-//! The machine records of functions and their captures.
 use super::*;
 use crate::engine::types::{FuncIdentity, Idx, func_tag};
 

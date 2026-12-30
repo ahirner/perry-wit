@@ -691,7 +691,6 @@ impl FunctionLowering<'_, '_> {
         self.numeric_cast(ctx, index, source, FP64Type::get(ctx).into())
     }
 
-    /// Address of element `index` in array storage `data`.
     pub(crate) fn slot_address(&mut self, ctx: &mut Context, data: Value, index: Value) -> Value {
         let shift = self.i32_const(ctx, layout::SLOT.trailing_zeros() as i32);
         let offset = self.num(ctx, NumOpcode::I32Shl, vec![index, shift]);

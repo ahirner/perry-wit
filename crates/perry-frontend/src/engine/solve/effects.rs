@@ -2,26 +2,19 @@ use super::property::{Edit, Property};
 use super::{IdxVec, InstanceId, LocalId, Ty};
 use crate::engine::types::ExprIdx;
 
-/// The object that a write changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Place {
-    /// The object that the type names.
     Object(Ty),
-    /// What the caller passes for a parameter of unknown type.
     Parameter(u32),
     Receiver,
-    /// An object that the function created itself.
     Fresh,
-    /// Any object that dynamic code can hold.
     Dynamic,
 }
 
-/// What a write stores.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Stored {
-    /// The slot has received the value.
     Placed,
     Type(Ty),
     Parameter(u32),
@@ -41,11 +34,9 @@ impl Stored {
 pub(super) enum Write {
     Edit(Place, Edit, Stored),
     Local(LocalId),
-    /// Code that this function does not know can run and change anything that it can reach.
     Reentry,
 }
 
-/// When a function writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum When {
@@ -67,7 +58,6 @@ impl When {
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Actual {
     pub(super) place: Place,
-    /// The property that the argument names as a key.
     pub(super) key: Property,
     pub(super) stored: Stored,
 }
@@ -84,7 +74,6 @@ fn unknown() -> Actual {
 #[derive(PartialEq, Eq)]
 pub(super) struct Call {
     pub(super) caller: InstanceId,
-    /// The expression that waits for the call. A later job runs a call without one.
     pub(super) site: Option<ExprIdx>,
     pub(super) when: When,
     pub(super) callee: InstanceId,
@@ -102,7 +91,6 @@ impl Call {
         }
     }
 
-    /// What `write` of the callee changes for the caller.
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.passes(write)))]
     pub(super) fn import(&self, write: Write) -> Option<Write> {
         let Write::Edit(place, (change, key), stored) = write else {
@@ -146,11 +134,9 @@ impl Call {
     }
 }
 
-/// Beyond this many writes, a function stands for code that can change anything.
 const DISTINCT_WRITES: usize = 64;
 
 impl Write {
-    /// Whether the write changes what the caller chooses, which unknown code cannot stand for.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.supplied()))]
     fn supplied(self) -> bool {
         matches!(
@@ -180,7 +166,6 @@ impl Writes {
     }
 }
 
-/// What a function writes before it returns, and in later jobs.
 struct Summary {
     before_return: Writes,
     in_later_jobs: Writes,
@@ -216,16 +201,12 @@ impl Summary {
     }
 }
 
-/// What an addition to the effects tells the solver.
 #[derive(Default)]
 pub(super) struct Added {
-    /// Writes to record on the objects that they change. The solver can know them already.
     pub(super) writes: Vec<(InstanceId, Write)>,
-    /// The functions that write more before they return.
     pub(super) grown: Vec<InstanceId>,
 }
 
-/// The writes of every function, which cover those of the functions that it calls.
 #[derive(Default)]
 pub(super) struct Effects {
     functions: IdxVec<InstanceId, Summary>,
@@ -242,7 +223,6 @@ impl Effects {
         });
     }
 
-    /// Adds a write to `function` and to its callers, and lists what each of them writes.
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).closed(), function.at() < old(self).size(), ensures final(self).closed(), final(self).extends(*old(self)), final(self).covers(function, write.0, write.1)))]
     pub(super) fn include(
         &mut self,
@@ -306,7 +286,6 @@ impl Effects {
         }
     }
 
-    /// Lets the caller write what the callee writes.
     #[cfg_attr(verus_keep_ghost, verus_spec(id => requires old(self).closed(), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).closed(), final(self).extends(*old(self))))]
     pub(super) fn link(&mut self, call: Call, added: &mut Added) -> usize {
         let mut pending = Vec::new();

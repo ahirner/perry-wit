@@ -1,8 +1,3 @@
-//! Which objects a write changes, and what stays known about an object after it.
-//!
-//! A type names the objects that it describes, so a write through it changes those objects. A
-//! write through a value of unknown type changes what the caller supplied, or any object that
-//! dynamic code can hold.
 use super::effects::{Added, Place, Stored};
 use super::property::{Change, Edit, Needs, Probe, Reach};
 use super::*;
@@ -10,14 +5,12 @@ use super::*;
 #[derive(Default)]
 struct History {
     edits: Vec<Edit>,
-    /// Dynamic code can hold the object and write to it.
     exposed: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Heap<'h> {
     objects: HashMap<Ty, History>,
-    /// What code stores in objects of unknown type.
     stores: Vec<(Edit, Ty)>,
     pub(super) initializers: HashMap<LocalIdx, &'h Expr>,
 }
@@ -30,7 +23,6 @@ impl Property {
         }
     }
 
-    /// The property that a computed key of type `ty` names.
     pub(super) fn computed(types: &mut TypeTable, ctx: &Context, ty: Ty) -> Option<Self> {
         match types.kind(ty) {
             TyKind::Bottom => None,
@@ -44,12 +36,10 @@ impl Property {
 }
 
 impl Heap<'_> {
-    /// Whether dynamic code holds no reference to the object yet.
     pub(super) fn hides(&self, object: Ty) -> bool {
         (self.objects.get(&object)).is_none_or(|history| !history.exposed)
     }
 
-    /// Whether a write can give the object the property.
     pub(super) fn may_add(&self, types: &TypeTable, object: Ty, key: Property) -> bool {
         let adds = |&(change, written): &Edit| {
             matches!(
@@ -63,7 +53,6 @@ impl Heap<'_> {
         })
     }
 
-    /// Whether a definition can change the attributes of a property of the object.
     pub(super) fn may_redefine(&self, object: Ty) -> bool {
         self.objects.get(&object).is_some_and(|history| {
             history.exposed
@@ -94,7 +83,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// The function can run from now on without a call that supplies its parameters.
     pub(super) fn detach(&mut self, function: InstanceId) {
         if self.runs_natively(function)
             || std::mem::replace(&mut self.instances[function].detached, true)
@@ -130,7 +118,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Dynamic code stores in the object what it stores in any.
     fn receive_stores(&mut self, object: Ty) {
         if !self.private_rows.contains(object.index()) {
             for (edit, value) in self.heap.stores.clone() {
@@ -161,7 +148,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// A write through any reference to an object changes the layout of the object.
     pub(super) fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
         let value = match change {
             Change::Value => value,
@@ -197,7 +183,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Dynamic code can hold the object from now on.
     pub(super) fn expose(&mut self, object: Ty) {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
@@ -208,7 +193,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether dynamic code can hold the object that `object` has become.
     pub(super) fn follow_object(&mut self, object: Ty) -> bool {
         let current = self.types.canonical(object);
         if current != object
@@ -236,7 +220,6 @@ impl<'h> Solver<'h, '_> {
         (self.heap.objects.get(&object)).is_some_and(|history| history.exposed)
     }
 
-    /// Whether an edit can answer `probe` for a value of type `ty`.
     pub(super) fn changed(&mut self, reader: InstanceId, ty: Ty, probe: Probe) -> bool {
         for arm in self.types.alternatives(ty).to_vec() {
             if !self.may_be_object(arm) {
@@ -274,12 +257,10 @@ impl<'h> Solver<'h, '_> {
         self.changed(reader, ty, Probe::Member(key))
     }
 
-    /// The fields of a record, if its layout shows every property that it can have.
     pub(super) fn copy_shape(&mut self, reader: InstanceId, ty: Ty) -> Option<Vec<ObjectProp>> {
         self.shape(reader, ty, Change::Integrity)
     }
 
-    /// Whether the layout of an object shows every property that can have code.
     pub(super) fn shows_code(&mut self, reader: InstanceId, ty: Ty) -> bool {
         let layout = self.types.layout(ty);
         if let Some(Layout::Record(_)) = layout {
@@ -295,7 +276,6 @@ impl<'h> Solver<'h, '_> {
         })
     }
 
-    /// The fields of a record that only edits of its declared fields and `ignored` can change.
     fn shape(&mut self, reader: InstanceId, ty: Ty, ignored: Change) -> Option<Vec<ObjectProp>> {
         let fields = self.object_props_of(ty)?;
         let object = self.types.canonical(ty);
@@ -307,7 +287,6 @@ impl<'h> Solver<'h, '_> {
         self.every_edit(reader, object, shown).then_some(fields)
     }
 
-    /// Records that a value of type `ty` was made from data.
     pub(super) fn note_parsed(&mut self, ty: Ty) {
         let mut parts = Vec::new();
         self.types.holds(ty, &mut |types, ty| {
@@ -330,7 +309,6 @@ impl<'h> Solver<'h, '_> {
             && (!exposed || self.facts.all_published(reader, test))
     }
 
-    /// Whether a value of type `ty` holds no object but itself.
     pub(super) fn holds_itself_only(&mut self, reader: InstanceId, ty: Ty) -> bool {
         let length = Property::Field(self.types.intern_name("length"));
         for arm in self.types.alternatives(ty).to_vec() {
@@ -355,7 +333,6 @@ impl<'h> Solver<'h, '_> {
         true
     }
 
-    /// Whether a write in the given place can replace the property `name` of `object`.
     fn replaces(&mut self, reader: InstanceId, object: Ty, name: &str, write: Write) -> bool {
         let field = Property::Field(self.types.intern_name(name));
         let length = name == "length";
@@ -382,7 +359,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether a write can change what the path read when a guard tested it.
     pub(super) fn overwrites_path<'s>(
         &mut self,
         reader: InstanceId,
@@ -423,7 +399,6 @@ impl<'h> Solver<'h, '_> {
         false
     }
 
-    /// Whether an accessor that the program defines can run when code reads `key` of `ty`.
     pub(super) fn runs_accessor(&mut self, reader: InstanceId, ty: Ty, key: Property) -> bool {
         self.changed(reader, ty, Probe::Accessor(key))
             || self.is_boxed(ty)
@@ -438,7 +413,6 @@ impl<'h> Solver<'h, '_> {
                 })
     }
 
-    /// Boxes a receiver for a read of the property `name`, which only an accessor keeps.
     pub(super) fn box_receiver(&mut self, reader: InstanceId, receiver: Ty, name: &str) {
         let key = Property::Field(self.types.intern_name(name));
         if self.runs_accessor(reader, receiver, key) {

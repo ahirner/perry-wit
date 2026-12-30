@@ -6,7 +6,6 @@ use perry_hir::{
     types::LocalId,
 };
 
-/// Access path rooted at a local or at `this` through property reads, such as `x` or `x.a.b`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Path<'s>(Option<LocalId>, Vec<&'s str>);
 
@@ -21,7 +20,6 @@ impl<'s> Path<'s> {
         self
     }
 
-    /// The local the path starts at, or `None` for `this`.
     fn root(&self) -> Option<LocalId> {
         self.0
     }
@@ -128,7 +126,6 @@ pub(crate) struct Arm<'s> {
 /// Branches remember both the guards in scope and the invalidations before entry.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
-    /// Every path to here has waited, so the function has returned to its caller.
     pub(crate) suspended: bool,
     stack: Vec<Guard<'s>>,
     /// Short-circuit tests whose right operand invalidated a fact from the left.

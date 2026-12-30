@@ -29,7 +29,6 @@ pub(crate) enum Storage {
     UnusedArgument,
     ErasedFunction {
         identity: types::FuncIdentity,
-        /// The closure that a parameter passes on.
         passed: Option<FuncId>,
     },
     Value(types::Ty),

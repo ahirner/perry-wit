@@ -17,7 +17,6 @@ impl Integer {
         lemma_mod_equivalence(v, w, m); lemma_mod_equivalence(v - low, w - low, m);
     }
 }
-/// An interval that opens or stops at the end of an integer range cannot grow forever.
 pub open spec fn is_end(end: i128) -> bool { end == i128::MIN || end == i128::MAX || exists |c: Integer| end == (#[trigger] c.limits()).lower || end == c.limits().upper }
 impl Interval {
     pub open spec fn narrowest(self, out: Option<Integer>) -> bool {

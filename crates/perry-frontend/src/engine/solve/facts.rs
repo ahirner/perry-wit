@@ -17,9 +17,7 @@ pub(super) struct Facts {
     pub(super) identified: BitSet,
     pub(super) assigned: BitSet,
     pub(super) flags: ProgramFlags,
-    /// The edits of the program that other functions can observe.
     published: Edits,
-    /// The keys under which source code gives an object a property of its own.
     pub(super) reads_constructor: bool,
 }
 

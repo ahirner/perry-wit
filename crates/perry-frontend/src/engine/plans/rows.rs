@@ -1,6 +1,5 @@
 use super::ExprIdx;
 
-/// The rows of the sites that have one, in the order of the sites.
 pub(crate) struct SiteRows<V, K = ExprIdx> {
     sites: Vec<K>,
     rows: Vec<V>,

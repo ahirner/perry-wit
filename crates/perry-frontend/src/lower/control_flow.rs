@@ -12,7 +12,6 @@ pub(super) struct LoopUpdate<'s> {
     pub(super) variables: Vec<LoopVariable>,
 }
 
-/// A variable of a loop head that a closure or a class captures.
 #[derive(Clone, Copy)]
 pub(super) struct LoopVariable {
     pub(super) id: LocalId,

@@ -1,4 +1,3 @@
-//! The writes of each expression, which end the guards that a later read relies on.
 use super::*;
 use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
@@ -6,11 +5,9 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct SiteWrites {
     own: Vec<Write>,
-    /// The calls that the expression waits for.
     pub(super) calls: Vec<usize>,
 }
 
-/// An expression of a function. Calls of later jobs have none.
 pub(super) type At = (InstanceId, Option<ExprIdx>);
 pub(super) type Writes = BTreeMap<At, SiteWrites>;
 
@@ -32,7 +29,6 @@ impl<'h> Solver<'h, '_> {
         self.publish_writes(added);
     }
 
-    /// When the current instance reaches `site`.
     pub(super) fn job_of(&self, site: Option<ExprIdx>) -> When {
         if site.is_none() || self.guards.suspended {
             When::InLaterJob
@@ -74,7 +70,6 @@ impl<'h> Solver<'h, '_> {
         self.guards = guards;
     }
 
-    /// A loop back edge or an exceptional exit can bypass the guards at a write.
     pub(super) fn invalidate_writes(&mut self, inst: InstanceId, stmt: &'h Stmt) {
         if self.guards.is_empty() {
             return;

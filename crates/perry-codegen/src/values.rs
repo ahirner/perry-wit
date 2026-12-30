@@ -1,4 +1,3 @@
-//! Moving MIR values between Wasm registers, slots and block arguments.
 use crate::{
     function::FunctionLowering,
     repr::{i32_type, wasm_type},

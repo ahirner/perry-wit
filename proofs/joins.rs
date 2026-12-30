@@ -3,7 +3,6 @@ verus! {
 broadcast use { crate::form::laws::lists, laws::queued };
 pub(crate) use laws::{stores, stores_all, types};
 use laws::boxed;
-/// The layout without what its slots hold. Objects can become one if they agree on it.
 spec fn frame(l: Layout) -> Layout {
     match l {
         Layout::Array(_) | Layout::Tuple(_) => Layout::Array(Ty::NEVER),
@@ -26,7 +25,6 @@ spec fn each(list: Seq<Ty>, x: Seq<Ty>, y: Seq<Ty>) -> bool { x.len() == y.len()
 pub(super) closed spec fn of_one_object(a: Layout, b: Layout) -> bool {
     TyKind::Layout(a).sound() && TyKind::Layout(b).sound() && !(a is Function) && frame(a) == frame(b) && (a is Collection ==> slots(a).len() == slots(b).len())
 }
-/// Each slot of the second layout holds what the first layout has in that place.
 pub(super) closed spec fn widens(list: Seq<Ty>, a: Layout, j: Layout) -> bool {
     frame(a) == frame(j) && match (a, j) {
         (_, Layout::Array(y) | Layout::Dictionary(y)) => stores_all(list, slots(a), y),
@@ -38,11 +36,9 @@ pub(super) closed spec fn widens(list: Seq<Ty>, a: Layout, j: Layout) -> bool {
 }
 pub(crate) mod laws {
     use super::*;
-    /// A list of boxed types has every object and function of the type.
     pub(crate) open spec fn boxed(list: Seq<Ty>, ty: Ty) -> bool {
         ty == Ty::DYNAMIC || forall |v: Content| #[trigger] admits(ty, v) && identified(v) ==> exists |i: int| 0 <= i < list.len() && #[trigger] list[i] != Ty::DYNAMIC && admits(list[i], v)
     }
-    /// A slot holds what it held before, boxed if the slot became dynamic.
     pub(crate) open spec fn stores(list: Seq<Ty>, x: Ty, y: Ty) -> bool { within(x, y) && (y == Ty::DYNAMIC ==> boxed(list, x)) }
     pub(crate) open spec fn stores_all(list: Seq<Ty>, x: Seq<Ty>, y: Ty) -> bool { forall |i: int| 0 <= i < x.len() ==> stores(list, #[trigger] x[i], y) }
     pub(crate) open spec fn types(fields: PropertiesId) -> Seq<Ty> { props(fields).map_values(|field: ObjectProp| field.ty) }

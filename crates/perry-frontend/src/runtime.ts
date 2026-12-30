@@ -1035,7 +1035,6 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
   return target;
 }
 
-/** A copy that holds the value of each accessor, for a reader that runs no code. */
 export function evaluatedData(source: any): any {
   const copies: Map<unknown, unknown> = new Map();
   return evaluatedValue(source, copies);

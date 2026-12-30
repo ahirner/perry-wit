@@ -76,7 +76,6 @@ mod property;
 use writes::Writes;
 
 const INSTANCE_BUDGET: u16 = 256;
-/// Beyond this, empty objects that are passed to one function become one object.
 const SEPARATE_INSTANCES: u16 = INSTANCE_BUDGET / 2;
 
 type InstanceKey = (
@@ -250,9 +249,7 @@ struct Solver<'h, 'a> {
     pending_class_methods: Vec<(TemplateId, ClassId, ClassHome)>,
     string_iterator_home: Option<MemberRead>,
     dynamic_types: BitSet,
-    /// What the writes of dynamic code need from the objects that they reach.
     dynamic_needs: property::Needs,
-    /// The rows of collections, which only `runtime.ts` changes.
     private_rows: BitSet,
     dynamic_pending: Vec<Ty>,
     helpers: Helpers,

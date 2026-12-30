@@ -244,7 +244,6 @@ impl TyKind {
         }
     }
 
-    /// A dynamic object that yields values of a known type.
     pub(crate) fn dynamic_view(self) -> Option<(GeneratorKind, TypeListId)> {
         match self {
             Self::Layout(Layout::Collection {
@@ -392,8 +391,6 @@ pub(crate) struct LocalInfo<'h> {
     pub(crate) id: LocalId,
     pub(crate) owner: TemplateId,
     pub(crate) written: &'h perry_hir::types::Type,
-    /// The initializer that gives an unannotated binding its declared type. It reads only
-    /// bindings defined before this one.
     pub(in crate::engine) source: Option<&'h perry_hir::ir::Expr>,
     pub(crate) storage: LocalStorage,
     pub(crate) flags: LocalFlags,

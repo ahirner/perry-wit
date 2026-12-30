@@ -132,7 +132,6 @@ struct NativePayload {
     slot: Option<(u32, TypeHandle)>,
 }
 
-/// A record that names its case in one field and holds the payload of each case in another.
 pub(super) struct TaggedRecord<'a> {
     pub(super) layout: &'a RecordLayout,
     tag: RecordField,

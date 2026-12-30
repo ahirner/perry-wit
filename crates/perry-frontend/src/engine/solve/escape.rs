@@ -168,7 +168,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Dynamic code can store any declared entry in a collection or dictionary.
     fn open_entries(&mut self, collection: Ty) {
         let declared = self.types.annotation(collection);
         if self.types.object_of(collection).is_none() {
@@ -198,17 +197,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.store(collection, entry);
     }
 
-    /// Dynamic code can hold a value of type `ty`, and everything that the value holds.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         self.box_parts(ty, true);
     }
 
-    /// The runtime reads a value of type `ty` as a dynamic one and keeps no reference to it.
     pub(super) fn view_dynamic(&mut self, ty: Ty) {
         self.box_parts(ty, false);
     }
 
-    /// Records the runtime protocols and boxing requirements of a type.
     fn box_parts(&mut self, ty: Ty, held: bool) {
         match self.types.kind(ty) {
             TyKind::Bottom
@@ -260,7 +256,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut fixed = true;
         while let Some(item) = pending.pop() {
             for alternative in self.types.alternatives(item).to_vec() {
-                // The parent and the prototype of a class instance are no part of its layout.
                 let object = self.types.object_of(alternative).is_some()
                     && self.types.class_of(alternative).is_none();
                 let boxed = self.dynamic_types.contains(alternative.index());
@@ -348,9 +343,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.dynamic_pending = pending;
     }
 
-    /// Makes dynamic what the runtime needs as an object to list or copy the own properties of
-    /// `ty`: a function, an error, and the functions in the fields of a plain object. A class
-    /// instance's methods live on its prototype, which own keys do not list.
     pub(super) fn box_own_properties(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(ty).to_vec() {
             let kind = self.types.kind(alternative);
@@ -513,8 +505,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A value of type `ty`, read as a dynamic one that is not kept, as a serializer or
-    /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
     pub(super) fn read_dynamic(&mut self, inst: InstanceId, ty: Ty) {
         if self.is_plain(inst, ty) {
             self.view_dynamic(ty);
@@ -523,7 +513,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Whether neither the value nor anything that it holds is or can have code of its own.
     pub(super) fn is_plain(&mut self, reader: InstanceId, ty: Ty) -> bool {
         let mut objects = Vec::new();
         let runs = self.types.holds(ty, &mut |types, ty| match types.kind(ty) {
@@ -543,8 +532,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .all(|object| self.shows_code(reader, object))
     }
 
-    /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
-    /// array keeps its element type.
     pub(super) fn pass_dynamic(&mut self, inst: InstanceId, ty: Ty) {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
@@ -588,7 +575,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.annotate_inst_error(s.inst, err, byte_offset, s.current_span)
     }
 
-    /// The members of `ty` meet in one slot.
     pub(super) fn share_slot(&mut self, ty: Ty) {
         self.mark_escaping_env(ty);
         if ty != Ty::DYNAMIC && self.is_boxed(ty) {

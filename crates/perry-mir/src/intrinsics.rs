@@ -374,8 +374,6 @@ impl Intrinsic {
         self.throws() && !self.bounded_buffer(ctx, op)
     }
 
-    /// Whether the call can store, define or remove any property of an object that the program
-    /// also holds in a compiled representation.
     pub fn edits_properties(self) -> bool {
         matches!(
             self,
@@ -395,8 +393,6 @@ impl Intrinsic {
         self.policy().effect == ServiceEffect::Throws
     }
 
-    /// `Math.floor`, `ceil`, `trunc`, `round`, `abs`, `min` and `max`: an integer
-    /// operand type carries over to the result.
     pub(crate) fn preserves_integers(self) -> bool {
         matches!(
             self.policy().numeric,
@@ -409,8 +405,6 @@ impl Intrinsic {
         )
     }
 
-    /// Bitwise operators and `Math.imul`: operands convert with `ToInt32` or `ToUint32`, so
-    /// the result is a 32-bit integer whatever the operand types. `~x` is `x ^ -1`.
     pub fn word_operator(self) -> Option<(Operator, Integer)> {
         Some(match self {
             Self::MathImul => (Operator::Mul, Integer::I32),
@@ -428,7 +422,6 @@ impl Intrinsic {
 /// Builtin numeric and value-range contract for `ProgramFacts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinContract {
-    /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round` and conversions between numbers and bigints.
     IntegerIdentity,
     /// `Math.abs`: preserves integer domain and non-negative bounds when negation cannot overflow.
     Abs,
@@ -436,7 +429,6 @@ pub(crate) enum BuiltinContract {
     Min,
     /// `Math.max`: preserves common integer domain and elementwise maximum bounds.
     Max,
-    /// Length of a buffer or offset into it.
     ByteLength,
     /// Unsigned byte read (`0..=255`).
     ByteValue,

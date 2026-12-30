@@ -30,9 +30,7 @@ pub(crate) struct Expressions<'h> {
     pub(super) static_fields: SiteRows<(LocalIdx, &'h ClassField)>,
     pub(super) literals: SiteRows<&'h [ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
-    /// The type argument of a promise that `new` makes.
     pub(super) settled: SiteRows<&'h perry_hir::types::Type>,
-    /// Receivers that can be `null` though no declaration says so.
     pub(super) present_receivers: super::BitSet,
 }
 

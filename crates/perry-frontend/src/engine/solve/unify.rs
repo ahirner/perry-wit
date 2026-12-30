@@ -1,5 +1,3 @@
-//! Infer type arguments by matching the written parameter types against the arguments.
-//! A free parameter binds the argument itself, including any nested origins.
 use super::*;
 use crate::shapes::Declaration;
 use perry_hir::types::TypeParam;
@@ -28,7 +26,6 @@ struct Matcher<'h, 'b> {
     parameters: &'h [TypeParam],
     bindings: &'b mut [Ty],
     outer: &'b [(&'h str, Ty)],
-    /// The first scope is that of the parameters to infer.
     scopes: Vec<Scope<'h>>,
     pending: VecDeque<(Pattern<'h>, Ty)>,
     seen: Vec<(Pattern<'h>, Ty)>,
@@ -218,7 +215,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// An index signature takes the values of every field that no other pattern names.
     fn match_fields(
         &mut self,
         matcher: &mut Matcher<'h, '_>,
@@ -292,8 +288,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// TypeScript infers the one type parameter of a union pattern from the alternatives that
-    /// its other members leave, as `T` from `number` in `T | undefined`.
     fn match_union(
         &mut self,
         matcher: &mut Matcher<'h, '_>,

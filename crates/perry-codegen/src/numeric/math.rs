@@ -1,4 +1,3 @@
-//! Lower Math and bitwise intrinsics.
 use crate::function::FunctionLowering;
 use perry_mir::{CompareKind, Intrinsic};
 use perry_wit_diagnostics::Result;

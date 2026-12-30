@@ -55,13 +55,11 @@ impl TypeTable {
         )
     }
 
-    /// Whether a throw of this alternative needs to know that dynamic code reads what is thrown.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !(kind_of(ty) is Union), ensures !out ==> forall |later: &Self| !(#[trigger] later.look(ty)).thrown_as_is()))]
     pub(crate) fn can_be_thrown_as_is(&self, ty: Ty) -> bool {
         matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
     }
 
-    /// The type that names every object which a value of `ty` is or carries, unless one can stay unnamed.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(objects) ==> named(self.now(objects)) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
     pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {
         let objects = match self.form(ty) {

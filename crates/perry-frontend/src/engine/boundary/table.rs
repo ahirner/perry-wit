@@ -62,7 +62,6 @@ impl Constant {
 pub(crate) enum BuiltinKey<'k> {
     Name(&'k str),
     Getter(&'k str),
-    /// The other half of the accessor in the row before it.
     Setter(&'k str),
     /// A native instance field read by its TypeScript accessor on a typed receiver.
     Field(&'k str),
@@ -304,7 +303,6 @@ pub(crate) fn drops_arguments(home: Home, name: &str, supplied: usize) -> bool {
         })
 }
 
-/// The standard members of `home` that have no implementation.
 pub(crate) fn lacks(home: Home, name: &str) -> bool {
     match home {
         ObjectPrototype => matches!(

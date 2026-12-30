@@ -52,7 +52,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// Iteration reads the slots of a tuple as the items of one list.
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
         self.reshape(ty, property::Needs::of_list())
     }
@@ -138,7 +137,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
 
-    /// A call of the built-in method `name` that guest code may have replaced.
     fn eval_replaceable_method(
         &mut self,
         s: &mut EvalState,

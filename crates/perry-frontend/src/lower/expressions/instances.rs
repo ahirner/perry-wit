@@ -69,8 +69,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(Some(b.never_value(ctx)));
             }
             let target = b.shapes.resolved_binding(ty)?.carrier;
-            // A guard can take an object out of a box, select a tagged payload or remove absence.
-            // It cannot change an array's element layout or reinterpret another object.
             if value.get_type(ctx).deref(ctx).is::<JsonType>()
                 || perry_mir::value_tag(ctx, present_type(ctx, target)).is_some()
             {
@@ -95,7 +93,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
-    /// The evaluation of `class` whose member runs.
     fn running_class(
         &mut self,
         ctx: &mut Context,
@@ -515,7 +512,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 Some(
                                     Kind::Record | Kind::Callable | Kind::Variant | Kind::Array,
                                 ) => true,
-                                // A copy takes the layout of its own fields.
                                 Some(Kind::ValueUnion) => !spread,
                                 _ => false,
                             } =>

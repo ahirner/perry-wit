@@ -31,8 +31,6 @@ impl TypeTable {
         self.intern_kind(TyKind::Layout(Layout::Promise(inner, boxed_reason(reason))))
     }
 
-    /// The type of a slot that also receives `value`. A slot that becomes dynamic boxes what it
-    /// held.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(slot, value, out), stores(final(self)@, slot, out), stores(final(self)@, value, out), final(self).extends(old(self))))]
     pub(in crate::engine) fn grow(&mut self, slot: Ty, value: Ty) -> Ty {
         let outer = self.enter_write(true);
@@ -52,7 +50,6 @@ impl TypeTable {
         }
     }
 
-    /// The layout of an object that has both layouts. Each slot holds the values of both.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires of_one_object(left, right), ensures TyKind::Layout(out).sound(), widens(final(self)@, left, out), widens(final(self)@, right, out), final(self).extends(old(self))))]
     pub(super) fn join_layouts(&mut self, left: Layout, right: Layout) -> Layout {
         match (left, right) {

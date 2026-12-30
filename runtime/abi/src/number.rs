@@ -164,7 +164,6 @@ pub fn format_integer(magnitude: u64, negative: bool, radix: u32, digits: &mut [
     &digits[at..]
 }
 
-/// ECMAScript `ToInt32`.
 pub fn to_int32(value: f64) -> i32 {
     if value.abs() < (1u64 << 63) as f64 {
         return value as i64 as i32;
@@ -194,7 +193,6 @@ fn leading_integer(input: &[u8], radix: u32) -> (f64, usize) {
     (value.to_f64(), count)
 }
 
-/// ECMAScript `parseInt(string, radix)`.
 pub fn parse_integer(input: &str, radix: f64) -> f64 {
     let trimmed = input.trim_start_matches(space).as_bytes();
     let (negative, rest) = split_sign(trimmed);

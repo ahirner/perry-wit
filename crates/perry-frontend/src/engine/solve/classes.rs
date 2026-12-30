@@ -196,8 +196,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(instance)
     }
 
-    /// An instance can be held as the built-in class that it extends, whose objects have one type.
-    /// The members of its own class are edits of that type.
     fn override_builtin(&mut self, class: ClassId) {
         let classes: Vec<_> = std::iter::once(class)
             .chain(self.index.ancestry(class))
@@ -378,7 +376,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let constructor = (cinfo.ctor)
             .map(|template| activate(template, CaptureOwner::None))
             .transpose()?;
-        // The constructor's parameters hold what the initializers capture.
         let scope = constructor.map_or(CaptureOwner::None, CaptureOwner::Instance);
         let initializer = (cinfo.field_init)
             .map(|template| activate(template, scope))

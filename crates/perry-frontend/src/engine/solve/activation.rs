@@ -15,7 +15,6 @@ pub(super) struct ActivationState {
 enum KeySource {
     Named,
     Computed,
-    /// A list that selects what JSON serializes, which omits functions.
     Listed,
 }
 
@@ -205,7 +204,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The built-in members of which `key` can name some.
     pub(super) fn builtin_members(
         &self,
         key: Property,
@@ -218,7 +216,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Records that `reader` observes `observed` of the members at `homes` that `key` can name.
     fn record_builtin_reads(
         &mut self,
         reader: InstanceId,
@@ -377,7 +374,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .intersects(Homes::of(&[Home::ErrorPrototype]))
     }
 
-    /// Whether an edit can give any object a property that hides the built-in one.
     pub(super) fn protocol_write(&mut self, reader: InstanceId, key: Property) -> bool {
         self.facts
             .published(self.types, reader, Reach::Named, Probe::Member(key))
@@ -390,7 +386,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A write to an unknown object can reach every object that dynamic code reaches.
     pub(super) fn reshape_dynamic(&mut self, needs: property::Needs) {
         let needs = self.dynamic_needs.join(needs);
         if needs == self.dynamic_needs {

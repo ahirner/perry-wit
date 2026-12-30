@@ -13,7 +13,6 @@ impl Implementations {
         &&& out == (self.allows(generic, variant) && self.allows(variant, variant))
         &&& forall |f: u32| #[trigger] z.runs(f) == if out && f == generic { variant } else { self.runs(f) }
     }
-    /// The functions run themselves, so two calls that run the same function link one.
     pub(crate) open(super) spec fn implements(self, functions: Set<u32>) -> bool { forall |f: u32| #[trigger] functions.contains(f) ==> self.runs(f) == f }
     pub(crate) open(super) spec fn visited(self, linked: Set<u32>, a: Set<u32>, z: Set<u32>, call: u32, out: Option<u32>) -> bool {
         &&& self.implements(z) && (linked.contains(self.runs(call)) || z.contains(self.runs(call)))

@@ -1,4 +1,3 @@
-//! The length and the number-keyed properties of compiled arrays.
 use super::*;
 
 /// Truncate sparse override entries in `graph` above `length`, stopping above the highest

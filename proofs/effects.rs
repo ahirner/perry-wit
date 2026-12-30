@@ -3,7 +3,6 @@ use crate::adapters::Idx;
 broadcast use { crate::law::pop_set, crate::law::insert_keeps, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len, Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_contains_after_push };
 type Owed = (InstanceId, Write, When);
 pub(super) closed spec fn passed(args: Seq<Actual>, position: u32) -> Actual { if position < args.len() { args[position as int] } else { unknown() } }
-/// One of the writes is the given one, or unknown code that can do the same.
 pub(super) closed spec fn covered(held: Seq<Write>, write: Write) -> bool { held.contains(write) || !write.supplied() && held.contains(Write::Reentry) }
 impl Call {
     pub(super) closed spec fn passes(self, write: Write) -> Option<Write> {
@@ -49,18 +48,15 @@ impl Effects {
     }
     spec fn met(self, x: Owed) -> bool { self.covers(x.0, x.1, x.2) }
     spec fn meets(self, pending: Set<Owed>, x: Owed) -> bool { self.met(x) || pending.contains(x) }
-    /// Each function lists its calls, and every id names a function or a call.
     spec fn linked(self, pending: Set<Owed>) -> bool {
         &&& forall |c: usize| c < self.calls@.len() ==> (#[trigger] self.calls@[c as int]).caller.at() < self.size() && self.calls@[c as int].callee.at() < self.size() && self.of(self.calls@[c as int].callee).callers@.contains(c)
         &&& forall |f: InstanceId, i: int| #![trigger self.of(f).callers@[i]] #![trigger self.functions@[f.at() as int].callers@[i]] f.at() < self.size() && 0 <= i < self.of(f).callers@.len() ==> self.of(f).callers@[i] < self.calls@.len() && self.calls@[self.of(f).callers@[i] as int].callee == f
         &&& forall |x: Owed| #[trigger] pending.contains(x) ==> x.0.at() < self.size()
     }
-    /// What a function writes, its callers write too, except for what is pending.
     spec fn owes(self, pending: Set<Owed>) -> bool {
         &&& self.linked(pending)
         &&& forall |c: usize, w: Write, t: When| c < self.calls@.len() && #[trigger] self.of(self.calls@[c as int].callee).at(t).contains(w) ==> (self.calls@[c as int].owes(w, t) matches Some(x) ==> self.meets(pending, x))
     }
-    /// The same, except for the calls of a function whose new write its callers do not know yet.
     spec fn owes_but(self, f: InstanceId, write: Write, when: When, pending: Set<Owed>) -> bool {
         forall |c: usize, w: Write, t: When| c < self.calls@.len() && #[trigger] self.of(self.calls@[c as int].callee).at(t).contains(w) && !(self.calls@[c as int].callee.at() == f.at() && w == write && t == when) ==> (self.calls@[c as int].owes(w, t) matches Some(x) ==> self.meets(pending, x))
     }

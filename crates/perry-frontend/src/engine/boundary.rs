@@ -397,8 +397,6 @@ impl<'h> ModuleIndex<'h> {
         self.view(template)
     }
 
-    /// Whether the function belongs to a module whose typed reads of built-in members stand for
-    /// the originals, as Node's own modules keep them.
     pub(super) fn keeps_originals(&self, template: TemplateId) -> bool {
         self.enclosing_function(template).embedded && !self.in_runtime(template)
     }

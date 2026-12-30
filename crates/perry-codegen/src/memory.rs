@@ -580,8 +580,6 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Before `op`: clear dead frame slots and collect when due, unless the callee checks itself or
-    /// an array write checks where it grows the array.
     pub(super) fn safe_point(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
         let collection = self.collection(ctx, op);
         if collection == Collection::None {

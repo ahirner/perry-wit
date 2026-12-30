@@ -1,4 +1,3 @@
-//! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
     BitSet, Callee, ChildPairs, ClassInstId, Idx, IdxVec, Layout, ObjectId, ObjectProp,
     PropertiesId, Ty, TyKind, TypeContext, TypeTable,
@@ -6,7 +5,6 @@ use super::{
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};
 
-/// Reads and changes of types that name objects, in the order in which they happened.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::engine) enum Access {
     Read(Ty),
@@ -14,16 +12,11 @@ pub(in crate::engine) enum Access {
 }
 
 struct Object {
-    /// `None` until the object receives a value.
     layout: Option<Layout>,
     ty: Ty,
-    /// The declared type, whose slots check a dynamic value.
     annotation: Ty,
-    /// Every value of one declared record type is this object.
     shared: bool,
-    /// Code changes the record in place or takes it out of a box. A variant can do neither.
     keeps_record: bool,
-    /// The machine record, with the fields of every object that meets this one in a slot.
     carrier: Option<PropertiesId>,
 }
 
@@ -31,16 +24,12 @@ struct Object {
 pub(super) struct Objects {
     rows: IdxVec<ObjectId, Object>,
     incoming: Vec<(Ty, Layout)>,
-    /// Unions whose members became one with others before they were interned.
     pub(super) stale: Vec<Ty>,
     settling: bool,
     pub(super) outgrown: Vec<Ty>,
-    /// The layout of these objects never changes.
     functions: HashMap<Callee, Ty>,
-    /// The object that every value of a declared record type is.
     declared: IdxVec<Ty, Option<Ty>>,
     accesses: RefCell<Vec<Access>>,
-    /// A write joins the types that slots hold. Its result does not depend on them.
     writing: Cell<bool>,
     epoch: Cell<u32>,
 }
@@ -138,7 +127,6 @@ impl TypeTable {
         }
     }
 
-    /// Whether the machine layout of `ty` is a record, which alone can hold itself.
     pub(crate) fn has_record(&self, ty: Ty) -> bool {
         self.closed_record(ty).is_some() || self.class_of(ty).is_some()
     }
@@ -157,13 +145,11 @@ impl TypeTable {
         self.objects.rows[self.object_of(ty)?].carrier
     }
 
-    /// Whether two types can name one object.
     pub(in crate::engine) fn pairs(&self, ty: Ty, object: Ty) -> bool {
         (self.layout(ty).zip(self.layout(object)))
             .is_some_and(|(left, right)| self.describe_one_object(left, right))
     }
 
-    /// The unions that name objects.
     pub(in crate::engine) fn unions(&self) -> Vec<Ty> {
         (self.entries.iter_enumerated())
             .filter(|&(ty, info)| {
@@ -219,7 +205,6 @@ impl TypeTable {
         }
     }
 
-    /// Values of either declared type can be the object, so each of its slots has both types.
     fn join_annotations(&mut self, object: Ty, other: Ty) {
         let held = self.annotation(object);
         if held == other || other == Ty::OPEN {
@@ -298,7 +283,6 @@ impl TypeTable {
         (self.object_of(ty)).is_some_and(|object| self.objects.rows[object].keeps_record)
     }
 
-    /// Join `layout` into the object that `ty` names.
     pub(in crate::engine) fn store(&mut self, ty: Ty, layout: Layout) {
         debug_assert!(
             self.object_of(ty).is_some(),
@@ -320,7 +304,6 @@ impl TypeTable {
         self.objects.writing.replace(writing)
     }
 
-    /// The element slot of an array object.
     pub(in crate::engine) fn element_slot(&self, ty: Ty) -> Option<Ty> {
         match self.objects.layout(self.object_of(ty)?) {
             Some(Layout::Array(slot)) => Some(self.canonical(slot)),
@@ -328,22 +311,18 @@ impl TypeTable {
         }
     }
 
-    /// Make the objects one that two types name in the same place. Returns whether there were
-    /// two.
     pub(in crate::engine) fn connect(&mut self, left: Ty, right: Ty) -> bool {
         let merged = self.write(|types| types.connect_slots(left, right));
         self.settle();
         merged
     }
 
-    /// Whether the description `ty` names an object that belongs to no declaration.
     pub(in crate::engine) fn names_new_object(&self, ty: Ty) -> bool {
         self.reaches(ty, Self::form, &mut |types, ty| {
             types.names_object(ty) && types.object_of(ty).is_some() && !types.is_shared(ty)
         })
     }
 
-    /// Make two objects one, whatever their layouts are so far.
     pub(in crate::engine) fn unite(&mut self, left: Ty, right: Ty) {
         self.link(left, right);
         self.settle();
@@ -377,7 +356,6 @@ impl TypeTable {
         merged
     }
 
-    /// Whether two objects that meet in one slot are one object. Other objects stay choices.
     pub(super) fn describe_one_object(&self, left: Layout, right: Layout) -> bool {
         match (left, right) {
             (Layout::Tuple(a), Layout::Tuple(b)) => {
@@ -406,7 +384,6 @@ impl TypeTable {
         }
     }
 
-    /// Whether two slots hold literals that exclude each other, as the tags of two choices do.
     fn excludes(&self, left: Ty, right: Ty) -> bool {
         let [left, right] = [left, right].map(|ty| self.alternatives(ty));
         let literal = |&ty: &Ty| {
@@ -418,7 +395,6 @@ impl TypeTable {
         left.iter().chain(right).all(literal) && !left.iter().any(|ty| right.contains(ty))
     }
 
-    /// The object among the first `count` members that is one object with `ty`.
     pub(super) fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> Option<Ty> {
         let layout = self.objects.layout(self.object_of(ty)?)?;
         (members[..count].iter().copied()).find(|&member| {
@@ -428,7 +404,6 @@ impl TypeTable {
         })
     }
 
-    /// Returns whether there were two objects.
     pub(super) fn link(&mut self, left: Ty, right: Ty) -> bool {
         let (Some(left), Some(right)) = (self.object_of(left), self.object_of(right)) else {
             return false;
@@ -493,7 +468,6 @@ impl TypeTable {
         self.objects.settling = false;
     }
 
-    /// The layout of an object, whose slots name merged objects by their one type.
     fn current_layout(&mut self, object: ObjectId) -> Option<Layout> {
         let layout = self.objects.rows[object].layout?;
         let current = self.map_layout(layout, |types, slot| types.canonical(slot));
@@ -514,7 +488,6 @@ impl TypeTable {
         std::mem::take(accesses)
     }
 
-    /// Whether `ty` or anything that its objects hold satisfies `test`.
     pub(crate) fn holds(&self, ty: Ty, test: &mut impl FnMut(&Self, Ty) -> bool) -> bool {
         self.reaches(ty, Self::kind, test)
     }

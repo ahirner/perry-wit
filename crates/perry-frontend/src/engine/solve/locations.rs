@@ -1,6 +1,5 @@
 use super::{Fact, Facts, LocId, Ty, TypeTable};
 
-/// What the slots of variables and results hold. Only this module changes their types.
 impl Facts {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).has(loc), ensures final(self).grows(old(self), final(types).objects.outgrown@, loc, value), final(self).tells(old(self), final(types), loc)))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) -> bool {

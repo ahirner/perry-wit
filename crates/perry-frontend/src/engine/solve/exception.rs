@@ -21,7 +21,6 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// An object that replaces another is observed where the other was.
     pub(super) fn forward_payload(&mut self, ty: Ty) {
         let current = self.types.canonical(ty);
         if current != ty && self.payload_uses.get(&ty) == Some(&PayloadUse::Observed) {
