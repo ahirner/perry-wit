@@ -190,6 +190,15 @@ impl Effect {
                         };
                         q.push(Fact::Consume(b.local(base), lookup));
                     }
+                    Expression::Realm(_, name) => q.push(Fact::Consume(
+                        b.local(r),
+                        Use::Select(
+                            group,
+                            Key::Fixed(Property::Field(name)),
+                            Part::Data,
+                            Port::Write(b.local(r)),
+                        ),
+                    )),
                     Expression::Run(Routine::DefineProperty, x, Some(k), Some(d)) => {
                         q.push(Fact::Consume(
                             b.local(x),
