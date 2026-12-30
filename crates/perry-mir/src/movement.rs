@@ -29,7 +29,11 @@ pub enum Payload {
 pub enum Packing {
     Alias,
     RecoverInteger(Movement),
-    Open(Movement, Option<TypeHandle>),
+    Open {
+        read: Movement,
+        graph: Option<TypeHandle>,
+        number: Option<TypeHandle>,
+    },
     Dynamic,
     Change {
         from: Carrier<TypeHandle>,
@@ -60,25 +64,36 @@ impl Movement {
         types: &RegisterTypes,
         access: &crate::site::Access<T>,
     ) -> Option<Packing> {
-        if self.source == types.dynamic
-            && self.target != types.dynamic
-            && self.target != types.never
-        {
-            let number = if self.target == types.integer {
-                Some(types.number)
-            } else {
-                None
-            };
-            Some(Packing::Open(self, number))
-        } else if matches!(access, crate::site::Access::Direct)
+        if matches!(access, crate::site::Access::Direct)
             && self.source == types.number
             && self.target == types.integer
             && self.source != self.target
+            && self.source != types.dynamic
         {
-            Some(Packing::RecoverInteger(self))
-        } else {
-            self.packing(layouts, types)
+            return Some(Packing::RecoverInteger(self));
         }
+        let direct = self.packing(layouts, types);
+        if self.target == types.never
+            || self.target == types.dynamic
+            || (self.source != types.dynamic && direct.is_some())
+        {
+            return direct;
+        }
+        let graph = if self.source == types.dynamic {
+            None
+        } else {
+            Some(types.dynamic)
+        };
+        let number = if self.target == types.integer {
+            Some(types.number)
+        } else {
+            None
+        };
+        Some(Packing::Open {
+            read: self,
+            graph,
+            number,
+        })
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.preserves(*layouts,*types,out)))]
@@ -226,7 +241,11 @@ impl Packing {
     pub fn write<W: Write>(self, mut w: W, v: W::Value, target: TypeHandle) -> Option<W::Value> {
         #[cfg(verus_keep_ghost)]
         proof_decl! { reveal_with_fuel(Bits::read,3); reveal_with_fuel(Step::perform,3); }
-        if let Self::Open(_, number) = self {
+        if let Self::Open { graph, number, .. } = self {
+            let v = match graph {
+                Some(t) => w.apply(Step::Graph(t), v),
+                None => v,
+            };
             return Some(w.apply(Step::Open(target, number), v));
         }
         if let Self::RecoverInteger(_) = self {

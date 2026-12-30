@@ -347,7 +347,7 @@ op_schema! {
     name = "perry.wit_result";
     format = "$0 ` : ` type($0)";
     constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
-    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| crate::JsonSchema::supports_descriptor(ctx, ty));
+    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| crate::JsonSchema::supports_result(ctx, ty));
     error = IntrinsicErr::Signature("wit_result".into());
     check_before Ty::Json.matches(ctx, source.get_type(ctx)) => IntrinsicErr::Signature("wit_result".into());
 }

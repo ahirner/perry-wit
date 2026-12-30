@@ -94,8 +94,13 @@ impl Packing {
             Packing::Alias if x.ty==t=>Some(x),
             Packing::Dynamic=>Some(Step::Graph(t).perform(x)),
             Packing::RecoverInteger(m) if m.source==x.ty && m.target==t && x.bits is Float=>Some(Step::Integer(t).perform(x)),
-            Packing::Open(m,n) if m.source==x.ty && m.target==t && (x.bits matches Graph(v) && !(*v is Fault || *v is Bypass)
-                && (n is None || *v is Small || *v is Float))=>Some(Step::Open(t,n).perform(x)),
+            Packing::Open{read,graph,number} if read.source==x.ty && read.target==t=>{
+                let g=match graph{Some(h)=>Step::Graph(h).perform(x),None=>x};
+                if g.bits matches Graph(v) && !(*v is Fault || *v is Bypass)
+                    && (number is None || *v is Small || *v is Float) {
+                    Some(Step::Open(t,number).perform(g))
+                } else {None}
+            },
             Packing::Change{from,into,payload} if from.absent.le(into.absent)
                 && (from.absent is Some || from.present==x.ty) && (into.absent is Some || into.present==t)=>{
                 let accepted=match x.bits {
@@ -124,7 +129,7 @@ impl Packing {
         let back=Movement{source:t,target:x.ty};
         let restores=|p:Packing|p.output(y,x.ty) matches Some(v) && v.bits==x.bits;
         &&& y.ty==t && self.output(x,t)==Some(y) && y.bits.read()==x.bits.read()
-        &&& self is Dynamic ==> restores(Packing::Open(back,None))
+        &&& self is Dynamic ==> restores(Packing::Open{read:back,graph:None,number:None})
         &&& (self matches Packing::Change{payload:Payload::Number,..} && !(x.bits is Missing))
             ==> restores(Packing::RecoverInteger(back))
     }
@@ -196,7 +201,8 @@ impl Movement {
     }
 
     pub open spec fn projection(self,r:RegisterTypes)->Packing {
-        Packing::Open(self,if self.target==r.integer{Some(r.number)}else{None})
+        Packing::Open{read:self,graph:if self.source==r.dynamic {None}else{Some(r.dynamic)},
+            number:if self.target==r.integer{Some(r.number)}else{None}}
     }
 
     pub open spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,p:Option<Packing>)->bool {
@@ -213,7 +219,7 @@ impl Movement {
         let b=t.present;
         match x {
             None=>f.absent.le(t.absent) ==> forall |p:Payload| !#[trigger] p.carries(l,r,a,b),
-            Some(Packing::RecoverInteger(_)|Packing::Open(..))=>false,
+            Some(Packing::RecoverInteger(_)|Packing::Open{..})=>false,
             Some(Packing::Dynamic)=>self.target==r.dynamic,
             Some(Packing::Change{from,into,payload})=>from==f && into==t && f.absent.le(t.absent) && payload.carries(l,r,a,b),
             _=>true,

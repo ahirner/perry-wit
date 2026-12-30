@@ -33,12 +33,17 @@ pub enum JsonSchema {
 enum Usage {
     Box,
     Graph,
+    Wire,
     Cursor,
 }
 
 impl JsonSchema {
     pub fn supports_descriptor(ctx: &Context, root: TypeHandle) -> bool {
         Self::supports_input(ctx, root, Usage::Graph)
+    }
+
+    pub(crate) fn supports_result(ctx: &Context, root: TypeHandle) -> bool {
+        Self::supports_input(ctx, root, Usage::Wire)
     }
 
     pub fn supports_boxing(ctx: &Context, root: TypeHandle) -> bool {
@@ -72,7 +77,7 @@ impl JsonSchema {
 
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {
         crate::nested_types(ctx, [root]).all(|ty| {
-            if usage == Usage::Graph
+            if matches!(usage, Usage::Graph | Usage::Wire)
                 && crate::typed::<RecordType>(ctx, ty)
                     .is_some_and(|r| matches!(r.deref(ctx).kind(), RecordKind::Iterable(_)))
             {
@@ -95,7 +100,11 @@ impl JsonSchema {
                 ) => true,
                 Some(Self::Value) => true,
                 Some(Self::Empty) => usage != Usage::Cursor,
-                Some(Self::Integer(domain)) => usage == Usage::Box || domain.bits() == 64,
+                Some(Self::Integer(domain)) => {
+                    usage == Usage::Box
+                        || domain.bits() == 64
+                        || (usage == Usage::Graph && domain.signed() && domain.bits() == 32)
+                }
                 Some(Self::Dictionary { .. }) => usage != Usage::Cursor,
                 Some(Self::Record(record)) => {
                     let record = record.deref(ctx);

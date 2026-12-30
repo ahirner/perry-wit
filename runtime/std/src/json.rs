@@ -753,8 +753,15 @@ pub(crate) unsafe extern "C" fn std_json_require_number(value: *mut u8) -> f64 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_to_i64(value: Json) -> i64 {
-    json_integer(value)
+pub(crate) extern "C" fn std_json_to_i64(value: Json, width: u32) -> i64 {
+    match width {
+        32 => i64::from(json_integer::<i32>(value)),
+        64 => json_integer(value),
+        _ => {
+            raise(TYPE_ERROR, static_text!(descriptor::SCHEMA_MISMATCH));
+            0
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
