@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use swc_common::SyntaxContext;
 use swc_ecma_visit::{Visit, VisitWith};
 
-/// Web globals implemented in TypeScript. A free reference to one of [GLOBAL_NAMES] in any module
-/// reads the export of that name.
+/// Web globals implemented in TypeScript. A free reference to one of [GLOBAL_VALUES] or
+/// [GLOBAL_TYPES] in any module reads the export of that name.
 pub(super) const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("../web/globals.ts"));
-const GLOBAL_NAMES: [&str; 3] = ["Event", "EventTarget", "PromiseWithResolvers"];
+const GLOBAL_VALUES: [&str; 2] = ["Event", "EventTarget"];
+const GLOBAL_TYPES: [&str; 1] = ["PromiseWithResolvers"];
 
 /// The property a static member read names: `object.name` or `object["name"]`.
 pub(crate) fn static_name(prop: &ast::MemberProp) -> Option<&str> {
@@ -47,13 +48,13 @@ pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalR
             if self.free(&member.obj, "globalThis").is_some() {
                 match &member.prop {
                     ast::MemberProp::Ident(prop) => {
-                        if let Some(&name) = GLOBAL_NAMES.iter().find(|&&n| n == prop.sym.as_ref())
+                        if let Some(&name) = GLOBAL_VALUES.iter().find(|&&n| n == prop.sym.as_ref())
                         {
                             self.refs.on_global_this.insert(name);
                         }
                     }
                     ast::MemberProp::Computed(c) => {
-                        self.refs.on_global_this.extend(GLOBAL_NAMES);
+                        self.refs.on_global_this.extend(GLOBAL_VALUES);
                         c.visit_with(self);
                     }
                     ast::MemberProp::PrivateName(_) => {}
@@ -67,18 +68,21 @@ pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalR
                 match bin.left.as_ref() {
                     ast::Expr::Lit(ast::Lit::Str(s)) => {
                         if let Some(&name) =
-                            GLOBAL_NAMES.iter().find(|&&n| s.value.as_str() == Some(n))
+                            GLOBAL_VALUES.iter().find(|&&n| s.value.as_str() == Some(n))
                         {
                             self.refs.on_global_this.insert(name);
                         }
                     }
-                    _ => self.refs.on_global_this.extend(GLOBAL_NAMES),
+                    _ => self.refs.on_global_this.extend(GLOBAL_VALUES),
                 }
             }
             bin.visit_children_with(self);
         }
         fn visit_ident(&mut self, id: &ast::Ident) {
-            if id.ctxt == self.free_ctxt && GLOBAL_NAMES.contains(&id.sym.as_ref()) {
+            let name = id.sym.as_ref();
+            if id.ctxt == self.free_ctxt
+                && (GLOBAL_VALUES.contains(&name) || GLOBAL_TYPES.contains(&name))
+            {
                 self.refs.free.insert(id.to_id());
             }
         }

@@ -138,7 +138,7 @@ console.log(stringFunction === String, stringFunction(42), stringFunction(), str
 globalThis.Number;
 const fiberKey = "~fiber";
 (globalThis as any)[fiberKey] = { context: 7 };
-console.log("global-object", "parseInt" in globalThis, (globalThis as any)["parseFloat"]("2.5"),
+console.log("global-object", "parseInt" in globalThis, "PromiseWithResolvers" in globalThis, (globalThis as any)["parseFloat"]("2.5"),
   (globalThis as any)["parseInt"] === Number.parseInt, (globalThis as any)[fiberKey].context,
   new Date(0) instanceof globalThis.Date, (globalThis as any)["~missing"]?.context);
 
