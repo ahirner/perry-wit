@@ -431,8 +431,30 @@ impl<'h> Solver<'h, '_> {
                         if matches!(self.types.widened(self.operand(length)), Ty::NUMBER | Ty::INT32)) =>
             {
                 self.leave_holes(at, expr, ty);
+                self.outgrow_elements(at, (expr, ty), self.spelled_number(&args[0]));
             }
             _ => {}
+        }
+    }
+
+    fn spelled_number(&self, expr: &'h Expr) -> Option<f64> {
+        let initializer = match expr {
+            Expr::LocalGet(id) => (self.index.local_idx(*id))
+                .filter(|&local| !self.index.locals.rows[local].reassigned())
+                .and_then(|local| self.heap.initializers.get(&local).copied()),
+            _ => None,
+        };
+        hir_compat::spelled_number(initializer.unwrap_or(expr))
+    }
+
+    /// Compiled arrays end at the longest dense length. An array that is certain to get a longer
+    /// one is created as a dynamic array, which keeps its far elements as properties.
+    fn outgrow_elements(&mut self, at: At, array: (&Expr, Ty), length: Option<f64>) {
+        let dense = perry_mir::dense_lengths().upper as f64;
+        if length.is_some_and(|length| dense < length && length <= f64::from(u32::MAX))
+            && (self.type_may_be_array(array.1) || self.is_boxed(array.1))
+        {
+            self.edit(at, array, (Change::Descriptor, Property::Element), None);
         }
     }
 
@@ -627,6 +649,14 @@ impl<'h> Solver<'h, '_> {
             self.record_write(at, Write::Reentry);
         }
         let Some(value) = value else { return };
+        let length = match key {
+            hir_compat::MemberKey::Computed(index, _) => {
+                self.spelled_number(index).map(|i| i + 1.0)
+            }
+            hir_compat::MemberKey::Named("length", _) => self.spelled_number(value.0),
+            hir_compat::MemberKey::Named(..) => None,
+        };
+        self.outgrow_elements(at, (object, receiver), length);
         if matches!(resolution, Some(SiteResolution::Accessor(_))) {
             return;
         }

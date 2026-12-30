@@ -124,6 +124,29 @@ pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
     .map(|i| i as usize)
 }
 
+/// The number that constant arithmetic spells, to choose a layout and never to replace the value.
+pub(crate) fn spelled_number(expr: &Expr) -> Option<f64> {
+    use perry_hir::ir::BinaryOp::{Add, Mul, Pow, Sub};
+    let (op, left, right) = match expr {
+        Expr::Number(n) => return Some(*n),
+        Expr::Integer(n) => return Some(*n as f64),
+        Expr::String(name) => return perry_mir::array_index(name.as_bytes()).map(f64::from),
+        Expr::MathPow(base, exponent) => (Pow, base, exponent),
+        Expr::Binary {
+            op, left, right, ..
+        } => (*op, left, right),
+        _ => return None,
+    };
+    let (left, right) = (spelled_number(left)?, spelled_number(right)?);
+    match op {
+        Add => Some(left + right),
+        Sub => Some(left - right),
+        Mul => Some(left * right),
+        Pow => Some(left.powf(right)),
+        _ => None,
+    }
+}
+
 fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
     match expr {
         Expr::Compare {

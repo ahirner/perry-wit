@@ -42,7 +42,8 @@ mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
 pub(crate) use iteration::{
-    Availability, Binding, Iteration, Locals, RecordExpr, is_destructured_literal, tuple_position,
+    Availability, Binding, Iteration, Locals, RecordExpr, is_destructured_literal, spelled_number,
+    tuple_position,
 };
 mod streams;
 mod timers;

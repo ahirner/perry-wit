@@ -554,9 +554,6 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
     let level = crate::weak::integrity(array.value());
     match key {
         ArrayKey::Element(index) => {
-            if !has_room(array, index) {
-                return false;
-            }
             let graph = existing_storage(array.value());
             if let Some(member) = array_member(graph, index) {
                 let flags = unsafe { object::attributes(graph, member) };
@@ -578,6 +575,9 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
                 if let Some(frozen) = frozen {
                     perry_rt_sys::raise(TYPE_ERROR, messages::text(frozen));
                 }
+                return false;
+            }
+            if !has_room(array, index) {
                 return false;
             }
             if !array.store_dense(index, value) {

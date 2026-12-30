@@ -82,6 +82,18 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   member[below] = 4;
   console.log("sparse-fields", first === field, second === member, first[below], second[below]);
 }
+{
+  const last = 2 ** 32 - 2;
+  function shape(values: any[]) { return [values.length, last in values, values[last], Object.keys(values).join()].join(" "); }
+  function extend(values: string[]) { values.length = 4294967295; return values.push(); }
+  const far = [5, 6], full: string[] = ["a"], sized = new Array<number>(4294967295);
+  far[last] = 7;
+  console.log("far-elements", shape(far), far.indexOf(7, last - 3), far.lastIndexOf(7), far.slice(-2).length, far.at(-1), Object.hasOwn(far, last - 1));
+  far.length = 1;
+  console.log("far-truncated", shape(far), JSON.stringify(far), far.push(8), far.join());
+  console.log("far-lengths", extend(full), shape(full), shape(sized));
+  try { full.push("b"); } catch (error) { console.log("far-push", (error as Error).name, shape(full), (full as any)[last + 1]); }
+}
 console.log('materialized', Object.keys([...sparse]).join(','), Object.keys(Array.from(sparse)).join(','));
 console.log('reverse', JSON.stringify(sparse.toReversed()), Object.keys(sparse.toReversed()).join(','));
 console.log('sorted', JSON.stringify(sparse.toSorted((a, b) => (a ?? 0) - (b ?? 0))), Object.keys(sparse.toSorted()).join(','));
