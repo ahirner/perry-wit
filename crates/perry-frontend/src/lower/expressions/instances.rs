@@ -65,6 +65,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let (Some(value), Some(ty)) = (value, site.narrowed) else {
                 return Ok(value);
             };
+            if ty == Ty::NEVER {
+                return Ok(Some(b.never_value(ctx)));
+            }
             let target = b.shapes.resolved_binding(ty)?.carrier;
             // A guard can take an object out of a box, select a tagged payload or remove absence.
             // It cannot change an array's element layout or reinterpret another object.

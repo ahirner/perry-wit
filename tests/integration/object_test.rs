@@ -369,7 +369,9 @@ export function run() {
     const aliases = [f, f];
     function make() { return () => 1; }
     const fresh = [make(), make()];
-    return Object.is(aliases[0], aliases[1]) && !Object.is(fresh[0], fresh[1]) ? 0 : 4;
+    if (!Object.is(aliases[0], aliases[1]) || Object.is(fresh[0], fresh[1])) return 4;
+    var compare = (left: number, right: number) => left - right;
+    return [2, 1].sort(compare)[0] === 1 ? 0 : 5;
 }
 "#,
         &[("run", &[], 0.0)],

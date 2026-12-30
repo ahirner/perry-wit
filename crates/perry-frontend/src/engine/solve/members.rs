@@ -94,10 +94,12 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn narrow_read(&mut self, inst: InstanceId, expr: &Expr, narrowed: Ty) -> Result<()> {
         let present = self.types.strip_nullish(narrowed).0;
-        if !matches!(
-            self.types.kind(present),
-            TyKind::Void | TyKind::Bottom | TyKind::Never
-        ) {
+        if narrowed == Ty::NEVER
+            || !matches!(
+                self.types.kind(present),
+                TyKind::Void | TyKind::Bottom | TyKind::Never
+            )
+        {
             self.site_mut(inst, expr)?.narrowed = Some(narrowed);
         }
         Ok(())
