@@ -1,5 +1,6 @@
 use crate::{Absence, adapters::{Kind, ObjectProp, float, form, items, ordered, props, root, settled, whole}, law::Order};
 verus! {
+broadcast use crate::adapters::built_in;
 pub(crate) enum Content {
     Undefined, Null, Boolean(bool), Number(u64), BigInt(int), String(TypeName), Symbol(nat), Regex(RegexShape),
     Caught(Box<Content>), Object(nat), Other(TyKind, nat),
@@ -14,7 +15,7 @@ impl Kind for TyKind {
     type Layout = Layout;
     open(crate) spec fn held(layout: Option<Layout>) -> Self { match layout { Some(l) => TyKind::Layout(l), None => TyKind::Bottom } }
     open(crate) spec fn built_in() -> Seq<Self> { INITIAL_KINDS@ }
-    open(crate) spec fn sound(self) -> bool { match self { TyKind::Union(l) => canonical(items(l)), TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => distinct(props(p)), _ => true } }
+    open(crate) spec fn sound(self) -> bool { match self { TyKind::Union(l) => items(l).len() > 1 && canonical(items(l)), TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => distinct(props(p)), _ => true } }
     open(crate) spec fn object(self) -> Option<ObjectId> { match self { TyKind::At(o) => Some(o), _ => None } }
     open(crate) spec fn same(a: Ty, b: Ty) -> bool {
         &&& forall |v: Content| #![trigger admits(a, v)] #![trigger admits(b, v)] admits(a, v) == admits(b, v)
@@ -51,17 +52,16 @@ pub(crate) open spec fn fits(ty: Ty, v: Content) -> bool decreases v, 0nat {
 pub(crate) open spec fn admits(ty: Ty, v: Content) -> bool decreases v, 1nat { exists |i: int| 0 <= i < alternatives(ty).len() && fits(#[trigger] alternatives(ty)[i], v) }
 pub(crate) open spec fn held(s: Seq<Ty>, v: Content) -> bool { exists |i: int| 0 <= i < s.len() && admits(#[trigger] s[i], v) }
 pub(crate) open spec fn within(a: Ty, b: Ty) -> bool { forall |v: Content| #![trigger admits(a, v)] #![trigger admits(b, v)] admits(a, v) ==> admits(b, v) }
+pub(crate) open spec fn widening(v: Content) -> bool { v is Number || v is Regex || v is Caught }
 pub(crate) open spec fn keeps(a: Seq<Ty>, b: Seq<Ty>) -> bool {
-    forall |v: Content| #![trigger held(a, v)] #![trigger held(b, v)] if held(a, v) { held(b, v) } else { held(b, v) && (v is Object || v is Other) ==> forall |w: Content| held(b, w) }
+    forall |v: Content| #![trigger held(a, v)] #![trigger held(b, v)] if held(a, v) { held(b, v) } else { held(b, v) && !widening(v) ==> forall |w: Content| held(b, w) }
 }
 pub(crate) open spec fn joins(a: Ty, b: Ty, j: Ty) -> bool { keeps(seq![a, b], seq![j]) && (j == Ty::BOTTOM ==> a == j && b == j) }
-
 pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { states matches Some(s) && (v is Undefined && !(s is Null) || v is Null && !(s is Undefined)) }
 pub(crate) open spec fn every(ty: Ty, p: spec_fn(TyKind) -> bool) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> p(kind_of(#[trigger] alternatives(ty)[i])) }
 pub(crate) open spec fn nullish(ty: Ty) -> bool { every(ty, |kind: TyKind| kind is Void || kind is Null) }
 pub(crate) open spec fn refers(ty: Ty) -> bool { !every(ty, |kind: TyKind| !kind.refers()) }
-pub(crate) open spec fn identified(v: Content) -> bool { !textual(v) && !(v is Symbol) }
-pub(crate) open spec fn textual(v: Content) -> bool { v is Undefined || v is Null || v is Boolean || v is Number || v is BigInt || v is String }
+pub(crate) open spec fn identified(v: Content) -> bool { v is Regex || v is Caught || v is Object || v is Other }
 pub(crate) open spec fn carries(v: Content, r: nat) -> bool decreases v { match v { Object(o) => o == r, Caught(thrown) => carries(*thrown, r), _ => false } }
 
 pub(crate) mod laws {

@@ -12,7 +12,7 @@ pub(super) fn boxed_reason(ty: Ty) -> Ty {
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out)))]
     pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        match immediate(self, self.canonical(a), self.canonical(b)) {
+        match immediate(self, a, b) {
             Some(joined) => joined,
             None => self.union(&[a, b]),
         }

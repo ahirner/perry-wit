@@ -1,32 +1,20 @@
 use super::{Ty, TyKind, TypeTable};
-use perry_mir::ValueKind;
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(j) ==> joins(a, b, j) && (scalar(a) && scalar(b) ==> scalar(j))))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types.now(a), types.now(b), out), out matches Some(j) ==> joins(a, b, j)))]
 pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
-    match (a, b) {
+    use TyKind::{Boolean, BooleanLiteral, Int32, Literal, Number, NumberLiteral, String};
+    let ((&a, left), (&b, right)) = (types.choices(a), types.choices(b));
+    match (left, right) {
         _ if a == b => Some(a),
-        (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
-        (Ty::NEVER, t) | (t, Ty::NEVER) => Some(t),
-        _ => {
-            let left = types.form(a);
-            let right = types.form(b);
-            match (left.scalar(), right.scalar()) {
-                (Some(ValueKind::Boolean), Some(ValueKind::Boolean)) => Some(left.widened(a)),
-                (Some(ValueKind::String), Some(ValueKind::String))
-                    if a == Ty::STRING || b == Ty::STRING =>
-                {
-                    Some(Ty::STRING)
-                }
-                (Some(ValueKind::Number), Some(ValueKind::Number)) => {
-                    Some(if left.fits_int32() && right.fits_int32() {
-                        Ty::INT32
-                    } else {
-                        Ty::NUMBER
-                    })
-                }
-                _ => None,
-            }
-        }
+        (TyKind::Bottom, _) => Some(b),
+        (_, TyKind::Bottom) => Some(a),
+        (TyKind::Never, _) => Some(b),
+        (_, TyKind::Never) => Some(a),
+        (String, Literal(_)) | (Literal(_), String) => Some(Ty::STRING),
+        (Boolean | BooleanLiteral(_), Boolean | BooleanLiteral(_)) => Some(Ty::BOOLEAN),
+        _ if left.fits_int32() && right.fits_int32() => Some(Ty::INT32),
+        (Number | Int32 | NumberLiteral(_), Number | Int32 | NumberLiteral(_)) => Some(Ty::NUMBER),
+        _ => None,
     }
 }
 

@@ -52,20 +52,10 @@ crates/perry-frontend/src/engine/solve/property.rs: replace || with && in Proper
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::count -> usize with 0 #1
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::count -> usize with 1 #1
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::retain with () #1
-crates/perry-frontend/src/engine/types/algebra.rs: delete match arm (Some(ValueKind::Boolean), Some(ValueKind::Boolean)) in immediate #1
-crates/perry-frontend/src/engine/types/algebra.rs: delete match arm (Some(ValueKind::Number), Some(ValueKind::Number)) in immediate #1
-crates/perry-frontend/src/engine/types/algebra.rs: delete match arm (Ty::NEVER, t) |(t, Ty::NEVER) in immediate #1
 crates/perry-frontend/src/engine/types/algebra.rs: delete match arm TyKind::Caught(thrown) in TypeTable::receivers #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace == with != in immediate #2
-crates/perry-frontend/src/engine/types/algebra.rs: replace == with != in immediate #3
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::can_be_thrown_as_is -> bool with true #1
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::converts_to_text -> bool with false #1
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::receivers -> Option<Ty> with None #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace immediate -> Option<Ty> with None #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace match guard a == Ty::STRING || b == Ty::STRING with false in immediate #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace match guard a == Ty::STRING || b == Ty::STRING with true in immediate #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace match guard a == b with false in immediate #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace || with && in immediate #1
 crates/perry-frontend/src/engine/types/arguments.rs: replace < with <= in parameters #1
 crates/perry-frontend/src/engine/types/fields.rs: replace == with != in Ty::is_nullish_or_never #1
 crates/perry-frontend/src/engine/types/fields.rs: replace Ty::is_nullish_or_never -> bool with false #1
@@ -88,10 +78,8 @@ crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layou
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Function(Callee::Body(f))) in TyKind::function #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Function(Callee::Constructor(_))) in TyKind::known_class #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Tuple(_) | Layout::Instance{..},) in TyKind::known_class #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Literal(_) in TyKind::widened #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Null in TyKind::known_class #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Number | Self::NumberLiteral(_) | Self::Int32 in TyKind::direct #1
-crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::NumberLiteral(_) in TyKind::widened #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Regex(_) in TyKind::known_class #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::String | Self::Literal(_) in TyKind::direct #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Symbol in TyKind::known_class #1
@@ -124,20 +112,9 @@ crates/perry-frontend/src/engine/types/records.rs: replace != with == in field_i
 crates/perry-frontend/src/engine/types/records.rs: replace TypeTable::closed_record -> Option<PropertiesId> with None #1
 crates/perry-frontend/src/engine/types/records.rs: replace TypeTable::writes -> bool with true #1
 crates/perry-frontend/src/engine/types/storage.rs: replace match guard !scalar with false in TypeTable::shared_storage #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm 0 in intern #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm 1 in intern #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm Some(ValueKind::Boolean) in Merged::absorb #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm Some(ValueKind::Number) in Merged::absorb #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm Some(ValueKind::String) in Merged::absorb #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm TyKind::Caught(reason) in Merged::absorb #1
 crates/perry-frontend/src/engine/types/unions.rs: delete match arm TyKind::Layout(Layout::Tuple(span)) in TypeTable::element #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm TyKind::Regex(shape) in Merged::absorb #1
 crates/perry-frontend/src/engine/types/unions.rs: replace && with || in reduce #1
 crates/perry-frontend/src/engine/types/unions.rs: replace += with *= in reduce #1
-crates/perry-frontend/src/engine/types/unions.rs: replace > with < in reduce #1
-crates/perry-frontend/src/engine/types/unions.rs: replace > with == in reduce #1
-crates/perry-frontend/src/engine/types/unions.rs: replace > with >= in reduce #1
-crates/perry-frontend/src/engine/types/unions.rs: replace Merged::absorb -> bool with false #1
 crates/perry-frontend/src/engine/types/unions.rs: replace reduce with () #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard a == b with false in Fact::joined #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard held.fits(common) with false in Fact::joined #1

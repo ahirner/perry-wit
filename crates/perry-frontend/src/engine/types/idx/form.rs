@@ -175,7 +175,7 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.widened(ty)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self == kind_of(ty), ensures ty.le(out), !(kind_of(out) matches (Self::Literal(_) | Self::NumberLiteral(_) | Self::BooleanLiteral(_)))))]
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,

@@ -1,5 +1,5 @@
 use super::{Layout, Ty, TyKind, TypeTable, algebra};
-use perry_mir::{RegexShape, ValueKind, join::Monotone};
+use perry_mir::{RegexShape, join::Monotone};
 
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == alternatives(self.now(ty))))]
@@ -83,26 +83,24 @@ struct Merged {
 }
 
 impl Merged {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(), single(ty), ensures final(self).valid(), final(self).absorbs(old(self), ty, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).valid(), single(ty), ensures final(self).absorbs(old(self), ty, out)))]
     fn absorb(&mut self, t: &mut TypeTable, ty: Ty) -> bool {
-        let kind = t.kind(ty);
-        let group = match kind.scalar() {
-            Some(ValueKind::Number) => &mut self.number,
-            Some(ValueKind::Boolean) => &mut self.boolean,
-            Some(ValueKind::String) => &mut self.string,
-            _ => {
-                match kind {
-                    TyKind::Regex(shape) => self.regex = self.regex.join(Some(shape)),
-                    TyKind::Caught(reason) => {
-                        self.caught = Some(match self.caught {
-                            Some(held) => t.join_reasons(held, reason),
-                            None => reason,
-                        });
-                    }
-                    _ => return false,
-                }
+        let group = match t.kind(ty) {
+            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => &mut self.number,
+            TyKind::Boolean | TyKind::BooleanLiteral(_) => &mut self.boolean,
+            TyKind::String | TyKind::Literal(_) => &mut self.string,
+            TyKind::Regex(shape) => {
+                self.regex = self.regex.join(Some(shape));
                 return true;
             }
+            TyKind::Caught(reason) => {
+                self.caught = Some(match self.caught {
+                    Some(held) => t.join_reasons(held, reason),
+                    None => reason,
+                });
+                return true;
+            }
+            _ => return false,
         };
         match algebra::immediate(t, *group, ty) {
             Some(joined) => {
@@ -129,7 +127,7 @@ impl Merged {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), ensures canonical(final(members)@), keeps(old(members)@, final(members)@)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), ensures canonical(final(members)@), keeps(old(members)@, final(members)@), forall |v: Content| #[trigger] held(final(members)@, v) ==> held(old(members)@, v) || widening(v) || old(members)@.len() > MAX_OBJECT_ARMS))]
 fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) {
     if matches!(members.first(), Some(&(Ty::OPEN | Ty::DYNAMIC))) {
         members.truncate(1);
