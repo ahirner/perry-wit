@@ -3,7 +3,7 @@ use crate::engine::{
     relation::Register,
     solve::{
         arithmetic::Expression,
-        issue::{Calculation, Domain},
+        issue::{ArithmeticWriter, Calculation, Domain, advance},
     },
 };
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
@@ -230,9 +230,10 @@ impl Code<'_> {
         calc: Calculation,
         position: Option<Value>,
         mut read: impl FnMut(&mut Context, Register) -> Result<Value>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<(Register, Value)>)> {
         use Expression::*;
         use UnaryOp::*;
+        let mut previous = None;
         let d = calc.domain;
         let v = match calc.expression {
             Magnitude(key) => {
@@ -336,7 +337,13 @@ impl Code<'_> {
                 let yes = self.truth(ctx, x);
                 self.invert(ctx, yes)
             }
-            Update(_, r, _) | Unary(_, r) => {
+            Update(op, r, prior) => {
+                let x = read(ctx, r)?;
+                let (before, after) = advance(&mut (self, &mut *ctx), op, d, x);
+                previous = Some((prior, before));
+                after
+            }
+            Unary(_, r) => {
                 let x = read(ctx, r)?;
                 let x = self.operand(ctx, x, d);
                 match calc.expression {
@@ -369,14 +376,26 @@ impl Code<'_> {
         } else {
             v
         };
-        checked(ctx, v, calc.result)
+        Ok((checked(ctx, v, calc.result)?, previous))
     }
     pub(super) fn advance(self, ctx: &mut Context, op: UpdateOp, x: Value) -> Value {
-        let one = self.literal(ctx, 1.);
-        let kind = match op {
-            UpdateOp::Increment => B::Add,
-            UpdateOp::Decrement => B::Sub,
-        };
-        put(self.block, mir::BinaryOp::new(ctx, kind, x, one), ctx)
+        advance(&mut (self, ctx), op, Domain::Number, x).1
+    }
+}
+
+impl ArithmeticWriter for (Code<'_>, &mut Context) {
+    type Value = Value;
+    fn operand(&mut self, x: Value, d: Domain) -> Value {
+        self.0.operand(self.1, x, d)
+    }
+    fn one(&mut self) -> Value {
+        self.0.literal(self.1, 1.)
+    }
+    fn binary(&mut self, kind: B, x: Value, one: Value) -> Value {
+        put(
+            self.0.block,
+            mir::BinaryOp::new(self.1, kind, x, one),
+            self.1,
+        )
     }
 }

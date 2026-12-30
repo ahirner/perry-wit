@@ -333,24 +333,16 @@ pub(super) fn body(
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Control(..) => unreachable!(),
             Effect::Compute(calc, r) => {
-                let expression = calc.expression;
-                let v = code.compute(ctx, calc, flow.position(), |ctx, k| {
+                let (v, previous) = code.compute(ctx, calc, flow.position(), |ctx, k| {
                     regs.read(block, ctx, k)
                 })?;
-                if let crate::engine::solve::arithmetic::Expression::Update(op, _, old) = expression
-                {
+                if let Some((old, before)) = previous {
                     regs.store(
                         old,
-                        checked(ctx, v, plan.registers[old as usize].site.storage)?,
+                        checked(ctx, before, plan.registers[old as usize].site.storage)?,
                     );
-                    let next = code.advance(ctx, op, v);
-                    regs.store(
-                        r,
-                        checked(ctx, next, plan.registers[r as usize].site.storage)?,
-                    );
-                } else {
-                    regs.store(r, v);
                 }
+                regs.store(r, v);
             }
             Effect::Allocate(r, init) => {
                 let t = plan.registers[r as usize].site.storage;

@@ -117,6 +117,22 @@ pub(super) enum Term {
     Call(InstanceId,TypeHandle),
     Start(InstanceId,TypeHandle),
 }
+pub(super) enum Action<V> {
+    Operand(Domain,V),
+    Numeric(V),
+    Unit(Domain),
+    Native(BinaryKind,V,V),
+    Change(bool,V),
+}
+pub(super) trait Trace: Sized {spec fn commands<V>(self)->Seq<(Action<V>,V)>;}
+pub(super) closed spec fn advances<W:Trace,V>(a:W,b:W,op:UpdateOp,d:Domain,x:V,out:(V,V))->bool {
+    use Action::*;
+    let (old,next)=out;
+    let kind=if op is Increment {BinaryKind::Add} else {BinaryKind::Sub};
+    let u=b.commands::<V>()[a.commands::<V>().len() as int+1].1;
+    b.commands() =~= a.commands()+if d is Dynamic {seq![(Numeric(x),old),(Change(op is Increment,old),next)]}
+        else {seq![(Operand(d,x),old),(Unit(d),u),(Native(kind,old,u),next)]}
+}
 impl Applied<'_> {
     pub(super) closed spec fn delivers(self,term:Term)->bool {
         let f=self.callee.owner;

@@ -9,7 +9,8 @@ use super::{
 use super::arithmetic::Expression;
 use crate::engine::relation::{InstanceId, OriginId, Place, Register};
 use crate::engine::types::{FuncIdentity, PropertiesId, TyKind};
-use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
+use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
+use perry_mir::BinaryKind;
 use perry_mir::capture::{self, Capture, Edge};
 use perry_mir::movement::{Layouts, Movement, Packing, Write};
 use pliron::r#type::TypeHandle;
@@ -140,6 +141,37 @@ pub(super) enum Domain {
     String,
     Direct,
     Dynamic,
+}
+
+#[cfg(not(verus_keep_ghost))]
+use std::marker::Sized as Trace;
+
+pub(super) trait ArithmeticWriter: Trace {
+    type Value: Copy;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((Action::Operand(d,x),out))))]
+    fn operand(&mut self, x: Self::Value, d: Domain) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((Action::Unit(Domain::Number),out))))]
+    fn one(&mut self) -> Self::Value;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures final(self).commands()==old(self).commands().push((Action::Native(op,x,y),out))))]
+    fn binary(&mut self, op: BinaryKind, x: Self::Value, y: Self::Value) -> Self::Value;
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(out=>
+    requires d is Number || d is Dynamic || d is BigInt,
+    ensures advances(*old(w),*final(w),op,d,x,out)))]
+pub(super) fn advance<W: ArithmeticWriter>(
+    w: &mut W,
+    op: UpdateOp,
+    d: Domain,
+    x: W::Value,
+) -> (W::Value, W::Value) {
+    let before = w.operand(x, d);
+    let one = w.one();
+    let kind = match op {
+        UpdateOp::Increment => BinaryKind::Add,
+        UpdateOp::Decrement => BinaryKind::Sub,
+    };
+    (before, w.binary(kind, before, one))
 }
 
 pub(super) struct Calculation {
