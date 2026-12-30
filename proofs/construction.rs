@@ -3,9 +3,6 @@ verus! {
 pub(super) closed spec fn valid(g:Option<&Recipes>)->bool {
     g matches Some(p) ==> hash_map_inv(p)
 }
-pub(super) open spec fn ready(s:Storage)->bool {
-    s matches Storage::Composite(_,Some(g)) ==> hash_map_inv(&*g.recipes)
-}
 spec fn follows(c:crate::records::Profile,g:Option<&Recipes>,k:Child)->bool {
     !c.1.contains(None) && c.1.contains(Some(k)) &&
         (g matches Some(p) && p@.contains_key(k.address()) &&
@@ -31,30 +28,6 @@ impl Product<'_> {
             Product::Joined(r,g)=>{let c=r.fields@[i]; v.0==c.key() && edge(c.profile(),g,v.1) && v.2==r.missing(i)},
         }
     }
-}
-pub(super) closed spec fn represents(b:Body,g:Option<&Recipes>,a:Shape)->bool {
-    match b {
-        Body::Cases(c)=> a matches Shape::Cases(s) && s@==c@,
-        Body::Promise(c)=>a matches Shape::Promise(e) && edge(c@,g,e),
-        Body::List(c)=> a matches Shape::List(e) && edge(c@,g,e),
-        Body::Values(v,r)=> if v@.len()==0 {a==Shape::Object(Product::Joined(&r,g))} else {
-            a matches Shape::Values(ts,p) && ts@==v@ && p.is_some()==(r.rows>0) && (p is Some ==> p.unwrap()==Product::Joined(&r,g))
-        }
-    }
-}
-pub(super) closed spec fn describes(s:Storage,a:Shape)->bool {
-    match s {
-        Storage::Typed(h)=> a==Shape::Known(h),
-        Storage::Fixed(Aggregate::Tuple(i))=>a==Shape::Tuple(i),
-        Storage::Fixed(Aggregate::Array(t))=>a==Shape::List(Edge::Type(t)),
-        Storage::Fixed(Aggregate::Record(id))=>a==Shape::Object(Product::Declared(id)),
-        Storage::Promise(value,_)=>a==Shape::Promise(Edge::Type(value)),
-        Storage::Composite(b,g)=> represents(*b,match g { Some(p)=>Some(&*p.recipes),None=>None },a),
-    }
-}
-
-impl Shape<'_> {
-    pub(super) open spec fn usable(self)->bool {(self matches Shape::Object(p) ==> p.ready()) && (self matches Shape::Values(_,Some(p)) ==> p.ready())}
 }
 /// Every i32 bit pattern denotes a value. A slot that also needs an
 /// absence marker can hold every one of those integers exactly in f64.
@@ -92,28 +65,35 @@ spec fn branches<I:Dictionary>(t:&TypeTable,ts:Seq<(Label,Option<Ty>)>,fs:Seq<(L
     forall |i:int| 0<=i<fs.len() ==> {let f=#[trigger] fs[i]; f.0==ts[i].0 &&
         match ts[i].1 { Some(x)=>f.1 matches Some(h) && I::assigned(t,Edge::Type(x),h),None=>f.1 is None }}
 }
-spec fn tags_match(t:&TypeTable,ts:Seq<Primitive>,fs:Seq<TypeHandle>,n:int)->bool {
+spec fn tags_match(t:&TypeTable,ts:Seq<crate::Primitive>,fs:Seq<TypeHandle>,n:int)->bool {
     forall |i:int| 0<=i<n ==> #[trigger] fs[i]==t.scalar(ts[i])
 }
-pub(super) closed spec fn built<I:Dictionary>(t:&TypeTable,s:Shape,id:Option<Child>,h:TypeHandle)->bool {
-    match s {
-        Shape::Known(x)=>x==h,
-        Shape::Object(p)=>p.built::<I>(t,id,h),
-        Shape::List(e)=>exists |x| #[trigger] I::contains(t,Constructor::List(readable(t,x)),h) && I::assigned(t,e,x),
-        Shape::Promise(y)=>exists |x| #[trigger] I::contains(t,Constructor::Promise(x),h) && I::assigned(t,y,x),
-        Shape::Tuple(k)=>exists |fs:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Tuple(fs),h) &&
-            fs@.len()==t.members(k).len() && tuple::<I>(t,t.members(k),fs@),
-        Shape::Cases(cs)=>exists |fs:Vec<(Label,Option<TypeHandle>)>| #[trigger] I::contains(t,Constructor::Cases(fs),h) &&
+spec fn built<I:Dictionary>(t:&TypeTable,b:Body,g:Option<&Recipes>,id:Option<Child>,h:TypeHandle)->bool {
+    match b {
+        Body::Promise(c)|Body::List(c)=>exists |x,e| edge(c@,g,e) && #[trigger] I::assigned(t,e,x) &&
+            I::contains(t,if b is Promise {Constructor::Promise(x)} else {Constructor::List(readable(t,x))},h),
+        Body::Cases(cs)=>exists |fs:Vec<(Label,Option<TypeHandle>)>| #[trigger] I::contains(t,Constructor::Cases(fs),h) &&
             fs@.len()==cs@.len() && branches::<I>(t,cs@,fs@),
-        Shape::Values(ts,r)=>exists |v:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Values(v),h) &&
-            v@.len()==ts@.len()+(if r is Some {1nat} else {0nat}) && tags_match(t,ts@,v@,ts@.len() as int) &&
-            (r matches Some(row) ==> row.built::<I>(t,None,v@.last())),
+        Body::Values(ts,r)=>{
+            let row=Product::Joined(&r,g);
+            if ts@.len()==0 {row.built::<I>(t,id,h)} else {
+                exists |v:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Values(v),h) &&
+                    v@.len()==ts@.len()+(if r.rows>0 {1nat} else {0nat}) && tags_match(t,ts@,v@,ts@.len() as int) &&
+                    (r.rows>0 ==> row.built::<I>(t,None,v@.last()))
+            }
+        },
     }
 }
 pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,s:Storage,h:TypeHandle)->bool {
     match s {
+        Storage::Typed(x)=>x==h,
+        Storage::Fixed(Aggregate::Record(p))=>Product::Declared(p).built::<I>(t,None,h),
+        Storage::Fixed(Aggregate::Array(y))=>exists |x| #[trigger] I::contains(t,Constructor::List(readable(t,x)),h) && I::assigned(t,Edge::Type(y),x),
+        Storage::Promise(y,_)=>exists |x| #[trigger] I::contains(t,Constructor::Promise(x),h) && I::assigned(t,Edge::Type(y),x),
+        Storage::Fixed(Aggregate::Tuple(k))=>exists |fs:Vec<TypeHandle>| #[trigger] I::contains(t,Constructor::Tuple(fs),h) &&
+            fs@.len()==t.members(k).len() && tuple::<I>(t,t.members(k),fs@),
+        Storage::Composite(b,None)=>built::<I>(t,*b,None,None,h),
         Storage::Composite(_,Some(g))=>attached(s,&*g.recipes) && completed::<I>(t,&*g.recipes,g.root,h),
-        _=>exists |a| #[trigger] describes(s,a) && a.usable() && #[trigger] built::<I>(t,a,None,h),
     }
 }
 pub(super) open spec fn installed<I:Dictionary>(t:&TypeTable,s:Carrier<Storage>,h:TypeHandle)->bool {
@@ -133,7 +113,7 @@ pub(super) open spec fn attached(s:Storage,m:&Recipes)->bool {
 }
 pub(super) closed spec fn completed<I:Dictionary>(t:&TypeTable,m:&Recipes,id:Child,h:TypeHandle)->bool{
     &&& m@.contains_key(id.address())
-    &&& m@[id.address()] matches Some(Checked::Projected(b)) && (exists |s:Shape| #[trigger] represents(*b,Some(m),s) && s.usable() && built::<I>(t,s,Some(id),h))
+    &&& m@[id.address()] matches Some(Checked::Projected(b)) && built::<I>(t,*b,Some(m),Some(id),h)
 }
 pub(super) trait Semantics: Dictionary {
     proof fn bind(t:&TypeTable,e:Edge,ts:Seq<Ty>,d:crate::types::Decision,h:TypeHandle)
@@ -173,15 +153,6 @@ impl Product<'_> {
             #[trigger] follows(r.fields@[i].profile(),Some(g),k) ==> available(v,m,k))
     }
 }
-impl Shape<'_> {
-    spec fn supplied(self,v:Map<Address,Visit>,m:&Recipes)->bool {
-        match self {
-            Shape::Object(p) | Shape::Values(_,Some(p))=>p.supplied(v,m),
-            Shape::Promise(Edge::Allocation(k))|Shape::List(Edge::Allocation(k))=>available(v,m,k),
-            _=>true,
-        }
-    }
-}
 spec fn ordered(v:Map<Address,Visit>,m:&Recipes,w:Stack)->bool {
     forall |p:int| 0<=p<w.len() && (#[trigger] w[p]).1 ==>
         (m@[w[p].0.address()] matches Some(Checked::Projected(b)) ==> forall |i:int,k:Child| #[trigger] needs(*b,m,i,k) ==> available(v,m,k) || later(w,p,k))
@@ -208,8 +179,8 @@ impl<I:Interner> Pool<I>{
     pub(super) closed spec fn stable(self,z:Self,t:&TypeTable,m:&Recipes)->bool {z.local==self.local && z.valid(t,m)}
     pub(super) closed spec fn valid(self,t:&TypeTable,m:&Recipes)->bool{
         &&& hash_map_inv(m) && hash_map_inv(&self.known) && hash_map_inv(&self.local)
-        &&& forall |s:Shape,k| #[trigger] s.address()==Some(k) && #[trigger] self.known@.contains_key(k)
-            ==> built::<I>(t,s,None,self.known@[k])
+        &&& forall |s:Storage,k| #[trigger] s.address()==Some(k) && #[trigger] self.known@.contains_key(k)
+            ==> formed::<I>(t,s,self.known@[k])
         &&& forall |id:u32| #[trigger] self.known@.contains_key((0u8,id))
             ==> I::assigned(t,Edge::Type(Ty(id)),self.known@[(0u8,id)])
         &&& self.local@.dom().subset_of(m@.dom())

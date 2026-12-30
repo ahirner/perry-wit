@@ -124,8 +124,6 @@ pub(super) open spec fn evidence(v:Row)->Evidence {
             match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}
         } else {Evidence::Mixed}
     }
-/// A slot can only keep native references to objects whose entire write graph is consistent.
-type Policy=Keep<Node>;
 /// Publication and mutation create the two directions of the same ownership graph.
 pub(super) closed spec fn dependency(f:Fact)->Option<Node> {
     match f {
@@ -155,29 +153,33 @@ spec fn conflict(p:Row,t:&TypeTable,f:Fact)->bool {
     f matches Fact::Publish(_,Datum::Value(v)) && (crate::member::identity(v) matches Some(o) &&
         (t.form(v.ty) matches TyKind::Fixed(s) && !permits(p,o,t,s)))
 }
-use crate::law::{Rule,Keep,stable,survives,obstruction};
-spec fn reason(p:Row,t:&TypeTable,i:int,q:Query,x:Node,y:Option<Node>)->bool {
+use crate::law::{Rule,survives};
+spec fn reason(p:Row,t:&TypeTable,i:int,q:Query,x:usize,y:Option<usize>)->bool {
     let a=p[i];
-    let u=owner(a);
-    let v=dependency(a);
-    match q {
-        Query::Escape(ret)=> (u==Some(x) && y is None && visible(x,ret)) ||
-            (v==Some(x) && (u==y || y is None && crosses(a))),
-        Query::Layout=> v is Some && (u==Some(x) && v==y ||
-            v==Some(x) && y is None && conflict(p,t,a)),
+    owner(a) matches Some(source) && {
+        let u=address(p,source) as usize;
+        let v=match dependency(a) {
+            Some(n) if active(p,n)=>Some(address(p,n) as usize),
+            _=>None,
+        };
+        match q {
+            Query::Escape(ret)=> (u==x && y is None && visible(source,ret)) ||
+                (v==Some(x) && (y==Some(u) || y is None && crosses(a))),
+            Query::Layout=> v is Some && (u==x && v==y ||
+                v==Some(x) && y is None && conflict(p,t,a)),
+        }
     }
 }
-pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->Rule<Node> {
-    |x:Node,y:Option<Node>| exists |i:int| 0<=i<p.len() && #[trigger] reason(p,t,i,q,x,y)
-}
-spec fn feasible(p:Row,t:&TypeTable,q:Query,x:Node)->bool {
-    survives(reasons(p,t,q),x)
+pub(super) closed spec fn reasons(p:Row,t:&TypeTable,q:Query)->Rule<usize> {
+    |x:usize,y:Option<usize>| exists |i:int| 0<=i<p.len() && #[trigger] reason(p,t,i,q,x,y)
 }
 pub(super) closed spec fn reachable(p:Row,i:Slot,t:&TypeTable)->bool {
-    feasible(p,t,Query::Layout,Node::Slot(i))
+    let n=Node::Slot(i);
+    !active(p,n) || survives(reasons(p,t,Query::Layout),address(p,n) as usize)
 }
 pub(super) closed spec fn local(p:Row,o:Object,t:&TypeTable,returns:bool)->bool {
-    active(p,Node::Object(o)) && feasible(p,t,Query::Escape(returns),Node::Object(o))
+    let n=Node::Object(o);
+    active(p,n) && survives(reasons(p,t,Query::Escape(returns)),address(p,n) as usize)
 }
 pub(super) open spec fn lifetime(p:Row,o:Object,t:&TypeTable)->(bool,bool) {
     (local(p,o,t,true),local(p,o,t,false))
@@ -245,22 +247,21 @@ spec fn plain(t:&TypeTable,k:crate::TyKind,a:Write)->bool {
         &&& all_data(a.1) && values(t,a.1).len()>0
     }
 }
-spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile {
-    (xs.map_values(|w:Write| if writes_cell(w,n) {values(t,w.1)} else {Set::empty()}).to_set().flatten(),
-     ISet::new(|c:Option<Child>|xs.all(|w:Write|writes_cell(w,n) ==> c is Some && evidence(w.1).child()==c)))
+#[verifier::opaque]
+spec fn terms(t:&TypeTable,xs:Writes,n:Option<crate::NameId>)->Profile decreases xs.len() {
+    if xs.len()==0 {empty()} else {
+        let w=xs.last();
+        let prior=terms(t,xs.drop_last(),n);
+        if writes_cell(w,n) {join(prior,values(t,w.1),evidence(w.1).child())} else {prior}
+    }
 }
-proof fn append_write(t:&TypeTable,xs:Writes,x:Write,n:Option<crate::NameId>)
-    ensures terms(t,xs.push(x),n)==if writes_cell(x,n){
-        join(terms(t,xs,n),values(t,x.1),evidence(x.1).child())
+broadcast proof fn append_write(t:&TypeTable,xs:Writes,w:Write,n:Option<crate::NameId>)
+    ensures #[trigger] terms(t,xs.push(w),n)==if writes_cell(w,n) {
+        join(terms(t,xs,n),values(t,w.1),evidence(w.1).child())
     } else {terms(t,xs,n)}
 {
-    broadcast use Seq::<_>::lemma_push_map_commute;
-    let q=if writes_cell(x,n){join(terms(t,xs,n),values(t,x.1),evidence(x.1).child())}else{terms(t,xs,n)};
-    assert(terms(t,xs.push(x),n).0 =~= q.0);
-    assert forall |c| #[trigger] terms(t,xs.push(x),n).1.contains(c) <==> q.1.contains(c) by {
-        crate::law::extend(xs,x,|w:Write|writes_cell(w,n) ==> c is Some && evidence(w.1).child()==c);
-    }
-    assert(terms(t,xs.push(x),n).1 =~= q.1);
+    reveal(terms);
+    assert(xs.push(w).drop_last() =~= xs);
 }
 spec fn presents(t:&TypeTable,k:TyKind,xs:Writes,b:Body)->bool {
     match b {
@@ -307,7 +308,7 @@ spec fn restored(p:Row,i:Slot,t:&TypeTable,base:Layout,next:Layout)->bool {
     } else {next==base}
 }
 spec fn selection(p:Row,i:Slot,t:&TypeTable,out:Layout,kept:bool)->bool {
-    &&& reachable(p,i,t) == !crate::law::reachable(reasons(p,t,Query::Layout),Node::Slot(i))
+    &&& reachable(p,i,t) == (!active(p,Node::Slot(i)) || !crate::law::reachable(reasons(p,t,Query::Layout),address(p,Node::Slot(i)) as usize))
     &&& retains(p,i,t,out.present)
     &&& exists |s:Seq<Ty>,d:Layout,c:Layout|
         #[trigger] t.stores(s,d) && s.to_set()==alternatives(p,i,t) && #[trigger] restored(p,i,t,d,c) &&
@@ -392,9 +393,6 @@ pub(super) open spec fn owner(f:Fact)->Option<Node> {
 spec fn address(p:Row,x:Node)->int {
     p.index_of(history(p,x)[0])
 }
-spec fn policy(p:Row,b:Seq<bool>,q:Query)->Policy {
-    |n:Node| if active(p,n) { b[address(p,n)] } else { !(q is Escape) }
-}
 broadcast proof fn representative(p:Row,n:Node)
     ensures active(p,n) ==> 0<=#[trigger] address(p,n)<p.len() && owner(p[address(p,n)])==Some(n)
 {
@@ -413,45 +411,8 @@ proof fn has_source(p:Row,i:int)
     }
 }
 
-spec fn obeys(p:Row,t:&TypeTable,i:int,q:Query,keep:Policy)->bool {
-    forall |x:Node,y:Option<Node>| #[trigger] reason(p,t,i,q,x,y) && keep(x) ==> (y matches Some(z) && keep(z))
-}
-spec fn allowed(p:Row,t:&TypeTable,b:Seq<bool>,n:int,q:Query)->bool {
-    b.len()==p.len() && forall |i:int| #![trigger p[i]] #![trigger obeys(p,t,i,q,policy(p,b,q))] 0<=i<n ==>
-      obeys(p,t,i,q,policy(p,b,q))
-}
 spec fn solved(p:Row,t:&TypeTable,b:Seq<bool>,q:Query)->bool {
-    &&& b.len()==p.len()
-    &&& forall |n:Node| #![trigger feasible(p,t,q,n)] #![trigger policy(p,b,q)(n)]
-        policy(p,b,q)(n)==((active(p,n) || !(q is Escape)) && feasible(p,t,q,n))
-        && feasible(p,t,q,n)==!crate::law::reachable(reasons(p,t,q),n)
-}
-proof fn reflects(p:Row,t:&TypeTable,b:Seq<bool>,q:Query)
-    requires allowed(p,t,b,p.len() as int,q),
-        forall |c:Seq<bool>| #[trigger] allowed(p,t,c,p.len() as int,q) ==> crate::dependencies::subset(c,b)
-    ensures solved(p,t,b,q)
-{
-    let r=reasons(p,t,q);
-    broadcast use representative;
-    let candidate=policy(p,b,q);
-    assert(stable(r,candidate));
-    assert forall |x:Node| #[trigger] candidate(x)==((active(p,x) || !(q is Escape)) && feasible(p,t,q,x))
-        && feasible(p,t,q,x)==!crate::law::reachable(r,x) by {
-        obstruction(r,x);
-        if feasible(p,t,q,x) {
-            let keep=choose |keep:Policy| stable(r,keep) && keep(x);
-            let c=p.map_values(|f:Fact| owner(f) matches Some(n) ==> keep(n));
-            let v=policy(p,c,q);
-            assert forall |j:int,a:Node,y:Option<Node>| 0<=j<p.len() && #[trigger] reason(p,t,j,q,a,y)
-                && v(a) implies y matches Some(z) && v(z) by {
-                has_source(p,j);
-                assert(r(a,y));
-            }
-            assert(allowed(p,t,c,p.len() as int,q));
-            assert(crate::dependencies::subset(c,b));
-            if active(p,x) {assert(v(x));assert(candidate(x));}
-        }
-    }
+    b.len()==p.len() && crate::dependencies::solves(b,reasons(p,t,q))
 }
 impl Lifetimes {
     pub(super) closed spec fn valid(self,x:Index,t:&TypeTable)->bool {

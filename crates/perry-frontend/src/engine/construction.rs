@@ -1,9 +1,9 @@
 use super::types::{
     Aggregate, Body, Cell, Checked, Child, Label, NameId, Need, PropertiesId, Recipes, Record,
-    Storage, Ty, TypeListId, TypeTable,
+    Storage, Ty, TypeTable,
 };
 use crate::engine::HashMap;
-use perry_mir::{Carrier, Primitive};
+use perry_mir::Carrier;
 use pliron::r#type::TypeHandle;
 
 #[derive(Clone, Copy)]
@@ -17,17 +17,6 @@ pub(super) enum Edge<'a> {
     Type(Ty),
     Alternatives(&'a [Ty]),
     Allocation(Child),
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Shape<'a> {
-    Known(TypeHandle),
-    List(Edge<'a>),
-    Promise(Edge<'a>),
-    Tuple(TypeListId),
-    Object(Product<'a>),
-    Cases(&'a [(Label, Option<Ty>)]),
-    Values(&'a [Primitive], Option<Product<'a>>),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -67,44 +56,6 @@ impl<'a> Product<'a> {
                 let c = &row.fields[i];
                 (c.name(), Edge::of(c.cell(), links), row.optional(i))
             }
-        }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<'a> Shape<'a> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires valid(links),ensures represents(*b,links,out),out.usable()))]
-    pub(super) fn body(b: &'a Body, links: Option<&'a Recipes>) -> Self {
-        match b {
-            Body::Promise(c) => Self::Promise(Edge::of(c, links)),
-            Body::List(c) => Self::List(Edge::of(c, links)),
-            Body::Cases(cases) => Self::Cases(cases),
-            Body::Values(tags, row) => {
-                let fields = Product::Joined(row, links);
-                if tags.is_empty() {
-                    Self::Object(fields)
-                } else {
-                    Self::Values(tags, if row.rows == 0 { None } else { Some(fields) })
-                }
-            }
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires ready(*s),ensures describes(*s,out),out.usable()))]
-    pub(super) fn of(s: &'a Storage) -> Self {
-        match s {
-            Storage::Typed(h) => Self::Known(*h),
-            Storage::Fixed(Aggregate::Array(item)) => Self::List(Edge::Type(*item)),
-            Storage::Fixed(Aggregate::Tuple(items)) => Self::Tuple(*items),
-            Storage::Fixed(Aggregate::Record(props)) => Self::Object(Product::Declared(*props)),
-            Storage::Promise(value, _) => Self::Promise(Edge::Type(*value)),
-            Storage::Composite(b, g) => Self::body(
-                b,
-                match g {
-                    Some(p) => Some(&*p.recipes),
-                    None => None,
-                },
-            ),
         }
     }
 }
@@ -197,22 +148,31 @@ impl Product<'_> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Shape<'_> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(b).valid(t,m),self.usable(),self.supplied(old(b).local@,m),ensures out is Ok ==> old(b).stable(*final(b),t,m),out matches Ok(h) ==> built::<I>(t,self,id,h) && (self is Object ==> old(b).binds(id,h)),decreases depth,5int))]
+impl Body {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(b).valid(t,m),
+        id is Some ==> (forall |i:int,k:Child| #[trigger] needs(*self,m,i,k) ==> available(old(b).local@,m,k)),
+        ensures out is Ok ==> old(b).stable(*final(b),t,m),out matches Ok(h) ==> built::<I>(t,*self,if id is Some{Some(m)}else{None},id,h) &&
+            (self matches Body::Values(ts,_) && ts@.len()==0 ==> old(b).binds(id,h)),decreases depth,5int))]
     fn build<I: Interner>(
-        self,
+        &self,
         t: &TypeTable,
         m: &Recipes,
         id: Option<Child>,
         b: &mut Pool<I>,
         depth: u64,
     ) -> Result<TypeHandle, I::Error> {
+        let links = if id.is_some() { Some(m) } else { None };
         let c = match self {
-            Self::Known(h) => return Ok(h),
-            Self::List(e) => Constructor::List(absence_payload(t, b.resolve(t, m, e, depth)?)),
-            Self::Promise(e) => Constructor::Promise(b.resolve(t, m, e, depth)?),
-            Self::Object(row) => return row.build(t, m, id, b, depth),
-            Self::Tuple(id) => Constructor::Tuple(b.handles(t, m, t.ty_slice(id), depth)?),
+            Self::List(c) | Self::Promise(c) => {
+                let edge = Edge::of(c, links);
+                proof_decl! {assert(edge matches Edge::Allocation(k) ==> needs(*self,m,0,k));}
+                let h = b.resolve(t, m, edge, depth)?;
+                if matches!(self, Self::List(_)) {
+                    Constructor::List(absence_payload(t, h))
+                } else {
+                    Constructor::Promise(h)
+                }
+            }
             Self::Cases(cases) => {
                 let mut variants = Vec::with_capacity(cases.len());
                 #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,branches::<I>(t,cases@,variants@)))]
@@ -227,12 +187,21 @@ impl Shape<'_> {
                 Constructor::Cases(variants)
             }
             Self::Values(tags, row) => {
+                let fields = Product::Joined(row, links);
+                proof_decl! {
+                    assert forall |i:int,k:Child| 0<=i<row.width() && #[trigger] follows(row.fields@[i].profile(),Some(m),k)
+                       && id is Some implies available(b.local@,m,k) by {assert(needs(*self,m,i,k));}
+                    assert(fields.supplied(b.local@,m));
+                }
+                if tags.is_empty() {
+                    return fields.build(t, m, id, b, depth);
+                }
                 let mut variants = Vec::with_capacity(tags.len());
                 #[cfg_attr(verus_keep_ghost,verus_spec(invariant old(b).stable(*b,t,m),variants@.len()==i,tags_match(t,tags@,variants@,i as int)))]
                 for i in 0..tags.len() {
                     variants.push(t.primitive(tags[i]));
                 }
-                if let Some(fields) = row {
+                if row.rows > 0 {
                     variants.push(fields.build(t, m, None, b, depth)?);
                 }
                 Constructor::Values(variants)
@@ -263,12 +232,12 @@ pub(super) struct Pool<I> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Shape<'_> {
+impl Storage {
     #[cfg_attr(verus_keep_ghost,verus_verify(dual_spec,open),verus_spec(returns self.address()))]
-    pub(super) fn address(self) -> Option<(u8, u32)> {
+    pub(super) fn address(&self) -> Option<(u8, u32)> {
         match self {
-            Self::Object(Product::Declared(id)) => Some((1u8, id.0)),
-            Self::Tuple(id) => Some((2u8, id.0)),
+            Self::Fixed(Aggregate::Record(id)) => Some((1u8, id.0)),
+            Self::Fixed(Aggregate::Tuple(id)) => Some((2u8, id.0)),
             _ => None,
         }
     }
@@ -361,8 +330,7 @@ impl<I: Interner> Pool<I> {
             return Err(I::invalid());
         }
         let d = t.decide(terms, Need::Store);
-        let s = Shape::of(&d.storage.present);
-        let present = self.base(t, m, s, depth - 1)?;
+        let present = self.base(t, m, &d.storage.present, depth - 1)?;
         let h = self.finish(t, present, t.wrapper(&d.storage))?;
         proof_decl! { assert(formed::<I>(t,d.storage.present,present)); I::bind(t,e,terms@,d,h); }
         if let Some(k) = key {
@@ -371,14 +339,14 @@ impl<I: Interner> Pool<I> {
         Ok(h)
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),s.usable(),s.supplied(old(self).local@,m),
-        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> built::<I>(t,s,None,h),
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t,m),!(s matches Storage::Composite(_,Some(_))),
+        ensures out is Ok ==> old(self).stable(*final(self),t,m),out matches Ok(h) ==> formed::<I>(t,*s,h),
         decreases depth,6int))]
     fn base(
         &mut self,
         t: &TypeTable,
         m: &Recipes,
-        s: Shape<'_>,
+        s: &Storage,
         depth: u64,
     ) -> Result<TypeHandle, I::Error> {
         let key = s.address();
@@ -387,7 +355,25 @@ impl<I: Interner> Pool<I> {
                 return Ok(*h);
             }
         }
-        let h = s.build(t, m, None, self, depth)?;
+        let h = match s {
+            Storage::Typed(h) => *h,
+            Storage::Fixed(Aggregate::Array(item)) => {
+                let x = self.resolve(t, m, Edge::Type(*item), depth)?;
+                self.raw.put(t, Constructor::List(absence_payload(t, x)))?
+            }
+            Storage::Fixed(Aggregate::Tuple(items)) => {
+                let fields = self.handles(t, m, t.ty_slice(*items), depth)?;
+                self.raw.put(t, Constructor::Tuple(fields))?
+            }
+            Storage::Fixed(Aggregate::Record(id)) => {
+                Product::Declared(*id).build(t, m, None, self, depth)?
+            }
+            Storage::Promise(value, _) => {
+                let x = self.resolve(t, m, Edge::Type(*value), depth)?;
+                self.raw.put(t, Constructor::Promise(x))?
+            }
+            Storage::Composite(body, _) => body.build(t, m, None, self, depth)?,
+        };
         if let Some(k) = key {
             self.known.insert(k, h);
         }
@@ -420,7 +406,7 @@ impl<I: Interner> Pool<I> {
     ) -> Result<TypeHandle, I::Error> {
         let h = match &c.present {
             Storage::Composite(_, Some(g)) => self.project(t, m, g.root)?,
-            _ => self.base(t, m, Shape::of(&c.present), u32::MAX as u64 + 1)?,
+            _ => self.base(t, m, &c.present, u32::MAX as u64 + 1)?,
         };
         proof_decl! { assert(formed::<I>(t,c.present,h)); }
         self.finish(t, h, t.wrapper(c))
@@ -445,23 +431,15 @@ impl<I: Interner> Pool<I> {
             let Some(Some(Checked::Projected(b))) = m.get(&k) else {
                 return Err(I::invalid());
             };
-            let node = Shape::body(b, Some(m));
             if finish {
-                proof_decl! {
-                    assert(stack[stack.len()-1]==(id,true));
-                    if let Body::Values(_,r)=&**b {
-                        assert forall |i:int,c:Child| 0<=i<r.width() && #[trigger] follows(r.fields@[i].profile(),Some(m),c)
-                            implies available(self.local@,m,c) by {assert(needs(**b,m,i,c));}
-                    }
-                    if let Shape::List(Edge::Allocation(c))|Shape::Promise(Edge::Allocation(c))=node {assert(needs(**b,m,0,c));}
-                }
-                let h = node.build(t, m, Some(id), self, u32::MAX as u64 + 1)?;
+                proof_decl! {assert(stack[stack.len()-1]==(id,true));}
+                let h = b.build(t, m, Some(id), self, u32::MAX as u64 + 1)?;
                 self.local.insert(k, Visit::Done(h));
             } else if let Some(status) = self.local.get(&k) {
                 if matches!(status, Visit::Active) {
-                    match node {
-                        Shape::List(_) => (),
-                        Shape::Object(_) => {
+                    match &**b {
+                        Body::List(_) => (),
+                        Body::Values(tags, _) if tags.is_empty() => {
                             let h = self.raw.reserve(t, id)?;
                             self.local.insert(k, Visit::Forward(h));
                         }

@@ -51,7 +51,7 @@ pub enum Bits {
 pub struct Image { pub ty:TypeHandle,pub bits:Bits }
 impl Bits {
     pub open spec fn promote(self)->Bits { match self {Bits::Small(n)=>Bits::Float(n),_=>Bits::Fault} }
-    spec fn read(self)->Bits decreases self {
+    pub open spec fn read(self)->Bits decreases self {
         match self {
             Bits::Graph(x)|Bits::Case(_,_,x)=>x.read(),
             Bits::Float(n)=>Bits::Small(n),
@@ -104,45 +104,46 @@ impl Step {
     }
 }
 impl Packing {
-    pub closed spec fn admits(self,x:Image,target:TypeHandle)->bool {
-        &&& x.bits is Small || x.bits is Token || x.bits is Missing || self is RecoverInteger || self is Open
-        &&& match self {
-            Packing::Alias=>x.ty==target,
-            Packing::Open(m,n)=>x.ty==m.source && target==m.target && (x.bits matches Bits::Graph(v) &&
-                (if n is Some {(*v) is Small || (*v) is Float} else {(*v) !is Fault && (*v) !is Bypass})),
-            Packing::RecoverInteger(m)=>x.ty==m.source && target==m.target && x.bits is Float,
-            Packing::Dynamic=>true,
-            Packing::Change{from,into,payload}=>{
-                &&& from.absent.le(into.absent)
-                &&& from.absent.is_none() ==> x.ty==from.present
-                &&& into.absent.is_none() ==> into.present==target
-                &&& match x.bits {
-                    Bits::Missing(a)=>crate::absence::holds(from.absent,a),
+    /// The physical result, including case tags and the original allocation behind a graph edge.
+    pub open spec fn output(self,x:Image,t:TypeHandle)->Option<Bits> {
+        use Bits::*;
+        if x.bits is Bypass || x.bits is Fault {None} else {match self {
+            Packing::Alias if x.ty==t=>Some(x.bits),
+            Packing::Dynamic=>Some(Graph(Box::new(x.bits))),
+            Packing::RecoverInteger(m) if m.source==x.ty && m.target==t=>match x.bits {
+                Float(i)=>Some(Small(i)),_=>None,
+            },
+            Packing::Open(m,n) if m.source==x.ty && m.target==t=>match x.bits {
+                Graph(v)=>match *v {
+                    Small(i)=>Some(Small(i)),
+                    Float(i) if n is Some=>Some(Small(i)),
+                    Fault|Bypass(_)=>None,
+                    _ if n is None=>Some(*v),
+                    _=>None,
+                },
+                _=>None,
+            },
+            Packing::Change{from,into,payload} if from.absent.le(into.absent)
+                && (from.absent is Some || from.present==x.ty) && (into.absent is Some || into.present==t)=>match x.bits {
+                    Missing(a)=>if crate::absence::holds(from.absent,a) {Some(x.bits)}else{None},
                     _=>match payload {
-                        Payload::Empty=>false,
-                        Payload::Keep=>from.present==into.present,
-                        Payload::Number=>x.bits is Small,
-                        Payload::Inject{case,payload:b}=>from.present==b || x.bits is Small,
-                        _=>true,
-                    }
-                }
-            }
-        }
+                        Payload::Empty=>None,
+                        Payload::Keep if from.present!=into.present=>None,
+                        Payload::Number if x.bits !is Small=>None,
+                        Payload::Inject{case,payload:b} if from.present!=b && x.bits !is Small=>None,
+                        _=>Some(payload.converted(from.present,x.bits)),
+                    },
+                },
+            _=>None,
+        }}
     }
-    pub closed spec fn recovers(self,x:Image,target:TypeHandle,z:Image)->bool {
-        &&& z.ty==target && z.bits.read()==x.bits.read()
-        &&& match self {
-            Packing::Alias=>x==z,
-            Packing::RecoverInteger(_)=>z.bits is Small,
-            Packing::Open(_,n)=>x.bits matches Bits::Graph(v) && if n is Some {z.bits is Small} else {z.bits==*v},
-            Packing::Dynamic=>z.bits is Graph,
-            Packing::Change{from,into,payload}=>if x.bits is Missing {z.bits==x.bits} else {match payload {
-                Payload::Inject{case,payload:b}=>z.bits matches Bits::Case(i,t,_) && i==case && t==b,
-                Payload::Boxed=>z.bits is Graph,
-                Payload::Number=>z.bits is Float,
-                _=>z.bits==x.bits,
-            }},
-        }
+    pub open spec fn admits(self,x:Image,t:TypeHandle)->bool { self.output(x,t) is Some }
+    pub open spec fn recovers(self,x:Image,t:TypeHandle,y:Image)->bool {
+        let back=Movement{source:t,target:x.ty};
+        &&& y.ty==t && self.output(x,t)==Some(y.bits) && y.bits.read()==x.bits.read()
+        &&& self is Dynamic ==> Packing::Open(back,None).output(y,x.ty)==Some(x.bits)
+        &&& (self matches Packing::Change{payload:Payload::Number,..} && !(x.bits is Missing))
+            ==> Packing::RecoverInteger(back).output(y,x.ty)==Some(x.bits)
     }
 }
 
@@ -175,7 +176,7 @@ impl Movement {
         &&& match x.bits {
             Bits::Missing(a)=>crate::absence::holds(f.absent,a),
             Bits::Small(_)=>f.present!=r.never,
-            Bits::Token(_)=>f.present!=r.never && f.present!=r.integer,
+            Bits::Token(_)|Bits::Graph(_)|Bits::Float(_)|Bits::Case(..)=>f.present!=r.never && f.present!=r.integer,
             _=>false,
         }
     }
@@ -188,13 +189,9 @@ impl Movement {
     /// A read may know more than the slot shared by all writers.
     pub open spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
         if self.opens(r) {
-            &&& p==Some(Packing::Open(self,if self.target==r.integer{Some(r.number)}else{None}))
-            &&& p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
-                x.ty==self.source && (x.bits matches Bits::Graph(v) &&
-                    (if self.target==r.integer {(*v) is Small || (*v) is Float} else {(*v) !is Fault && (*v) !is Bypass})))
+            p==Some(Packing::Open(self,if self.target==r.integer{Some(r.number)}else{None}))
         } else if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target {
-            p matches Some(k) && (forall |x:Image| #[trigger] k.admits(x,self.target) <==>
-                x.ty==self.source && x.bits is Float)
+            p==Some(Packing::RecoverInteger(self))
         } else {
             self.preserves(l,r,p)
         }

@@ -234,7 +234,6 @@ pub(super) struct Captured {
 pub(super) struct Instructions<'a> {
     dispatch: Emission<'a>,
     plan: &'a FramePlan,
-    source: &'a Summary,
     pc: usize,
 }
 
@@ -244,14 +243,16 @@ impl<'a> Instructions<'a> {
         ensures out.starts(&dispatch,owner),out.valid()))]
     pub(super) fn new(dispatch: Emission<'a>, owner: InstanceId) -> Self {
         let plan = dispatch.frames.body(owner);
-        let template = plan.template;
-        let source = &dispatch.code[template.index()];
         Self {
             dispatch,
             plan,
-            source,
             pc: 0,
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures *out==self.body()))]
+    fn summary(&self) -> &'a Summary {
+        &self.dispatch.code[self.plan.template.index()]
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(),
@@ -260,41 +261,34 @@ impl<'a> Instructions<'a> {
         if self.pc != 0 {
             return &[];
         }
-        let n = self.source.block.min(self.source.effects.len());
+        let source = self.summary();
+        let n = source.block.min(source.effects.len());
         self.pc = n;
-        self.source.effects.split_at(n).0
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures self.opens(out)))]
-    fn receiver(&self) -> Option<(OriginId, super::TemplateId)> {
-        let f = self.dispatch.frames;
-        let (owner, pc) = self.plan.receiver?.original(&f.origins)?.0;
-        let actor = f.groups.get(&owner)?.first()?;
-        let i = *f.positions.get(actor.index())?;
-        let body = f.plans.get(i)?;
-        Some((OriginId((body.owner.0, pc)), self.plan.template))
+        source.effects.split_at(n).0
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
-        ensures self.provides(match out {Some((o,t,_))=>Some((o,t)),None=>None}),
-            out matches Some((o,t,b)) ==> self.emits(o,t,b)))]
+        ensures out==self.factory(),out matches Some((_,_,b)) ==> b.valid()))]
     pub(super) fn environment(&self) -> Option<(OriginId, super::TemplateId, Self)> {
-        if self.source.environment.is_empty() {
+        if self.summary().environment.is_empty() {
             return None;
         }
-        let (origin, template) = self.receiver()?;
-        let (i, pc) = origin.0;
-        let body = &self.dispatch.code[self.dispatch.frames.body(InstanceId(i)).template.index()];
-        let Effect::Allocate(_, ty) = *body.effects.get(pc as usize)? else {
+        let frames = self.dispatch.frames;
+        let (owner, pc) = self.plan.receiver?.original(&frames.origins)?.0;
+        let actor = *frames.groups.get(&owner)?.first()?;
+        let i = *frames.positions.get(actor.index())?;
+        let plan = frames.plans.get(i)?;
+        let parent = Self::new(self.dispatch, plan.owner);
+        let Effect::Allocate(_, ty) = *parent.summary().effects.get(pc as usize)? else {
             return None;
         };
         let TyKind::Func(FuncIdentity::Capturing(t)) = self.dispatch.types.kind(ty) else {
             return None;
         };
-        if t.0 != template.0 {
+        if t.0 != self.plan.template.0 {
             return None;
         }
-        Some((origin, template, Self::new(self.dispatch, InstanceId(i))))
+        Some((OriginId((plan.owner.0, pc)), t, parent))
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
@@ -302,13 +296,13 @@ impl<'a> Instructions<'a> {
     pub(super) fn captured(&self, r: Register) -> Option<Captured> {
         let owner = self.plan.owner;
         let storage = self.plan.registers.get(r as usize)?.site.storage;
+        let environment = &self.summary().environment;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
-            forall |j:int| 0<=j<i ==> (#[trigger] self.source.environment@[j]).inner!=r))]
-        for i in 0..self.source.environment.len() {
-            let binding = self.source.environment[i];
+            forall |j:int| 0<=j<i ==> (#[trigger] environment@[j]).inner!=r))]
+        for i in 0..environment.len() {
+            let binding = environment[i];
             if binding.inner == r {
                 let (_origin, template, parent) = self.environment()?;
-                proof_decl! {assert(self.emits(_origin,template,parent));}
                 if parent.plan.template.0 >= template.0 {
                     return None;
                 }
@@ -340,7 +334,8 @@ impl<'a> Instructions<'a> {
         final(self).valid(),old(self).advances(*final(self),*layouts,out)))]
     pub(super) fn next(&mut self, layouts: &impl Layouts) -> Option<(u32, Instruction<'a>)> {
         let pc = self.pc;
-        let e = *self.source.effects.get(pc)?;
+        let source = self.summary();
+        let e = *source.effects.get(pc)?;
         self.pc += 1;
         let op = match e {
             Effect::Callable(x, y) => Effect::Callable(x, y),
@@ -351,7 +346,7 @@ impl<'a> Instructions<'a> {
                 let template = callee.template;
                 let call = Invocation {
                     caller,
-                    site: &self.source.calls[j],
+                    site: &source.calls[j],
                     template,
                     body: &self.dispatch.code[template.index()],
                 };

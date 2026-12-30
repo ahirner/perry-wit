@@ -37,9 +37,9 @@ impl Assignment {
         }
     }
     spec fn terminal(self,t:perry_mir::RegisterTypes)->bool {
-        let y=self.movement.target;
-        self.packing.is_some() && (y==t.dynamic || y==t.exception || y==t.number ||
-            y==t.string || y==t.boolean || y==t.bigint)
+        let x=self.movement.source;
+        let native=x==t.exception || x==t.number || x==t.string || x==t.boolean || x==t.bigint;
+        self.packing.is_some() && self.movement.target==if native {x} else {t.dynamic}
     }
 }
 impl Calculation {
@@ -49,11 +49,14 @@ impl Calculation {
         let number=|x:TypeHandle| x==t.number || x==t.integer;
         &&& self.expression==e && self.result==class(r)
         &&& match e {
-            Compare(_,a,b)=>match self.domain {
-                Domain::Direct=>class(a)==class(b) && class(a)!=t.dynamic,
-                Domain::Number=>number(class(a)) && number(class(b)),
-                Domain::Dynamic=>true,
-                _=>false,
+            Compare(op,x,y)=>{
+                let a=class(x);
+                let b=class(y);
+                let ordered=number(a) || a==t.string || a==t.bigint;
+                let equality=matches!(op,CompareOp::Eq|CompareOp::Ne|CompareOp::LooseEq|CompareOp::LooseNe);
+                &&& (self.domain is Direct)==(a==b && a!=t.dynamic && (ordered || equality))
+                &&& (self.domain is Number)==(self.domain !is Direct && number(a) && number(b))
+                &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
             Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
@@ -162,70 +165,62 @@ impl Applied<'_> {
     }
 }
 impl<'a> Instructions<'a> {
-    pub(super) closed spec fn opens(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
+    spec fn body(self)->Summary { self.dispatch.code@[self.plan.template.index() as int] }
+    pub(super) closed spec fn factory(self)->Option<(OriginId,crate::TemplateId,Self)> {
         let f=*self.dispatch.frames;
-        let x=self.plan.receiver;
-        let home=match x {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
+        let home=match self.plan.receiver {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
         match home {
-            Some(OriginId((i,pc))) if f.groups@.contains_key(i) && f.groups@[i]@.len()>0 && self.dispatch.frames.has(f.groups@[i]@[0])=>
-                out==Some((OriginId((self.dispatch.frames.chosen(f.groups@[i]@[0]).owner.0,pc)), self.plan.template)),
-            _=>out is None,
+            Some(OriginId((i,pc))) if self.body().environment@.len()>0 && f.groups@.contains_key(i)
+                && f.groups@[i]@.len()>0 && f.has(f.groups@[i]@[0])=>{
+                let p=Self{dispatch:self.dispatch,plan:&f.chosen(f.groups@[i]@[0]),pc:0};
+                let t=self.plan.template;
+                let es=p.body().effects@;
+                if pc<es.len() && (es[pc as int] matches Effect::Allocate(_,k) &&
+                    self.dispatch.types.form(k)==TyKind::Func(FuncIdentity::Capturing(t))) {
+                    Some((OriginId((p.plan.owner.0,pc)),t,p))
+                }else{None}
+            },
+            _=>None,
         }
     }
-    pub(super) closed spec fn factory(self,o:OriginId,t:crate::TemplateId)->bool {
-        let i=o.0.0 as int;
-        let pc=o.0.1 as int;
-        let body=self.dispatch.summary(i);
-        &&& self.opens(Some((o,t))) && self.source.environment@.len()>0
-        &&& i<self.dispatch.frames.positions@.len() && pc<body.effects@.len()
-        &&& body.effects@[pc] matches Effect::Allocate(_,k) && self.dispatch.types.form(k)==TyKind::Func(FuncIdentity::Capturing(t))
-    }
-    pub(super) closed spec fn provides(self,out:Option<(OriginId,crate::TemplateId)>)->bool {
-        &&& out matches Some(pair) ==> self.opens(Some(pair))
-        &&& forall |o:OriginId,t:crate::TemplateId| #[trigger] self.factory(o,t) ==> out==Some((o,t))
-    }
-    pub(super) closed spec fn emits(self,o:OriginId,t:crate::TemplateId,b:Self)->bool {
-        self.factory(o,t) && b.valid() && b.plan.owner.0==o.0.0 && b.starts(&self.dispatch,b.plan.owner)
-    }
-    pub(super) closed spec fn level(self)->nat {
-        self.plan.template.0 as nat
-    }
+    pub(super) closed spec fn level(self)->nat { self.plan.template.0 as nat }
     pub(super) closed spec fn carries(self,r:Register,out:Option<Captured>)->bool
         decreases self.level()
     {
         let v=self.plan.captures@;
-        let env=self.source.environment@;
+        let env=self.body().environment@;
         let local=forall |j:int| 0<=j<env.len() ==> (#[trigger] env[j]).inner!=r;
         if r>=self.plan.registers@.len() {out is None} else if local {
             out matches Some(c) && {
             &&& c.owner==self.plan.owner && c.slot==r
-            &&& r<self.plan.registers@.len() && c.storage==self.plan.registers@[r as int].site.storage
+            &&& c.storage==self.plan.registers@[r as int].site.storage
             &&& (exists |i:int| 0<=i<v.len() && (#[trigger] v[i]).slot==r && v[i].installation()==c.installation)
                 || (c.installation is Snapshot && forall |i:int| 0<=i<v.len() ==> (#[trigger] v[i]).slot!=r)
             }
-        } else if forall |o:OriginId,t:crate::TemplateId| !(#[trigger] self.factory(o,t)) { out is None } else {
-            exists |i:int,b:Self,o:OriginId,t:crate::TemplateId| 0<=i<env.len() && (#[trigger] env[i]).inner==r
-                && #[trigger] self.emits(o,t,b) && (if b.level()<self.level() { b.carries(env[i].outer,out) } else {out is None})
-        }
+        } else {match self.factory() {
+            Some((_,_,p)) if p.level()<self.level()=>exists |i:int| 0<=i<env.len() && (#[trigger] env[i]).inner==r
+                && (forall |j:int| 0<=j<i ==> (#[trigger] env[j]).inner!=r) && p.carries(env[i].outer,out),
+            _=>out is None,
+        }}
     }
     pub(super) closed spec fn admits(self,z:Self,e:Seq<Effect>)->bool {
-        if self.pc==0 {e==self.source.incoming() && z==(Self{pc:e.len() as usize,..self})} else {z==self && e.len()==0}
+        if self.pc==0 {e==self.body().incoming() && z==(Self{pc:e.len() as usize,..self})} else {z==self && e.len()==0}
     }
     pub(super) closed spec fn starts(self,d:&Emission,owner:InstanceId)->bool {
-        self.pc==0 && self.dispatch==*d && *self.plan==d.frames.chosen(owner) && *self.source==d.summary(owner.0 as int)
+        self.pc==0 && self.dispatch==*d && *self.plan==d.frames.chosen(owner)
     }
     pub(super) closed spec fn valid(self)->bool {
         self.dispatch.ready() && self.dispatch.frames.has(self.plan.owner) &&
-        *self.plan==self.dispatch.frames.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.source.effects@.len() &&
-        *self.source==self.dispatch.summary(self.plan.owner.0 as int)
+        *self.plan==self.dispatch.frames.chosen(self.plan.owner) && self.plan.aligned(&self.dispatch) && self.pc<=self.body().effects@.len()
     }
     pub(super) closed spec fn advances<L:Layouts>(self,z:Self,l:L,out:Option<(u32,Instruction<'a>)>)->bool {
+        let source=self.body().effects@;
         &&& z==(Instructions{pc:z.pc,..self})
         &&& match out {
-            None=>self.pc==self.source.effects@.len() && z.pc==self.pc,
+            None=>self.pc==self.body().effects@.len() && z.pc==self.pc,
             Some((i,op))=>i==self.pc && z.pc==i+1 && match op {
-                Effect::Access(q)=>self.source.effects@[i as int] matches Effect::Access(m) && self.plan.addresses(self.dispatch.types,m,q),
-                Effect::Invoke(call)=> (match self.source.effects@[i as int] {
+                Effect::Access(q)=>source[i as int] matches Effect::Access(m) && self.plan.addresses(self.dispatch.types,m,q),
+                Effect::Invoke(call)=> (match source[i as int] {
                     Effect::Invoke(j)=>{
                         let request=self.dispatch.at(self.plan.owner.0 as int,j as int);
                         let chosen=self.dispatch.frames.chosen(self.dispatch.target(self.plan.owner.0 as int,j as int));
@@ -234,13 +229,13 @@ impl<'a> Instructions<'a> {
                     _=>false,
                 }) && call.valid() && call.caller==self.plan &&
                     call.types==self.dispatch.types,
-                Effect::Callable(x,y)=>self.source.effects@[i as int]==Effect::Callable(x,y),
-                Effect::Resume(x,s,r)=>self.source.effects@[i as int]==Effect::Resume(x,s,r),
-                Effect::CheckBinding(r)=>self.source.effects@[i as int]==Effect::CheckBinding(r),
-                Effect::Control(b)=>self.source.effects@[i as int]==Effect::Control(b),
-                Effect::Gather(p,x,y)=>self.source.effects@[i as int]==Effect::Gather(p,x,y),
+                Effect::Callable(x,y)=>source[i as int]==Effect::Callable(x,y),
+                Effect::Resume(x,s,r)=>source[i as int]==Effect::Resume(x,s,r),
+                Effect::CheckBinding(r)=>source[i as int]==Effect::CheckBinding(r),
+                Effect::Control(b)=>source[i as int]==Effect::Control(b),
+                Effect::Gather(p,x,y)=>source[i as int]==Effect::Gather(p,x,y),
                 Effect::Copy(r,p)=>{
-                    let e=self.source.effects@[i as int];
+                    let e=source[i as int];
                     let b=self.plan.owner;
                     &&& e==Effect::Copy(r,p.place)
                     &&& e.produces(b,i as int,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
@@ -256,12 +251,12 @@ impl<'a> Instructions<'a> {
                         _=>p.movement.target==self.dispatch.types.registers.dynamic,
                     }
                 },
-                Effect::Counter(x,k,r)=>self.source.effects@[i as int]==Effect::Counter(x,k,r),
-                Effect::Compute(c,r)=>self.source.effects@[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
-                Effect::Literal(r,v)=>self.source.effects@[i as int]==Effect::Literal(r,v),
+                Effect::Counter(x,k,r)=>source[i as int]==Effect::Counter(x,k,r),
+                Effect::Compute(c,r)=>source[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
+                Effect::Literal(r,v)=>source[i as int]==Effect::Literal(r,v),
                 Effect::Allocate(r,init)=>{
                     use crate::fact::{Fact,Datum};
-                    let e=self.source.effects@[i as int];
+                    let e=source[i as int];
                     let b=self.plan.owner;
                     e matches Effect::Allocate(k,t) && k==r && init.preserves(self.dispatch.types.form(t)) &&
                         e.produces(b,i as int,Fact::Publish(b.at(r),Datum::Value(crate::Value{ty:t,origin:

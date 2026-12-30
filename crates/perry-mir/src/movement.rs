@@ -195,7 +195,7 @@ impl Payload {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires v.image().ty==source,
-        v.image().bits is Small || v.image().bits is Token || v.image().bits is Missing,
+        !(v.image().bits is Bypass || v.image().bits is Fault),
         ensures out.image()==(Step::Map{states,source,target,payload:self}).perform(v.image())))]
     pub fn emit_optional<W: Control>(
         self,

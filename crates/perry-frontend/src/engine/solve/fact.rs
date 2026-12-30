@@ -81,55 +81,61 @@ impl Fact {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Use {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.output()))]
+    pub(super) fn output(self) -> Slot {
+        match self {
+            Self::Copy(i)
+            | Self::Resume(_, i)
+            | Self::Resolve(_, i)
+            | Self::Callable(i)
+            | Self::Builtin(_, i)
+            | Self::Unary(_, i)
+            | Self::Binary(_, _, i)
+            | Self::Select(_, _, Port::Read(i) | Port::Write(i))
+            | Self::Name(_, _, Port::Read(i) | Port::Write(i)) => i,
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::root::current(old(dirs),t),ensures crate::root::current(final(dirs),t), forall |f:Fact| out==Some(f) <==> #[trigger] delivery(t,rule,d,f)))]
 fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option<Fact> {
+    use crate::engine::types::Ty;
     use Fact::*;
-    let value = match (rule, d) {
-        (Use::Copy(t), Datum::Descriptor(part, key)) => return Some(Declare(t, part, key)),
-        (Use::Copy(t), _) => return Some(Publish(t, d)),
-        (_, Datum::Descriptor(..)) => return None,
-        (Use::Resolve(id, out), Datum::Value(v)) => {
-            let value = if v.ty == crate::engine::types::Ty::PENDING {
-                v
-            } else {
-                Value {
-                    ty: crate::engine::types::Ty::PENDING,
-                    origin: Provenance::Object(id),
-                }
-            };
-            return Some(Publish(out, Datum::Value(value)));
+    let out = rule.output();
+    let v = match d {
+        Datum::Descriptor(p, k) if matches!(rule, Use::Copy(_)) => return Some(Declare(out, p, k)),
+        Datum::Descriptor(..) => return None,
+        Datum::Value(v) => v,
+    };
+    let value = match rule {
+        Use::Copy(_) => v,
+        Use::Resolve(id, _) if v.ty != Ty::PENDING => Value {
+            ty: Ty::PENDING,
+            origin: Provenance::Object(id),
+        },
+        Use::Resolve(..) => v,
+        Use::Resume(property, _) if v.ty == Ty::PENDING => {
+            return Some(Site(Access {
+                object: v.identity()?,
+                property,
+                port: Port::Read(out),
+            }));
         }
-        (Use::Resume(property, out), Datum::Value(v)) => {
-            if v.ty == crate::engine::types::Ty::PENDING {
-                return Some(Site(Access {
-                    object: v.identity()?,
-                    property,
-                    port: Port::Read(out),
-                }));
-            }
-            return if property == Selector::Fulfilled {
-                Some(Publish(out, d))
-            } else {
-                None
-            };
-        }
-        (Use::Callable(out), Datum::Value(v)) => {
-            return if matches!(t.kind(v.ty), crate::engine::types::TyKind::Func(_)) {
-                Some(Publish(out, d))
-            } else {
-                None
-            };
-        }
-        (Use::Binary(op, r, out), Datum::Value(v)) => {
+        Use::Resume(Selector::Fulfilled, _) => v,
+        Use::Callable(_) if matches!(t.kind(v.ty), TyKind::Func(_)) => v,
+        Use::Resume(..) | Use::Callable(_) => return None,
+        Use::Unary(op, _) => op.result(t.kind(v.ty), v.origin),
+        Use::Binary(op, r, _) => {
             let lhs = Operand::of(t.kind(v.ty));
             return Some(Consume(r, Use::Unary(Apply::Right(op, lhs), out)));
         }
-        (Use::Builtin(key, dst), Datum::Value(v)) => {
+        Use::Builtin(key, _) => {
             proof_decl! { reveal(builtin); }
-            use crate::engine::types::Ty;
             let k = t.kind(v.ty);
             if matches!(k, TyKind::Open | TyKind::Dynamic) {
-                return Some(Publish(dst, Datum::Value(Value::dynamic(Provenance::Open))));
+                return Some(Publish(out, Datum::Value(Value::dynamic(Provenance::Open))));
             }
             let list = matches!(
                 k,
@@ -144,7 +150,7 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 return if fields.get(&(n.index() as u32)) == Some(&true) {
                     None
                 } else {
-                    Some(Publish(dst, Datum::Value(Value::scalar(Ty::VOID))))
+                    Some(Publish(out, Datum::Value(Value::scalar(Ty::VOID))))
                 };
             }
             let ty = match key {
@@ -161,41 +167,31 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
                 _ if list && matches!(key, Property::Item(_) | Property::Index) => Ty::VOID,
                 _ => return None,
             };
-            return Some(Publish(dst, Datum::Value(Value::scalar(ty))));
+            Value::scalar(ty)
         }
-        (Use::Unary(op, out), Datum::Value(v)) => {
-            return Some(Publish(
-                out,
-                Datum::Value(op.result(t.kind(v.ty), v.origin)),
-            ));
-        }
-        (_, Datum::Value(v)) => v,
-    };
-    let (object, part, key, port) = match rule {
         Use::Select(key, part, port) => {
-            let object = value.identity()?;
+            let object = v.identity()?;
             if part == Part::Gap
                 && !matches!(
-                    t.kind(value.ty),
+                    t.kind(v.ty),
                     TyKind::ListLiteral | TyKind::Fixed(Aggregate::Array(_))
                 )
             {
                 return None;
             }
-            match key {
-                Key::Fixed(k) => (object, part, k, port),
-                Key::Capture(id) => {
-                    return Some(Site(Access {
-                        object,
-                        property: Selector::Capture(id),
-                        port,
-                    }));
-                }
+            let property = match key {
+                Key::Fixed(k) => part.selector(k),
+                Key::Capture(id) => Selector::Capture(id),
                 Key::Computed(i) => return Some(Consume(i, Use::Name(object, part, port))),
-            }
+            };
+            return Some(Site(Access {
+                object,
+                property,
+                port,
+            }));
         }
         Use::Name(object, part, port) => {
-            let k = match value.origin {
+            let k = match v.origin {
                 Provenance::Key(k) => k,
                 _ => Property::Any,
             };
@@ -210,21 +206,12 @@ fn receive(rule: Use, d: Datum, t: &TypeTable, dirs: &mut Directories) -> Option
             {
                 return None;
             }
-            (object, part, k, port)
-        }
-        Use::Resolve(..)
-        | Use::Resume(..)
-        | Use::Callable(_)
-        | Use::Builtin(..)
-        | Use::Copy(_)
-        | Use::Unary(..)
-        | Use::Binary(..) => {
-            return None;
+            return Some(Site(Access {
+                object,
+                property: part.selector(k),
+                port,
+            }));
         }
     };
-    Some(Site(Access {
-        object,
-        property: part.selector(key),
-        port,
-    }))
+    Some(Publish(out, Datum::Value(value)))
 }

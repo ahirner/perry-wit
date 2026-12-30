@@ -457,7 +457,8 @@ impl Index {
             query is Layout ==> catalog(p,t,&recipes,i as int),
             !(query is Layout) ==> self.reads().len()==old(self).reads().len()+i,
             graph.valid(),graph.size()==n,graph.links()<=i,
-            forall |b:Seq<bool>| #[trigger] graph.admits(b) <==> allowed(p,t,b,i as int,query)
+            forall |x:usize,y:Option<usize>| #[trigger] graph.rule(x,y) <==>
+                exists |j:int| 0<=j<i && #[trigger] reason(p,t,j,query,x,y)
         ))]
         for i in 0..n {
             let f = self.entries.read(i);
@@ -489,7 +490,7 @@ impl Index {
             let at = postings(&self.positions, source)[0];
             if let Query::Escape(returns) = query {
                 graph.constrain(at, !source.exposed(returns));
-                proof_decl! {assert(reason(p,t,i as int,query,source,None)==visible(source,returns));}
+                proof_decl! {assert(visible(source,returns) ==> reason(p,t,i as int,query,at,None));}
             }
             let Some(target) = edge else {
                 continue;
@@ -499,7 +500,7 @@ impl Index {
             };
             if matches!(query, Query::Escape(_)) {
                 graph.require(next, at);
-                proof_decl! {assert(reason(p,t,i as int,query,target,Some(source))); assert(reason(p,t,i as int,query,target,None)==crosses(f));}
+                proof_decl! {assert(reason(p,t,i as int,query,next,Some(at))); assert(crosses(f) ==> reason(p,t,i as int,query,next,None));}
                 if let (Node::Object(Object::Local(receiver)), Node::Slot(value)) = (source, target)
                 {
                     graph.constrain(next, receiver.0.0 == value.0.0);
@@ -508,26 +509,20 @@ impl Index {
             }
             graph.require(at, next);
             graph.constrain(next, permit);
-            proof_decl! {assert(reason(p,t,i as int,query,source,Some(target))); assert(reason(p,t,i as int,query,target,None)==!permit);}
+            proof_decl! {assert(reason(p,t,i as int,query,at,Some(next))); assert(reason(p,t,i as int,query,next,None)==!permit);}
         }
-        proof_decl! { let ghost rules=graph; }
+        proof_decl! { assert(graph.rules() =~= reasons(p,t,query)); }
         let kept = graph.greatest();
         let mut fields = super::root::directories();
         if matches!(query, Query::Layout) {
             std::mem::swap(&mut self.fields, &mut fields);
         }
-        let checks = Checks {
+        Checks {
             arms,
             kept,
             fields,
             recipes: Rc::new(recipes),
-        };
-        proof_decl! {
-            assert forall |b:Seq<bool>| #[trigger] allowed(p,t,b,p.len() as int,query)
-                implies crate::dependencies::subset(b,checks.kept@) by { assert(rules.admits(b)); }
-            reflects(p,t,checks.kept@,query);
         }
-        checks
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(t),ensures
@@ -843,10 +838,7 @@ impl Log<Fact> {
             let ghost p=self@.items;
             let ghost xs=writes(p,o);
             assert(v@.map_values(|i:usize|p[i as int])==writers(p,o));
-            assert forall |n| #[trigger] terms(t,xs.take(0),n)==empty() by {
-                assert(terms(t,xs.take(0),n).0 =~= Set::empty()); assert(terms(t,xs.take(0),n).1 =~= empty().1);
-            }
-            assert(initial.accumulated(t,k,xs.take(0)));
+            assert(initial.accumulated(t,k,xs.take(0))) by { reveal(terms); }
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant
             self@.items==p,self@.offers==old(self)@.offers,initial.accumulated(t,k,xs.take(j as int))
@@ -856,8 +848,9 @@ impl Log<Fact> {
                 assert(writers(p,o)[j as int]==p[v@[j as int] as int]);
                 p.lemma_filter_pred(|f:Fact|owner(f)==Some(Node::Object(o)),j as int);
                 let ghost entry=xs[j as int];
-                let ghost prefix=xs.take(j as int);
                 let ghost prior=initial;
+                let ghost prefix=xs.take(j as int);
+                assert(xs.take(j+1) =~= prefix.push(entry));
             }
             let Fact::Site(w) = self.read(v[j]) else {
                 unreachable!()
@@ -873,7 +866,6 @@ impl Log<Fact> {
                 }
                 proof_decl! {
                     crate::law::extend(prefix,entry,|a:Write|fits(t,*layout,a.0,crate::index::values(t,a.1)));
-                    assert(xs.take(j+1) =~= prefix.push(entry));
                 }
                 continue;
             }
@@ -916,29 +908,23 @@ impl Log<Fact> {
                         return None;
                     };
                     items.include(values, child);
-                    proof_decl! {
-                        broadcast use Seq::<_>::lemma_push_map_commute;
-                        assert(writes_cell(entry,None));
-                    }
+                    proof_decl! { assert(writes_cell(entry,None)); }
                 }
                 _ => return None,
             }
             proof_decl! {
-                broadcast use Seq::<_>::lemma_push_map_commute;
-                append_write(t,prefix,entry,None);
+                broadcast use append_write;
                 assert(plain(t,k,entry));
                 crate::law::extend(prefix,entry,|a:Write|plain(t,k,a));
-                assert(xs.take(j+1) =~= prefix.push(entry));
                 let ghost now=initial; if let Initial::Record(r)=now {
                     assert forall |n| #[trigger] r.has(n)==initializes(t,k,Some(n)) && r.values(n)==terms(t,xs.take(j+1),Some(n)) by {
-                        append_write(t,prefix,entry,Some(n));
                         if let Initial::Record(prev)=prior {assert(r.has(n)==prev.has(n));}
                     }
                 }
                 assert(initial.accumulated(t,k,xs.take(j+1)));
             }
         }
-        proof_decl! { assert(initial.accumulated(t,k,xs)); }
+        proof_decl! { assert(xs.take(v@.len() as int) =~= xs); assert(initial.accumulated(t,k,xs)); }
         let body = match initial {
             Initial::Fixed(..) => return Some(Checked::Fixed),
             Initial::Element(items) if matches!(k, TyKind::PromiseView) => Body::Promise(items),

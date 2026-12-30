@@ -3,17 +3,13 @@ use crate::member::{identity,property};
 
 impl Fact {
     pub(super) open spec fn fits(self,n:ISet<Slot>,m:ISet<crate::OriginId>)->bool {
-        match self {
-            Fact::Publish(i,d) => n.contains(i) && (d matches Datum::Value(Value{origin:Provenance::Object(o),..}) ==> m.contains(o)),
-            Fact::Declare(i,..)=>n.contains(i),
-            Fact::Site(a)=>(a.object matches Object::Local(id) ==> m.contains(id)) && n.contains(a.at()),
-            Fact::Consume(i,u)=>n.contains(i) && match u {
-                Use::Resolve(o,j)=>m.contains(o) && n.contains(j),
-                Use::Copy(j)|Use::Resume(_,j)|Use::Callable(j)|Use::Builtin(_,j)|Use::Unary(_,j)=>n.contains(j),
-                Use::Binary(_,r,j)=>n.contains(r) && n.contains(j),
-                Use::Select(k,_,p)=>n.contains(p.slot()) && (k matches Key::Computed(j) ==> n.contains(j)),
-                Use::Name(o,_,p)=>n.contains(p.slot()) && (o matches Object::Local(a) ==> m.contains(a)),
-            },
+        &&& n.contains(self.sink())
+        &&& self matches Self::Consume(i,_) ==> n.contains(i) && n.contains(self.operand(i))
+        &&& match self {
+            Self::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..})) |
+            Self::Site(Access{object:Object::Local(o),..}) |
+            Self::Consume(_,Use::Resolve(o,_)|Use::Name(Object::Local(o),..))=>m.contains(o),
+            _=>true,
         }
     }
 }
@@ -40,10 +36,15 @@ pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool
     }
 }
 
+pub(super) open spec fn arrival(i:Slot,d:Datum)->Fact {
+    match d {
+        Datum::Value(_)=>Fact::Publish(i,d),
+        Datum::Descriptor(p,k)=>Fact::Declare(i,p,k),
+    }
+}
 pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
     match (u,d) {
-        (Use::Copy(t),Datum::Descriptor(p,n)) => f==Fact::Declare(t,p,n),
-        (Use::Copy(t),Datum::Value(_)) => f==Fact::Publish(t,d),
+        (Use::Copy(i),_) => f==arrival(i,d),
         (Use::Resolve(id,i),Datum::Value(v))=> f==Fact::Publish(i,Datum::Value(if v.ty==crate::Ty::PENDING {v}
             else {Value{ty:crate::Ty::PENDING,origin:Provenance::Object(id)}})),
         (Use::Resume(p,i),Datum::Value(v)) => if v.ty==crate::Ty::PENDING {
@@ -190,7 +191,9 @@ pub(super) closed spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->b
     let s=w.union(new);
     &&& forall |base:Facts,body:spec_fn(Facts)->bool| #[trigger] crate::law::generated(base,new,body) ==>
         forall |u:Facts| #[trigger] closed(t,u) ==> (z<=u <==> (w<=u && base<=u && body(u)))
-    &&& solution(t,s,z) && z==finite(t,s) && crate::quotient::sound(t,s,z)
+    &&& solution(t,s,z) && z==finite(t,s)
+    &&& forall |q:crate::quotient::Rename,a:Facts,x:Facts| #![trigger crate::quotient::project(a,q), solution(t,a,x)]
+        crate::quotient::project(a,q)==s && solution(t,a,x) ==> crate::quotient::reflects(t,q,a,x,z)
     &&& forall |a:Facts| #[trigger] equivalent(t,a,w) ==> solution(t,a.union(new),z)
     &&& forall |p:Facts,r:Facts| #[trigger] solution(t,p,r) ==> (s<=p ==> z<=r) && (p==s ==> z==r) &&
         (z==p ==> z==r)
@@ -208,12 +211,11 @@ pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
     requires frontier(t,w.union(new),z,ISet::empty()),
     ensures incremental(t,w,new,z)
 {
-    broadcast use upper;
+    broadcast use {upper,crate::quotient::quotient};
     let s=w.union(new);
     assert(z.union(ISet::empty()) =~= z);
     assert(solution(t,s,z));
     completeness(t,s,z);
-    crate::quotient::preserve(t,s,z);
     assert forall |u:Facts| #[trigger] closed(t,u) implies
         (z<=u <==> (w<=u && new<=u)) by {}
     assert forall |p:Facts,r:Facts| #[trigger] solution(t,p,r) implies (s<=p ==> z<=r) &&

@@ -45,7 +45,6 @@ impl Summary {
         {
             return false;
         }
-        self.block = self.effects.len();
         let mut arguments = Vec::with_capacity(arity);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant arguments@==positions(i as nat)))]
         for i in 0..arity {
@@ -88,7 +87,8 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(ok=>requires old(self).blank(),first<=inputs@.len(),first<LOCAL_LIMIT,
         ensures ok ==> {
             let n=final(self).requests@.len();
-            &&& *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,..*old(self)})
+            &&& *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,block:final(self).block,..*old(self)})
+            &&& final(self).block==final(self).effects@.len()
             &&& inputs@.len()<=n<LOCAL_LIMIT && (final(self).requests@,final(self).effects@)==expansion(t,inputs@,first as nat,n)
         }, !ok ==> overflow(t,inputs@,first as nat,0)))]
     fn expand(&mut self, t: &TypeTable, mut inputs: Vec<Ty>, first: usize) -> bool {
@@ -172,6 +172,7 @@ impl Summary {
         if i >= LOCAL_LIMIT as usize {
             return false;
         }
+        self.block = self.effects.len();
         self.requests = inputs;
         true
     }

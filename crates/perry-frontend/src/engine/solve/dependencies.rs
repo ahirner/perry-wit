@@ -9,7 +9,7 @@ pub(super) struct Dependencies {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Dependencies {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.valid(),out.size()==n,out.links()==0,
-        forall |m:Seq<bool>| #[trigger] out.admits(m) <==> m.len()==n))]
+        forall |x:usize,y:Option<usize>| !(#[trigger] out.rule(x,y))))]
     pub(super) fn new(n: usize) -> Self {
         let mut users = Vec::with_capacity(n);
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant users@.len()==_i,total(users@,|v:Offsets|v@.len())==0,
@@ -28,7 +28,7 @@ impl Dependencies {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(),i<old(self).size(),
         ensures final(self).valid(),final(self).size()==old(self).size(),final(self).links()==old(self).links(),
-            forall |m:Seq<bool>| #[trigger] final(self).admits(m) <==> old(self).admits(m) && (!m[i as int] || permitted)))]
+            forall |x:usize,y:Option<usize>| #[trigger] final(self).rule(x,y) <==> old(self).rule(x,y) || x==i && y is None && !permitted))]
     pub(super) fn constrain(&mut self, i: usize, permitted: bool) {
         if !permitted && self.allowed[i] {
             proof_decl! { assert(!self.work@.contains(i)); }
@@ -39,22 +39,19 @@ impl Dependencies {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(),i<old(self).size(),j<old(self).size(),
         ensures final(self).valid(),final(self).size()==old(self).size(),final(self).links()==old(self).links()+1,
-            forall |m:Seq<bool>| #[trigger] final(self).admits(m) <==> old(self).admits(m) && (m[i as int] ==> m[j as int])))]
+            forall |x:usize,y:Option<usize>| #[trigger] final(self).rule(x,y) <==> old(self).rule(x,y) || x==i && y==Some(j)))]
     pub(super) fn require(&mut self, i: usize, j: usize) {
         self.users[j].push(i);
-        proof_decl! { assert(self.users@[j as int]@.contains(i));
-        assert forall |m:Seq<bool>| #[trigger] self.admits(m) implies old(self).admits(m) by {
-            assert forall |x:int,y:usize| 0<=x<self.size() && !m[x] && #[trigger] old(self).users@[x]@.contains(y) implies !m[y as int] by {
-                assert(self.users@[x]@.contains(y));
-            }
-        } }
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),
-        ensures self.admits(out@),
-            forall |m:Seq<bool>| #[trigger] self.admits(m) ==> subset(m,out@)))]
+        ensures out@.len()==self.size(),solves(out@,self.rules())))]
     pub(super) fn greatest(mut self) -> Vec<bool> {
-        proof_decl! { let ghost start=self; }
+        proof_decl! {
+            let ghost start=self;
+            assert forall |x:usize| #[trigger] self.work@.contains(x) implies reachable(start.rules(),x)
+                by {follow(start.rules(),None,x);}
+        }
         let mut cursor = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant
             start.progress(self,cursor as int),cursor<=self.work.len(),
@@ -71,7 +68,11 @@ impl Dependencies {
             for i in 0..readers.len() {
                 let parent = readers[i];
                 if self.allowed[parent] {
-                    proof_decl! { assert(!self.work@.contains(parent));assert(readers@.contains(parent)); }
+                    proof_decl! {
+                        assert(!self.work@.contains(parent));
+                        assert(readers@.contains(parent));
+                        follow(start.rules(),Some(at),parent);
+                    }
                     self.allowed[parent] = false;
                     proof_decl! {let ghost prev=self.work@;}
                     self.work.push(parent);
@@ -83,15 +84,18 @@ impl Dependencies {
         }
         proof_decl! {
             broadcast use Seq::<_>::to_set_ensures;
-            let ghost domain=Seq::new(self.size(),|i:int| i as usize);
+            let ghost domain=Set::range(0usize,start.size() as usize);
             self.work@.unique_seq_to_set();
-            domain.lemma_cardinality_of_set();
-            assert(self.work@.to_set()<=domain.to_set()) by {
-                assert forall |i:usize| #[trigger] self.work@.to_set().contains(i) implies domain.to_set().contains(i)
-                    by { let j=self.work@.index_of(i); assert(domain[i as int]==i); }
-            }
-            vstd::set_lib::lemma_len_subset(self.work@.to_set(),domain.to_set());
+            assert(self.work@.to_set()<=domain);
+            vstd::set_lib::lemma_len_subset(self.work@.to_set(),domain);
             assert(cursor<=start.size());
+            let ghost keep=|x:usize| x>=start.size() || self.allowed@[x as int];
+            assert(stable(start.rules(),keep));
+            assert forall |x:usize| keep(x)==#[trigger] survives(start.rules(),x) &&
+                survives(start.rules(),x)==!reachable(start.rules(),x) by {
+                assert(self.work@.contains(x)==!keep(x));
+                obstruction(start.rules(),x);
+            }
         }
         self.allowed
     }
