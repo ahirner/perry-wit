@@ -49,14 +49,14 @@ The handbook's Authoring chapter covers commands, HTTP handlers and the project 
 Enter the pinned development shell with `direnv allow` or `nix develop`.
 It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT_PATH` to the WASI 0.3 packages, and shares runtime builds through `PERRY_RUNTIME_TARGET_DIR`.
 
-`scripts/check.sh` runs what CI runs, from the fastest stage to the slowest. Name stages to run only those. `test262` runs only by name.
+`scripts/check.sh` runs what CI runs, from the fastest stage to the slowest. Name stages to run only those. `test262` runs only by name, because it takes hours on one machine.
 
 | Stage | Checks |
 | :--- | :--- |
 | `proofs` | Trusted contracts, Verus and the known defects that the proofs must reject |
 | `suites` | Clippy, compiler and runtime tests, benchmark record and conformance contracts |
 | `upstream` | jq-ts and Zod test suites against the release compiler |
-| `test262` | Every Test262 case outside `tests/upstream/test262/failing.txt`. |
+| `test262` | Every Test262 case outside `tests/upstream/test262/failing.txt`. `SHARD=0/16` selects a sixteenth. |
 
 Narrower commands while editing:
 
