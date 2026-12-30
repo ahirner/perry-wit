@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# scripts/check.sh [proofs|suites|upstream|test262]...
-# Runs the named stages, or proofs, suites and upstream. One machine needs hours for test262.
+# scripts/check.sh [proofs|mutants|suites|upstream|test262]...
+# Runs the named stages, or all except test262, which takes one machine hours.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +22,11 @@ release_compiler() {
 
 proofs() {
   nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
-  nix shell .#verus -c python3 scripts/check-statements.py
+}
+
+mutants() {
+  nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c \
+    python3 scripts/mutate.py
 }
 
 suites() {
@@ -56,5 +60,5 @@ test262() {
     node tests/upstream/test262/run.mjs target/upstream/test262 --shard "${SHARD:-0/1}"
 }
 
-if (( $# == 0 )); then set -- proofs suites upstream; fi
+if (( $# == 0 )); then set -- proofs mutants suites upstream; fi
 for stage; do "$stage"; done

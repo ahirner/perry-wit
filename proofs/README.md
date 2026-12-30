@@ -55,6 +55,7 @@ The [checked files](verify.rs) hold 2.5% of the Rust source of the compiler and 
 - **Composition.** The rows hold one by one. No theorem connects the solver to MIR, MIR to WebAssembly or WebAssembly to the host.
 - **Drivers.** The solver, the lowering and the code generator call the checked decisions. Verus does not see whether they call each one, or whether they use its answer.
 - **Compile time.** Queues and subscriptions hold no duplicates. The number of visits and the size of generated code have no bound.
+- **Accepted defects.** The proofs accept about one in three of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
 - **Assumptions.** The proofs assume the contracts below and a 64-bit host.
 
 ## Assumptions
@@ -71,7 +72,16 @@ The [checked files](verify.rs) hold 2.5% of the Rust source of the compiler and 
 ## Checks
 
 ```sh
-scripts/check.sh proofs
+scripts/check.sh proofs mutants
 ```
 
-This verifies the [harness](verify.rs) with the [pinned Verus](verus.nix). It then injects [past bugs](../scripts/check-statements.py) into the production code and requires that each violates a stated contract.
+The first stage verifies the [harness](verify.rs) with the [pinned Verus](verus.nix). The second [injects defects](../scripts/mutate.py) into the checked files, which are [past bugs](defects.toml) and the mutants of cargo-mutants. It fails if the proofs accept one that is not on the list.
+
+This checks one file:
+
+```sh
+nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c \
+  python3 scripts/mutate.py crates/perry-mir/src/ranges/slack.rs
+```
+
+`--accepted` judges the defects on the list instead and drops those that the proofs reject now.
