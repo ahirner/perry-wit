@@ -15,6 +15,7 @@
 | [Range comparisons](range.rs) | R2 | A comparison keeps every value that the range of the other side allows. | A bounded value is never NaN. MIR supplies the comparisons that dominate an operation and revisits it when a side changes. |
 | [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
 | [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×`, `/`, `%`, `&`, `\|`, `^`, `<<` and `>>` on wrapped operands return the exact result, or its low bits where only those are observed. For a `number`, rounding and a lost sign of zero rule a register out. `None` means that no register holding the operands computes the operation. | Divisors are positive and shift counts nonnegative. `&` needs only its nonnegative mask in the register. MIR supplies the ranges, the preferred register and the observed bits. |
+| [Truncated values](range.rs) | R2 | The range of a value whose uses read only its low bits contains the number itself and every form that the register can hold. | MIR tells which uses read only the low bits. Codegen skips the wrapping conversion only for a range within the register. |
 | [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer or has 64 bits. | MIR prefers the register that the uses ask for. |
 | [Extremes](range.rs) | R2 | The range of `Math.min` and `Math.max` contains the result of every pair of arguments. | MIR reads an argument that can be NaN as unbounded. |
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. | MIR follows the reads backward through a chain of `bigint` operations. |
@@ -214,6 +215,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Operator::corner` | Truncate the quotient of `>>` toward zero | Arithmetic ranges |
 | `Operator::bits` | Keep the smaller magnitude for `^` | Arithmetic ranges |
 | `Range::below` | Lower a strict limit by two | Range comparisons |
+| `Range::or_truncated` | Keep only the limits of the register, or only the number | Truncated values |
 | `Range::widen` | Keep a lower end that the next value passes | Range joins |
 | `Range::widen` | Stop between the ends of the registers | Range joins |
 | `Operator::register` | Accept a `number` beyond 2^53 | Integer registers |

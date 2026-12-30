@@ -460,6 +460,22 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
         assert_eq!(program.number("run", -1.0), 6.0);
     }
 
+    for (item, expected) in [("2147483648", i32::MIN), ("-2147483649", i32::MAX)] {
+        let core = perry_wit::compile_core(
+            &format!(
+                "export function run() {{ const items = [{item}]; let word = 0;
+                    for (let i = 0; i < items.length; i++) word = items[i] | 0;
+                    return word; }}"
+            ),
+            "stored-word.ts",
+        )?;
+        let mut program = Program::from_wasm(core);
+        assert_eq!(
+            program.call("run", &[]).0[0].f64(),
+            Some(f64::from(expected))
+        );
+    }
+
     let compiled = compile(
         "export function run(a:number,b:number) { return (a * b) | 0; }",
         "func(a:u32,b:u32)->s32",

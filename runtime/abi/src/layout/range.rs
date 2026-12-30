@@ -386,6 +386,12 @@ impl Range {
         }
     }
 
+    /// The range of a number that can also take its form in a narrower register.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.le(out), Self::Bounds(register.limits()).le(out)))]
+    pub fn or_truncated(self, register: Integer) -> Self {
+        self.join(Self::Bounds(register.limits()))
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (if self.le(Self::Bounds(limits)) { self } else { Self::Bounds(limits) })))]
     fn held_by(self, limits: Interval) -> Self {
         let limits = Self::Bounds(limits);

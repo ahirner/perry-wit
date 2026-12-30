@@ -171,12 +171,14 @@ impl ValueFacts {
         }
     }
 
+    /// A value whose uses read only its low bits takes their register. A load or an unconverted
+    /// edge still yields the number itself.
     fn held_by(self, demand: Demand) -> Self {
         match (self.domain, demand, demand.register()) {
             (Fact::Literal, Demand::Truncated(_), Some(register)) if !self.range.fits(register) => {
                 Self {
                     domain: Fact::Integer(register),
-                    range: Range::of(Some(register)),
+                    range: self.range.or_truncated(register),
                     ..self
                 }
             }
