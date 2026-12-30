@@ -84,7 +84,7 @@ pub struct Invalid;
 
 impl Node {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires c.input().shaped(), c.input().node==self,
-        ensures out.is_ok()==self.accepts(c.input().arm),out matches Ok(h) ==> self.reads(c.input().arm,h)))]
+        ensures self.observe(c.input().arm)==match out {Ok(h)=>Some(h),Err(_)=>None}))]
     fn checked(self, c: &impl Cursor) -> Result<Cell, Invalid> {
         if self.optional && matches!(self.data, Data::Null | Data::Undefined | Data::Missing) {
             return Ok(Cell::None);
@@ -169,7 +169,7 @@ pub fn convert<C: Cursor>(c: &C) -> Result<C::Built, Invalid> {
     };
     let mut dst = c.start(h, len);
     #[cfg_attr(verus_keep_ghost,verus_spec(invariant len==c.input().children.len(),
-        c.input().prefix(dst.output(),i as int)))]
+        c.input().projects(dst.output(),i as int)))]
     for i in 0..len {
         let key = match h {
             Cell::Record => Key::Field(i),

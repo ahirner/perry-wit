@@ -22,7 +22,16 @@ impl TypeTable {
         optional: bool,
         declared: perry_mir::Absence,
     ) -> Ty {
-        self.union(&[item, Ty::NULL])
+        let states = if optional {
+            perry_mir::Absence::Undefined
+        } else {
+            declared
+        };
+        let none = match states.prefer_null() {
+            perry_mir::Absent::Null => Ty::NULL,
+            _ => Ty::VOID,
+        };
+        self.union(&[item, none])
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(id => ensures final(self).atoms(id).to_set()==items@.to_set()))]

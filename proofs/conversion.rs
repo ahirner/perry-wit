@@ -30,8 +30,6 @@ impl Node {
             _=>None,
         }}
     }
-    pub open spec fn accepts(self,arm:Option<Arm>)->bool { self.observe(arm).is_some() }
-    pub open spec fn reads(self,arm:Option<Arm>,h:Cell)->bool { self.observe(arm)==Some(h) }
 }
 impl Key {
     pub open spec fn position(self)->u32 {
@@ -43,7 +41,7 @@ impl Source {
         let n=self.node;
         &&& self.arm matches Some(a) ==> n.shape is Variant && n.data is Object && a.index<n.width
         &&& n.reply.is_some() ==> n.shape is Variant && n.width==2
-        &&& n.accepts(self.arm) ==> self.children.len()==if n.shape is Variant {
+        &&& n.observe(self.arm).is_some() ==> self.children.len()==if n.shape is Variant {
             if n.selected(self.arm) matches Some(a) && a.payload {1} else {0}
         } else if n.absent() {0}
           else if let Data::Array(size)=n.data {size as int}
@@ -67,18 +65,15 @@ impl Source {
         }
     }
     pub open spec fn valid(self)->bool decreases self {
-        self.node.accepts(self.arm) && forall |i:int| 0<=i<self.children.len() ==> (#[trigger] self.children[i]).valid()
+        self.node.observe(self.arm).is_some() && forall |i:int| 0<=i<self.children.len() ==> (#[trigger] self.children[i]).valid()
     }
-    pub open spec fn reads(self,t:Tree)->bool decreases self {
-        self.node.reads(self.arm,t.head) && t.children.len()==self.children.len() &&
-            forall |i:int| 0<=i<self.children.len() ==> #[trigger] self.children[i].reads(t.children[i])
-    }
-    pub open spec fn prefix(self,t:Tree,n:int)->bool {
-        &&& self.node.accepts(self.arm) && self.node.reads(self.arm,t.head) && t.children.len()==n
-        &&& forall |i:int| 0<=i<n ==> (#[trigger] self.children[i]).valid() && self.children[i].reads(t.children[i])
+    pub open spec fn projects(self,t:Tree,n:int)->bool decreases self {
+        &&& self.node.observe(self.arm)==Some(t.head)
+        &&& t.children.len()==n<=self.children.len()
+        &&& forall |i:int| 0<=i<n ==> (#[trigger] self.children[i]).valid() && self.children[i].projects(t.children[i],self.children[i].children.len() as int)
     }
     pub open spec fn preserved<O:Output>(self,r:Result<O,Invalid>)->bool {
-        match r { Ok(v)=>self.valid() && self.reads(v.output()), Err(Invalid)=>!self.valid() }
+        r.is_ok()==self.valid() && (r matches Ok(v) ==> self.projects(v.output(),self.children.len() as int))
     }
 }
 }
