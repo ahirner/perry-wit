@@ -430,7 +430,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Input::Cursor(LiveCursor::open(self, ctx, value, record)?, item)
             }
             kind if kind == Kind::Exception
-                || crate::lower::value_unions::is_value_union(ctx, value.get_type(ctx)) =>
+                || perry_mir::typed::<RecordType>(ctx, ty)
+                    .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple)
+                || crate::lower::value_unions::is_value_union(ctx, ty) =>
             {
                 let boxed = self.box_json(ctx, value)?;
                 Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)

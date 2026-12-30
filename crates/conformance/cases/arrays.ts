@@ -187,6 +187,15 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   console.log("set-like-mutate-keys", [...liveU.union(mutU)].join(","), [...liveS.symmetricDifference(mutS)].join(","));
 }
 {
+  class Total {
+    value: number;
+    constructor(count: number, price: string) { this.value = count * Number(price); }
+  }
+  const bounds: [number, number] = [4, 9];
+  const line: [number, string] = [3, "8"];
+  console.log("tuple-spread", Math.max(...bounds), new Total(...line).value);
+}
+{
   const events: string[] = [];
   function* entries() {
     try {
