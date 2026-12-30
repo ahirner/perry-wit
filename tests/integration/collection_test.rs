@@ -1348,3 +1348,18 @@ export function run(n: number): number {
         &[("run", &[7.], 3.)],
     )
 }
+
+#[test]
+fn shared_method_preserves_the_chosen_receiver() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(n: number): number {
+    const left = [1, 4], right = [2, 3];
+    const chosen = n > 0 ? left : right;
+    chosen.reverse();
+    return 10 * left[0] + right[0];
+}
+"#,
+        &[("run", &[1.], 42.), ("run", &[0.], 13.)],
+    )
+}

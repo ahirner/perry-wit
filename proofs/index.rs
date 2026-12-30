@@ -104,6 +104,15 @@ impl Evidence {
         } else {None}
     }
 }
+/// A call observes the implementation of each possible receiver.
+#[verifier::opaque]
+pub(super) closed spec fn dispatch(p:Row,t:&TypeTable,c:crate::body::Callee)->Option<crate::TemplateId> {
+    let offered=p.filter(|f| c !is Member || payload(t,f));
+    let target=|f:Fact|evidence(seq![f]).callable(t,c);
+    if offered.len()>0 && offered.all(|f:Fact|target(f)==target(offered[0])) {
+        target(offered[0])
+    } else {None}
+}
 pub(super) open spec fn evidence(v:Row)->Evidence {
         if v.len()==0 {Evidence::Pending} else if v.len()==1 {
             match v[0] {Fact::Publish(_,Datum::Value(x))=>Evidence::One(x),_=>Evidence::Mixed}

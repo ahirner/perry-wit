@@ -352,7 +352,10 @@ impl Kernel {
                 self.rows
                     .subscribe(super::index::Node::Slot(slot), job, types);
                 proof_decl! {assert(self.rows.watchers().contains((super::index::Node::Slot(slot),job)));}
-                let Some(t) = self.rows.lookup(slot, types).template(types, target) else {
+                proof_decl! {let ghost watched=self.rows;}
+                let resolution = self.rows.index.resolve(slot, types, target);
+                proof_decl! {assert(watched.steady(self.rows));}
+                let Some(t) = resolution else {
                     self.frames.edges.link(owner, j, body.calls.len(), None);
                     return Some(());
                 };

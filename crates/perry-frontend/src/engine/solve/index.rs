@@ -647,6 +647,18 @@ impl Index {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).valid(t),
+        ensures old(self).same(*final(self)),out==dispatch(published(old(self)@,slot),t,*c)))]
+    pub(super) fn resolve(
+        &mut self,
+        slot: Slot,
+        t: &TypeTable,
+        c: &super::body::Callee,
+    ) -> Option<super::TemplateId> {
+        proof_decl! {reveal(dispatch);}
+        self.elements(slot, t).template(t, c)
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
         ensures old(self).same(*final(self)),
             out==evidence(published(old(self)@,slot)),
