@@ -116,8 +116,12 @@ pub(super) fn traverse<W: Continuation, E, F: FnOnce(W, W::Value) -> Result<(W, 
     never: TypeHandle,
     next: F,
 ) -> Result<Progress<W>, E> {
+    let (block, source) = match resume(block, source, never) {
+        Progress::Continue(b, v) => (b, v),
+        Progress::End(exit) => return Ok(Progress::End(exit)),
+    };
     let (body, element) = next(block, source)?;
-    Ok(Progress::Continue(body, element))
+    Ok(resume(body, element, never))
 }
 
 pub(super) trait FunctionReader {

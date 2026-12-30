@@ -76,11 +76,12 @@ fn acquire(
     let base = regs.read(block, ctx, c.value.storage().0.1)?;
     let base = checked(ctx, base, c.storage)?;
     Ok(if m.require_present {
-        put(
-            block,
-            mir::UnwrapOp::receiver(ctx, base, || None).to_diag(ctx)?,
-            ctx,
-        )
+        let required = if matches!(c.value.edit, Edit::Sequence(Sequence::Each(_), _)) {
+            mir::UnwrapOp::new(ctx, base)
+        } else {
+            mir::UnwrapOp::receiver(ctx, base, || None)
+        };
+        put(block, required.to_diag(ctx)?, ctx)
     } else {
         base
     })

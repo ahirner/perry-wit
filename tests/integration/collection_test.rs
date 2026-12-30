@@ -900,6 +900,25 @@ export function tupleJoinAliases() {
 }
 
 #[test]
+fn failed_traversal_enters_the_handler_without_a_normal_result() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function loop() {
+    try {
+        for (const x of undefined) return 7;
+        return 6;
+    } catch { return 8; }
+}
+export function spread() {
+    try { return [...null].length; }
+    catch { return 9; }
+}
+"#,
+        &[("loop", &[], 8.), ("spread", &[], 9.)],
+    )
+}
+
+#[test]
 fn iteration_binds_each_value_after_reading_the_live_source() -> anyhow::Result<()> {
     assert_numbers(
         r#"
