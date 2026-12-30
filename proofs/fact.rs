@@ -1,14 +1,17 @@
 verus! {
 use crate::member::{identity,property};
 
+type Regions<A> = spec_fn(A)->Option<int>;
+
 impl Fact {
-    pub(super) open spec fn fits(self,n:ISet<Slot>,m:ISet<crate::OriginId>)->bool {
-        &&& n.contains(self.sink())
-        &&& self matches Self::Consume(i,_) ==> n.contains(i) && n.contains(self.operand(i))
+    spec fn fits(self,n:Regions<Slot>,m:Regions<crate::OriginId>)->bool {
+        let c=n(self.sink());
+        &&& c is Some
+        &&& self matches Self::Consume(i,_) ==> n(i)==c && n(self.operand(i))==c
         &&& match self {
             Self::Publish(_,Datum::Value(Value{origin:Provenance::Object(o),..})) |
             Self::Site(Access{object:Object::Local(o),..}) |
-            Self::Consume(_,Use::Resolve(o,_)|Use::Name(Object::Local(o),..))=>m.contains(o),
+            Self::Consume(_,Use::Resolve(o,_)|Use::Name(Object::Local(o),..))=>m(o)==c,
             _=>true,
         }
     }
@@ -44,13 +47,19 @@ pub(super) open spec fn arrival(i:Slot,d:Datum)->Fact {
         Datum::Descriptor(p,k)=>Fact::Declare(i,p,k),
     }
 }
+pub(super) open spec fn access(a:Access)->Fact {
+    match (a.object,a.port) {
+        (Object::Exposed,Port::Read(r))=>Fact::Publish(r,Datum::Value(Value::dynamic(Provenance::Open))),
+        _=>Fact::Site(a),
+    }
+}
 pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
     match (u,d) {
         (Use::Copy(i),_) => f==arrival(i,d),
         (Use::Resolve(id,i),Datum::Value(v))=> f==Fact::Publish(i,Datum::Value(if v.ty==crate::Ty::PENDING {v}
             else {Value{ty:crate::Ty::PENDING,origin:Provenance::Object(id)}})),
         (Use::Resume(p,i),Datum::Value(v)) => if v.ty==crate::Ty::PENDING {
-            identity(v) matches Some(o) && f==Fact::Site(Access{object:o,property:p,port:Port::Read(i)})
+            identity(v) matches Some(o) && f==access(Access{object:o,property:p,port:Port::Read(i)})
         } else {p is Fulfilled && f==Fact::Publish(i,d)},
         (Use::Callable(i),Datum::Value(v)) => (t.form(v.ty) is Func) && f==Fact::Publish(i,d),
         (Use::Builtin(key,out),Datum::Value(v)) =>
@@ -62,15 +71,15 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
         (Use::Select(key,p,port),Datum::Value(v)) =>
             identity(v) matches Some(o) && (p==Part::Gap ==> t.form(v.ty) is ListLiteral || (t.form(v.ty) matches crate::TyKind::Fixed(crate::Aggregate::Array(_)))) &&
             f==match key {
-                Key::Fixed(n) => Fact::Site(Access{object:o,property:p.selector(n),port}),
-                Key::Capture(id) => Fact::Site(Access{object:o,property:Selector::Capture(id),port}),
+                Key::Fixed(n) => access(Access{object:o,property:p.selector(n),port}),
+                Key::Capture(id) => access(Access{object:o,property:Selector::Capture(id),port}),
                 Key::Computed(i) => Fact::Consume(i,Use::Name(o,p,port)),
             },
         (Use::Name(o,p,port),Datum::Value(v)) =>
             (p==Part::Gap ==> match property(v) {
                 Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
                 k=>k.positions() && k!=Property::Item(0),
-            }) && f==Fact::Site(Access{object:o,property:p.selector(property(v)),port}),
+            }) && f==access(Access{object:o,property:p.selector(property(v)),port}),
         _ => false,
     }
 }
@@ -81,10 +90,10 @@ pub(super) open spec fn facts<A>(s:Seq<A>)->ISet<A> { ISet::new(|x:A|s.contains(
 pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
     Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
 }
-/// A descriptor changes what can be observed through every alias. The
-/// descriptor itself is never the value of the redefined property.
+/// Only a shared allocation can justify a directed copy. Exposure
+/// expresses uncertainty about a receiver, never a shared identity.
 pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
-    &&& w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
+    &&& w.object is Local && w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
     &&& f==match w.property {
         Selector::Member(Part::Redefined,_)=>Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
         _=>Fact::Consume(w.at(),Use::Copy(r.at())),
@@ -270,7 +279,9 @@ pub(super) open spec fn untouched(t:&TypeTable,w:Facts,new:Facts,z:Facts,c:Facts
     &&& forall |x:Fact,y:Fact,f:Fact| z.contains(x) && z.contains(y) && #[trigger] interaction(t,x,y,f)
         && c.contains(f) && !w.contains(f) ==> c.contains(x) && !w.contains(x) || c.contains(y) && !w.contains(y)
 }
-spec fn scope(n:ISet<Slot>,m:ISet<crate::OriginId>)->Facts { ISet::new(|f:Fact|f.fits(n,m)) }
+/// Every partition respected by the seeds survives arbitrary propagation.
+/// Unassigned slots and objects remain outside the solution.
+spec fn scope(n:Regions<Slot>,m:Regions<crate::OriginId>)->Facts { ISet::new(|f:Fact|f.fits(n,m)) }
 pub(super) closed spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->bool {
     let s=w.union(new);
     &&& forall |base:Facts,body:spec_fn(Facts)->bool| #[trigger] crate::law::generated(base,new,body) ==>
@@ -283,7 +294,7 @@ pub(super) closed spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->b
         (z==p ==> z==r)
     &&& forall |p:Facts| #[trigger] equivalent(t,z.union(p),s.union(p))
     &&& forall |c:Facts| #[trigger] untouched(t,w,new,z,c) ==> z.intersect(c)==w.intersect(c)
-    &&& forall |n:ISet<Slot>,m:ISet<crate::OriginId>| {
+    &&& forall |n:Regions<Slot>,m:Regions<crate::OriginId>| {
         let allowed=#[trigger] scope(n,m);
         s<=allowed ==> z<=allowed
     }
@@ -310,7 +321,7 @@ pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
     }
     reveal(interaction);
     reveal(builtin);
-    assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| s<=#[trigger] scope(n,m)
+    assert forall |n:Regions<Slot>,m:Regions<crate::OriginId>| s<=#[trigger] scope(n,m)
         implies z<=scope(n,m) by {
         let cap=ISet::new(|f:Fact|f.fits(n,m));
         assert(closed(t,cap));assert(z<=cap);

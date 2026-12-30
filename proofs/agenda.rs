@@ -79,7 +79,7 @@ spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
         let key=if valid {Property::Element} else {Property::Any};
         forall |o:Object,p:Part,port:Port<Slot>|
             #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(o,p,port))) ==>
-            z.contains(Fact::Site(Access{object:o,property:p.selector(key),port}))
+            z.contains(crate::fact::access(Access{object:o,property:p.selector(key),port}))
     }
 }
 proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
@@ -94,11 +94,11 @@ proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
         z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] z.contains(Fact::Publish(b.at(k.1),Datum::Value(v))) &&
         #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(o,p,port))) implies
-        z.contains(Fact::Site(Access{object:o,property:p.selector(property(op.result(t.form(v.ty),v.origin))),port})) by {
+        z.contains(crate::fact::access(Access{object:o,property:p.selector(property(op.result(t.form(v.ty),v.origin))),port})) by {
         let x=op.result(t.form(v.ty),v.origin);
         assert(interaction(t,f,Fact::Publish(b.at(k.1),Datum::Value(v)),at(x)));
         assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(o,p,port)),
-            Fact::Site(Access{object:o,property:p.selector(property(x)),port})));
+            crate::fact::access(Access{object:o,property:p.selector(property(x)),port})));
     }
 }
 spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register)->bool {
