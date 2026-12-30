@@ -12,7 +12,7 @@ macro_rules! ids {
         }
     )* } };
 }
-ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome IteratorView);
+ids!(ClassId InstanceId LocId TemplateId Ty ExprIdx NameId LocalIdx TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome IteratorView);
 pub type LocalId = u32;
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V>;
@@ -57,33 +57,6 @@ impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
     { &mut self.data[i.index()] }
 }
 
-pub ghost struct Trace<T> { pub items: Seq<T>, pub offers: nat, pub reads: nat }
-#[verifier::external_body]
-#[verifier::reject_recursive_types(T)]
-pub struct Log<T>(PhantomData<T>);
-impl<T> View for Log<T> { type V = Trace<T>; uninterp spec fn view(&self) -> Trace<T>; }
-impl<T> Default for Log<T> {
-    #[verifier::external_body]
-    fn default() -> (out: Self) ensures out@ == (Trace { items: Seq::<T>::empty(), offers: 0, reads: 0 }) { unimplemented!() }
-}
-impl<T: Copy> Log<T> {
-    #[verifier::external_body]
-    pub fn insert(&mut self, x: T) -> (fresh: bool)
-        ensures fresh == !old(self)@.items.contains(x), final(self)@.items.len() <= usize::MAX,
-            final(self)@ == (Trace {
-                items: if fresh { old(self)@.items.push(x) } else { old(self)@.items },
-                offers: old(self)@.offers + 1, reads: old(self)@.reads }),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn len(&self) -> (n: usize) ensures n == self@.items.len() { unimplemented!() }
-    #[verifier::external_body]
-    pub fn read(&mut self, i: usize) -> (x: T)
-        requires i < old(self)@.items.len(),
-        ensures x == old(self)@.items[i as int],
-            final(self)@ == (Trace { reads: old(self)@.reads + 1, ..old(self)@ }),
-    { unimplemented!() }
-}
-
 #[verifier::external_body]
 pub struct BitSet;
 impl View for BitSet { type V = Set<usize>; uninterp spec fn view(&self) -> Set<usize>; }
@@ -110,8 +83,6 @@ pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: 
     };
 }
 verus! {
-pub struct ShapeReads;
-
 /// An interned type or list never changes, and one table serves the compilation.
 pub uninterp spec fn form<K>(ty: Ty) -> K;
 pub uninterp spec fn items(list: TypeListId) -> Seq<Ty>;
@@ -218,24 +189,9 @@ pub uninterp spec fn text(name: TypeName) -> Seq<u8>;
 pub broadcast proof fn interned<K: Contents>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
 {}
-
-#[derive(Clone, Copy)]
-pub struct Supplied<'a, V> { pub args: &'a [V], pub spread: Option<usize> }
-#[derive(Clone, Copy)]
-pub struct Invocation(u8);
-impl Invocation {
-    pub uninterp spec fn native(self, runtime: bool) -> bool;
-    pub uninterp spec fn dispatched(self) -> bool;
-    #[verifier::external_body]
-    pub fn runs_natively(self, runtime: bool) -> bool returns self.native(runtime) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn boxed(self) -> bool returns self.dispatched() { unimplemented!() }
-}
 }
 pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
-pub mod origins { pub(crate) use super::ShapeReads; }
-pub mod log { pub(crate) use super::Log; }
 verus! {
 #[verifier::external_body]
 #[verifier::reject_recursive_types(T)]

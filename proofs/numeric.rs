@@ -18,21 +18,18 @@ impl Integer {
         match self { Self::U8 | Self::I8 => 8, Self::U16 | Self::I16 => 16, Self::U32 | Self::I32 => 32, Self::U64 | Self::I64 => 64 }
     }
     pub open spec fn patterns(self) -> int { self.range().upper - self.range().lower + 1 }
+    #[verifier::opaque]
     pub open spec fn wrapped(self, v: int) -> int { (v - self.range().lower) % self.patterns() + self.range().lower }
-    pub proof fn wrapping_keeps_values_in_range(self, v: int)
-        ensures self.range().lower <= self.wrapped(v) <= self.range().upper, self.range().lower <= v <= self.range().upper <==> self.wrapped(v) == v,
+    pub broadcast proof fn wraps(self, v: int)
+        ensures self.range().lower <= #[trigger] self.wrapped(v) <= self.range().upper, self.range().lower <= v <= self.range().upper <==> self.wrapped(v) == v,
     {
+        reveal(Integer::wrapped);
         if self.range().lower <= v <= self.range().upper { lemma_small_mod((v - self.range().lower) as nat, self.patterns() as nat); }
     }
-    pub proof fn wrapping_keeps_residues(self, v: int) ensures self.wrapped(v) % self.patterns() == v % self.patterns() {
-        lemma_add_mod_noop_right(self.range().lower as int, v - self.range().lower, self.patterns());
-    }
-    pub proof fn equal_residues_wrap_alike(self, v: int, w: int)
-        requires v % self.patterns() == w % self.patterns(),
-        ensures self.wrapped(v) == self.wrapped(w),
-    {
-        lemma_sub_mod_noop(v, self.range().lower as int, self.patterns());
-        lemma_sub_mod_noop(w, self.range().lower as int, self.patterns());
+    pub proof fn same_bits(self, v: int, w: int) ensures self.wrapped(v) == self.wrapped(w) <==> v % self.patterns() == w % self.patterns() {
+        reveal(Integer::wrapped);
+        let (low, m) = (self.range().lower as int, self.patterns());
+        lemma_mod_equivalence(v, w, m); lemma_mod_equivalence(v - low, w - low, m);
     }
 }
 impl Integer {
