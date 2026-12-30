@@ -567,7 +567,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let promise = self.coerce_promise(ctx, value, settled, Adoption::Import)?;
             return self.fit(ctx, promise, target);
         }
-        if side == Side::Host && self.gained_field(ctx, ty, wanted) {
+        if side == Side::Host
+            && (self.gained_field(ctx, ty, wanted) || names_entries(ctx, ty, wanted))
+        {
             let boxed = self.box_json(ctx, value)?;
             return self.boundary_fit(ctx, boxed, target, side);
         }
@@ -1043,6 +1045,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             },
         )
     }
+}
+
+/// Whether a dictionary has to supply the fields of a record.
+fn names_entries(ctx: &Context, source: TypeHandle, wanted: TypeHandle) -> bool {
+    collections::dict_entry_types(ctx, source).is_some()
+        && perry_mir::typed::<RecordType>(ctx, wanted)
+            .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Object)
 }
 
 /// A destination record whose required fields exist on the source.

@@ -1065,6 +1065,7 @@ world boundary {
     export stored: func() -> list<row>;
     export parsed: func(text: string) -> row;
     export computed: func() -> row;
+    export keyed: func() -> list<row>;
 }
 "#
     );
@@ -1084,6 +1085,10 @@ export function computed(): { x?: number; y: number } {
     Object.defineProperty(row, "x", { get() { return ++reads; } });
     return row;
 }
+type Keyed = { y: number; [name: string]: number };
+const bare: Keyed = { y: 4 }, full: Keyed = { y: 5 };
+full.x = 6;
+export function keyed(): { x?: number; y: number }[] { return [bare, full]; }
 "#,
     )?;
     let row = |x, y| Row { x, y };
@@ -1093,7 +1098,8 @@ export function computed(): { x?: number; y: number } {
         &vec![row(Some(5.), 1.), row(Some(5.), 1.), row(None, 2.)],
     )?;
     component.check("parsed", (r#"{"y":1,"x":7}"#,), &row(Some(7.), 1.))?;
-    component.check("computed", (), &row(Some(1.), 3.))
+    component.check("computed", (), &row(Some(1.), 3.))?;
+    component.check("keyed", (), &vec![row(None, 4.), row(Some(6.), 5.)])
 }
 
 #[test]
