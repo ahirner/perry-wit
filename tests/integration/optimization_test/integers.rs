@@ -476,6 +476,15 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
         );
     }
 
+    let core = perry_wit::compile_core(
+        "export function run() { let bits = 0, value = 9223372036854775808;
+            for (let i = 0; i < 2; i++) { bits = value >>> 0; value = value >>> i; }
+            return bits; }",
+        "saturated-word.ts",
+    )?;
+    let mut program = Program::from_wasm(core);
+    assert_eq!(program.call("run", &[]).0[0].f64(), Some(0.0));
+
     let compiled = compile(
         "export function run(a:number,b:number) { return (a * b) | 0; }",
         "func(a:u32,b:u32)->s32",

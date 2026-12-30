@@ -155,16 +155,20 @@ impl ValueFacts {
     }
 
     pub(super) fn joined_domain(self, other: Self) -> Fact {
+        let held = self.range.join(other.range);
         let integer = match (self.domain, other.domain) {
             (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
             (Fact::Original, _) | (_, Fact::Original) => return Fact::Original,
             (Fact::Literal, Fact::Literal) => return Fact::Literal,
-            (Fact::Integer(a), Fact::Integer(b)) if let Some(common) = a.exact_common(b) => {
+            (Fact::Integer(a), Fact::Integer(b))
+                if let Some(common) = a.exact_common(b)
+                    && (a == b || held.fits(common)) =>
+            {
                 return Fact::Integer(common);
             }
             (Fact::Literal, Fact::Integer(i)) | (Fact::Integer(i), _) => i,
         };
-        match self.range.join(other.range) {
+        match held {
             Range::Bottom => Fact::Integer(integer),
             Range::Unknown => Fact::Original,
             Range::Bounds(held) => held.register(integer).map_or(Fact::Original, Fact::Integer),
