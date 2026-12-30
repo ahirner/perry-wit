@@ -17,6 +17,7 @@ pub(super) struct Call {
     pub(super) arguments: Vec<Register>,
     pub(super) spread: Option<Register>,
     pub(super) result: Register,
+    pub(super) handler: Option<Register>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +54,8 @@ pub(super) enum ArgumentPart {
 
 #[derive(Clone, Copy)]
 pub(super) enum Branch {
+    Protect,
+    Catch(Register),
     If(Register),
     Nullish(Register),
     Else,

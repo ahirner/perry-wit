@@ -20,6 +20,12 @@ For the collecting semantics, a query asks whether a consequence holds in every 
 
 For the execution semantics, a source step and its typed implementation must have the same visible result or exception and leave related states. The empty prefix preserves the initial state. If each step preserves the relation, replacing any traversed prefix preserves every allowed continuation. This includes a jump back to an earlier instruction. The statement concerns every finite prefix, so it requires no bound on recursion or the number of loop visits. A silent implementation step can change temporary values only while preserving the relation. Progress must be justified separately to rule out unbounded silent execution.
 
+## Abrupt completion
+
+An observation of a computation includes its completed writes and one completion. Returning and throwing the same value are distinguishable. Composing with an ordinary continuation passes it the normal value only. Composing with a handler passes it the exceptional value only. Either composition preserves writes made before the transfer, in order. A handler cannot handle its own failure. A suspended result belongs to its promise until resumed.
+
+Under a call binding, normal, exceptional and escaping values are distinct outputs. A synchronous exception goes to the nearest enclosing handler in the caller, or crosses the caller’s exceptional port if none exists. The callee cannot name the caller's handler. An explicit throw in the protected region uses the same destination as a throw received from a callee. Potential runtime faults add an unknown value to a handler without removing any known object identity. A call outside the region cannot reach its catch binding by that route.
+
 ## Indexed callbacks
 
 A callback observes the element, original index and original receiver in that order. A reduction also receives the current accumulator first. The traversal captures the upper bound after evaluating the arguments. Earlier callbacks can change the value or presence at a future index. No append can extend that bound. Mapping preserves holes, filtering compacts successful values, and the first decisive result of a search prevents every later call. A search by predicate observes an absent element as `undefined`. Other callbacks skip absent elements. A throw stops the traversal with the same exception and retains earlier effects.

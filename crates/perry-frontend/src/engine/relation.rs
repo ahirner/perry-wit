@@ -8,7 +8,7 @@ pub(crate) type Register = u32;
 pub(crate) enum Place {
     Local(Register),
     Result,
-    Exception,
+    Exception(Option<Register>),
     Outside,
 }
 
@@ -75,7 +75,8 @@ impl InstanceId {
         let n = match place {
             Place::Local(i) => return self.local(i),
             Place::Result => 2,
-            Place::Exception => 3,
+            Place::Exception(None) => 3,
+            Place::Exception(Some(r)) => return self.local(r),
             Place::Outside => 4,
         };
         Slot((self.0, u32::MAX - n))

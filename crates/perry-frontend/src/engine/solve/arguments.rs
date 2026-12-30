@@ -124,7 +124,7 @@ impl Summary {
             return false;
         }
         self.requests = inputs;
-        let result = self.call(super::body::Callee::Direct(callee), arguments, None);
+        let result = self.call(super::body::Callee::Direct(callee), arguments, None, None);
         self.effects.push(Effect::Copy(result, Place::Result));
         self.adapter = true;
         self.asynchronous = body.asynchronous;

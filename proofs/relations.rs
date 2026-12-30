@@ -10,7 +10,8 @@ impl InstanceId {
         |p:Place| match p {
             Place::Local(i)=>self.at(i),
             Place::Result=>self.at((u32::MAX-2) as u32),
-            Place::Exception=>self.at((u32::MAX-3) as u32),
+            Place::Exception(Some(r))=>self.at(r),
+            Place::Exception(None)=>self.at((u32::MAX-3) as u32),
             Place::Outside=>self.at((u32::MAX-4) as u32),
         }
     }

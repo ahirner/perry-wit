@@ -264,7 +264,7 @@ impl<'a> Instructions<'a> {
                     &&& match p.place {
                         Place::Local(k)=>p.movement.target==self.plan.registers@[k as int].site.storage,
                         Place::Result=>p.movement.target==self.plan.result.storage,
-                        Place::Exception=>p.terminal(self.dispatch.types.registers),
+                        Place::Exception(_)=>p.terminal(self.dispatch.types.registers),
                         _=>p.movement.target==self.dispatch.types.registers.dynamic,
                     }
                 },

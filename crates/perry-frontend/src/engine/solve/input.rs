@@ -159,6 +159,7 @@ struct Input<'a, 'h> {
     body: Summary,
     locals: HashMap<LocalId, Local>,
     loops: usize,
+    handler: Option<Register>,
     returns: Option<Integer>,
 }
 
@@ -171,6 +172,7 @@ impl<'a, 'h> Input<'a, 'h> {
             body: Summary::default(),
             locals: HashMap::default(),
             loops: 0,
+            handler: None,
             returns: None,
         }
     }
@@ -339,8 +341,32 @@ impl<'a, 'h> Input<'a, 'h> {
                     let source = self.expr(value)?;
                     self.body
                         .effects
-                        .push(Effect::Copy(source, Place::Exception));
+                        .push(Effect::Copy(source, Place::Exception(self.handler)));
                     terminal = true;
+                }
+                Stmt::Try {
+                    body,
+                    catch: Some(catch),
+                    finally: None,
+                    ..
+                } => {
+                    let r = self.body.register();
+                    self.body.boundary(Branch::Protect);
+                    let enclosing = self.handler.replace(r);
+                    let completed = self.block(body)?;
+                    self.handler = enclosing;
+                    self.body.boundary(Branch::Catch(r));
+                    if let Some((id, _)) = &catch.param {
+                        let local = Local::resolve(&mut self.locals, &mut self.body, *id);
+                        local.binding.record(Event::Declare {
+                            value: true,
+                            repeated: self.loops > 0,
+                        });
+                        local.store(&mut self.body, r);
+                    }
+                    let handled = self.block(&catch.body)?;
+                    self.body.boundary(Branch::End);
+                    terminal = completed && handled;
                 }
                 Stmt::If {
                     condition,
@@ -568,7 +594,7 @@ impl<'a, 'h> Input<'a, 'h> {
         let f = own.register();
         own.member(0, Key::Fixed(Property::Field(key)), Port::Read(f));
         let args = std::iter::once(f).chain(1..count).collect();
-        let result = own.callback(args, None);
+        let result = own.callback(args, None, None);
         let property = self.index.prepared_method(own, result);
         let mut visitor = Input::new(self.ctx, self.types, self.index);
         visitor.body = signature();
@@ -657,7 +683,7 @@ impl<'a, 'h> Input<'a, 'h> {
         } else {
             vec![callback, item, index, list]
         };
-        let value = self.body.callback(args, None);
+        let value = self.body.callback(args, None, self.handler);
         match method {
             V::Map => self
                 .body
@@ -726,7 +752,7 @@ impl<'a, 'h> Input<'a, 'h> {
             let exception = self.body.compute(error);
             self.body
                 .effects
-                .push(Effect::Copy(exception, Place::Exception));
+                .push(Effect::Copy(exception, Place::Exception(self.handler)));
             self.body.boundary(Branch::End);
         }
         Ok(result)
@@ -750,7 +776,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.body.argument(&mut operands, &mut tail, r, spread);
                 }
                 let target = self.method(op, name, operands.len())?;
-                return Ok(self.body.call(target, operands, tail));
+                return Ok(self.body.call(target, operands, tail, self.handler));
             }
             Some(Method::Text(f, obj)) => {
                 let r = self.expr(obj)?;
@@ -829,8 +855,10 @@ impl<'a, 'h> Input<'a, 'h> {
             self.body.argument(&mut arguments, &mut spread, at, expand);
         }
         Ok(match callee {
-            Some(target) => self.body.call(Callee::Direct(target), arguments, spread),
-            None => self.body.callback(arguments, spread),
+            Some(target) => self
+                .body
+                .call(Callee::Direct(target), arguments, spread, self.handler),
+            None => self.body.callback(arguments, spread, self.handler),
         })
     }
 

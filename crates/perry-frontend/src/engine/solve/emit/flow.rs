@@ -17,6 +17,10 @@ use pliron::{
 };
 
 enum Scope {
+    Protected {
+        start: Block,
+        handler: Block,
+    },
     Conditional {
         alternate: Option<Block>,
         exit: Option<Block>,
@@ -53,6 +57,36 @@ fn fresh(ctx: &mut Context, region: Ptr<Region>) -> Block {
     let b = BasicBlock::new(ctx, None, vec![]);
     b.insert_at_back(region, ctx);
     b
+}
+
+fn protect(ctx: &mut Context, start: Block, handler: Block) {
+    use pliron::{
+        irbuild::{
+            inserter::OpInsertionPoint,
+            listener::DummyListener,
+            rewriter::{IRRewriter, Rewriter},
+        },
+        linked_list::LinkedList,
+        operation::Operation,
+    };
+    let mut pending = Vec::new();
+    for block in std::iter::successors(Some(start), |b| b.deref(ctx).get_next()) {
+        for op in block.iter(ctx) {
+            if perry_mir::may_throw(ctx, op)
+                && !op
+                    .deref(ctx)
+                    .get_next()
+                    .is_some_and(|next| Operation::is_op::<perry_mir::CaughtOp>(next, ctx))
+            {
+                pending.push((block, op));
+            }
+        }
+    }
+    let mut writer = IRRewriter::<DummyListener>::default();
+    for (block, op) in pending.into_iter().rev() {
+        let next = writer.split_block(ctx, block, OpInsertionPoint::AfterOperation(op), None);
+        perry_mir::branch_on_throw(ctx, block, handler, next);
+    }
 }
 
 fn invalid() -> Diagnostic {
@@ -195,8 +229,25 @@ impl Flow {
                     }
                     self.current = exit;
                 }
+                Scope::Protected { .. } => return Err(invalid()),
                 Scope::Label(_, exit) => self.join(ctx, exit),
                 Scope::Unreachable => {}
+            },
+            Catch(_) => match self.stack.last_mut().ok_or_else(invalid)? {
+                Scope::Protected { start, handler } => {
+                    let exit = self.current.replace(*handler).map(|from| {
+                        let after = fresh(ctx, self.region);
+                        jump(ctx, from, after);
+                        after
+                    });
+                    protect(ctx, *start, *handler);
+                    *self.stack.last_mut().ok_or_else(invalid)? = Scope::Conditional {
+                        alternate: None,
+                        exit,
+                    };
+                }
+                Scope::Unreachable => {}
+                _ => return Err(invalid()),
             },
             Else => match self.stack.last_mut().ok_or_else(invalid)? {
                 Scope::Conditional { alternate, exit } => {
@@ -220,12 +271,21 @@ impl Flow {
             }
             _ => {
                 let Some(b) = self.current else {
-                    if matches!(branch, Loop(_) | If(_) | Nullish(_) | Label(_)) {
+                    if matches!(branch, Protect | Loop(_) | If(_) | Nullish(_) | Label(_)) {
                         self.stack.push(Scope::Unreachable);
                     }
                     return Ok(());
                 };
                 match branch {
+                    Protect => {
+                        let status = perry_mir::SignatureType::Status.canonical(ctx);
+                        let handler = BasicBlock::new(ctx, None, vec![status]);
+                        handler.insert_at_back(self.region, ctx);
+                        let start = fresh(ctx, self.region);
+                        jump(ctx, b, start);
+                        self.current = Some(start);
+                        self.stack.push(Scope::Protected { start, handler });
+                    }
                     Loop(_) => {
                         let repeat = fresh(ctx, self.region);
                         jump(ctx, b, repeat);
@@ -266,7 +326,7 @@ impl Flow {
                         split(ctx, b, condition, yes, no);
                         self.current = Some(yes);
                     }
-                    End | Else | Advance(_) => unreachable!(),
+                    End | Else | Catch(_) | Advance(_) => unreachable!(),
                 }
             }
         }
@@ -288,9 +348,14 @@ impl Flow {
     pub(super) fn raise(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
         let block = self.current.take().ok_or_else(invalid)?;
         let status = super::value::put(block, perry_mir::RaiseOp::new(ctx, value), ctx);
-        perry_mir::RethrowOp::new(ctx, status)
-            .get_operation()
-            .insert_at_back(block, ctx);
+        let exit = match self.stack.iter().rev().find_map(|scope| match scope {
+            Scope::Protected { handler, .. } => Some(*handler),
+            _ => None,
+        }) {
+            Some(target) => perry_mir::BrOp::new(ctx, target, vec![status]).get_operation(),
+            None => perry_mir::RethrowOp::new(ctx, status).get_operation(),
+        };
+        exit.insert_at_back(block, ctx);
         Ok(())
     }
     pub(super) fn reply(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<()> {

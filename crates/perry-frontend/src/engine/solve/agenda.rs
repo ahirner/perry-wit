@@ -66,6 +66,9 @@ impl Effect {
     fn instantiate(self, b: InstanceId, i: usize, q: &mut Agenda) {
         use super::member::Edit;
         let fact = match self {
+            Self::Control(super::body::Branch::Catch(r)) => {
+                Fact::Publish(b.local(r), Datum::Value(Value::dynamic(Provenance::Open)))
+            }
             Self::Control(_) | Self::Invoke(_) | Self::CheckBinding(_) => return,
             Self::Callable(x, y) => Fact::Consume(b.local(x), Use::Callable(b.local(y))),
             Self::Compute(e, r) => {
@@ -346,7 +349,7 @@ impl Invocation<'_> {
             ));
             [outside; 3]
         } else {
-            [result, c.resolve(Place::Exception), outside]
+            [result, c.resolve(Place::Exception(None)), outside]
         }
     }
 }
@@ -356,7 +359,7 @@ impl InstanceId {
     pub(super) fn outputs(self) -> [(Register, Slot); 3] {
         [
             (0, self.resolve(Place::Result)),
-            (1, self.resolve(Place::Exception)),
+            (1, self.resolve(Place::Exception(None))),
             (2, self.resolve(Place::Outside)),
         ]
     }

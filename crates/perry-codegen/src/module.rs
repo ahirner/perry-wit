@@ -305,6 +305,16 @@ fn collect_observations(ctx: &Context, functions: &[FuncOp], state: &mut ModuleS
                     _ => {}
                 }
             }
+            if Operation::is_op::<perry_mir::JsonBoxOp>(op, ctx)
+                && op
+                    .deref(ctx)
+                    .get_operand(0)
+                    .get_type(ctx)
+                    .deref(ctx)
+                    .is::<perry_mir::ExceptionType>()
+            {
+                state.error_views = true;
+            }
             if !state.retains_json {
                 state.retains_json = Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)
                     .is_some_and(|set| set.updates_order(ctx))

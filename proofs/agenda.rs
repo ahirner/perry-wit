@@ -121,6 +121,7 @@ proof fn evaluate(b:InstanceId,e:Expression,r:Register)
 impl Effect {
     pub(super) open spec fn defined(self,n:nat)->bool {
         match self {
+            Effect::Control(crate::body::Branch::Catch(r))=>r<n,
             Effect::Control(_)|Effect::Invoke(_)=>true,
             Effect::CheckBinding(r)=>r<n,
             Effect::Compute(e,r)=>r<n && match e {
@@ -132,7 +133,7 @@ impl Effect {
             },
             Effect::Callable(x,y)|Effect::Gather(_,x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
-            Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n),
+            Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && (y matches Place::Exception(Some(k)) ==> k<n),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
             Effect::Access(m)=>m.base<n && m.receiver<n && (m.key matches Key::Computed(k) ==> k<n) &&
@@ -158,7 +159,7 @@ impl Effect {
     }
     spec fn weight(self)->nat {
         let (x,y)=self.additional(InstanceId(0));
-        (!(self is Control || self is Invoke || self is CheckBinding)) as nat+x.is_some() as nat+y.is_some() as nat
+        self.primary(InstanceId(0),0).is_some() as nat+x.is_some() as nat+y.is_some() as nat
     }
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
         let (x,y)=self.additional(b);
@@ -171,6 +172,7 @@ impl Effect {
     }
     pub(super) open spec fn primary(self,b:InstanceId,i:int)->Option<Fact> {
         match self {
+            Effect::Control(crate::body::Branch::Catch(r))=>Some(Fact::Publish(b.at(r),Datum::Value(Value::dynamic(Provenance::Open)))),
             Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>None,
             Effect::Callable(x,y)=>Some(Fact::Consume(b.at(x),Use::Callable(b.at(y)))),
             Effect::Compute(e,r)=>Some(Fact::calculate(b,e,r)),
@@ -190,6 +192,7 @@ impl Call {
     pub(super) open spec fn defined(self,size:nat)->bool {
         &&& self.arguments@.len()<=usize::MAX/4 && self.result<size
         &&& self.spread matches Some(i) ==> i<size
+        &&& self.handler matches Some(h) ==> h<size
         &&& forall |k:int| 0<=k<self.arguments@.len() ==> #[trigger] self.arguments@[k]<size
     }
     pub(super) open spec fn actuals(self,body:Summary)->Seq<Register> {
@@ -237,7 +240,10 @@ impl Invocation<'_> {
         let c=self.caller.env();
         let outside=c(Place::Outside);
         if self.pending() { seq![outside,outside,outside] }
-        else {seq![self.caller.at(self.site.result),c(Place::Exception),outside]}
+        else {
+            let failure=match self.site.handler { Some(r)=>self.caller.at(r),None=>c(Place::Exception(None)) };
+            seq![self.caller.at(self.site.result),failure,outside]
+        }
     }
     pub(super) open spec fn promise(self,q:Facts)->Facts {
         if self.pending() {q.insert(Fact::Publish(self.caller.at(self.site.result),Datum::Value(Value::dynamic(Provenance::Open))))}
@@ -247,7 +253,7 @@ impl Invocation<'_> {
 impl InstanceId {
     pub(super) open spec fn ports(self)->Seq<(Register,Slot)> {
         let e=self.env();
-        seq![(0u32,e(Place::Result)),(1u32,e(Place::Exception)),(2u32,e(Place::Outside))]
+        seq![(0u32,e(Place::Result)),(1u32,e(Place::Exception(None))),(2u32,e(Place::Outside))]
     }
 }
 impl Link {

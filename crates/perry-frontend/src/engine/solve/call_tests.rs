@@ -27,6 +27,7 @@ fn recursive_set_includes_each_back_edge_once() {
             callee: super::body::Callee::Direct(template),
             arguments: vec![0],
             spread: None,
+            handler: None,
             result: 1,
         };
         code.effects.push(Effect::Invoke(0));

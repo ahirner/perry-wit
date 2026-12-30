@@ -151,6 +151,17 @@ pub(super) fn body(
             flow.transfer(ctx, branch, dispatch.types.registers(), |b, c, r| {
                 regs.read(b, c, r)
             })?;
+            if let Branch::Catch(r) = branch
+                && let Some(code) = flow.code(dispatch.types.registers())
+            {
+                let status = code.block.deref(ctx).get_argument(0);
+                let error = value::put(code.block, mir::CatchOp::new(ctx, status), ctx);
+                let value = code.json(ctx, error);
+                regs.store(
+                    r,
+                    checked(ctx, value, plan.registers[r as usize].site.storage)?,
+                );
+            }
             if matches!(branch, Branch::Advance(Some(_)))
                 && let Some(code) = flow.code(dispatch.types.registers())
             {
