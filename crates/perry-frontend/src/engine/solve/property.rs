@@ -41,7 +41,7 @@ pub(super) enum Change {
 pub(super) type Edit = (Change, Property);
 
 /// The edit under a key that no caller chooses. Some changes concern the whole object.
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns filed(edit)))]
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(ensures forall |t: &TypeTable, probe: Probe| #[trigger] decides(t, probe, edit) ==> decides(t, probe, filed(edit)), returns filed(edit)))]
 pub(super) fn filed(edit: Edit) -> Edit {
     match edit {
         (_, Property::Argument(_))
@@ -114,7 +114,7 @@ pub(super) enum Reach {
 }
 
 impl Reach {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.includes(asked)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns asked is Named || self is Dynamic))]
     fn includes(self, asked: Self) -> bool {
         matches!(asked, Self::Named) || matches!(self, Self::Dynamic)
     }
