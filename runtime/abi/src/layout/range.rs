@@ -367,6 +367,7 @@ impl Range {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Bounds(domain.limits()))))]
     pub fn fits(self, domain: Integer) -> bool {
         self.is_subset_of(Self::Bounds(domain.limits()))
     }

@@ -42,4 +42,5 @@ impl Queue {
         &&& if fixed(domains, p) is Some { e == d } else { least(d, incoming, e) }
     }
 }
+proof fn starts(q: Queue) requires q.pending@ == Seq::<Job>::empty(), q.waiting@ == Seq::<Job>::empty(), q.queued@ == Set::<Job>::empty(), ensures q.sound() {}
 }

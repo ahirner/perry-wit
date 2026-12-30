@@ -1,6 +1,6 @@
 # Compiler guarantees
 
-**R0** states a specification. Verus proves **R1** for a model, **R2** for an executable operation and **R3** for connected producers and consumers. **R4** covers the entire path to the observable result. Each level applies to one claim. Tests, mutations and measurements provide separate evidence.
+**R0** states a specification. Verus proves **R1** for a model, **R2** for an executable operation and **R3** for connected producers and consumers. **R4** covers the entire path to the observable result. Each level applies to one claim. Tests and measurements provide separate evidence.
 
 ## Correctness
 
@@ -17,6 +17,7 @@
 | [Integer registers](range.rs) | R2 | For all operands in their ranges, `+`, `-`, `×`, `/`, `%`, `&`, `\|`, `^`, `<<` and `>>` on wrapped operands return the exact result, or its low bits where only those are observed. For a `number`, rounding and a lost sign of zero rule a register out. `None` means that no register holding the operands computes the operation. | Divisors are positive and shift counts nonnegative. `&` needs only its nonnegative mask in the register. MIR supplies the ranges, the preferred register and the observed bits. |
 | [Truncated values](range.rs) | R2 | The range of a value whose uses read only its low bits contains the number itself and every form that the register can hold. | MIR tells which uses read only the low bits. Codegen skips the wrapping conversion only for a range within the register. |
 | [Register choice](numeric.rs) | R2 | The chosen register holds the whole interval. It also covers the preferred integer or has 64 bits. | MIR prefers the register that the uses ask for. |
+| [Held values](carriers.rs) | R2 | A value moves to another register only if that register holds its whole range. A literal whose uses read only its low bits takes their register, and its range keeps the number itself. | MIR supplies the ranges and the demand. |
 | [Extremes](range.rs) | R2 | The range of `Math.min` and `Math.max` contains the result of every pair of arguments. | MIR reads an argument that can be NaN as unbounded. |
 | [Read bits](range.rs) | R2 | Operands that agree in the read bits give results that agree in the observed bits. | MIR follows the reads backward through a chain of `bigint` operations. |
 | [Rise](range.rs) | R2 | No result exceeds its first operand by more than the rise. A sum or difference reaches it. `/`, `%`, `>>` and `&` never exceed a nonnegative operand. | MIR follows an index backward along every path to a length. The requirement tightens by the rise of each operation, and a loop must return with one that is no stronger. |
@@ -60,7 +61,6 @@ Verus assumes the contracts in [the adapters](adapters.rs). [CI](../scripts/chec
 | `sound` | Every interned kind is sound, also those from code outside the checked modules: union members are sorted, distinct and not unions themselves, and property names are distinct. |
 | `interned` | Equal spellings share one name. |
 | `Facts::mark` | It records the fact and changes no slot. |
-| `lowering::Value`, `lowering::FunctionBuilder`, `lowering::FunctionBuilder::view` | A view of a value under another type refers to the same object. |
 | `heap_reads::tag`, `heap_reads::nullish`, `heap_reads::checked`, `heap_reads::local`, `heap_reads::names_view_element`, `heap_reads::prototype` | Lookups change nothing on the heap. A tag tells absent values from live ones, and a prototype has a strictly lower rank than its object. |
 | `f64::from_bits`, `integer_literal` | A float literal denotes the integer that conversion reports. |
 | `HSet`, `HSet::default`, `HSet::contains`, `HSet::insert`, `HSet::remove` | Sets of indices, keys or jobs. Bit sets and index sets share this contract. |
@@ -104,15 +104,14 @@ The [model of types](form.rs) names an object by the location that it ends up in
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Substitution](effects.rs) | R2 | A write to a parameter, to the receiver or under a key that the caller chose becomes a write to what the caller passed. A write to an object that the callee created stays in the callee. | The solver describes the arguments of each call. |
-| [Call summaries](effects.rs) | R3 | The writes of a caller cover those of its callees after every addition, in whatever order calls and writes arrive. A write in a later job is one for every caller. No covered write is lost. | The solver supplies the calls and the writes of each body. Termination is not proved. |
+| [Substitution](effects.rs) | R2 | A write to a parameter, to the receiver or under a key that the caller chose becomes a write to what the caller passed. A write to an object that the callee created stays in the callee. The passed write touches every object, key and value that the write of the callee touches. | The solver describes the arguments of each call. |
+| [Call summaries](effects.rs) | R3 | The writes of a caller cover those of its callees after every addition, in whatever order calls and writes arrive. A write in a later job is one for every caller. No covered write is lost. Linking a call records it and reports every added write and every function whose writes before its return grew. | The solver supplies the calls and the writes of each body. Termination is not proved. |
 | [Write limit](effects.rs) | R2 | A summary lists each write to what its caller passes. Unknown code stands for any other write that it leaves out. | |
 
 ### Scheduling
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows. The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
 | [Subscriptions](subscriptions.rs) | R3 | A read registers its reader, including on an absent row, and leaves every other subscription as it is. | Rows start sorted and unique. |
 | [Notifications](subscriptions.rs) | R3 | An announcement makes the readers of the fact pending and no others. Only the reader in evaluation stays subscribed. | The solver announces each change. |
 | [Quiescence](subscriptions.rs) | R3 | After any history of reads, changes and runs, each reader that is not pending has seen every fact as it is. | The solver forgets what a reader saw before it runs the reader. |
@@ -133,174 +132,14 @@ The [model of types](form.rs) names an object by the location that it ends up in
 | [MIR queue](requirements.rs) | R2 | Each pending job and each waiting call occurs once. A pop takes one job and releases its membership. Calls that wait for an argument come after every pending job, and the queue runs dry only when none is left. | The initial membership set agrees with the queue. A call that waited gets a context. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries, in at most eight buckets or four per live entry. | The collector clears the keys of dead entries. A table without insertions keeps its buckets. |
 
-## Mutations
+## Defects
 
-A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs.
-
-| Owner | Defect | Must fail |
-| --- | --- | --- |
-| `Probe::answered_by` | Leave a replaced prototype, a deletion, an attribute or an undeclared member out of the answers | Decisive edits |
-| `Probe::answered_by` | Take a hole for a deletion of all items only | Decisive edits |
-| `Property::overlaps` | Keep a text key apart from the items, or a numeric name apart from the elements | Key overlap |
-| `filed` | File an argument key under the items, or a prototype as a value | Decisive edits |
-| `Needs::of` | Let a write under any name or at an item past the end keep a tuple | Storage needs |
-| `Needs::of` | Let the deletion of an item keep a tuple | Storage needs |
-| `Needs::of` | Let a symbol key or an integrity level keep a dictionary | Storage needs |
-| `Needs::join` | Keep the properties of the left side | Storage needs |
-| `Needs::reshaped` | Turn a tuple that is long enough into a list | Reshaped layouts |
-| `Needs::reshaped` | Keep a dictionary that needs properties | Reshaped layouts |
-| `Reach::includes` | Ignore the edits of named objects, or those of dynamic code | Denied questions |
-| `Edits::answer` | Search the row of the name only | Denied questions |
-| `Edits::answer` | Subscribe to the shared row only, or to none for a question without a name | Denied questions |
-| `Edits::record` | Wake the readers of the key only, or those of all edits only | Recorded edits |
-| `Edits::record` | Take an edit for known if its key is | Recorded edits |
-| `Call::import` | Keep the callee’s place, key or value for an argument | Substitution |
-| `Call::import` | Pass on a write to an object that the callee created | Substitution |
-| `Call::forward` | Forget that the call runs in a later job | Call summaries |
-| `Effects::link` | Ignore what the callee writes already, or its writes in later jobs | Call summaries |
-| `Effects::attach` | Leave the call out of the callee’s callers | Call summaries |
-| `Effects::add` | Tell no caller | Call summaries |
-| `Effects::add` | Tell the callers of the write although unknown code stands for it | Call summaries |
-| `Summary::insert` | Let unknown code stand for a write to a parameter | Write limit |
-| `Writes::covers` | Take a write to a parameter for covered by unknown code | Write limit |
-| `Fact::key` | Store the edits of an object in the row of its type | Fact addresses |
-| `insert_reader` | Append the reader without sorting | Reader lists |
-| `Subscriptions::read` | Skip a reader because another one read the fact last | Subscriptions |
-| `Subscriptions::announce` | Drop the reader in evaluation, or keep every reader | Notifications |
-| `Subscriptions::announce` | Leave the readers out of the pending ones | Notifications |
-| `Solver::override_builtin` | Record no member of a class that extends a built-in class | `object_test::property_reads_preserve_identity_effects_and_absence` |
-| `Solver::closed_object` | Create another object for an empty literal that has one | `object_test::property_reads_preserve_identity_effects_and_absence` |
-| `TypeTable::receivers` | Name only the thrown value and not the object that it carries | Named receivers |
-| `Solver::box_parts` | Leave a regular expression that dynamic code holds unexposed | `ecma.command.prototypes` |
-| `Solver::iteration_of` | Iterate a caught value natively, or read no protocol of an iterator that dynamic code holds | `ecma.command.protocols` |
-| `Solver::plan_gained` | Drop a field that an edit added before the value leaves the component | `component_test::properties_outside_a_layout_reach_the_host` |
-| `FunctionBuilder::timer` | Reject a signal of unknown type | `ecma.command.web` |
-| `TypeTable::can_be_thrown_as_is` | Leave out tuples | Observed throws |
-| `ValueKind::converts_natively` | Convert a value union or a caught value natively | Primitive conversion |
-| `Solver::hides_builtin` | Ask in modules that the compiler provides | `node.buffer.conversions` |
-| `std_json_instanceof` | Compare the class of the value and ignore its prototype | `object_test::exports_observe_changes_that_other_exports_made` |
-| `Solver::eval_method_call` | Call the method of a class although the program assigns a property of that name to an instance | `cases/prototypes.ts` |
-| `Solver::construct_class` | Keep the type arguments of a class that dynamic code reaches | `cases/prototypes.ts` |
-| `invoke_replaceable` | Call the built-in without comparing it with the member that the receiver holds | `cases/prototypes.ts` |
-| `Solver::request_instance` | Keep the arguments of a found instance apart from those of its parameters | `cases/text.ts` |
-| `Solver::request_instance` | Specialize for each empty list | `diagnostics_test::inference::generic_specialization_budget_is_per_function` |
-| `Ty::absence` | Name no absence | Absent members |
-| `TypeTable::partition_absences` | Keep every member | Absent members |
-| `placed` | Let a slot without a present value check a dynamic value | Slots |
-| `Solver::fixes_slot` | Let `never` or `null` fix the layout of a slot | `cases/narrowing.ts` |
-| `Absence::beyond` | Admit `undefined` for every element of a tuple | Absent elements |
-| `Absence::beyond` | Admit no absence for a source without a fixed length | Absent elements |
-| `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
-| `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits |
-| `Queue::request` | Raise the demand without queuing its job | Return demand |
-| `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
-| `Queue::pop` | Leave the popped job marked as queued | MIR queue |
-| `Queue::pop` | Run dry while calls wait | MIR queue |
-| `Implementations::visit` | Link the function that the call names instead of the selected one | Specialized helpers |
-| `Implementations::visit` | Ignore the functions of earlier entries | Specialized helpers |
-| `Implementations::select` | Record the generic helper only | Specialized helpers |
-| `Implementations::select` | Redirect the variant to the generic helper | Specialized helpers |
-| `Implementations::admits` | Accept a second variant | Specialized helpers |
-| `Library::fixed_stack_bound` | Follow calls to the generic helper instead of the selected variant | `link::libraries::tests::specialized_calls_share_one_body_and_count_its_stack_frame` |
-| `Queue::wait` | Add a call that waits already | MIR queue |
-| `ephemeron::buckets` | Leave no room beyond the live entries | Weak tables |
-| `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
-| `Width::join` | Keep the left width when no integer holds both | Monotone updates |
-| `Interval::coverage` | Prefer signed integers | Integer coverage |
-| `Interval::coverage` | Return the input as its envelope | Integer coverage |
-| `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
-| `Operator::hull` | Join two opposite corners only | Arithmetic ranges |
-| `Operator::corner` | Accept an infinite dividend of `/` | Arithmetic ranges |
-| `Operator::corner` | Accept the divisor zero | Arithmetic ranges |
-| `Operator::corner` | Truncate the quotient of `>>` toward zero | Arithmetic ranges |
-| `Operator::bits` | Keep the smaller magnitude for `^` | Arithmetic ranges |
-| `Range::below` | Lower a strict limit by two | Range comparisons |
-| `Range::or_truncated` | Keep only the limits of the register, or only the number | Truncated values |
-| `Range::widen` | Keep a lower end that the next value passes | Range joins |
-| `Range::widen` | Stop between the ends of the registers | Range joins |
-| `Operator::register` | Accept a `number` beyond 2^53 | Integer registers |
-| `Operator::register` | Truncate the operands of `%` | Integer registers |
-| `Operator::register` | Ignore the operands of `%` and hold its results only | Integer registers |
-| `Interval::register` | Ignore the preferred integer | Register choice |
-| `Operator::read_bits` | Read only the low bits of the left operand of `>>` | Read bits |
-| `Operator::read_bits` | Accept a mask that can be negative | Read bits |
-| `Operator::read_bits` | Treat an operand of `\|` as a mask | Read bits |
-| `Operator::rise` | Take the largest subtrahend | Rise |
-| `Operator::rise` | Accept a negative first operand of `/` | Rise |
-| `Slack::implies` | Accept a stronger claim | Length walk |
-| `Slack::before_rise` | Loosen the claim by the rise | Length walk |
-| `Slack::before_order` | Loosen a claim that is not strict | Length walk |
-| `Slack::admits_length` | Exclude the length itself | Length walk |
-| `filled` | Leave the upper half of a word unfilled | Read bits |
-| `Operator::may_return_negative_zero` | Test the sign of the left factor only | Integer registers |
-| `Absence::refine` | Keep all states after a false loose test | Absence tests |
-| `Carrier::holder` | Ask only the marker of an optional dynamic value | Absence storage |
-| `immediate` | Join a 32-bit integer and another number as a 32-bit integer | Type joins |
-| `immediate` | Keep one boolean or string literal for both | Type joins |
-| `TypeTable::join` | Keep the left type for two objects | Type joins |
-| `TypeTable::grow` | Forget to box what the slot held | Type joins |
-| `TypeTable::outgrow` | Box objects only | Type joins |
-| `TypeTable::join_layouts` | Keep the left element, drop the first tuple or drop the entry type of one dictionary | Object layouts |
-| `TypeTable::join_items` | Keep the last item | Object layouts |
-| `TypeTable::join_each` | Join a slot with itself | Object layouts |
-| `boxed_reason` | Reduce a dynamic reason to `null` | Type joins |
-| `TypeTable::may_reference` | Report the first member only | References |
-| `parameters` | Take the inputs after a spread for one argument each | Arguments |
-| `TypeTable::read_field` | Answer with a slot that no record has | Named members |
-| `TypeTable::read_field` | Take a slot of one record although a prototype can add the member to another | Named members |
-| `TypeTable::copied_field` | Take the copied field alone | Copied fields |
-| `reduce` | Drop a member that is one object with another without merging them | Unions |
-| `Merged::absorb` | Drop a scalar or keep the first thrown value only | Unions |
-| `Merged::restore` | Omit the regular expressions | Unions |
-| `add` | Append without sorting | Unions |
-| `placed` | Keep the slot for every value | Slots |
-| `placed` | Check a value that reaches a slot of objects | Slots |
-| `placed` | Check a value that reaches a slot of absences only | Slots |
-| `Facts::join` | Drop the old type or report no change | Stored types |
-| `Facts::write` | Announce nothing | Stored types |
-| `Facts::settle` | Settle a slot that already holds a type | Stored types |
-| `TypeTable::settle` | Store a layout without joining it | `cases/accumulator.ts` |
-| `Solver::realize` | Leave an iterator without a location | `ecma.collection.iterators` |
-| `Solver::share_slots` | Leave the collection unchanged | `cases/inferred_arrays.ts` |
-| `Solver::eval_static_call` | Leave a resolved function unconverted | `cases/async_iteration.ts` |
-| `Dictionary::set` | Append a row for a key that the dictionary has | `cases/inferred_dictionaries.ts` |
-| `Dictionary::remove` | Ignore the deletion | `cases/inferred_dictionaries.ts` |
-| `TypeTable::element` | Report no items for a tuple | List items |
-| `TypeTable::item` | Leave the item of a union unknown | Indexed items |
-| `TyKind::storage` | Name no storage for a map, a regular expression or a timer | Union storage |
-| `TyKind::storage` | Store two tuples alike | Union storage |
-| `TyKind::storage` | Name no storage for a function, a promise, an iterator or a class instance | Union storage |
-| `TypeTable::shared_storage` | Keep a list beside a scalar | Union storage |
-| `with_absences` | Omit `null` when both states are added | Absent members |
-| `TypeTable::partition_absences` | Report only the last removed state | Absent members |
-| `TypeTable::join_fields` | Join a field with itself or drop a field that only the right record has | Object layouts |
-| `TypeTable::join_fields` | Let a joined field be absent only if both can, or be read-only if one is | Object layouts |
-| `TypeTable::join_fields` | Require a field that one record lacks | Object layouts |
-| `dense_indices` | Count the longest length as an index | Dense arrays, Number keys |
-| `byte_lengths` | Admit the word of -1 | Dense arrays |
-| `dense_lengths` | Ignore the header | Array capacity |
-| `array_index` | Accept a leading zero | Array indices |
-| `array_index` | Count `u32::MAX` as an array index | Array indices |
-| `ArrayKeys::within` | Ignore the lower end of the key range | Number keys |
-| `ArrayKeys::within` | Count `u32::MAX` as an array index | Number keys |
-| `ArrayKeys::within` | Treat an unknown key as an array index | Number keys |
-| `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
-| `Carrier::select` | Skip cases without a payload | Variant selection |
-| `Carrier::project` | Mark every tag as carrying a payload | Payload projection |
-| `json_copy::record::project` | Match record fields by position | JSON field plans |
-| `Absent::serialized` | Write an undefined field as null | JSON absence |
-| `Absent::decode` | Compare only the low word of a double | Marker decoding |
-| `member_head` | Give strings the head of bigints | Slot words |
-| `FIRST_HEAD` | Start the heads at the absence markers | Slot words |
-| `Repr::marks_numbers` | Trust the numbers in optional slots | Slot words |
-| `FunctionLowering::lower_sum` | Encode the payload of a case that never occurs | `import_test::typed_imports_preserve_results_bytes_and_module_initialization` |
-| `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
-| `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
+[Each listed defect](../scripts/check-statements.py) must violate a stated contract. A proof script that merely breaks does not count. The list holds past bugs and defects that earlier statements accepted.
 
 ## Verification
 
 Run the [Verus crate](verify.rs) from the repository root. It includes production Rust under `cfg(verus_keep_ghost)`. Cargo builds those operations without the annotations. The [trusted contracts](#trusted-contracts) model a 64-bit host. [CI](../.github/workflows/ci.yml) supplies the [pinned verifier](verus.nix) through `nix shell .#verus -c`.
 
 ```sh
-rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
+scripts/check.sh proofs
 ```

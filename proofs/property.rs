@@ -1,6 +1,6 @@
 verus! {
 use crate::{adapters::items, array_position, numeral};
-broadcast use { crate::adapters::interned, crate::index::positions_are_unique, crate::subscriptions::ordering::facts_have_rows, Seq::<_>::lemma_take_len, Seq::<_>::lemma_take_succ_push, vstd::seq_lib::lemma_seq_contains_after_push };
+broadcast use { crate::adapters::interned, crate::index::positions_are_unique, vstd::seq_lib::lemma_seq_contains_after_push };
 
 pub(crate) ghost enum Name { Text(Seq<u8>), Symbol(NameId), Entry(u32) }
 pub(crate) open spec fn item(k: Name, n: nat) -> bool { k matches Name::Text(s) && exists |i: u32| i < n && #[trigger] array_position(s, i) }
@@ -92,4 +92,5 @@ impl Edits {
         &&& !out ==> forall |edit: Edit| #[trigger] decides(t, probe, edit) ==> u.reads(r, Fact::Property(filed(edit).1.bucket())) || u.reads(r, Fact::Published)
     }
 }
+proof fn starts(e: Edits) requires e.0@.len() == 0, ensures e.valid() {}
 }

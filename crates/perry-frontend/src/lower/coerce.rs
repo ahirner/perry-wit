@@ -293,7 +293,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let never = self.defined(ctx, undefined)?;
             return self.fit(ctx, never, target);
         }
-        if let Some(stored) = self.stored_object(ctx, value, target) {
+        if let Some(stored) = self.view(ctx, value, target) {
             return Ok(stored);
         }
         if let (Some(from), Some(to)) = (

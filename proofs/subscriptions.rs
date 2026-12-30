@@ -1,16 +1,6 @@
 verus! {
 use crate::ordered;
-broadcast use { ordering::facts_have_rows, ordering::writes, crate::law::inserts, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
-pub(crate) mod ordering {
-    use super::*;
-    pub(crate) broadcast proof fn facts_have_rows(a: Fact, b: Fact)
-        ensures #[trigger] a.key() == #[trigger] b.key() ==> a == b,
-    {}
-    pub(super) broadcast proof fn writes(s: Seq<InstanceId>, n: int, x: InstanceId)
-        requires 0 <= n < s.len(),
-        ensures (#[trigger] s.update(n, x)).take(n) == s.take(n),
-    { assert(s.update(n, x).take(n) =~= s.take(n)); }
-}
+broadcast use { crate::law::inserts, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
 pub(super) open spec fn kept(active: Option<(InstanceId, Option<ExprIdx>)>, readers: Set<InstanceId>) -> Option<InstanceId> {
     match active { Some((r, _)) if readers.contains(r) => Some(r), _ => None }
 }
@@ -62,4 +52,5 @@ proof fn quiescence_is_a_fixed_point<V>(h: Seq<Run<V>>)
         assert(h[h.len() - 2].steps(h[h.len() - 2 + 1]));
     }
 }
+proof fn starts(s: Subscriptions) requires forall |k: int| 0 <= k < s.rows@.len() ==> (#[trigger] s.rows@[k])@.len() == 0, ensures s.ready() {}
 }

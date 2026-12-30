@@ -155,38 +155,17 @@ impl ValueFacts {
     }
 
     pub(super) fn joined_domain(self, other: Self) -> Fact {
-        let held = self.range.join(other.range);
-        let integer = match (self.domain, other.domain) {
-            (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
-            (Fact::Original, _) | (_, Fact::Original) => return Fact::Original,
-            (Fact::Literal, Fact::Literal) => return Fact::Literal,
-            (Fact::Integer(a), Fact::Integer(b))
-                if let Some(common) = a.exact_common(b)
-                    && (a == b || held.fits(common)) =>
-            {
-                return Fact::Integer(common);
-            }
-            (Fact::Literal, Fact::Integer(i)) | (Fact::Integer(i), _) => i,
-        };
-        match held {
-            Range::Bottom => Fact::Integer(integer),
-            Range::Unknown => Fact::Original,
-            Range::Bounds(held) => held.register(integer).map_or(Fact::Original, Fact::Integer),
-        }
+        self.domain.joined(self.range, (other.domain, other.range))
     }
 
     /// A value whose uses read only its low bits takes their register. A load or an unconverted
     /// edge still yields the number itself.
     fn held_by(self, demand: Demand) -> Self {
-        match (self.domain, demand, demand.register()) {
-            (Fact::Literal, Demand::Truncated(_), Some(register)) if !self.range.fits(register) => {
-                Self {
-                    domain: Fact::Integer(register),
-                    range: self.range.or_truncated(register),
-                    ..self
-                }
-            }
-            _ => self,
+        let (domain, range) = self.domain.held_by(self.range, demand);
+        Self {
+            domain,
+            range,
+            ..self
         }
     }
 

@@ -37,7 +37,7 @@ checked! {
     "../crates/perry-frontend/src/engine/types/" [] fields algebra arguments slots storage;
     "../crates/perry-frontend/src/engine/types/" [#[verifier::exec_allows_no_decreases_clause]] unions joins records;
     "../crates/perry-mir/src/attrs/" [] keys absence;
-    "../crates/perry-mir/src/facts/" [] requirements;
+    "../crates/perry-mir/src/facts/" [] requirements carriers;
     "../crates/perry-mir/src/json_copy/" [] record;
     "../crates/perry-mir/src/optional/" [] carrier;
     "../crates/perry-mir/src/ranges/" [] slack;
@@ -47,7 +47,6 @@ checked! {
 checked!(@ [] events "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(@ [] json "../runtime/abi/src/json/tags.rs");
 checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs");
-mod lower { pub(crate) use crate::adapters::lowering::*; checked!(@ [] objects "../crates/perry-frontend/src/lower/objects.rs"); }
 mod properties { use crate::adapters::heap_reads::*; checked!(@ [] holder "../runtime/std/src/json/properties/holder.rs", "holder.rs"); }
 #[verifier::loop_isolation(false)]
 mod dense {
@@ -65,6 +64,7 @@ use json::{Absent, ValueClass};
 use native::dense_indices;
 use numeric::{Integer, Interval};
 use range::Range;
+use requirements::Demand;
 use shape::RegexShape;
 type Facts = adapters::Facts<IdxVec<LocId, Ty>, Fact>;
 type TypeTable = adapters::Table<TyKind>;

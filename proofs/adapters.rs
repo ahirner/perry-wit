@@ -188,27 +188,6 @@ pub struct TypedHandle<T>(pub T);
 }
 pub type TypePair = (TypeHandle, TypeHandle);
 pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }
-pub mod lowering {
-    use vstd::prelude::*;
-    pub use super::{TypeHandle, context::Context};
-    verus! {
-    #[verifier::external_body]
-    #[derive(Clone, Copy)]
-    pub struct Value;
-    pub struct Diagnostic;
-    pub type Result<T> = std::result::Result<T, Diagnostic>;
-    #[verifier::external_body]
-    pub struct FunctionBuilder<'s, 'm>(std::marker::PhantomData<(&'s (), &'m ())>);
-    /// The object or function that the value refers to at run time.
-    pub uninterp spec fn object(v: Value) -> nat;
-    impl FunctionBuilder<'_, '_> {
-        #[verifier::external_body]
-        pub fn view(&mut self, ctx: &mut Context, value: Value, target: TypeHandle) -> (out: Option<Value>)
-            ensures out matches Some(v) ==> object(v) == object(value)
-        { unimplemented!() }
-    }
-    }
-}
 pub mod heap_reads {
     use vstd::prelude::*;
     pub(crate) use self as read;

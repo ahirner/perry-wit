@@ -62,7 +62,6 @@ pub fn dense_indices() -> Interval {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.lower == 0 && out.upper == i32::MAX))]
 pub fn byte_lengths() -> Interval {
     Interval {
         lower: 0,

@@ -34,14 +34,11 @@ The proof README lists every guarantee with its level and boundary.
    report the rejection before pushing the repair, because a new push cancels
    the run. Add a failing test only where a proof is infeasible. A review ends
    with the failing law.
-6. **Challenge a new or changed law.** Verify the unchanged sources. In a
-   disposable checkout, apply a few fitting defects one at a time and keep the
-   proofs unchanged. Use the listed mutations of the affected guarantee, a new
-   defect in the changed decision or candidates from `cargo mutants --workspace
-   --list --in-diff changes.diff`. The diagnostic must point at the guarantee's
-   contract. A timeout decides nothing. List a defect that the proofs had
-   accepted. A changed function body alone needs only the usual proof and test
-   runs.
+6. **Challenge a new or changed law.** Replace the decision with the laziest
+   body that type checks, and with the bug from step 1. Both must violate a
+   contract. A specification that calls the decision accepts every body. Prove
+   that a caller or the initial state can meet each precondition. Add a bug that
+   the statements had accepted to `scripts/check-statements.py`.
 7. **Run real programs.** After a solver or lowering change, compile and run
    the largest programs among the upstream suites and benchmarks before
    polishing proofs. They have failed on trees whose proofs and tests all
