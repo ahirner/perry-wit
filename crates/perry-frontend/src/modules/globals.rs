@@ -7,7 +7,7 @@ use swc_ecma_visit::{Visit, VisitWith};
 /// Web globals implemented in TypeScript. A free reference to one of [GLOBAL_NAMES] in any module
 /// reads the export of that name.
 pub(super) const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("../web/globals.ts"));
-const GLOBAL_NAMES: [&str; 2] = ["Event", "EventTarget"];
+const GLOBAL_NAMES: [&str; 3] = ["Event", "EventTarget", "PromiseWithResolvers"];
 
 /// The property a static member read names: `object.name` or `object["name"]`.
 pub(crate) fn static_name(prop: &ast::MemberProp) -> Option<&str> {

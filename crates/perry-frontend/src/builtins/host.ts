@@ -1,73 +1,5 @@
-declare function abort_signal(controller: AbortController): AbortSignal;
-declare function abort_abort(signal: AbortSignal): void;
-declare function abort_aborted(signal: AbortSignal): boolean;
-declare function decoder_fatal(decoder: TextDecoder): boolean;
-declare function decoder_ignore_bom(decoder: TextDecoder): boolean;
-declare function exception_view(error: unknown): any;
-declare function exception_cause(error: unknown): any;
-declare function exception_message(error: unknown): string;
-declare function exception_name(error: unknown): string;
-declare function exception_stack(error: unknown): any;
-declare function fetch(url: string, method: string, headers: Headers, body: Uint8Array | undefined, text: boolean): Promise<Response>;
 declare function textFields(source: unknown): boolean;
 declare function appendTextFields(headers: Headers, source: unknown): void;
-declare function fetch_status_text(text: string): string | undefined;
-declare function headers_new(): Headers;
-declare function headers_copy(headers: Headers): Headers;
-declare function headers_append(headers: Headers, name: string, value: string): void;
-declare function headers_delete(headers: Headers, name: string): void;
-declare function headers_get(headers: Headers, name: string): string | null;
-declare function headers_has(headers: Headers, name: string): boolean;
-declare function headers_set(headers: Headers, name: string, value: string): void;
-declare function params_get(params: URLSearchParams, name: string): string | null;
-declare function params_get_all(params: URLSearchParams, name: string): string[];
-declare function read_done(result: ReadableStreamReadResult): boolean;
-declare function read_value(result: ReadableStreamReadResult): Uint8Array | undefined;
-declare function readable_cancel(stream: ReadableStream): Promise<void>;
-declare function readable_get_byob_reader(stream: ReadableStream): ReadableStreamBYOBReader;
-declare function readable_get_reader(stream: ReadableStream): ReadableStreamDefaultReader;
-declare function readable_locked(stream: ReadableStream): boolean;
-declare function reader_cancel(reader: ReadableStreamDefaultReader | ReadableStreamBYOBReader): Promise<void>;
-declare function reader_read(reader: ReadableStreamDefaultReader): Promise<ReadableStreamReadResult>;
-declare function reader_read_byob(reader: ReadableStreamBYOBReader, view: Uint8Array, minimum: number): Promise<ReadableStreamReadResult>;
-declare function reader_release_lock(reader: ReadableStreamDefaultReader | ReadableStreamBYOBReader): void;
-declare function request_body(request: Request): ReadableStream | null;
-declare function request_body_used(request: Request): boolean;
-declare function request_bytes(request: Request): Promise<Uint8Array>;
-declare function request_headers(request: Request): Headers;
-declare function request_json(request: Request): Promise<any>;
-declare function request_method(request: Request): string;
-declare function request_new(url: string, method: string, body: Uint8Array | undefined, text: boolean, headers: Headers): Request;
-declare function request_text(request: Request): Promise<string>;
-declare function request_url(request: Request): string;
-declare function response_body(response: Response): ReadableStream | null;
-declare function response_body_used(response: Response): boolean;
-declare function response_bytes(response: Response): Promise<Uint8Array>;
-declare function response_headers(response: Response): Headers;
-declare function response_json(response: Response): Promise<any>;
-declare function response_new(body: Uint8Array | undefined, text: boolean, status: number, statusText: string | undefined, headers: Headers): Response;
-declare function response_new_stream(body: ReadableStream, status: number, statusText: string | undefined, headers: Headers): Response;
-declare function response_ok(response: Response): boolean;
-declare function response_status(response: Response): number;
-declare function response_status_text(response: Response): string;
-declare function response_text(response: Response): Promise<string>;
-declare function stats_is_directory(stats: Stats): boolean;
-declare function stats_is_file(stats: Stats): boolean;
-declare function stats_size(stats: Stats): number;
-declare function suppressed_error(error: unknown): any;
-declare function suppressed_prior(error: unknown): any;
-declare function text_decode(decoder: TextDecoder, bytes: Uint8Array, stream: boolean): string;
-declare function text_encode(text: string): Uint8Array;
-declare function url_append(params: URLSearchParams, name: string, value: string): void;
-declare function url_new(input: string, base: string | undefined): URL;
-declare function url_get(url: URL, part: number): string;
-declare function url_set_pathname(url: URL, pathname: string): void;
-declare function url_search_params(url: URL): URLSearchParams;
-declare function writable_get_writer(stream: WritableStream): WritableStreamDefaultWriter;
-declare function writable_locked(stream: WritableStream): boolean;
-declare function writer_close(writer: WritableStreamDefaultWriter): Promise<void>;
-declare function writer_release_lock(writer: WritableStreamDefaultWriter): void;
-declare function writer_write(writer: WritableStreamDefaultWriter, bytes: Uint8Array): Promise<void>;
 
 export function statsSize(this: unknown) { return stats_size(this); }
 export function statsIsFile(this: unknown) { return stats_is_file(this); }
@@ -207,6 +139,22 @@ export function headersAppend(this: unknown, name: string, value: string) { head
 export function headersSet(this: unknown, name: string, value: string) { headers_set(this, textOr(name, "undefined"), textOr(value, "undefined")); }
 export function headersDelete(this: unknown, name: string) { headers_delete(this, textOr(name, "undefined")); }
 export function headersGet(this: unknown, name: string) { return headers_get(this, textOr(name, "undefined")); }
+function headerRows(headers: Headers) {
+  const rows: [string, string][] = [];
+  for (const name of headers_names(headers)) {
+    const values = name === "set-cookie" ? headers_cookies(headers) : [headers_get(headers, name) ?? ""];
+    for (const value of values) rows.push([name, value]);
+  }
+  return rows;
+}
+export function headersEntries(this: unknown) { return makeIterator(headerRows(this), "ArrayValues"); }
+export function headersKeys(this: unknown) { return makeIterator(headerRows(this).map(([name]) => name), "ArrayValues"); }
+export function headersValues(this: unknown) { return makeIterator(headerRows(this).map(([, value]) => value), "ArrayValues"); }
+export function headersForEach<F, S>(this: unknown, callback: F, self: S): void {
+  const visit = callable(callback);
+  for (const [name, value] of headerRows(this)) Reflect.apply(visit, self, [value, name, this]);
+}
+export function headersGetSetCookie(this: unknown) { return headers_cookies(this); }
 export function headersHas(this: unknown, name: string) { return headers_has(this, textOr(name, "undefined")); }
 
 export function responseStatus(this: unknown) { return response_status(this); }
@@ -216,6 +164,7 @@ export function responseHeaders(this: unknown) { return response_headers(this); 
 export function responseBody(this: unknown) { return response_body(this); }
 export function responseBodyUsed(this: unknown) { return response_body_used(this); }
 export function responseBytes(this: unknown) { return response_bytes(this); }
+export async function responseArrayBuffer(this: unknown) { return bytes_buffer(await response_bytes(this)); }
 export function responseText(this: unknown) { return response_text(this); }
 export function responseJson(this: unknown) { return response_json(this); }
 
@@ -225,6 +174,7 @@ export function requestHeaders(this: unknown) { return request_headers(this); }
 export function requestBody(this: unknown) { return request_body(this); }
 export function requestBodyUsed(this: unknown) { return request_body_used(this); }
 export function requestBytes(this: unknown) { return request_bytes(this); }
+export async function requestArrayBuffer(this: unknown) { return bytes_buffer(await request_bytes(this)); }
 export function requestText(this: unknown) { return request_text(this); }
 export function requestJson(this: unknown) { return request_json(this); }
 
@@ -234,6 +184,7 @@ export function writerWrite<T>(this: unknown, chunk: T) { return writer_write(th
 export function writerClose(this: unknown) { return writer_close(this); }
 export function writerReleaseLock(this: unknown) { writer_release_lock(this); }
 
+export function readableNew() { return readable_idle(); }
 export function readableLocked(this: unknown) { return readable_locked(this); }
 export function readableGetReader<O>(this: unknown, options: O) {
   return options === undefined || options === null

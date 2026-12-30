@@ -430,7 +430,10 @@ async fn async_resource_borrows_release_only_after_acknowledgement() -> Result<(
             "let checked=0;try {dropSecret(a);} catch(e){if(e instanceof TypeError)checked=1;} const n=await p; dropSecret(a); return n+checked;"
         };
         let source = format!(
-            "import {{get,work,dropSecret}} from 'test:boundary/secrets'; export async function run(value:number):Promise<number> {{const a=get(value);const p=work(a);{body}}}"
+            "import {{get,work,dropSecret,type Secret}} from 'test:boundary/secrets';
+            async function owned(value:number):Promise<Secret> {{return get(value);}}
+            async function maybe(value:number):Promise<Secret|null> {{return owned(value);}}
+            export async function run(value:number):Promise<number> {{const a=await maybe(value);if(a===null)return 0;const p=work(a);{body}}}"
         );
         let engine = async_engine()?;
         let component = Component::new(

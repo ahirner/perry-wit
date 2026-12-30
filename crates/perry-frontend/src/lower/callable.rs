@@ -611,6 +611,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    fn require_receiver(
+        &mut self,
+        ctx: &mut Context,
+        receiver: Value,
+        (home, key): (Home, BuiltinKey),
+    ) -> Result<()> {
+        let accepted = self.new_block(ctx, "receiver");
+        let rejected = self.new_block(ctx, "incompatible_receiver");
+        if home == Home::TypedArrayPrototype {
+            let valid = self.intrinsic(ctx, Intrinsic::JsonIsTypedArray, vec![receiver]);
+            self.branch(ctx, valid, accepted, rejected);
+            self.switch_to(rejected);
+            self.raise_error(ctx, ErrorKind::TypeError, "this is not a typed array.");
+        } else {
+            let brand = self.string(ctx, home.name());
+            let valid = self.intrinsic(ctx, Intrinsic::JsonHasBrand, vec![receiver, brand]);
+            self.branch(ctx, valid, accepted, rejected);
+            self.switch_to(rejected);
+            let get = if matches!(key, BuiltinKey::Getter(_)) {
+                "get "
+            } else {
+                ""
+            };
+            let member = self.string(
+                ctx,
+                &format!("{get}{}.prototype.{}", home.name(), key.name()),
+            );
+            self.runtime_call(ctx, Runtime::IncompatibleReceiver, &[receiver, member])?;
+        }
+        if !self.terminated(ctx) {
+            let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+            self.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
+        }
+        self.switch_to(accepted);
+        Ok(())
+    }
+
     pub(super) fn boxed_dispatch(&mut self, ctx: &mut Context, args: &[Value]) -> Result<()> {
         let arms = &self.shapes.specialization.instances.boxed;
         let &[callee, this, packed, construct] = args else {
@@ -670,6 +707,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
             let signature = self.signatures.solved.instance(arm.target)?;
+            if let TemplateKind::Builtin(builtin) = view.kind
+                && let Some(home) = builtin.receiver()
+            {
+                self.require_receiver(ctx, this, (home, builtin.key))?;
+            }
             if arm.receiver {
                 let mut receiver = this;
                 if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.declaration.constructor.is_none())

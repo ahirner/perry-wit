@@ -594,3 +594,11 @@ console.log("scalar-payload", cells.map(shown).join());
   if (written.kind === "dot") console.log("guarded-members", typeof written.toString, (written as { label?: string }).label);
   console.log("inherited-members", radius(inherits), radius(plain), "radius" in inherits ? inherits.radius : "none");
 }
+
+{
+  interface Source { current: { value: string } | null }
+  const sources: Source[] = [{ current: null }, { current: { value: "set" } }];
+  for (const source of sources) {
+    if (source.current) console.log("narrowed-member", source.current.value);
+  }
+}

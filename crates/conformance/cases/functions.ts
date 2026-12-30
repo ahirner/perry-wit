@@ -197,3 +197,11 @@ export {};
   rows.forEach(count);
   console.log("added-members", JSON.stringify(rows));
 }
+
+{
+  function same(text: string) { return text; }
+  function read(key: string, find: ((key: string) => string) | null = null, after: (text: string) => string = same) {
+    return after(find === null ? key : find(key));
+  }
+  console.log("default-callbacks", read("a"), read("b", null), read("c", (key) => key + key), read("d", null, (text) => text + "!"));
+}

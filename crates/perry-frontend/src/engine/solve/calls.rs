@@ -829,6 +829,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(name) => (self.index.runtime_template(name)?, Invocation::Builtin),
             None => (identity.template, Invocation::Boxed),
         };
+        if let TemplateKind::Builtin(builtin) = self.index.view(identity.template).kind
+            && builtin.receiver().is_some()
+        {
+            self.require_shared(Runtime::IncompatibleReceiver)?;
+        }
         let function = self.index.view(template);
         let receiver = function.takes_receiver();
         let args = vec![Ty::DYNAMIC; function.input_arity()];

@@ -360,7 +360,7 @@ impl<'s> SourceCall<'s> {
                 args,
                 byte_offset,
                 ..
-            } if let Some(function) = crate::hir_compat::web_constructor(class_name) => (
+            } if let Some(function) = crate::hir_compat::web_constructor(class_name, args) => (
                 Callee::Constructor(function),
                 Arguments::Plain(args),
                 &[][..],

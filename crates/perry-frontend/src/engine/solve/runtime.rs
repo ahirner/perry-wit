@@ -318,7 +318,11 @@ impl<'h> Solver<'h, '_> {
             _ => source,
         };
         let element = self.iterated_item(read);
-        let mut overridden = self.iterator_overridden(caller, source);
+        let declared = element.is_none()
+            && self
+                .member_function(source, BuiltinKey::Symbol("iterator"))?
+                .is_some();
+        let mut overridden = declared || self.iterator_overridden(caller, source);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
                 if let Some(view) = self.types.kind(self.types[id]).iterator_view() {

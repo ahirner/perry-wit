@@ -54,6 +54,8 @@ runtime_functions! {
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentObject = "argumentObject",
+    /// `incompatibleReceiver(receiver, member)`, which throws the `TypeError` of a built-in method.
+    IncompatibleReceiver = "incompatibleReceiver",
     /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
     OpenIterator = "openIterator",
     /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.

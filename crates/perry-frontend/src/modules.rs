@@ -144,26 +144,35 @@ const BUILTINS: [(&str, &str); 5] = [
 /// Operations that call guest functions, such as getters, `toJSON` and `valueOf` methods,
 /// implemented in TypeScript. Every program runs this module first; the compiler calls its
 /// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
-pub(crate) const RUNTIME: (&str, &str) = (
+pub(crate) static RUNTIME: (&str, std::sync::LazyLock<String>) = (
     "perry:runtime",
-    concat!(
-        include_str!("runtime.ts"),
-        include_str!("builtins.ts"),
-        crate::engine::boundary::binary_bindings!(),
-        include_str!("builtins/typed_array.ts"),
-        include_str!("builtins/array.ts"),
-        include_str!("builtins/collections.ts"),
-        include_str!("builtins/regex.ts"),
-        include_str!("builtins/host.ts"),
-        include_str!("builtins/reflect.ts")
-    ),
+    std::sync::LazyLock::new(|| {
+        [
+            perry_mir::Intrinsic::DECLARATIONS,
+            concat!(
+                include_str!("runtime.ts"),
+                include_str!("builtins.ts"),
+                crate::engine::boundary::binary_bindings!(),
+                include_str!("builtins/typed_array.ts"),
+                include_str!("builtins/array.ts"),
+                include_str!("builtins/collections.ts"),
+                include_str!("builtins/regex.ts"),
+                include_str!("builtins/host.ts"),
+                include_str!("builtins/reflect.ts")
+            ),
+        ]
+        .concat()
+    }),
 );
 
 /// The text of a module that the compiler provides.
 pub(crate) fn embedded(path: &Path) -> Option<&'static str> {
+    if path == Path::new(RUNTIME.0) {
+        return Some(&RUNTIME.1);
+    }
     BUILTINS
         .iter()
-        .chain([&RUNTIME, &WEB_GLOBALS])
+        .chain([&WEB_GLOBALS])
         .find(|(specifier, _)| path == Path::new(specifier))
         .map(|(_, text)| *text)
 }

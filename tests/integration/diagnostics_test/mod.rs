@@ -404,7 +404,6 @@ fn unsupported_forms_have_exact_diagnostics() {
     const REGEX_CONST: &str = "case.ts:1:8: error[unsupported-regex]: ";
     let cases = [
         ("import timers from 'timers';\ntimers.setImmediate(() => {});".into(), "case.ts:2:1: error[unsupported-construct]: timer import 'timers.setImmediate' is not supported".into()),
-        (iteration("new Headers()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; this receiver has no supported iterator".into()),
         (iteration("new URLSearchParams()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported".into()),
         ("export function run() { const held: any = {}; function* keys(): any { const all = [held[yield]] = [1]; return all; } keys().next(); }".into(), "error[unsupported-construct]: yield in the target of an array destructuring assignment\n  case.ts:1:118: while instantiating 'keys'".into()),
         (regex("/\\u{61}/"), format!("{REGEX_CONST}Braced Unicode regex escapes require the u flag")),
@@ -438,7 +437,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("[1].values()", "%Iterator%", "map"),
         ("new Uint8Array(1)", "%TypedArray%", "map"),
         ("new URLSearchParams()", "URLSearchParams", "has"),
-        ("new Headers()", "Headers", "forEach"),
         (
             "new AbortController().signal",
             "AbortSignal",

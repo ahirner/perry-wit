@@ -27,11 +27,12 @@ pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-pub(crate) fn web_constructor(class: &str) -> Option<&'static str> {
+pub(crate) fn web_constructor(class: &str, args: &[Expr]) -> Option<&'static str> {
     Some(match class {
         "Headers" => "headersNew",
         "Request" => "requestNew",
         "Response" => "responseNew",
+        "ReadableStream" if args.is_empty() => "readableNew",
         _ => return None,
     })
 }

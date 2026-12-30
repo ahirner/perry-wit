@@ -140,3 +140,13 @@ async function sum(value: number): Promise<number> {
   return total;
 }
 console.log("awaited item", await sum(2));
+
+{
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const failing: PromiseWithResolvers<number> = Promise.withResolvers();
+  const first = promise.then((value) => value + "!");
+  resolve("first");
+  reject(new Error("late"));
+  failing.reject(new RangeError("failed"));
+  console.log("resolvers", await first, await failing.promise.catch((error) => error instanceof RangeError));
+}

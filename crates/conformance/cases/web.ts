@@ -318,3 +318,24 @@ try {
   (address as any).toString = () => "https://b.example/own";
   console.log("url-own-text", new URL(address).href, address.href);
 }
+{
+  const headers = new Headers({ ...await Promise.resolve({ b: "2" }), a: "1" });
+  headers.append("b", "3");
+  headers.append("Set-Cookie", "x");
+  headers.append("set-cookie", "y");
+  const seen: string[] = [];
+  headers.forEach((value, name, all) => seen.push(name + value + (all === headers)));
+  for (const [name, value] of headers) seen.push(name + value);
+  console.log("header-lists", seen.join(), JSON.stringify([...headers.entries()]), [...headers.keys()].join(), [...headers.values()].join());
+  const sent = await new Response(headers.get("b")).arrayBuffer();
+  const asked = await new Request("https://example.test", { method: "POST", body: "é" }).arrayBuffer();
+  console.log("body-buffers", sent.byteLength, new Uint8Array(asked).join(), sent instanceof ArrayBuffer);
+  const silent = new ReadableStream<Uint8Array>();
+  const before = silent.locked;
+  const reader = silent.getReader();
+  const pending = reader.read();
+  await reader.cancel();
+  console.log("empty-stream", before, silent.locked, (await pending).done);
+  const { done, value } = await new Response("").body!.getReader().read();
+  console.log("empty-body", done, value === undefined);
+}

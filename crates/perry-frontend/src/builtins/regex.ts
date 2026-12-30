@@ -1,16 +1,5 @@
-declare function regex_split(text: string, regex: RegExp): (string | undefined)[];
-declare function regex_replace(text: string, regex: RegExp, replacement: string): string;
-declare function regex_exec_from(text: string, regex: RegExp, start: number): (string | undefined)[] | null;
-declare function regex_set_last_index(regex: RegExp, value: number): void;
-declare function regex_test(text: string, regex: RegExp): boolean;
-declare function regex_exec(text: string, regex: RegExp): (string | undefined)[] | null;
-declare function regex_match(text: string, regex: RegExp): (string | undefined)[] | null;
-declare function regex_search(text: string, regex: RegExp): number;
-declare function regex_flags(regex: RegExp): string;
-declare function regex_source(regex: RegExp): string;
 
 declare function captureFree<T>(pattern: T): boolean;
-declare function regex_split_strings(text: string, regex: RegExp): string[];
 
 export function regexTest<T>(this: unknown, value: T): boolean {
   return regex_test(textOr(value, "undefined"), this);

@@ -1419,6 +1419,10 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
             type fallback-value = value;
             record packet { values: list<value>, optional: option<value>, current: value }
             variant only { wide(tuple<u64, s64>) }
+            variant token { word(string), flag(bool), count(u32), start, end }
+            export settled: func(token: token) -> string;
+            export renamed: func(label: string) -> value;
+            export edge: func(first: bool) -> token;
             export single: func(v: option<only>) -> option<only>;
             variant narrow { small(f32), word(u32) }
             variant outer { narrow(narrow), wide(f64), empty }
@@ -1435,9 +1439,19 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     let mut component = Instance::compile(
         WIT,
         r#"
-        import type { FallbackValue, Only, Outer, Packet, Point, Value, WitInput } from './types/world';
+        import type { FallbackValue, Only, Outer, Packet, Point, Token, Value, WitInput } from './types/world';
         export function single(v: Only | null) { return v; }
         export function joined(value: Outer) { return value; }
+        export function settled(token: Token): string {
+            while (token.tag === 'count' || token.tag === 'start' || token.tag === 'end') token = { tag: 'word', val: 'end' };
+            return token.tag === 'word' ? token.val : String(token.val);
+        }
+        export function renamed(label: string): Value {
+            const value: Value = { tag: 'point', val: { x: 1, label: '' } };
+            value.val.label = label;
+            return value;
+        }
+        export function edge(first: boolean): Token { return { tag: first ? 'start' : 'end' }; }
         export function echo(values: Value[]) { return values; }
         export function inspect(value: Packet) { return value; }
         export function choose(packet: Packet, fallback: FallbackValue, useCurrent: boolean): Value {
@@ -1483,6 +1497,20 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     for value in [None, Some(Only::Wide((u64::MAX, i64::MIN)))] {
         component.check("single", (&value,), &value)?;
     }
+    for (token, text) in [
+        (Token::Word("w".into()), "w"),
+        (Token::Flag(true), "true"),
+        (Token::Count(3), "end"),
+    ] {
+        component.check("settled", (&token,), &text.to_owned())?;
+    }
+    let renamed = Value::Point(Point {
+        x: 1.,
+        label: "new".into(),
+    });
+    component.check("renamed", ("new",), &renamed)?;
+    component.check("edge", (true,), &Token::Start)?;
+    component.check("edge", (false,), &Token::End)?;
     let values = vec![
         Value::Empty,
         Value::Number(42.5),
@@ -1558,7 +1586,7 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
 #[test]
 fn base64_round_trips_wit_byte_lists() -> Result<()> {
     let mut guest = Instance::compile(
-        "package test:base64; world boundary {export round-trip:func(input:list<u8>)->list<u8>; export prefix:func()->u32;}",
+        "package test:base64; world boundary {type bytes = list<u8>; export round-trip:func(input:list<u8>)->list<u8>; export prefix:func()->u32; export joined:func(parts:list<bytes>)->string;}",
         "export function roundTrip(input) {
             return Uint8Array.fromBase64(input.toBase64());
         }
@@ -1567,11 +1595,20 @@ fn base64_round_trips_wit_byte_lists() -> Result<()> {
             const {read, written} = dest.setFromBase64('YWJj!');
             if (written !== 3 || dest.toBase64() !== 'YWJj') throw new Error('short decode');
             return read;
+        }
+        export function joined(parts) {
+            const text = new TextDecoder();
+            return text.decode(parts[0]) + text.decode(new Uint8Array(parts[1])) + text.decode(parts[1].slice(1));
         }",
     )?;
     for input in [vec![], vec![0xff], vec![0, 0x80], (0..=255u8).collect()] {
         guest.check("round-trip", (&input,), &input)?;
     }
+    guest.check(
+        "joined",
+        (vec![b"a".to_vec(), b"bc".to_vec()],),
+        &"abcc".to_owned(),
+    )?;
     guest.check("prefix", (), &4u32)
 }
 

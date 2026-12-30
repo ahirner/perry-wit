@@ -247,6 +247,8 @@ macro_rules! intrinsics {
                 }
             }
 
+            pub const DECLARATIONS: &'static str = concat!($("declare function ", $name, "(...operands: any[]): any;\n"),*);
+
             pub fn name(self) -> &'static str {
                 match self {
                     $(Intrinsic::$variant => $name,)*

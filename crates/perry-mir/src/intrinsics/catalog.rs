@@ -662,6 +662,8 @@ macro_rules! intrinsic_catalog {
                 WebHeadersDelete = "web_headers_delete" [HeadersDelete = "headers_delete" (Headers, String) -> (), Throws, Conservative;];
                 WebHeadersGet = "web_headers_get" [HeadersGet = "headers_get" (Headers, String) -> (NullString), Throws, Conservative;];
                 WebHeadersHas = "web_headers_has" [HeadersHas = "headers_has" (Headers, String) -> (Bool), Throws, Conservative;];
+                WebHeadersCookies = "web_headers_cookies" [HeadersCookies = "headers_cookies" (Headers) -> (StringArray), Effectful, Conservative;];
+                WebHeadersNames = "web_headers_names" [HeadersNames = "headers_names" (Headers) -> (StringArray), Effectful, Conservative;];
                 WebHeadersNew = "web_headers_new" [HeadersNew = "headers_new" () -> (Headers), Effectful, Conservative;];
                 WebHeadersSet = "web_headers_set" [HeadersSet = "headers_set" (Headers, String, String) -> (), Throws, Conservative;];
                 WebJsonSettle = "web_json_settle" ();
@@ -671,6 +673,7 @@ macro_rules! intrinsic_catalog {
                 WebReadableDrop = "web_readable_drop" (I32);
                 WebReadableGetReader = "web_readable_get_reader" [ReadableGetReader = "readable_get_reader" (Readable) -> (Reader), Throws, Conservative;
                     ReadableGetByobReader = "readable_get_byob_reader" (Readable) -> (ByobReader), Throws, Conservative;];
+                WebReadableIdle = "web_readable_idle" [ReadableIdle = "readable_idle" () -> (Readable), Effectful, Conservative;];
                 WebReadableLocked = "web_readable_locked" [ReadableLocked = "readable_locked" (Readable) -> (Bool), Effectful, None;];
                 WebReadableLower = "web_readable_lower" (I32, I32) -> I32;
                 WebReadableNew = "web_readable_new" (I32) -> I32;

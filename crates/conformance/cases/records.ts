@@ -976,3 +976,13 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   const inherited = new TypeError("failed", Object.create({ cause: 5 }));
   console.log("held-causes", failure.cause === held, JSON.stringify(held), held.text, inherited.cause);
 }
+
+{
+  interface Box { values: Record<string, unknown>; raw: object }
+  const local = { name: "local" };
+  const box: Box = { values: local, raw: local };
+  box.values.added = 1;
+  const annotated: { value: string } = { get value() { return local.name; } };
+  local.name = "changed";
+  console.log("declared-members", JSON.stringify(box), annotated.value);
+}
