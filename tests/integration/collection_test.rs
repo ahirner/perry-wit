@@ -1333,3 +1333,18 @@ export function run(n: number): number {
         &[("run", &[2.], 234.)],
     )
 }
+
+#[test]
+fn shared_array_storage_preserves_per_index_values_and_aliases() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(n: number): number {
+    const item = { x: n };
+    const pair = ["key", item];
+    (pair[1] as typeof item).x = (pair[0] as string).length;
+    return item.x;
+}
+"#,
+        &[("run", &[7.], 3.)],
+    )
+}

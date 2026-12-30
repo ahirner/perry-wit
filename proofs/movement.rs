@@ -169,15 +169,34 @@ impl Movement {
         self.source==r.dynamic && self.target!=r.dynamic && self.target!=r.never
     }
 
-    /// A read may know more than the slot shared by all writers.
+    /// The observed position need only fit the destination at this read.
+    /// Other positions sharing its carrier may contain different kinds.
+    pub open spec fn result_fits<L:Description>(self,l:L,r:RegisterTypes,x:Image)->bool {
+        let bits=if self.source==r.dynamic {
+            match x.bits {Bits::Graph(b)=>*b,_=>Bits::Fault}
+        } else {x.bits};
+        let v=bits.read();
+        &&& self.inhabits(l,r,x)
+        &&& !(bits is Fault || bits is Bypass)
+        &&& self.target==r.integer ==> (bits is Small || bits is Float)
+        &&& self.source==r.number && self.target==r.integer ==> bits is Float
+        &&& v matches Bits::Missing(m) ==> crate::absence::holds(l.shape(self.target).absent,m)
+    }
+
     pub open spec fn reads<L:Description,T>(self,l:L,r:RegisterTypes,a:crate::site::Access<T>,p:Option<Packing>)->bool {
-        if self.opens(r) {
-            p==Some(Packing::Open(self,if self.target==r.integer{Some(r.number)}else{None}))
-        } else if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target {
+        &&& self.target!=r.never ==> (p matches Some(k) && (forall |x:Image|
+            #[trigger] self.result_fits(l,r,x) ==> k.admits(x,self.target)))
+        &&& if a is Direct && self.source==r.number && self.target==r.integer && self.source!=self.target && self.source!=r.dynamic {
             p==Some(Packing::RecoverInteger(self))
+        } else if self.opens(r) || (self.target!=r.never && self.preserves(l,r,None)) {
+            p==Some(self.projection(r))
         } else {
             self.preserves(l,r,p)
         }
+    }
+
+    pub open spec fn projection(self,r:RegisterTypes)->Packing {
+        Packing::Open(self,if self.target==r.integer{Some(r.number)}else{None})
     }
 
     pub open spec fn preserves<L:Description>(self,l:L,r:RegisterTypes,p:Option<Packing>)->bool {
