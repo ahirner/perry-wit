@@ -94,25 +94,30 @@ pub(super) trait Continuation {
     fn stop(self, v: Self::Value) -> Self::Exit;
 }
 
-pub(super) enum Progress<V, E> {
-    Continue(V),
-    End(E),
+pub(super) enum Progress<W: Continuation> {
+    Continue(W, W::Value),
+    End(W::Exit),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures x.term() matches Term::Produced(t,_) && match out {
-    Progress::Continue(y)=>t!=never && y==x,
-    Progress::End(e)=>t==never && e.term()==Term::Stop(Box::new(x.term())),
-}))]
-pub(super) fn resume<W: Continuation>(
-    block: W,
-    x: W::Value,
-    never: TypeHandle,
-) -> Progress<W::Value, W::Exit> {
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out.resumes(block,x,never)))]
+pub(super) fn resume<W: Continuation>(block: W, x: W::Value, never: TypeHandle) -> Progress<W> {
     if block.storage(x) == never {
         Progress::End(block.stop(x))
     } else {
-        Progress::Continue(x)
+        Progress::Continue(block, x)
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>requires next.requires((block,source)),
+    ensures sequential(block,source,never,next,out)))]
+pub(super) fn traverse<W: Continuation, E, F: FnOnce(W, W::Value) -> Result<(W, W::Value), E>>(
+    block: W,
+    source: W::Value,
+    never: TypeHandle,
+    next: F,
+) -> Result<Progress<W>, E> {
+    let (body, element) = next(block, source)?;
+    Ok(Progress::Continue(body, element))
 }
 
 pub(super) trait FunctionReader {

@@ -141,6 +141,27 @@ pub(super) enum Term {
     Call(InstanceId,TypeHandle),
     Start(InstanceId,TypeHandle),
 }
+impl<W:Continuation> Progress<W> {
+    pub(super) open spec fn resumes(self,w:W,x:W::Value,never:TypeHandle)->bool {
+        x.term() matches Term::Produced(t,_) && match self {
+            Progress::Continue(b,v)=>t!=never && b==w && v==x,
+            Progress::End(e)=>t==never && e.term()==Term::Stop(Box::new(x.term())),
+        }
+    }
+}
+#[verifier::prophetic]
+pub(super) closed spec fn sequential<W:Continuation,E,F:FnOnce(W,W::Value)->Result<(W,W::Value),E>>(
+    w:W,x:W::Value,never:TypeHandle,next:F,out:Result<Progress<W>,E>
+)->bool {
+    if x.term() matches Term::Produced(t,_) && t==never {
+        out matches Ok(Progress::End(e)) && e.term()==Term::Stop(Box::new(x.term()))
+    } else {
+        match out {
+            Err(e)=>next.ensures((w,x),Err(e)),
+            Ok(p)=>exists |b:W,y:W::Value| #[trigger] next.ensures((w,x),Ok((b,y))) && p.resumes(b,y,never),
+        }
+    }
+}
 pub(super) trait Trace: Sized {spec fn commands<V>(self)->Seq<(Action<V>,V)>;}
 pub(super) closed spec fn advances<W:Trace,V>(a:W,b:W,op:UpdateOp,d:Domain,x:V,out:(V,V))->bool {
     use Action::*;

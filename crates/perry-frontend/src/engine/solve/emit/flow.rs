@@ -1,5 +1,8 @@
 use super::{scalar::Code, value::Block};
-use crate::engine::solve::{issue::Domain, root::Traversal};
+use crate::engine::solve::{
+    issue::{Domain, Progress, resume, traverse},
+    root::Traversal,
+};
 use crate::engine::{relation::Register, solve::body::Branch, types::NameId};
 use perry_hir::ir::UpdateOp;
 use perry_mir::{PlironResultExt, RegisterTypes};
@@ -237,11 +240,27 @@ impl Flow {
         walk: &Traversal<'_>,
         acquire: impl FnOnce(Block, &mut Context) -> Result<(Value, Option<Value>)>,
     ) -> Result<Option<Value>> {
+        self.stack.push(Scope::Unreachable);
         let Some(block) = self.current else {
-            self.stack.push(Scope::Unreachable);
             return Ok(None);
         };
-        let (source, resume) = acquire(block, ctx)?;
+        let (source, start) = acquire(block, ctx)?;
+        let progress = traverse((self, ctx), source, types.never, |(flow, ctx), v| {
+            let item = flow.iteration(ctx, types, walk, block, v, start)?;
+            Ok(((flow, ctx), item))
+        })?;
+        Self::progress(progress)
+    }
+
+    fn iteration(
+        &mut self,
+        ctx: &mut Context,
+        types: &RegisterTypes,
+        walk: &Traversal<'_>,
+        block: Block,
+        source: Value,
+        start: Option<Value>,
+    ) -> Result<Value> {
         let repeat = BasicBlock::new(ctx, None, vec![types.number]);
         repeat.insert_at_back(self.region, ctx);
         use super::value::put;
@@ -252,7 +271,7 @@ impl Flow {
             types,
         };
         let first = init.literal(ctx, walk.first as f64);
-        let initial = resume.map_or(first, |v| init.number(ctx, v));
+        let initial = start.map_or(first, |v| init.number(ctx, v));
         let at = repeat.deref(ctx).get_argument(0);
         let (items, key, position, limit) = if walk.source.indexed() {
             let bound = if walk.extent.array_like() { init } else { head };
@@ -279,18 +298,18 @@ impl Flow {
         let body = fresh(ctx, self.region);
         let exit = fresh(ctx, self.region);
         split(ctx, repeat, test, body, exit);
-        self.stack.push(Scope::Loop {
+        *self.stack.last_mut().ok_or_else(invalid)? = Scope::Loop {
             repeat,
             step: None,
             exit: Some(exit),
             cursor: Some((position, walk.step)),
-        });
+        };
         self.current = Some(body);
-        Ok(Some(put(
+        Ok(put(
             body,
             perry_mir::ArrayGetOp::new(ctx, items, key).to_diag(ctx)?,
             ctx,
-        )))
+        ))
     }
 
     pub(super) fn transfer(
@@ -441,9 +460,12 @@ impl Flow {
         types: &RegisterTypes,
         value: Value,
     ) -> Result<Option<Value>> {
-        use super::super::issue::{Progress, resume};
-        match resume((self, ctx), value, types.never) {
-            Progress::Continue(v) => Ok(Some(v)),
+        Self::progress(resume((self, ctx), value, types.never))
+    }
+
+    fn progress(out: Progress<(&mut Flow, &mut Context)>) -> Result<Option<Value>> {
+        match out {
+            Progress::Continue(_, v) => Ok(Some(v)),
             Progress::End(done) => done.map(|_| None),
         }
     }
