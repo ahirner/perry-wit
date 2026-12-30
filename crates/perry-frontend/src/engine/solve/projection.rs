@@ -87,7 +87,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(r=>requires old(self).requests@.len()<LOCAL_LIMIT,
-        step is Iterate || step is Each,
+        step is Each,
         ensures r==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
             final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:list,receiver:list,
                 key:Key::Fixed(Property::Element),edit:Edit::Sequence(step,r)})),
@@ -103,7 +103,7 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,
         ensures old(self).spreads(*final(self),src,dst)))]
     pub(super) fn spread(&mut self, dst: Register, src: Register) {
-        let item = self.iterate(src, Sequence::Each(Extent::Snapshot));
+        let item = self.iterate(src, Sequence::Each(Extent::Live));
         self.sequence(dst, Property::Element, Sequence::Append, item);
         self.boundary(Branch::End);
     }
@@ -177,30 +177,31 @@ impl Summary {
         result
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<LOCAL_LIMIT,
-        ensures old(self).supplies(*final(self),old(args)@,final(args)@,*old(tail),*final(tail),r,spread)))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(requires old(self).requests@.len()<=LOCAL_LIMIT-2,
+        ensures old(self).supplies(*final(self),old(args)@,final(args)@,*old(tail),*final(tail),r,spread,ty)))]
     pub(super) fn argument(
         &mut self,
         args: &mut Vec<Register>,
         tail: &mut Option<Register>,
         r: Register,
         spread: bool,
+        ty: Ty,
     ) {
-        use super::body::ArgumentPart::*;
-        let (part, dest) = match (*tail, spread) {
-            (None, false) => {
-                args.push(r);
-                return;
-            }
-            (None, true) => {
-                let dst = self.register();
-                *tail = Some(dst);
-                (Start, dst)
-            }
-            (Some(dst), true) => (Spread, dst),
-            (Some(dst), false) => (Item, dst),
-        };
-        self.effects.push(Effect::Gather(part, r, dest));
+        if spread {
+            let dst = match *tail {
+                Some(dst) => dst,
+                None => {
+                    let dst = self.fresh(ty);
+                    *tail = Some(dst);
+                    dst
+                }
+            };
+            self.spread(dst, r);
+        } else if let Some(dst) = *tail {
+            self.sequence(dst, Property::Element, Sequence::Append, r);
+        } else {
+            args.push(r);
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures

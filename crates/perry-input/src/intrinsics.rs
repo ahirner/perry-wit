@@ -1190,16 +1190,3 @@ pub fn prototype_call(callee: &perry_hir::ir::Expr) -> Option<crate::Routine> {
         _ => None,
     }
 }
-
-pub fn required_object(e: &perry_hir::ir::Expr) -> Option<&perry_hir::ir::Expr> {
-    match e {
-        perry_hir::ir::Expr::NativeMethodCall {
-            module,
-            object: None,
-            method,
-            args,
-            ..
-        } if module == "__perry_runtime" && method == "requireObjectCoercible" => args.first(),
-        _ => None,
-    }
-}

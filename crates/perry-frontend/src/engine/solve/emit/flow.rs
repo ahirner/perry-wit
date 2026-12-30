@@ -1,11 +1,8 @@
 use super::{scalar::Code, value::Block};
-use crate::engine::solve::{
-    issue::Domain,
-    root::{MemberInstruction, Probe, Traversal},
-};
+use crate::engine::solve::{issue::Domain, root::Traversal};
 use crate::engine::{relation::Register, solve::body::Branch, types::NameId};
 use perry_hir::ir::UpdateOp;
-use perry_mir::RegisterTypes;
+use perry_mir::{PlironResultExt, RegisterTypes};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
     basic_block::BasicBlock,
@@ -224,13 +221,13 @@ impl Flow {
         ctx: &mut Context,
         types: &RegisterTypes,
         walk: &Traversal<'_>,
-        acquire: impl FnOnce(Block, &mut Context, &MemberInstruction) -> Result<Value>,
-    ) -> Result<Option<(Value, Value)>> {
+        acquire: impl FnOnce(Block, &mut Context) -> Result<(Value, Option<Value>)>,
+    ) -> Result<Option<Value>> {
         let Some(block) = self.current else {
             self.stack.push(Scope::Unreachable);
             return Ok(None);
         };
-        let source = acquire(block, ctx, walk.member)?;
+        let (source, resume) = acquire(block, ctx)?;
         let repeat = BasicBlock::new(ctx, None, vec![types.number]);
         repeat.insert_at_back(self.region, ctx);
         use super::value::put;
@@ -240,25 +237,28 @@ impl Flow {
             block: repeat,
             types,
         };
-        let first = init.literal(ctx, f64::from(walk.first));
+        let first = init.literal(ctx, walk.first as f64);
+        let initial = resume.map_or(first, |v| init.number(ctx, v));
         let at = repeat.deref(ctx).get_argument(0);
-        let (items, key, position, limit) = match walk.probe {
-            Probe::Indexed => {
-                let bound = if walk.extent.array_like() { init } else { head };
-                let n = put(bound.block, ArrayLenOp::new(ctx, source), ctx);
-                (source, at, at, bound.cast(ctx, n, types.number))
-            }
-            Probe::Iterator => {
-                let input = init.json(ctx, source);
-                let fixed = init.flag(ctx, walk.extent.array_like());
-                let bound = init.service(ctx, I::JsonIterationBound, vec![input, fixed]);
-                let empty = init.service(ctx, I::JsonUndefined, vec![]);
-                let slot = put(block, ArrayNewOp::new(ctx, types.dynamic, vec![empty]), ctx);
-                let pos = head.service(ctx, I::JsonIteratorNext, vec![input, at, slot, bound]);
-                (slot, first, pos, init.literal(ctx, f64::INFINITY))
-            }
+        let (items, key, position, limit) = if walk.source.indexed() {
+            let bound = if walk.extent.array_like() { init } else { head };
+            let n = put(bound.block, ArrayLenOp::new(ctx, source), ctx);
+            (source, at, at, bound.cast(ctx, n, types.number))
+        } else {
+            let input = init.json(ctx, source);
+            let fixed = init.flag(ctx, walk.extent.array_like());
+            let bound = init.service(ctx, I::JsonIterationBound, vec![input, fixed]);
+            let empty = init.service(ctx, I::JsonUndefined, vec![]);
+            let slot = put(block, ArrayNewOp::new(ctx, types.dynamic, vec![empty]), ctx);
+            let pos = head.service(ctx, I::JsonIteratorNext, vec![input, at, slot, bound]);
+            (
+                slot,
+                init.literal(ctx, 0.0),
+                pos,
+                init.literal(ctx, f64::INFINITY),
+            )
         };
-        perry_mir::BrOp::new(ctx, repeat, vec![first])
+        perry_mir::BrOp::new(ctx, repeat, vec![initial])
             .get_operation()
             .insert_at_back(block, ctx);
         let test = head.compare(ctx, walk.guard, Domain::Number, position, limit);
@@ -272,7 +272,11 @@ impl Flow {
             cursor: Some((position, walk.step)),
         });
         self.current = Some(body);
-        Ok(Some((items, key)))
+        Ok(Some(put(
+            body,
+            perry_mir::ArrayGetOp::new(ctx, items, key).to_diag(ctx)?,
+            ctx,
+        )))
     }
 
     pub(super) fn transfer(

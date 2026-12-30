@@ -158,6 +158,12 @@ impl Code<'_> {
                 let input = self.json(ctx, x);
                 put(self.block, mir::JsonStringifyOp::new(ctx, input), ctx)
             }
+            StartIterator => {
+                let input = self.json(ctx, x);
+                let live = self.flag(ctx, false);
+                self.service(ctx, I::JsonIterationBound, vec![input, live]);
+                self.literal(ctx, 0.0)
+            }
             ObjectCreate => {
                 let proto = self.json(ctx, x);
                 match y {
@@ -168,8 +174,9 @@ impl Code<'_> {
                     None => self.service(ctx, I::JsonCreate, vec![proto]),
                 }
             }
-            ObjectKeys | ForInKeys | ArrayIsArray => {
+            ToObject | ObjectKeys | ForInKeys | ArrayIsArray => {
                 let f = match op {
+                    ToObject => I::JsonToObject,
                     ObjectKeys => I::JsonKeys,
                     ForInKeys => I::JsonForInKeys,
                     _ => I::JsonIsArray,

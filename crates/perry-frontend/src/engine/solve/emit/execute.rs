@@ -56,6 +56,9 @@ fn invoke(
     flow.check_handler(call.call.site.handler)?;
     let fixed = call.call.body.arity as usize;
     let rest = call.call.body.rest;
+    let types = call.types.registers();
+    let code = super::scalar::Code { block, types };
+    let mut tail = None;
     let mut args = Vec::with_capacity(fixed + usize::from(rest.is_some()));
     let mut items = Vec::with_capacity(call.call.arity() - fixed);
     for i in 0..call.call.arity() {
@@ -66,7 +69,20 @@ fn invoke(
                 pack(block, ctx, v, a.target, a.packing)?
             }
             Actual::Omitted => value::absent(block, ctx, mir::Absent::Undefined, a.target),
-            Actual::Spread(..) => unimplemented!("consume argument sequence"),
+            Actual::Spread(r, index) => {
+                let seq = match tail {
+                    Some(v) => v,
+                    None => {
+                        let raw = regs.read(block, ctx, r)?;
+                        let v = code.json(ctx, raw);
+                        tail = Some(v);
+                        v
+                    }
+                };
+                let k = code.literal(ctx, index as f64);
+                let item = code.service(ctx, mir::Intrinsic::JsonIndex, vec![seq, k]);
+                pack(block, ctx, item, a.target, a.packing)?
+            }
         };
         if i < fixed {
             args.push(x);
@@ -75,13 +91,23 @@ fn invoke(
         }
     }
     if rest.is_some() {
-        let code = super::scalar::Code {
-            block,
-            types: call.types.registers(),
-        };
         let storage = call.callee.registers[fixed].site.storage;
-        args.push(super::access::list(code, ctx, storage, items)?);
+        let list = super::access::list(code, ctx, storage, items)?;
+        if let Some(walk) = call.rest() {
+            if let Some(item) = super::access::traverse(flow, ctx, types, regs, &walk)? {
+                let body = flow
+                    .code(types)
+                    .ok_or_else(|| Diagnostic::internal("missing argument list"))?;
+                super::access::append(body, ctx, list, item)?;
+            }
+            flow.transfer(ctx, Branch::End, types, |b, c, r| regs.read(b, c, r))?;
+        }
+        args.push(list);
     }
+    let block = flow
+        .code(types)
+        .ok_or_else(|| Diagnostic::internal("missing continuation"))?
+        .block;
     let result = call.receive(CallSite {
         block,
         ctx,
@@ -189,14 +215,13 @@ pub(super) fn body(
         if let Effect::Access(ref m) = instruction
             && let Some(walk) = m.traversal()
         {
-            super::access::each(
-                &mut flow,
-                ctx,
-                dispatch.types.registers(),
-                plan,
-                &mut regs,
-                walk,
-            )?;
+            let types = dispatch.types.registers();
+            if let Some(item) = super::access::traverse(&mut flow, ctx, types, &regs, &walk)? {
+                let code = flow
+                    .code(types)
+                    .ok_or_else(|| Diagnostic::internal("missing loop body"))?;
+                super::access::store(code, ctx, plan, &mut regs, walk.destination.0.1, item)?;
+            }
             continue;
         }
         let Some(code) = flow.code(dispatch.types.registers()) else {
@@ -402,7 +427,6 @@ pub(super) fn body(
             Effect::Access(m) => {
                 super::access::execute(code, ctx, dispatch.types, plan, &mut regs, m)?
             }
-            Effect::Gather(..) => unimplemented!("variable arguments"),
         }
     }
     flow.close()

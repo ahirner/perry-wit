@@ -125,14 +125,16 @@ impl Apply {
 pub(super) fn result_of(op: perry_input::Routine) -> Value {
     use perry_input::Routine::*;
     match op {
-        Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => Value::scalar(Ty::NUMBER),
+        StartIterator | Number | CharCodeAt | IndexOf | ParseFloat | ParseInt => {
+            Value::scalar(Ty::NUMBER)
+        }
         InstanceOf | HasBrand | MatchingArrays | HeaderHas | StartsWith | EndsWith | Includes
         | Boolean | ArrayIsArray => Value::scalar(Ty::BOOLEAN),
         BigInt => Value::scalar(Ty::BIGINT),
         NewSymbol | InternSymbol(_) | Description | SymbolKey | Iterator(_) | CollectionSlot
         | HeaderGet | PropertyKey | OwnNames | OwnSymbols | OwnDescriptor | GetPrototype
-        | DefineProperty | InstallPrototypes | NewError | JsonParse | ObjectCreate | ObjectKeys
-        | ForInKeys => Value::dynamic(Provenance::Open),
+        | DefineProperty | InstallPrototypes | NewError | JsonParse | ToObject | ObjectCreate
+        | ObjectKeys | ForInKeys => Value::dynamic(Provenance::Open),
         RequireObject | RetireEntry | SetCollectionSlot | HeaderSet | HeaderAppend
         | HeaderDelete | Define | CopyProperties => Value::scalar(Ty::VOID),
         Join => Value::scalar(Ty::STRING),

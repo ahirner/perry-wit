@@ -45,16 +45,19 @@ impl Extent {
             == if ok {Some(i<live)} else {None}
     }
 }
-impl Summary {
-    pub(super) closed spec fn spreads(self,z:Self,a:Register,b:Register)->bool {
-        let r=self.requests@.len() as Register;
+spec fn expands(effects:Seq<Effect>,requests:Seq<Ty>,z:Summary,a:Register,b:Register)->bool {
+        let r=requests.len() as Register;
         let append=Effect::Access(Member{base:b,receiver:b,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Append,r)});
-        &&& match z.effects@[self.effects@.len() as int] {
+        &&& match z.effects@[effects.len() as int] {
             Effect::Access(Member{edit:Edit::Sequence(Sequence::Each(mode),_),..})=>
-                mode.collects() && z.effects@==self.effects@.push(visit(a,mode,r)).push(append).push(Effect::Control(Branch::End)),
+                mode !is Resume && mode.collects() && z.effects@==effects.push(visit(a,mode,r)).push(append).push(Effect::Control(Branch::End)),
             _=>false,
         }
-        &&& z.requests@==self.requests@.push(Ty::OPEN)
+        &&& z.requests@==requests.push(Ty::OPEN)
+}
+impl Summary {
+    pub(super) closed spec fn spreads(self,z:Self,a:Register,b:Register)->bool {
+        expands(self.effects@,self.requests@,z,a,b)
     }
     pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
         let n=self.requests@.len() as Register;
@@ -72,18 +75,19 @@ impl Summary {
         })
     }
 
-    pub(super) closed spec fn supplies(self,z:Self,a:Seq<Register>,b:Seq<Register>,old_tail:Option<Register>,tail:Option<Register>,x:Register,spread:bool)->bool {
-        use crate::body::ArgumentPart::{Start,Spread};
-        &&& tail.is_some()==(old_tail.is_some() || spread)
-        &&& old_tail is Some ==> old_tail==tail
-        &&& b==if tail is None {a.push(x)} else {a}
-        &&& match tail {
-            None=>z==self,
-            Some(dst)=>z.effects@.last() matches Effect::Gather(part,y,k) && {
-                &&& z.effects@==self.effects@.push(Effect::Gather(part,x,dst))
-                &&& (part==Start)==old_tail.is_none() && spread==(part==Start || part==Spread)
-                &&& old_tail is None ==> dst==self.requests@.len() && z.requests@==self.requests@.push(Ty::OPEN)
-            },
+    pub(super) closed spec fn supplies(self,z:Self,a:Seq<Register>,b:Seq<Register>,prior:Option<Register>,tail:Option<Register>,x:Register,spread:bool,ty:Ty)->bool {
+        &&& b==if !spread && prior is None {a.push(x)} else {a}
+        &&& if spread {
+            let r=self.requests@.len() as Register;
+            tail==Some(prior.unwrap_or(r)) && match prior {
+                Some(dst)=>self.spreads(z,x,dst),
+                None=>expands(self.effects@.push(Effect::Allocate(r,ty)),self.requests@.push(Ty::OPEN),z,x,r),
+            }
+        } else {
+            prior==tail && match tail {
+                None=>z==self,
+                Some(dst)=>z.effects@==self.effects@.push(Effect::Access(Member{base:dst,receiver:dst,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Append,x)})),
+            }
         }
     }
 

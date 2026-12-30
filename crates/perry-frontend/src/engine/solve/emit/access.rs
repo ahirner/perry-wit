@@ -11,7 +11,7 @@ use crate::engine::{
     solve::{
         member::{Edit, Key, Port},
         property::Property,
-        root::{Address, Addressing, MemberInstruction, Traversal},
+        root::{Address, Addressing, Iterand, MemberInstruction, Traversal},
     },
 };
 use perry_mir::{
@@ -86,24 +86,47 @@ fn acquire(
     })
 }
 
-pub(super) fn each(
+pub(super) fn traverse(
     flow: &mut Flow,
     ctx: &mut Context,
     types: &mir::RegisterTypes,
-    plan: &FramePlan,
-    regs: &mut Registers,
-    walk: Traversal<'_>,
-) -> Result<()> {
-    if let Some((source, i)) = flow.each(ctx, types, &walk, |b, c, m| acquire(b, c, regs, m))? {
-        let code = flow
-            .code(types)
-            .ok_or_else(|| Diagnostic::internal("missing loop body"))?;
-        let out = put(
+    regs: &Registers,
+    walk: &Traversal<'_>,
+) -> Result<Option<Value>> {
+    flow.each(ctx, types, walk, |b, c| {
+        let start = match walk.extent {
+            mir::site::Extent::Resume(r) => Some(regs.read(b, c, r)?),
+            _ => None,
+        };
+        let source = match walk.source {
+            Iterand::Member(m) => acquire(b, c, regs, m)?,
+            Iterand::Arguments(t) => regs.read(b, c, t.0.1)?,
+        };
+        Ok((source, start))
+    })
+}
+
+pub(super) fn append(code: Code<'_>, ctx: &mut Context, list: Value, item: Value) -> Result<()> {
+    let ty = list.get_type(ctx);
+    if ty == code.types.dynamic {
+        let v = code.json(ctx, item);
+        let items = put(
             code.block,
-            mir::ArrayGetOp::new(ctx, source, i).to_diag(ctx)?,
+            mir::ArrayNewOp::new(ctx, code.types.dynamic, vec![v]),
             ctx,
         );
-        store(code, ctx, plan, regs, walk.destination.0.1, out)?;
+        code.service(ctx, mir::Intrinsic::JsonArrayPush, vec![list, items]);
+    } else {
+        let target = element(ctx, ty)?;
+        let movement = mir::movement::Movement {
+            source: item.get_type(ctx),
+            target,
+        };
+        let how = movement.reading(ctx, code.types, &mir::site::Access::<()>::Direct);
+        let v = super::value::pack(code.block, ctx, item, target, how)?;
+        mir::ArrayPushOp::new(ctx, list, v)
+            .get_operation()
+            .insert_at_back(code.block, ctx);
     }
     Ok(())
 }
@@ -126,26 +149,26 @@ pub(super) fn execute(
     let r = c.value;
     let base = acquire(block, ctx, regs, &m)?;
     let storage = base.get_type(ctx);
+    if let Edit::Sequence(Sequence::Append, slot) = r.edit {
+        let list = if matches!(c.route, Route::General) {
+            code.json(ctx, base)
+        } else {
+            base
+        };
+        let item = read(ctx, slot)?;
+        return append(code, ctx, list, item);
+    }
     if !matches!(c.route, Route::General)
-        && let Edit::Sequence(step, operand) = r.edit
+        && let Edit::Sequence(step, _) = r.edit
     {
-        let t = element(ctx, storage)?;
         match step {
-            Sequence::Append => {
-                let x = read(ctx, operand)?;
-                let v = code.adapt(ctx, x, t)?;
-                mir::ArrayPushOp::new(ctx, base, v)
-                    .get_operation()
-                    .insert_at_back(block, ctx);
-            }
             Sequence::Hole => {
                 let i = put(block, mir::ArrayLenOp::new(ctx, base), ctx);
                 mir::ArrayHoleOp::new(ctx, base, i)
                     .get_operation()
                     .insert_at_back(block, ctx);
             }
-            Sequence::Each(_) => return Err(Diagnostic::internal("invalid loop placement")),
-            Sequence::Iterate => unimplemented!("iterate array"),
+            _ => return Err(Diagnostic::internal("invalid loop placement")),
         }
         return Ok(());
     }
@@ -237,7 +260,7 @@ pub(super) fn execute(
     store(code, ctx, plan, regs, local(dst), out)
 }
 
-fn store(
+pub(super) fn store(
     code: Code<'_>,
     ctx: &mut Context,
     plan: &FramePlan,

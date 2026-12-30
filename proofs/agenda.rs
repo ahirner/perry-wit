@@ -140,12 +140,13 @@ impl Effect {
                 Expression::Math(_,a,b)=>(a matches Some(r) ==> r<n) && (b matches Some(s) ==> s<n),
                 Expression::DateNow|Expression::Registry|Expression::Position|Expression::Magnitude(_)=>true,
             },
-            Effect::Callable(x,y)|Effect::Gather(_,x,y)=>x<n && y<n,
+            Effect::Callable(x,y)=>x<n && y<n,
             Effect::Counter(x,k,r)=>x<n && r<n && k.1<n,
             Effect::Copy(x,y)=>x<n && (y matches Place::Local(k) ==> k<n) && (y matches Place::Exception(Some(k)) ==> k<n),
             Effect::Literal(r,v)=>r<n && !(v.origin is Object),
             Effect::Allocate(r,_)=>r<n,
             Effect::Access(m)=>m.base<n && m.receiver<n && (m.key matches Key::Computed(k) ==> k<n) &&
+                (m.edit.sequence() matches Some(crate::site::Sequence::Each(crate::site::Extent::Resume(i))) ==> i<n) &&
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
@@ -178,7 +179,6 @@ impl Effect {
                     _=>seq![result],
                 }
             },
-            Effect::Gather(_,x,y)=>seq![Consume(at(x),Use::Copy(at(y)))],
             Effect::Counter(_,k,r)=>seq![Consume(at(k.1),Use::Unary(Apply::Counter(k.0),at(r)))],
             Effect::Copy(x,y)=>seq![Consume(at(x),Use::Copy((b.env())(y)))],
             Effect::Literal(r,x)=>seq![Publish(at(r),Datum::Value(x))],
@@ -279,11 +279,12 @@ impl Invocation<'_> {
         if self.body.rest is Some && a>p {a} else {p}
     }
     pub(super) open spec fn pending(self)->bool { self.body.asynchronous }
+    pub(super) open spec fn elements(self)->Slot { self.caller.at((4*LOCAL_LIMIT+self.site.result) as u32) }
     /// Logical arguments, before renaming any of their objects.
     pub(super) open spec fn inputs(self,n:nat)->Seq<(Register,Slot)> decreases n {
         if n==0 {
             match (self.body.rest,self.site.spread) {
-                (Some(r),Some(s))=>seq![(r,self.caller.at(s))],
+                (Some(r),Some(_))=>seq![(r,self.elements())],
                 _=>seq![],
             }
         } else {
@@ -292,7 +293,7 @@ impl Invocation<'_> {
             match x {
                 Actual::Value(k)=>prev.push((r,self.caller.at(k))),
                 Actual::Omitted=>prev.push((r,UNDEFINED)),
-                Actual::Spread(k,_)=>prev.push((r,UNDEFINED)).push((r,self.caller.at(k))),
+                Actual::Spread(..)=>prev.push((r,UNDEFINED)).push((r,self.elements())),
             }
         }
     }
@@ -322,6 +323,10 @@ impl Invocation<'_> {
         }
     }
     pub(super) open spec fn promise(self,q:Facts)->Facts {
+        let q=match self.site.spread {
+            Some(list)=>q.insert(Fact::Consume(self.caller.at(list),Use::Select(Key::Fixed(Property::Element),Part::Data,Port::Read(self.elements())))),
+            None=>q,
+        };
         if self.pending() {
             let r=self.site.result;
             let id=OriginId((self.caller.0,(u32::MAX-1-r) as u32));

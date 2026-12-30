@@ -104,14 +104,15 @@ spec fn prefix(p:Elements,a:Elements,u:int,n:int)->Elements {
 impl Traversal<'_> {
     /// Observe the receiver, destination, selected position and continuation.
     spec fn visit(self,j:nat,entry:Bound,live:Bound,seek:Seek)->Option<(Slot,Slot,int,int)> {
-        let source=self.member.command.value.storage();
+        let source=self.source.storage();
         let delta=match self.step {UpdateOp::Increment=>1, UpdateOp::Decrement=>-1};
         let i=self.first+j*delta;
         let probe=seek(source,self.extent,i as nat);
         // Only order matters. Exhaustion compares equal to the +infinity sentinel.
-        let (position,limit)=match self.probe {
-            Probe::Indexed=>(i,(if self.extent.array_like() {entry}else{live})(source,"length"@) as int),
-            Probe::Iterator=>match probe {
+        let (position,limit)=if self.source.indexed() {
+            (i,(if self.extent.array_like() {entry}else{live})(source,"length"@) as int)
+        } else {
+            match probe {
                 Some(pos)=>(pos as int,pos as int+1),
                 None=>(0,0),
             }
@@ -126,25 +127,35 @@ impl Traversal<'_> {
 
     /// Indexed receivers yield all positions up to length. An opaque iterable
     /// may skip deleted entries or have no length property at all.
-    spec fn visits(self,base:Slot,dst:Slot,mode:Extent,opaque:bool)->bool {
+    spec fn visits(self,base:Slot,dst:Slot,mode:Extent,opaque:bool,start:usize)->bool {
         forall |j:nat,entry:Bound,live:Bound,next:Seek|
             #![trigger self.visit(j,entry,live,next)]
-            opaque || next(base,mode,j)==(if j<(if mode is Live {live}else{entry})(base,"length"@) {Some(j)} else {None}) ==>
-            self.visit(j,entry,live,next)==match next(base,mode,j){
+            opaque || next(base,mode,start as nat+j)==(if start+j<(if mode is Snapshot {entry}else{live})(base,"length"@) {Some(start as nat+j)} else {None}) ==>
+            self.visit(j,entry,live,next)==match next(base,mode,start as nat+j){
                 Some(i)=>Some((base,dst,i as int,i as int+1)),
                 None=>None,
             }
     }
     spec fn extends(self,p:Elements,a:Elements,u:int,j:nat)->bool {
-        let v=self.visit(j,|_,_|a.len(),|_,_|p.len()+j,|_,_,i:nat|if i<a.len(){Some(i)}else{None});
+        let v=self.visit(j,|_,_|self.first as nat+a.len(),|_,_|self.first as nat+a.len(),|_,_,i:nat|if i<self.first as nat+a.len(){Some(i)}else{None});
         &&& prefix(p,a,u,0)==p
         &&& if j==a.len() { v is None } else {
-            v matches Some((_,_,i,k)) && 0<=i<a.len() && k==j+1 &&
-                prefix(p,a,u,k)==prefix(p,a,u,j as int).push(Some(a[i].unwrap_or(u)))
+            v matches Some((_,_,i,k)) && i==self.first+j && k==i+1 &&
+                prefix(p,a,u,k-self.first)==prefix(p,a,u,j as int).push(Some(a[i-self.first].unwrap_or(u)))
         }
     }
-    proof fn spread(self,base:Slot,dst:Slot)
-        requires self.visits(base,dst,Extent::Snapshot,false)
+    pub(super) closed spec fn scans(self,source:Iterand,dst:Slot,mode:Extent,start:usize)->bool {
+        let (base,opaque)=match source {
+            Iterand::Arguments(list)=>(list,true),
+            Iterand::Member(m)=>(m.command.value.storage(),m.command.route is General),
+        };
+        &&& self.source==source && self.extent==mode && self.first==start
+        &&& self.source.storage()==base && self.source.indexed()==!opaque
+        &&& self.visits(base,dst,mode,opaque,start)
+        &&& forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] self.extends(p,a,u,j)
+    }
+    proof fn spread(self,base:Slot,dst:Slot,start:usize)
+        requires self.first==start,self.visits(base,dst,self.extent,false,start)
         ensures forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] self.extends(p,a,u,j)
     {
         broadcast use {Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};
@@ -157,9 +168,7 @@ impl Traversal<'_> {
 impl MemberInstruction {
     pub(super) closed spec fn iterates(self,x:Option<Traversal>)->bool {
         match self.command.value.edit {
-            Edit::Sequence(Sequence::Each(mode),dst) => x matches Some(t) && *t.member==self &&
-                t.visits(self.command.value.base,dst,mode,self.command.route is General) &&
-                (mode is Snapshot ==> forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] t.extends(p,a,u,j)),
+            Edit::Sequence(Sequence::Each(mode),dst) => x matches Some(t) && t.scans(Iterand::Member(&self),dst,mode,0) && t.source.storage()==self.command.value.base,
             _=>x is None,
         }
     }

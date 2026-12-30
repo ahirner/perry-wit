@@ -133,6 +133,14 @@ impl Applied<'_> {
         term==if self.call.pending() {Term::Start(f,t)} else {Term::Call(f,t)}
     }
 
+    pub(super) closed spec fn suffix(self,out:Option<crate::root::Traversal>)->bool {
+        let n=self.call.body.arity;
+        let start=if self.call.operands().len()>=n {0usize} else {(n-self.call.operands().len()) as usize};
+        match (self.call.site.spread,self.call.body.rest) {
+            (Some(r),Some(_))=>out matches Some(t) && t.scans(crate::root::Iterand::Arguments(self.call.caller.at(r)),self.callee.owner.at(n),crate::site::Extent::Snapshot,start),
+            _=>out is None,
+        }
+    }
     pub(super) closed spec fn continuation<L:Layouts>(self,l:L,out:Option<Assignment>)->bool {
         let t=self.callee.result.storage;
         let pending=self.call.pending();
@@ -152,11 +160,14 @@ impl Applied<'_> {
         &&& self.call.body.requests@.len()==self.callee.registers@.len()
     }
     pub(super) closed spec fn supplied<L:Layouts>(self,l:L,i:usize,a:Argument)->bool {
-        &&& (a.formal,a.actual)==self.call.position(i)
-        &&& a.target==self.callee.registers@[a.formal as int].site.storage
+        let (r,x)=self.call.position(i);
+        let location=self.callee.registers@[r as int];
+        &&& a.formal==r && a.target==location.site.storage
+        &&& a.actual==if x is Spread && location.addressing is Undefined {Actual::Omitted}else{x}
         &&& match a.actual {
             Actual::Omitted=>a.packing is None,
-            Actual::Value(r)|Actual::Spread(r,_)=>(Movement{source:self.caller.registers@[r as int].site.storage,target:a.target}).preserves(l,self.types.registers,a.packing),
+            Actual::Spread(..)=>(Movement{source:self.types.registers.dynamic,target:a.target}).reads(l,self.types.registers,crate::site::Access::<Ty>::Direct,a.packing),
+            Actual::Value(r)=>(Movement{source:self.caller.registers@[r as int].site.storage,target:a.target}).preserves(l,self.types.registers,a.packing),
         }
     }
 }
@@ -227,7 +238,6 @@ impl<'a> Instructions<'a> {
                 Effect::Resume(x,s,r)=>source[i as int]==Effect::Resume(x,s,r),
                 Effect::CheckBinding(r)=>source[i as int]==Effect::CheckBinding(r),
                 Effect::Control(b)=>source[i as int]==Effect::Control(b),
-                Effect::Gather(p,x,y)=>source[i as int]==Effect::Gather(p,x,y),
                 Effect::Copy(r,p)=>{
                     let e=source[i as int];
                     let b=self.plan.owner;

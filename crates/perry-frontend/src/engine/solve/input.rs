@@ -265,6 +265,7 @@ struct Input<'a, 'h> {
     index: &'a mut ModuleIndex<'h>,
     body: Summary,
     locals: HashMap<LocalId, Local>,
+    records: perry_input::IteratorRecords,
     loops: usize,
     handler: Option<Register>,
     returns: Option<Integer>,
@@ -279,6 +280,7 @@ impl<'a, 'h> Input<'a, 'h> {
             index,
             body: Summary::default(),
             locals: HashMap::default(),
+            records: perry_input::IteratorRecords::default(),
             loops: 0,
             handler: None,
             returns: None,
@@ -415,6 +417,9 @@ impl<'a, 'h> Input<'a, 'h> {
                     self.body.requests[slot as usize] = target;
                     let width = local.width;
                     let value = match init {
+                        Some(e) if let Some(active) = self.records.declare(*id, e) => {
+                            self.literal(&Expr::Bool(active))?
+                        }
                         Some(e) => {
                             let reg = self.expecting(e, target, None)?;
                             narrow(&mut self.body, width, reg)
@@ -676,30 +681,44 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(reg)
     }
 
-    fn argument(&mut self, e: &'h Expr, spread: bool) -> Result<Register> {
-        let v = self.expr(e)?;
-        Ok(if spread {
-            self.body.iterate(v, perry_mir::site::Sequence::Iterate)
-        } else {
-            v
-        })
+    fn arguments(
+        &mut self,
+        prefix: &mut Vec<Register>,
+        args: impl Iterator<Item = (&'h Expr, bool)>,
+    ) -> Result<Option<Register>> {
+        let mut tail = None;
+        for (expr, spread) in args {
+            let item = self.expr(expr)?;
+            let list = if spread && tail.is_none() {
+                self.types.list_literal()
+            } else {
+                Ty::OPEN
+            };
+            self.body.argument(prefix, &mut tail, item, spread, list);
+        }
+        Ok(tail)
     }
 
-    fn append(&mut self, list: Register, args: &[(Register, bool)]) -> Register {
+    fn append(
+        &mut self,
+        list: Register,
+        args: impl ExactSizeIterator<Item = (&'h Expr, bool)>,
+    ) -> Result<Register> {
         use perry_mir::site::Sequence;
-        for &(value, spread) in args {
-            if spread {
-                self.body.spread(list, value);
-            } else {
-                self.body
-                    .sequence(list, Property::Element, Sequence::Append, value);
-            }
+        let mut prefix = Vec::with_capacity(args.len());
+        let tail = self.arguments(&mut prefix, args)?;
+        for value in prefix {
+            self.body
+                .sequence(list, Property::Element, Sequence::Append, value);
+        }
+        if let Some(tail) = tail {
+            self.body.spread(list, tail);
         }
         let length = self.types.intern_name("length");
         let out = self.body.register();
         self.body
             .member(list, Key::Fixed(Property::Field(length)), Port::Read(out));
-        out
+        Ok(out)
     }
 
     fn method(
@@ -954,11 +973,7 @@ impl<'a, 'h> Input<'a, 'h> {
             ) => {
                 let mut operands = Vec::with_capacity(args.len() + 1);
                 operands.push(self.expr(source)?);
-                let mut tail = None;
-                for (arg, spread) in args {
-                    let r = self.argument(arg, spread)?;
-                    self.body.argument(&mut operands, &mut tail, r, spread);
-                }
+                let tail = self.arguments(&mut operands, args)?;
                 let target = self.method(Some(method), name, operands.len())?;
                 return Ok(self.body.call(target, operands, tail, self.handler));
             }
@@ -1006,18 +1021,7 @@ impl<'a, 'h> Input<'a, 'h> {
             }
             Some(Method::Push(e)) => {
                 let list = self.expr(e)?;
-                let multiple = args.len() > 1;
-                let mut values = Vec::with_capacity(args.len());
-                for (e, spread) in args {
-                    let mut r = self.expr(e)?;
-                    if multiple && spread {
-                        let snapshot = self.body.fresh(self.types.list_literal());
-                        self.body.spread(snapshot, r);
-                        r = snapshot;
-                    }
-                    values.push((r, spread));
-                }
-                return Ok(self.append(list, &values));
+                return self.append(list, args);
             }
             None => {}
         }
@@ -1088,11 +1092,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 None
             }
         };
-        let mut spread = None;
-        for (expr, expand) in args {
-            let at = self.argument(expr, expand)?;
-            self.body.argument(&mut arguments, &mut spread, at, expand);
-        }
+        let spread = self.arguments(&mut arguments, args)?;
         Ok(match callee {
             Some(target) => self
                 .body
@@ -1221,13 +1221,75 @@ impl<'a, 'h> Input<'a, 'h> {
         Ok(local)
     }
 
+    fn iterate(&mut self, op: perry_input::IteratorAction<'h>, target: Ty) -> Result<Register> {
+        use perry_input::IteratorAction as A;
+        use perry_input::Routine::{RequireObject, StartIterator};
+        use perry_mir::site::{Extent, Sequence};
+        match op {
+            A::RequireObject(x) => {
+                let v = self.expr(x)?;
+                self.body
+                    .compute(Expression::Run(RequireObject, v, None, None));
+                Ok(v)
+            }
+            A::Select(value) => self.expecting(value, target, None),
+            A::Start(x) => {
+                let source = self.expr(x)?;
+                Ok(self
+                    .body
+                    .compute(Expression::Run(StartIterator, source, None, None)))
+            }
+            A::Pull {
+                source,
+                cursor,
+                write,
+            } => {
+                let source = self.expr(source)?;
+                let from = self
+                    .access(&Expr::LocalGet(cursor), None, None)
+                    .expect("iterator cursor");
+                let done = self.body.register();
+                let yes = self.literal(&Expr::Bool(true))?;
+                let no = self.literal(&Expr::Bool(false))?;
+                let one = self.literal(&Expr::Integer(1))?;
+                self.body
+                    .effects
+                    .push(Effect::Copy(yes, Place::Local(done)));
+                let item = self
+                    .body
+                    .iterate(source, Sequence::Each(Extent::Resume(from)));
+                let position = self.body.compute(Expression::Position);
+                let next = self.body.compute(Expression::Binary(
+                    perry_hir::ir::BinaryOp::Add,
+                    position,
+                    one,
+                ));
+                let local = Local::resolve(&mut self.locals, &mut self.body, cursor);
+                local.binding.record(Event::Assign);
+                local.store(&mut self.body, next);
+                if let Some(to) = write {
+                    self.access(to, Some(item), None);
+                }
+                self.body.effects.push(Effect::Copy(no, Place::Local(done)));
+                self.body.boundary(Branch::Break(None));
+                self.body.boundary(Branch::End);
+                Ok(done)
+            }
+            A::Append(list, item) => {
+                let list = self.expr(list)?;
+                let item = self.expr(item)?;
+                self.body
+                    .sequence(list, Property::Element, Sequence::Append, item);
+                Ok(list)
+            }
+            A::Close => self.optional(None),
+        }
+    }
+
     fn operand(&mut self, e: &'h Expr, target: Ty) -> Result<Register> {
         use perry_input::Routine::*;
-        if let Some(x) = perry_input::required_object(e) {
-            let v = self.expr(x)?;
-            self.body
-                .compute(Expression::Run(RequireObject, v, None, None));
-            return Ok(v);
+        if let Some(op) = self.records.action(e) {
+            return self.iterate(op, target);
         }
         if let Some(c) = perry_input::collection(e)
             && c.name == c.kind.name()
@@ -1388,6 +1450,12 @@ impl<'a, 'h> Input<'a, 'h> {
                 }
                 return Ok(list);
             }
+            Expr::IteratorToArray(value) => {
+                let source = self.expr(value)?;
+                let list = self.body.fresh(self.types.list_literal());
+                self.body.spread(list, source);
+                return Ok(list);
+            }
             Expr::ArraySpread(items) => {
                 let list = self.body.fresh(self.types.list_literal());
                 let mut fixed = true;
@@ -1422,8 +1490,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .access(&Expr::LocalGet(*array_id), None, None)
                     .expect("array binding");
                 let spread = matches!(e, Expr::ArrayPushSpread { .. });
-                let value = self.expr(value)?;
-                return Ok(self.append(object, &[(value, spread)]));
+                return self.append(object, std::iter::once((&**value, spread)));
             }
             Expr::Conditional {
                 condition,
@@ -1595,6 +1662,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 Some(self.expr(d)?),
             ),
             Expr::ObjectGetPrototypeOf(x) => run(GetPrototype, self.expr(x)?),
+            Expr::ObjectCoerce(x) => run(ToObject, self.expr(x)?),
             Expr::ObjectKeys(x) => run(ObjectKeys, self.expr(x)?),
             Expr::ForInKeys(x) => run(ForInKeys, self.expr(x)?),
             Expr::ObjectCreate(x, y) => Expression::Run(

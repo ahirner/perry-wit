@@ -37,7 +37,6 @@ pub(super) enum Effect<M = Member, C = usize, D = Place, E = super::arithmetic::
     Callable(Register, Register),
     Copy(Register, D),
     Counter(Register, Limit, Register),
-    Gather(ArgumentPart, Register, Register),
     Compute(E, Register),
     Access(M),
     Literal(Register, Value),
@@ -60,13 +59,6 @@ pub(super) struct Limit(pub Bound, pub Register);
 pub(super) enum Bound {
     Value,
     Length,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum ArgumentPart {
-    Start,
-    Spread,
-    Item,
 }
 
 #[derive(Clone, Copy)]

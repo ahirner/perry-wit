@@ -55,6 +55,24 @@ export function copies(n:number) {
 }
 
 #[test]
+fn push_finishes_argument_iteration_before_mutating_its_receiver() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function run(): number {
+            const a = [1, 2];
+            a.push(...a, a.pop()!, ...a);
+            try { a.push(...JSON.parse('{"0":4,"length":1}')); }
+            catch (e) {
+                if ((e as Error).name === "TypeError") return Number(a.join(""));
+            }
+            return -1;
+        }
+        "#,
+        &[("run", &[], 11221.)],
+    )
+}
+
+#[test]
 fn concat_and_spread_match_node_for_order_nullability_and_shallow_identity() -> anyhow::Result<()> {
     let source = r#"
 interface Cell { value:number }

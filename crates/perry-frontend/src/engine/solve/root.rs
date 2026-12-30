@@ -145,19 +145,56 @@ pub(super) struct MemberInstruction {
     pub(super) command: Instruction<Ty, super::member::Reference>,
 }
 
-pub(super) enum Probe {
-    Indexed,
-    Iterator,
+#[derive(Clone, Copy)]
+pub(super) enum Iterand<'a> {
+    Member(&'a MemberInstruction),
+    Arguments(Slot),
+}
+
+impl Iterand<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.storage()))]
+    pub(super) fn storage(self) -> Slot {
+        match self {
+            Self::Member(m) => m.command.value.storage(),
+            Self::Arguments(slot) => slot,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.indexed()))]
+    pub(super) fn indexed(self) -> bool {
+        matches!(self, Self::Member(m) if !matches!(m.command.route,perry_mir::site::Route::General))
+    }
 }
 
 pub(super) struct Traversal<'a> {
-    pub member: &'a MemberInstruction,
+    pub source: Iterand<'a>,
     pub destination: Slot,
     pub extent: Extent,
-    pub probe: Probe,
-    pub first: u32,
+    pub first: usize,
     pub guard: CompareOp,
     pub step: UpdateOp,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a> Traversal<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out.scans(source,destination,extent,first)))]
+    pub(super) fn new(
+        source: Iterand<'a>,
+        destination: Slot,
+        extent: Extent,
+        first: usize,
+    ) -> Self {
+        let cursor = Self {
+            source,
+            destination,
+            extent,
+            first,
+            guard: CompareOp::Lt,
+            step: UpdateOp::Increment,
+        };
+        proof_decl! {cursor.spread(source.storage(),destination,first);}
+        cursor
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -167,21 +204,12 @@ impl MemberInstruction {
         let Edit::Sequence(Sequence::Each(extent), destination) = self.command.value.edit else {
             return None;
         };
-        let cursor = Traversal {
-            member: self,
+        Some(Traversal::new(
+            Iterand::Member(self),
             destination,
             extent,
-            probe: if matches!(self.command.route, perry_mir::site::Route::General) {
-                Probe::Iterator
-            } else {
-                Probe::Indexed
-            },
-            first: 0,
-            guard: CompareOp::Lt,
-            step: UpdateOp::Increment,
-        };
-        proof_decl! {if extent is Snapshot {cursor.spread(self.command.value.base,destination);}}
-        Some(cursor)
+            0,
+        ))
     }
 }
 

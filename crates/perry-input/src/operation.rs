@@ -101,6 +101,8 @@ pub enum Routine {
     JsonStringify,
     ArrayIsArray,
     ObjectCreate,
+    ToObject,
+    StartIterator,
     PropertyKey,
     CopyProperties,
     Define,

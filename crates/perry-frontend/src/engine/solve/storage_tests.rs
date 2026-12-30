@@ -862,14 +862,22 @@ fn return_assignments_keep_tags_and_absence_through_the_mir_handoff() {
     let mut group = vec![];
     let mut calls = 0;
     while let Some((_, op)) = args.next(&ctx) {
-        use body::{ArgumentPart as P, Effect};
+        use super::member::Edit;
+        use body::Effect;
         match op {
-            Effect::Gather(part, _, tail) => group.push((part, tail)),
+            Effect::Access(m) => {
+                if let Edit::Sequence(step, _) = m.command.value.edit {
+                    group.push((step, m.command.value.base.0.1));
+                }
+            }
             Effect::Invoke(inv) => {
                 let tail = inv.call.site.spread.unwrap();
-                assert_eq!(
-                    group,
-                    [(P::Start, tail), (P::Item, tail), (P::Spread, tail)]
+                use perry_mir::site::{
+                    Extent,
+                    Sequence::{Append, Each},
+                };
+                assert!(
+                    matches!(group.as_slice(),[(Each(Extent::Live),_), (Append,a), (Append,b), (Each(Extent::Live),_), (Append,c)] if [*a,*b,*c]==[tail;3])
                 );
                 assert_eq!(inv.call.arity(), 5);
                 let actual = |i| inv.argument(&ctx, i).actual;

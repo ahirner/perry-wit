@@ -8,7 +8,7 @@ use super::{
 
 use super::arithmetic::Expression;
 use crate::engine::relation::{InstanceId, OriginId, Place, Register};
-use crate::engine::types::{FuncIdentity, PropertiesId, TyKind};
+use crate::engine::types::{FuncIdentity, PropertiesId, Ty, TyKind};
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp, UpdateOp};
 use perry_mir::BinaryKind;
 use perry_mir::capture::{self, Capture, Edge};
@@ -84,10 +84,24 @@ impl Applied<'_> {
         self.supplied(*layouts,i,out)))]
     pub(super) fn argument(&self, layouts: &impl Layouts, i: usize) -> Argument {
         let (formal, actual) = self.call.argument(i);
-        let target = self.callee.registers[formal as usize].site.storage;
+        let location = &self.callee.registers[formal as usize];
+        let target = location.site.storage;
+        let actual = match (actual, &location.addressing) {
+            (Actual::Spread(..), super::root::Addressing::Undefined) => Actual::Omitted,
+            _ => actual,
+        };
         let packing = match actual {
             Actual::Omitted => None,
-            Actual::Value(r) | Actual::Spread(r, _) => {
+            Actual::Spread(..) => Movement {
+                source: self.types.registers().dynamic,
+                target,
+            }
+            .reading(
+                layouts,
+                self.types.registers(),
+                &perry_mir::site::Access::<Ty>::Direct,
+            ),
+            Actual::Value(r) => {
                 let source = self.caller.registers[r as usize].site.storage;
                 Movement { source, target }.packing(layouts, self.types.registers())
             }
@@ -99,6 +113,21 @@ impl Applied<'_> {
             packing,
         }
     }
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.suffix(out)))]
+    pub(super) fn rest(&self) -> Option<super::root::Traversal<'_>> {
+        use super::root::{Iterand, Traversal};
+        let list = self.call.site.spread?;
+        self.call.body.rest?;
+        let n = self.call.body.arity;
+        let prefix = self.call.arguments().len();
+        Some(Traversal::new(
+            Iterand::Arguments(self.call.caller.local(list)),
+            self.callee.owner.local(n),
+            perry_mir::site::Extent::Snapshot,
+            (n as usize).saturating_sub(prefix),
+        ))
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires self.valid(),ensures
         self.continuation(*layouts,out)))]
     pub(super) fn reply(&self, layouts: &impl Layouts) -> Option<Assignment> {
@@ -404,7 +433,6 @@ impl<'a> Instructions<'a> {
             Effect::Control(b) => Effect::Control(b),
             Effect::Resume(x, how, r) => Effect::Resume(x, how, r),
             Effect::CheckBinding(r) => Effect::CheckBinding(r),
-            Effect::Gather(part, src, dst) => Effect::Gather(part, src, dst),
             Effect::Counter(x, k, r) => Effect::Counter(x, k, r),
             Effect::Copy(r, place) => {
                 let source = self.plan.registers[r as usize].site.storage;

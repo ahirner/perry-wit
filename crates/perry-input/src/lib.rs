@@ -6,9 +6,7 @@ mod intrinsics;
 mod operation;
 pub use operation::{Math, Routine, Stream};
 mod modules;
-pub use intrinsics::{
-    Helper, Invocation, collection_getter, helper, prototype_call, required_object,
-};
+pub use intrinsics::{Helper, Invocation, collection_getter, helper, prototype_call};
 pub use source::constructors::{Constructor, collection};
 pub mod sdk;
 mod source;
@@ -17,8 +15,8 @@ pub mod wit;
 
 pub use binding::Binding;
 pub use hir_compat::{
-    Access, ExportDeclaration, MemberKey, Reference, ResourceClasses, SourceWitness, Target,
-    Witness, Witnesses, adapter_name,
+    Access, ExportDeclaration, IteratorAction, IteratorRecords, MemberKey, Reference,
+    ResourceClasses, SourceWitness, Target, Witness, Witnesses, adapter_name,
 };
 pub use source::{
     Bodies, ClassHome, ClassId, LiteralShapes, LocalDeclaration, SourceModule, normalize,

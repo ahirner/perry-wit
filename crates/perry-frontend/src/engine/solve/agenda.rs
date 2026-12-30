@@ -143,7 +143,6 @@ impl Effect {
                 proof_decl! {evaluate(b,e,r);}
                 Fact::calculate(b, e, r)
             }
-            Self::Gather(_, x, y) => Fact::Consume(b.local(x), Use::Copy(b.local(y))),
             Self::Counter(_, k, r) => {
                 proof_decl! {propagate_index(b,k,r);}
                 Fact::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), b.local(r)))
@@ -383,8 +382,15 @@ impl Invocation<'_> {
         let c = self.caller;
         let s = self.site;
         args.clear();
-        if let (Some(tail), Some(rest)) = (s.spread, self.body.rest) {
-            args.push((rest, c.local(tail)));
+        let items = c.local(4 * crate::engine::relation::LOCAL_LIMIT + s.result);
+        if let Some(list) = s.spread {
+            q.push(Fact::Consume(
+                c.local(list),
+                Use::Select(Key::Fixed(Property::Element), Part::Data, Port::Read(items)),
+            ));
+            if let Some(rest) = self.body.rest {
+                args.push((rest, items));
+            }
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant args@==self.inputs(i as nat)))]
         for i in 0..self.arity() {
@@ -395,8 +401,8 @@ impl Invocation<'_> {
                 _ => UNDEFINED,
             };
             args.push((r, slot));
-            if let Actual::Spread(k, _) = arg {
-                args.push((r, c.local(k)));
+            if let Actual::Spread(..) = arg {
+                args.push((r, items));
             }
         }
         let result = c.local(s.result);

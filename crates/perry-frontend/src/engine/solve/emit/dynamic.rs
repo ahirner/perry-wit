@@ -1,4 +1,4 @@
-use super::{scalar::Code, value::put};
+use super::scalar::Code;
 use crate::engine::{
     relation::Slot,
     solve::{
@@ -7,7 +7,7 @@ use crate::engine::{
     },
     types::TypeTable,
 };
-use perry_mir::{self as mir, Intrinsic as I, site::Sequence};
+use perry_mir::{self as mir, Intrinsic as I};
 use perry_wit_diagnostics::Result;
 use pliron::{context::Context, op::Op, value::Value};
 
@@ -33,17 +33,6 @@ impl Code<'_> {
         read: impl Fn(&mut Context, Slot) -> Result<Value>,
     ) -> Result<Option<Value>> {
         let obj = self.json(ctx, base);
-        if let Edit::Sequence(Sequence::Append, slot) = member.edit {
-            let v = read(ctx, slot)?;
-            let item = self.json(ctx, v);
-            let items = put(
-                self.block,
-                mir::ArrayNewOp::new(ctx, self.types.dynamic, vec![item]),
-                ctx,
-            );
-            self.service(ctx, I::JsonArrayPush, vec![obj, items]);
-            return Ok(None);
-        }
         let spec = member.key;
         let key = match spec {
             Key::Fixed(Property::Field(name)) => {

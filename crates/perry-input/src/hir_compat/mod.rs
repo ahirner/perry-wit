@@ -16,6 +16,8 @@ use swc_ecma_transforms_base::resolver;
 use swc_ecma_utils::ExprFactory;
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
+mod iterator;
+pub use iterator::{IteratorAction, IteratorRecords};
 mod reference;
 use reference::member;
 pub use reference::{Access, MemberKey, Reference};

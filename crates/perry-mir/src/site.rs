@@ -16,6 +16,7 @@ pub struct Decision<T, H = TypeHandle> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Extent {
     Live,
+    Resume(u32),
     Snapshot,
 }
 
@@ -29,7 +30,6 @@ impl Extent {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Sequence {
     Each(Extent),
-    Iterate,
     Append,
     Hole,
 }

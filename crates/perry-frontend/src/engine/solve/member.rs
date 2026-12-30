@@ -55,7 +55,7 @@ impl<I: Copy> Edit<I> {
         match self {
             Self::Data(p) => p,
             Self::ReflectGet(r) | Self::Has(r) => Port::Read(r),
-            Self::Sequence(Sequence::Iterate | Sequence::Each(_), r) => Port::Read(r),
+            Self::Sequence(Sequence::Each(_), r) => Port::Read(r),
             Self::Sequence(_, w) | Self::Delete(w, _) | Self::ReflectSet(w, _) => Port::Write(w),
         }
     }
