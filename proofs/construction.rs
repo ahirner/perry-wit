@@ -116,9 +116,14 @@ pub(super) closed spec fn formed<I:Dictionary>(t:&TypeTable,s:Storage,h:TypeHand
     }
 }
 pub(super) open spec fn installed<I:Dictionary>(t:&TypeTable,s:Carrier<Storage>,h:TypeHandle)->bool {
-    match s.absent {
-        Some(a)=>exists |x| #[trigger] I::contains(t,Constructor::Optional(readable(t,x),a),h) && formed::<I>(t,s.present,x),
-        None=>formed::<I>(t,s.present,h),
+    if s.present==Storage::Typed(t.registers.dynamic) {
+        h==t.registers.dynamic && formed::<I>(t,s.present,h)
+    } else {
+        match s.absent {
+            Some(a)=>exists |x| #[trigger] I::contains(t,Constructor::Optional(readable(t,x),a),h) &&
+                formed::<I>(t,s.present,x),
+            None=>formed::<I>(t,s.present,h),
+        }
     }
 }
 pub(super) open spec fn attached(s:Storage,m:&Recipes)->bool {

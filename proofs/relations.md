@@ -2,6 +2,12 @@
 
 Correctness is relative to an observer. The source of a call supplies a binding and an ordered program. Analysis asks what may flow to each place. Execution asks which effects, values and exceptions occur in order. A caller can distinguish identity by writing through a second reference and reading back. A WIT client can observe the declared payload or a rejection, including when both sides use the same machine type.
 
+## Preservation at a use
+
+For every closed set of possible values, a use must see all of its admitted observations. These include either nullish value, absence of an own property, a thrown exception and the object reached by a successful read. A guard may refine these observations on its success edge. Its failure edge must retain the original operands for the ordinary operation or a contract rejection. A storage conversion alone cannot impose a new precondition.
+
+The dynamic carrier already encodes both nullish values. Reading a value in this carrier at a dynamic operation must expose the same payload and identity without demanding a proof of presence. This holds for nested reads and for results widened by another caller. A specialized payload without a nullish encoding needs a separate presence check whenever its set includes absence. WIT validation still observes the declared contract.
+
 ## Refinement criterion
 
 Let `read(s, h)` observe the state reached by a finite history of allowed operations `h`, including the empty history. Two states agree if their answers agree for every such history. An answer includes the outcome and any change visible in a continuation. The allowed histories must include writes through aliases, tests for property presence, and calls that throw or suspend. They are closed under prefixes. Agreement passes to any restriction of the histories. After an operation `a` the remaining histories are precisely the suffixes `h` for which `a·h` was allowed. This gives congruence, including in recursive bodies, by induction over finite histories.

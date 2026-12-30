@@ -378,11 +378,18 @@ pub(super) closed spec fn connected(p:Row,i:Slot,t:&TypeTable,s:Storage,kept:boo
     (resident(p,i,t) matches Evidence::One(Value{ty,origin:Provenance::Object(o)}) ==>
             (kept && complete(t,t.form(ty),writes(p,Object::Local(o))) ==> linked(p,t,s,Child{origin:o,ty})))
 }
+pub(super) open spec fn reads_payload(t:&TypeTable,d:Decision,v:RegisterPlan)->bool {
+    if d.storage.present==Storage::Typed(t.registers.dynamic) {
+        v.site.storage==t.registers.dynamic && !v.optional
+    } else {
+        v.optional==(d.storage.absent is Some)
+    }
+}
 pub(super) open spec fn chooses<I:Interner>(p:Row,i:Slot,t:&TypeTable,n:Need,v:RegisterPlan,kept:bool)->bool {
     v.source==i && v.kept==kept && exists |d:Decision| #[trigger] selection(p,i,t,n,d,kept) &&
         v.site.access==d.access && crate::construction::installed::<I>(t,d.storage,v.site.storage) && v.site.simulates() &&
         connected(p,i,t,d.storage.present,kept) &&
-        v.optional==(d.storage.absent is Some) && v.addressing.exact(t,d.storage)
+        reads_payload(t,d,v) && v.addressing.exact(t,d.storage)
 }
 impl RegisterPlan {
     pub(super) open spec fn authorized<I:Interner>(self,p:Row,t:&TypeTable)->bool {
@@ -400,7 +407,7 @@ impl RegisterPlan {
         let prior=choose |z:Need| #[trigger] chooses::<I>(p,i,t,z,self,k);
         let d=choose |d:Decision| #[trigger] selection(p,i,t,prior,d,k) &&
             self.site.access==d.access && crate::construction::installed::<I>(t,d.storage,self.site.storage) && self.site.simulates() &&
-            connected(p,i,t,d.storage.present,k) && self.optional==(d.storage.absent is Some) && self.addressing.exact(t,d.storage);
+            connected(p,i,t,d.storage.present,k) && reads_payload(t,d,self) && self.addressing.exact(t,d.storage);
         let (r,b,c)=choose |r:Seq<Ty>,b:Decision,c:Decision|
             #[trigger] t.decided(r,prior,b) && r.to_set()==alternatives(p,i,t) && #[trigger] proposal(p,i,t,b,c) &&
             k==retains(p,i,t,c.storage.present) && d==if k {c} else {t.general(prior,c)};
