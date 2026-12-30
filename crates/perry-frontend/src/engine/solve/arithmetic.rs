@@ -118,11 +118,11 @@ impl Apply {
             };
             Value {
                 ty: Ty::NUMBER,
-                origin: if index {
-                    Provenance::Key(Property::Element)
+                origin: Provenance::Key(if index {
+                    Property::Element
                 } else {
-                    Provenance::Scalar
-                },
+                    Property::Any
+                }),
             }
         } else {
             use Operand::*;

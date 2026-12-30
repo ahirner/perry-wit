@@ -51,6 +51,7 @@ pub(super) fn empty_command(ctx: &mut Context, f: &FuncOp) {
 pub(super) fn literal(
     block: Block,
     ctx: &mut Context,
+    types: &crate::engine::types::TypeTable,
     kind: TyKind,
     missing: bool,
     t: TypeHandle,
@@ -69,8 +70,8 @@ pub(super) fn literal(
         TyKind::Null => absent(block, ctx, Absent::Null, t),
         TyKind::BooleanLiteral(b) => put(block, mir::integer_constant(ctx, 1, u64::from(b)), ctx),
         TyKind::Literal(s) => {
-            let name = s.get(ctx).clone();
-            put(block, mir::StringConstOp::new(ctx, &name), ctx)
+            let name = types.name_str(s);
+            put(block, mir::StringConstOp::new(ctx, name), ctx)
         }
         TyKind::NumberLiteral(bits) => {
             let v = put(

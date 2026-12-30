@@ -1,8 +1,8 @@
 //! Literal types and statically decidable JavaScript tests.
 use super::{ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
-use crate::TypeName;
 use perry_hir::ir::CompareOp;
 use perry_mir::CompareKind;
+#[cfg(test)]
 use pliron::context::Context;
 
 pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
@@ -84,8 +84,9 @@ impl TypeTable {
         })
     }
 
-    pub(crate) fn literal(&mut self, ctx: &Context, value: impl Into<String>) -> Ty {
-        self.intern_kind(TyKind::Literal(TypeName::new(ctx, value.into())))
+    pub(crate) fn literal(&mut self, value: &str) -> Ty {
+        let name = self.intern_name(value);
+        self.intern_kind(TyKind::Literal(name))
     }
 }
 
@@ -96,7 +97,7 @@ thread_local! { static PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::
 fn literal_comparison_stops_at_the_decisive_pair() {
     let ctx = Context::new();
     let mut types = TypeTable::new(&ctx);
-    let [a, b, c, d] = ["a", "b", "c", "d"].map(|s| types.literal(&ctx, s));
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|s| types.literal(s));
     let left = types.union(&[a, b]);
     let right = types.union(&[c, d]);
     for (op, other, result, pairs) in [

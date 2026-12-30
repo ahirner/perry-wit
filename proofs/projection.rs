@@ -31,7 +31,7 @@ impl Summary {
 use crate::{fact::delivery,member::{Access as Site,identity,property},property::Selector};
 /// Both address forms must publish the same edit when they resolve to the same key.
 spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool,group:u32)->bool {
-    let n=property(k);
+    let n=property(t,k);
     let a=Port::Write(w);
     identity(x) matches Some(o) ==> {
         let field=if present {Selector::Member(Part::Data,n)}else{Selector::Absent(n)};

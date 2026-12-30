@@ -1,9 +1,9 @@
-use super::{FuncIdentity, NameId, PropertiesId, Ty, TyKind, TypeName, TypeTable};
+use super::{FuncIdentity, NameId, PropertiesId, Ty, TyKind, TypeTable};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) enum Label {
-    Named(TypeName),
+    Named(NameId),
     Status(bool),
 }
 

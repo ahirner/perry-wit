@@ -58,7 +58,7 @@ impl Interner for Layouts<'_> {
             .map_err(|e| Diagnostic::internal_from("cannot reserve recursive record", &e))
     }
 
-    fn put(&mut self, _: &TypeTable, c: Constructor) -> Result<TypeHandle> {
+    fn put(&mut self, types: &TypeTable, c: Constructor) -> Result<TypeHandle> {
         let ctx = self.ctx;
         Ok(match c {
             Constructor::Optional(h, a) => OptionalType::get_with(ctx, h, a).into(),
@@ -84,7 +84,7 @@ impl Interner for Layouts<'_> {
                     .into_iter()
                     .map(|(tag, payload)| {
                         let name = match tag {
-                            Label::Named(s) => s.get(ctx).clone(),
+                            Label::Named(s) => types.name_str(s).to_owned(),
                             Label::Status(true) => "ok".into(),
                             Label::Status(false) => "err".into(),
                         };

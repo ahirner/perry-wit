@@ -51,7 +51,14 @@ pub(super) open spec fn identity(v:Value)->Option<Object> {
         _=>None,
     }
 }
-pub(super) open spec fn property(v:Value) -> Property {
-    match v.origin { Provenance::Key(k) => k, _ => Property::Any }
+pub(super) open spec fn property(t:&crate::TypeTable,v:Value) -> Property {
+    match v.origin {
+        Provenance::Key(k) => k,
+        Provenance::Scalar => match t.form(v.ty) {
+            crate::TyKind::Literal(n)=>Property::Field(n),
+            _=>Property::Any,
+        },
+        _=>Property::Any,
+    }
 }
 }

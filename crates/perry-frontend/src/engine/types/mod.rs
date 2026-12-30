@@ -288,7 +288,7 @@ impl TypeTable {
             HirType::TypeVar(name) => {
                 self.intern_kind(TyKind::TypeVar(TypeName::new(ctx, name.clone())))
             }
-            HirType::StringLiteral(value) => self.literal(ctx, value),
+            HirType::StringLiteral(value) => self.literal(value),
             HirType::Named(name) => self.named(ctx, name),
             HirType::Function(signature) => {
                 let params: Vec<_> = signature

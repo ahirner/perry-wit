@@ -89,10 +89,10 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,v:Value,f:Fact) -> bool {
                 Key::Computed(i) => Fact::Consume(i,Use::Name(group,o,p,port)),
             },
         Use::Name(group,o,p,port) =>
-            (p==Part::Gap ==> match property(v) {
+            (p==Part::Gap ==> match property(t,v) {
                 Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
                 k=>k.positions() && k!=Property::Item(0),
-            }) && f==access(Access{group,object:o,property:p.selector(property(v)),port}),
+            }) && f==access(Access{group,object:o,property:p.selector(property(t,v)),port}),
     }
 }
 

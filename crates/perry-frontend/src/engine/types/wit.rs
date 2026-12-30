@@ -134,7 +134,7 @@ impl TypeTable {
                 let tags: Vec<_> = tags
                     .cases
                     .iter()
-                    .map(|case| self.literal(ctx, &case.name))
+                    .map(|case| self.literal(&case.name))
                     .collect();
                 self.union(&tags)
             }
@@ -142,7 +142,7 @@ impl TypeTable {
                 let cases: Vec<_> = cases
                     .into_iter()
                     .map(|(tag, value)| {
-                        let tag = self.literal(ctx, tag);
+                        let tag = self.literal(tag);
                         let payload = value.map(|v| self.wit_type(ctx, v));
                         case(self, "tag", tag, "val", payload)
                     })

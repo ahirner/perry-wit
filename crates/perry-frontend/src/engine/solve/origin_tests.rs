@@ -344,6 +344,34 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
 }
 
 #[test]
+fn computed_global_members_distinguish_constructors_and_absent_keys() {
+    let facts = inspect(
+        r#"
+        const direct = TypeError, other = RangeError;
+        const bag: any = { cause: direct };
+        const key = "cause";
+        const alias = bag[key], unknown=bag.absent;
+        "#,
+    );
+    let constructors = |name: &str| {
+        facts.locals[name]
+            .iter()
+            .filter_map(|v| match facts.types.kind(v.ty) {
+                TyKind::Func(f) => Some(f),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ty = constructors("direct");
+    assert_eq!(ty.len(), 1);
+    assert_eq!(constructors("alias"), ty);
+    let range = constructors("other");
+    assert_eq!(range.len(), 1);
+    assert_ne!(range, ty);
+    assert!(constructors("unknown").is_empty());
+}
+
+#[test]
 fn descriptor_derivations_survive_late_consumers_and_cycles() {
     for count in [8, 16, 32] {
         let mut g = Kernel::default();

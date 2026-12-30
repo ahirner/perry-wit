@@ -103,11 +103,11 @@ proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
         z.contains(f) && #[trigger] closed(t,z) &&
         #[trigger] z.contains(Fact::Publish(b.at(k.1),v)) &&
         #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) implies
-        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(op.result(t.form(v.ty),v))),port})) by {
+        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(t,op.result(t.form(v.ty),v))),port})) by {
         let x=op.result(t.form(v.ty),v);
         assert(interaction(t,f,Fact::Publish(b.at(k.1),v),at(x)));
         assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(group,o,p,port)),
-            crate::fact::access(Access{group,object:o,property:p.selector(property(x)),port})));
+            crate::fact::access(Access{group,object:o,property:p.selector(property(t,x)),port})));
     }
 }
 spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register,site:OriginId)->bool {

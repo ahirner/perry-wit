@@ -32,7 +32,7 @@ pub(crate) enum TyKind {
     Symbol,
     Timer,
     Named(TypeName),
-    Literal(TypeName),
+    Literal(NameId),
     Regex(RegexShape),
     Native(pliron::r#type::TypeHandle),
     Signature {

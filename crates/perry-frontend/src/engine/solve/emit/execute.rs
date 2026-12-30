@@ -282,6 +282,7 @@ pub(super) fn body(
                 let v = value::literal(
                     block,
                     ctx,
+                    dispatch.types,
                     dispatch.types.kind(val.ty),
                     val.origin == Provenance::Missing,
                     t,

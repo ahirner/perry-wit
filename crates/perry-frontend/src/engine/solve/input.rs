@@ -161,12 +161,7 @@ impl<'h> ModuleIndex<'h> {
         Ok(Address::Module(id))
     }
 
-    pub(super) fn initialize(
-        &self,
-        body: &mut Summary,
-        ctx: &Context,
-        types: &mut TypeTable,
-    ) -> Result<()> {
+    pub(super) fn initialize(&self, body: &mut Summary, types: &mut TypeTable) -> Result<()> {
         let old = body.effects.len();
         let publish = |body: &mut Summary, binding, at| -> Result<()> {
             let local = body.register();
@@ -222,7 +217,7 @@ impl<'h> ModuleIndex<'h> {
             use perry_input::Routine::{BuiltinPrototype, DefineMethod};
             for id in &self.errors {
                 let kind = self.bodies[id.index()].name;
-                let name = body.constant(types.literal(ctx, kind), Provenance::Scalar);
+                let name = body.constant(types.literal(kind), Provenance::Scalar);
                 let ctor = functions[id];
                 let proto = body.compute(Expression::Run(BuiltinPrototype, name, None, None));
                 for (target, key, value) in [
@@ -231,7 +226,7 @@ impl<'h> ModuleIndex<'h> {
                     (ctor, "name", name),
                     (realm, kind, ctor),
                 ] {
-                    let key = body.constant(types.literal(ctx, key), Provenance::Scalar);
+                    let key = body.constant(types.literal(key), Provenance::Scalar);
                     body.compute(Expression::Run(
                         DefineMethod,
                         target,
@@ -248,7 +243,7 @@ impl<'h> ModuleIndex<'h> {
                         continue;
                     };
                     let function = functions[template];
-                    let name = body.constant(types.literal(ctx, &f.name), Provenance::Scalar);
+                    let name = body.constant(types.literal(&f.name), Provenance::Scalar);
                     body.compute(Expression::Run(
                         perry_input::Routine::DefineMethod,
                         host,
@@ -1248,13 +1243,13 @@ impl<'a, 'h> Input<'a, 'h> {
                 let message = match values.split_first() {
                     None => self
                         .body
-                        .constant(self.types.literal(self.ctx, ""), Provenance::Scalar),
+                        .constant(self.types.literal(""), Provenance::Scalar),
                     Some((&x, [])) => self.body.compute(Inspect(x)),
                     Some((&x, tail)) => {
                         let mut text = self.body.compute(Inspect(x));
                         let space = self
                             .body
-                            .constant(self.types.literal(self.ctx, " "), Provenance::Scalar);
+                            .constant(self.types.literal(" "), Provenance::Scalar);
                         for &v in tail {
                             text = self.body.compute(Binary(Add, text, space));
                             let part = self.body.compute(Inspect(v));
@@ -1375,7 +1370,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .clone()
                     .map(|(name, e)| {
                         let ty = match e {
-                            Expr::String(s) => self.types.literal(self.ctx, s.as_str()),
+                            Expr::String(s) => self.types.literal(s.as_str()),
                             Expr::Bool(b) => self.types.boolean_literal(*b),
                             Expr::Number(n) => self.types.number_literal(*n),
                             Expr::Integer(n) => self.types.number_literal(*n as f64),
@@ -1415,7 +1410,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 ObjectPart::Define(name, value) => {
                     let key = self
                         .body
-                        .constant(self.types.literal(self.ctx, name), Provenance::Scalar);
+                        .constant(self.types.literal(name), Provenance::Scalar);
                     (Routine::Define, key, Some(self.expr(value)?))
                 }
                 ObjectPart::Computed { key, value } => {
@@ -1574,8 +1569,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         requests: vec![Ty::OPEN; 2],
                         ..Default::default()
                     };
-                    let kind =
-                        body.constant(self.types.literal(self.ctx, name), Provenance::Scalar);
+                    let kind = body.constant(self.types.literal(name), Provenance::Scalar);
                     let value = body.compute(Expression::Run(
                         perry_input::Routine::NewError,
                         kind,
@@ -2170,7 +2164,7 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::Null => Ty::NULL,
             Expr::String(name) => {
                 let key = Property::Field(self.types.intern_name(name));
-                let ty = self.types.literal(self.ctx, name.as_str());
+                let ty = self.types.literal(name.as_str());
                 return Ok(self.body.constant(ty, Provenance::Key(key)));
             }
             Expr::Integer(n) => {

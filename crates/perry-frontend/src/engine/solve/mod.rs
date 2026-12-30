@@ -120,8 +120,7 @@ impl<'h> Program<'h, '_> {
             self.code.push(body);
         }
         if template == TemplateId::INIT {
-            self.index
-                .initialize(&mut self.code[0], self.ctx, self.types)?;
+            self.index.initialize(&mut self.code[0], self.types)?;
         }
         Ok(graph.allocate(template))
     }
