@@ -50,8 +50,9 @@ spec fn loads(p:PortId,r:Log)->Entries {
     r.map_values(|f:Fact|(p,datum(f)))
 }
 
-/// Initializer allocations are stable across activations and call bindings.
-pub(super) open spec fn singleton(o:OriginId)->bool {(o.0.0==0 && o.0.1<u32::MAX) || o.0.0==u32::MAX-1}
+/// Module and boundary allocations are stable across activations and call bindings.
+pub(super) open spec fn singleton(o:OriginId)->bool {(o.0.0==0 && o.0.1<u32::MAX) || o.0.0==u32::MAX-1 ||
+    o.0.0<u32::MAX-2 && crate::relation::INPUT_BASE<=o.0.1<crate::relation::INPUT_BASE+crate::relation::LOCAL_LIMIT}
 spec fn transport(s:Entries,n:Names,x:Objects)->Entries {
     s.map_values(|e:(PortId,Datum)| (e.0, match e.1.object() {
         Some(id) if singleton(id)=>e.1,

@@ -80,7 +80,7 @@ pub(crate) fn analyze<'r>(
     if program
         .code
         .iter()
-        .any(|b| b.effects.len() > (u32::MAX - super::relation::LOCAL_LIMIT) as usize)
+        .any(|b| b.effects.len() > super::relation::INPUT_BASE as usize)
     {
         return Err(Diagnostic::internal(
             "too many allocation sites in one function",

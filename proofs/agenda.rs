@@ -217,7 +217,10 @@ impl Effect {
             Effect::Counter(_,k,r)=>seq![Consume(at(k.1),Use::Unary(Apply::Counter(k.0),at(r)))],
             Effect::Copy(x,y)=>seq![Consume(at(x),Use::Copy((b.env())(y)))],
             Effect::Literal(r,x)=>seq![Publish(at(r),Datum::Value(x))],
-            Effect::Allocate(r,ty)=>seq![Publish(at(r),Datum::Value(Value{ty,origin:Provenance::Object(id)}))],
+            Effect::Allocate(r,ty)=>{
+                let origin=if group==0 && b.0>0 {OriginId((b.0,(crate::relation::INPUT_BASE+r) as u32))}else{id};
+                seq![Publish(at(r),Datum::Value(Value{ty,origin:Provenance::Object(origin)}))]
+            },
             Effect::Access(m)=>{
                 let r=m.bind(b);
                 let status=match r.edit.status() {
@@ -237,11 +240,9 @@ impl Effect {
         }
     }
     spec fn weight(self)->nat {self.batch(InstanceId(0),0,0).len()}
-    pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        forall |group:u32| {
-        let xs=#[trigger] self.batch(b,i,group);
+    pub(super) open spec fn produces(self,b:InstanceId,i:int,group:u32,f:Fact)->bool {
+        let xs=self.batch(b,i,group);
         xs.len()>0 && (xs.last()==f || xs.drop_last().contains(f))
-        }
     }
     spec fn requires_at(self,b:InstanceId,i:int,group:u32,z:Facts)->bool {
         crate::fact::facts(self.batch(b,i,group))<=z
@@ -452,7 +453,7 @@ impl Summary {
             let w=#[trigger] self.links@[i];
             w.local<self.requests@.len() && match w.address {Address::Module(id)=>id<u32::MAX,Address::Captured(r,_)|Address::Enclose(r,_,_)=>r<self.requests@.len()}
         }
-        &&& self.ordered() && self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
+        &&& self.effects@.len()<=crate::relation::INPUT_BASE && self.ordered() && self.requests@.len()<=LOCAL_LIMIT && valid(self.effects@,self.requests@.len())
         &&& forall |i:int| 0<=i<self.effects@.len() ==> (#[trigger] self.effects@[i] matches Effect::Invoke(j) ==> j<self.calls@.len())
         &&& self.arity<=self.requests@.len()
         &&& self.rest matches Some(r) ==> r<self.requests@.len()

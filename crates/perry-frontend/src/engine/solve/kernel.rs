@@ -97,10 +97,47 @@ impl Kernel {
                 }
             }
         }
-        let n = self.frames.items.len();
         proof_decl! {let ghost basis=tables;}
         let (active, complete) = tables.activate(&self.frames, code, roots);
         proof_decl! {let ghost raw=self.frames;}
+        self.place::<I>(code, types, &active, &tables.store.source)?;
+        self.frames.active = active;
+        let d = Dispatch {
+            frames: &self.frames,
+            code,
+            types,
+        };
+        proof_decl! {self.admission(d,roots,k,groups@);let ghost solved=self.rows;}
+        if !complete {
+            return Ok(None);
+        }
+        let image = self.rows.plan(&d, render, roots, tables.store.source)?;
+        proof_decl! {
+        self.admission(d,roots,k,groups@);
+        assert(solved.handoff::<I>(&d,image,roots));
+        assert(self.installed(k) && k.sealed(*old(self),basis,code@,groups@,types));
+        assert(basis.selected(Tables::receipts(raw,ISet::new(|s:Site|raw.graph(code@).site(s) && active@[s.0 as int])),image.origins@)); }
+        Ok(Some(image))
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires old(self).frames.wired(code@),defined(code@),old(self).rows.valid(types),
+            old(self).rows.ready@==ISet::empty(),hash_map_inv(&old(self).frames.homes),old(self).frames.items@.len()==active@.len(),
+        ensures out is Ok ==> {
+            let z=*final(self);
+            &&& z.rows.valid(types) && z.rows.ready@==ISet::empty() && hash_map_inv(&z.frames.homes)
+            &&& z.installed(*old(self)) && z.places(code@,active@,active@.len() as usize,0)
+        }
+    ))]
+    fn place<I: Interner>(
+        &mut self,
+        code: &[Summary],
+        types: &TypeTable,
+        active: &[bool],
+        origins: &[OriginId],
+    ) -> Result<(), I::Error> {
+        proof_decl! {let ghost k=*self;}
+        let n = active.len();
         #[cfg_attr(verus_keep_ghost,verus_spec(invariant self.frames.wired(code@),self.rows.valid(types),self.rows.ready@==ISet::empty(),self.installed(k),hash_map_inv(&self.frames.homes),self.places(code@,active@,i,0)))]
         for i in 0..n {
             if !active[i] {
@@ -121,8 +158,7 @@ impl Kernel {
                         else {
                             continue;
                         };
-                        let (creator, r) =
-                            o.original(&tables.store.source).ok_or_else(I::invalid)?.0;
+                        let (creator, r) = o.original(origins).ok_or_else(I::invalid)?.0;
                         Slot((
                             creator,
                             r.checked_add(crate::engine::relation::LOCAL_LIMIT)
@@ -145,9 +181,7 @@ impl Kernel {
                     self.rows.index.project(
                         home,
                         match x.object() {
-                            Some(o) => {
-                                x.on(o.original(&tables.store.source).ok_or_else(I::invalid)?)
-                            }
+                            Some(o) => x.on(o.original(origins).ok_or_else(I::invalid)?),
                             None => x,
                         },
                         types,
@@ -155,23 +189,7 @@ impl Kernel {
                 }
             }
         }
-        self.frames.active = active;
-        let d = Dispatch {
-            frames: &self.frames,
-            code,
-            types,
-        };
-        proof_decl! {self.admission(d,roots,k,groups@);let ghost solved=self.rows;}
-        if !complete {
-            return Ok(None);
-        }
-        let image = self.rows.plan(&d, render, roots, tables.store.source)?;
-        proof_decl! {
-        self.admission(d,roots,k,groups@);
-        assert(solved.handoff::<I>(&d,image,roots));
-        assert(self.installed(k) && k.sealed(*old(self),basis,code@,groups@,types));
-        assert(basis.selected(Tables::receipts(raw,ISet::new(|s:Site|raw.graph(code@).site(s) && active@[s.0 as int])),image.origins@)); }
-        Ok(Some(image))
+        Ok(())
     }
 }
 

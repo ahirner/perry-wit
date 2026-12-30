@@ -69,7 +69,7 @@ impl Fact {
 }
 
 impl Effect {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires i<u32::MAX,ensures
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires i<crate::engine::relation::INPUT_BASE, self matches Effect::Allocate(r,_) ==> r<LOCAL_LIMIT,ensures
         final(q).pending@==old(q).pending@+self.batch(b,i as int,group),
         generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,group,z)),
         self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int,group).last(),b,e,r,OriginId((b.0,i as u32))),
@@ -256,7 +256,7 @@ impl Effect {
                 Fact::member(group, r)
             }
             Self::Allocate(r, ty) => {
-                let origin = Provenance::Object(OriginId((b.0, i as u32)));
+                let origin = Provenance::Object(OriginId::allocation(b, i as u32, r, group));
                 Fact::Publish(b.local(r), Datum::Value(Value { ty, origin }))
             }
             Self::Literal(r, x) => Fact::Publish(b.local(r), Datum::Value(x)),

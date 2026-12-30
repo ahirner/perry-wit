@@ -283,7 +283,7 @@ impl<'a> Instructions<'a> {
                     let e=source[i as int];
                     let b=self.plan.owner;
                     &&& e==Effect::Copy(r,p.place)
-                    &&& e.produces(b,i as int,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
+                    &&& forall |group:u32| #[trigger] e.produces(b,i as int,group,crate::fact::Fact::Consume(b.at(r),crate::fact::Use::Copy((b.env())(p.place))))
                     &&& match p.place {
                         Place::Local(k)=>p.movement.reads(l,self.dispatch.types.registers,self.plan.registers@[k as int].site.access,p.packing),
                         _=>p.movement.preserves(l,self.dispatch.types.registers,p.packing),
@@ -304,8 +304,8 @@ impl<'a> Instructions<'a> {
                     let e=source[i as int];
                     let b=self.plan.owner;
                     e matches Effect::Allocate(k,t) && k==r && init.preserves(self.dispatch.types.form(t)) &&
-                        e.produces(b,i as int,Fact::Publish(b.at(r),Datum::Value(crate::Value{ty:t,origin:
-                            crate::Provenance::Object(crate::OriginId((b.0,i)))})))
+                        forall |group:u32| #[trigger] e.produces(b,i as int,group,Fact::Publish(b.at(r),Datum::Value(crate::Value{ty:t,origin:
+                            crate::Provenance::Object(crate::OriginId::allocation(b,i,r,group))})))
                 },
             }
         }

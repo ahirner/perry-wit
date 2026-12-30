@@ -27,10 +27,24 @@ pub(crate) struct Slot(pub(crate) (u32, u32));
 pub(crate) struct OriginId(pub(crate) (u32, u32));
 
 impl OriginId {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(requires register<LOCAL_LIMIT,returns Self::allocation(owner,pc,register,group)))]
+    pub(crate) fn allocation(owner: InstanceId, pc: u32, register: Register, group: u32) -> Self {
+        let site = if group == 0 && owner.0 != 0 {
+            INPUT_BASE + register
+        } else {
+            pc
+        };
+        Self((owner.0, site))
+    }
+
     /// The final two frame ids distinguish returned module allocations from local aliases.
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.shared()))]
     pub(crate) fn shared(self) -> bool {
-        (self.0.0 == 0 && self.0.1 != u32::MAX) || self.0.0 == u32::MAX - 1
+        (self.0.0 == 0 && self.0.1 != u32::MAX)
+            || self.0.0 == u32::MAX - 1
+            || (self.0.0 < u32::MAX - 2
+                && INPUT_BASE <= self.0.1
+                && self.0.1 < u32::MAX - LOCAL_LIMIT)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec,open),verus_spec(returns self.forwarded()))]
@@ -56,6 +70,9 @@ pub(crate) const UNDEFINED: Slot = Slot((u32::MAX, u32::MAX));
 // The final slots are reserved for the function's outputs.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const LOCAL_LIMIT: Register = 0x2000_0000;
+/// Adapter parameter origins sit between allocation sites and async call results.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const INPUT_BASE: Register = u32::MAX - 2 * LOCAL_LIMIT;
 
 impl InstanceId {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires r<LOCAL_LIMIT,returns self.at((LOCAL_LIMIT+r) as u32)))]

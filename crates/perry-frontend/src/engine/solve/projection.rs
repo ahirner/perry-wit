@@ -98,7 +98,7 @@ impl Summary {
         ensures r==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
             final(self).effects@==old(self).effects@.push(Effect::Access(Member{base:list,receiver:list,
                 key:Key::Fixed(Property::Element),edit:Edit::Sequence(step,r)})),
-            forall |b:crate::InstanceId| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,
+            forall |b:crate::InstanceId,group:u32| #[trigger] final(self).effects@.last().produces(b,old(self).effects@.len() as int,group,
                 Fact::Consume(b.at(list),Use::Select(0,Key::Fixed(Property::Element),Part::Data,Port::Read(b.at(r)))))
     ))]
     pub(super) fn iterate(&mut self, list: Register, step: Sequence) -> Register {
