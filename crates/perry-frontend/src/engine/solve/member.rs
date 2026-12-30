@@ -2,10 +2,7 @@ use super::{
     Slot,
     property::{Part, Property, Provenance, Selector, Value},
 };
-use crate::engine::{
-    relation::{Flow, InstanceId, OriginId, Register},
-    types::TypeTable,
-};
+use crate::engine::relation::{InstanceId, OriginId, Register};
 
 use perry_mir::site::Sequence;
 
@@ -127,25 +124,6 @@ impl<I: Copy, K> Member<I, K> {
         }
     }
 }
-impl Access {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.matches_access(other, types, out)))]
-    pub(super) fn connect(self, other: Self, types: &TypeTable) -> Option<Flow<Slot>> {
-        if self.object != other.object {
-            return None;
-        }
-        let (read, write, source, target) = match (self.port, other.port) {
-            (Port::Read(t), Port::Write(s)) => (self, other, s, t),
-            (Port::Write(s), Port::Read(t)) => (other, self, s, t),
-            _ => return None,
-        };
-        if read.property.overlaps(write.property, types) {
-            Some(Flow { source, target })
-        } else {
-            None
-        }
-    }
-}
-
 impl Value {
     #[cfg_attr(verus_keep_ghost,verus_spec(returns identity(self)))]
     pub(super) fn identity(self) -> Option<Object> {

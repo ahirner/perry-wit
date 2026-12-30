@@ -1,4 +1,3 @@
-
 verus! {
 impl Member {
     pub(super) closed spec fn faithful(self,b:InstanceId,r:Reference)->bool {
@@ -27,16 +26,6 @@ impl Reference {
 impl Access {
     pub(super) open spec fn at(self) -> Slot {
         match self.port {Port::Read(i)|Port::Write(i)=>i}
-    }
-    pub(super) open spec fn causes(self, read: Self, t:&TypeTable, s:Slot, d:Slot) -> bool {
-        self.object == read.object && self.port == Port::Write(s) && read.port == Port::Read(d) &&
-            crate::property::sees(t,read.property,self.property)
-    }
-    pub(super) open spec fn pair(self,b:Self,t:&TypeTable,s:Slot,d:Slot) -> bool {
-        self.causes(b,t,s,d) || b.causes(self,t,s,d)
-    }
-    pub(super) open spec fn matches_access(self,b:Self,t:&TypeTable,out:Option<Flow<Slot>>) -> bool {
-        forall |s:Slot,d:Slot| #[trigger] self.pair(b,t,s,d) <==> out == Some(Flow{source:s,target:d})
     }
 }
 }

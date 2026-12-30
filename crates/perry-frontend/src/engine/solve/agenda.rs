@@ -128,6 +128,18 @@ impl Effect {
                         Use::Unary(Apply::Numeric, b.local(before)),
                     ));
                 }
+                if let Expression::Run(perry_input::Routine::DefineProperty, x, Some(k), Some(d)) =
+                    e
+                {
+                    q.push(Fact::Consume(
+                        b.local(x),
+                        Use::Select(
+                            Key::Computed(b.local(k)),
+                            Part::Redefined,
+                            Port::Write(b.local(d)),
+                        ),
+                    ));
+                }
                 proof_decl! {evaluate(b,e,r);}
                 Fact::calculate(b, e, r)
             }

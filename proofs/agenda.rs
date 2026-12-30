@@ -246,6 +246,7 @@ proof fn read_channel(facts:Facts,o:OriginId,p:Selector,x:Slot)
         facts.contains(Fact::Site(Access{object:Object::Local(o),property:p,port:Port::Write(x)}))
     ensures channel(facts,o,p,x)
 {
+    reveal(crate::fact::observes);
     let edge=|port| Fact::Site(Access{object:Object::Local(o),property:p,port});
     assert forall |t:&TypeTable,z:Facts,y:Slot,v:Value| facts<=z && #[trigger] closed(t,z) &&
         #[trigger] observes(z,o,p,y) &&

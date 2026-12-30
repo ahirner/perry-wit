@@ -83,8 +83,9 @@ pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
 }
 /// A descriptor changes what can be observed through every alias. The
 /// descriptor itself is never the value of the redefined property.
+#[verifier::opaque]
 pub(super) open spec fn observes(t:&TypeTable,w:Access,r:Access,f:Fact)->bool {
-    &&& w.causes(r,t,w.at(),r.at())
+    &&& w.object==r.object && w.port is Write && r.port is Read && crate::property::sees(t,r.property,w.property)
     &&& f==match w.property {
         Selector::Member(Part::Redefined,_)=>Fact::Publish(r.at(),Datum::Value(Value::dynamic(Provenance::Open))),
         _=>Fact::Consume(w.at(),Use::Copy(r.at())),
@@ -95,7 +96,7 @@ pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
         (Fact::Publish(i,d),Fact::Consume(j,u)) | (Fact::Consume(j,u),Fact::Publish(i,d)) =>
             i==j && delivery(t,u,d,f),
         (Fact::Site(a),Fact::Site(b)) =>
-            observes(t,a,b,f) || observes(t,b,a,f),
+            a!=b && (observes(t,a,b,f) || observes(t,b,a,f)),
         (Fact::Declare(i,p,k),_) => x==y && f==projection(i,p,k),
         _ => false,
     }
@@ -307,6 +308,7 @@ pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
         assert(s<=cap); assert(closed(t,cap)); assert(z<=cap);
         assert(z.intersect(c) =~= w.intersect(c));
     }
+    reveal(observes);
     reveal(builtin);
     assert forall |n:ISet<Slot>,m:ISet<crate::OriginId>| s<=#[trigger] scope(n,m)
         implies z<=scope(n,m) by {

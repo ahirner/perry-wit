@@ -64,6 +64,7 @@ impl Fact {
         dirs: &mut Directories,
     ) -> Option<Self> {
         use Fact::*;
+        proof_decl! {reveal(observes);}
         match (self, other) {
             (Publish(i, d), Consume(j, u)) | (Consume(j, u), Publish(i, d)) => {
                 if i == j {
@@ -73,8 +74,20 @@ impl Fact {
                 }
             }
             (Site(a), Site(b)) => {
-                let edge = a.connect(b, t)?;
-                Some(Consume(edge.source, Use::Copy(edge.target)))
+                let (read, write, source, target) = match (a.port, b.port) {
+                    (Port::Read(r), Port::Write(w)) => (a, b, w, r),
+                    (Port::Write(w), Port::Read(r)) => (b, a, w, r),
+                    _ => return None,
+                };
+                if read.object != write.object || !read.property.overlaps(write.property, t) {
+                    return None;
+                }
+                Some(match write.property {
+                    Selector::Member(Part::Redefined, _) => {
+                        Publish(target, Datum::Value(Value::dynamic(Provenance::Open)))
+                    }
+                    _ => Consume(source, Use::Copy(target)),
+                })
             }
             _ => None,
         }

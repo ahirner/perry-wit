@@ -11,11 +11,8 @@ pub(super) proof fn legal(t:&TypeTable)
 {
     broadcast use crate::adapters::interned;
     reveal(Fact::candidate);
-    assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && (x==y || x.candidate(t,y)) by {
-        if let (Fact::Site(a),Fact::Site(r),Fact::Consume(i,crate::fact::Use::Copy(j)))=(x,y,f) {
-            assert(a.pair(r,t,i,j));
-        }
-    }
+    reveal(crate::fact::observes);
+    assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && (x==y || x.candidate(t,y)) by {}
 }
 type Row=Seq<Fact>;
 type List=Seq<usize>;
