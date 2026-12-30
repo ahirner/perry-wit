@@ -1298,3 +1298,17 @@ export function run() {
     let (results, _) = crate::core_program::Program::new(tuple).call("run", &[]);
     assert_eq!(results[0].unwrap_f64(), 3.0);
 }
+
+#[test]
+fn indexed_text_reads_preserve_the_character_or_absence() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(i: number): number {
+    const text = "oak";
+    const value = text[i];
+    return value === undefined ? -1 : value === text[1] ? 1 : 0;
+}
+"#,
+        &[("run", &[0.], 0.), ("run", &[1.], 1.), ("run", &[3.], -1.)],
+    )
+}

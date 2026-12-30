@@ -25,14 +25,16 @@ pub(super) open spec fn builtin(t:&TypeTable,v:Value,key:Property,d:Datum)->bool
     use crate::{Aggregate,Ty,TyKind,Primitive};
     let k=t.form(v.ty);
     let list=k is ListLiteral || k matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_));
+    let open=d==Datum::Value(Value::dynamic(Provenance::Open));
     match (key,k) {
-        (_, TyKind::Open|TyKind::Dynamic)=>d==Datum::Value(Value::dynamic(Provenance::Open)),
+        (_, TyKind::Bottom|TyKind::Void|TyKind::Null|TyKind::Never)=>false,
         (Property::Field(n),TyKind::RecordLiteral(p)|TyKind::Fixed(Aggregate::Record(p)))=>{
             !t.data.props(p).any(|x:crate::ObjectProp|x.name==n && !x.optional) && d==Datum::Value(Value::scalar(Ty::VOID))
         },
-        (Property::Field(n),_)=>(list || k is Literal || k==TyKind::Scalar(Primitive::String)) && t.spelling(n)==b"length"@ && d==Datum::Value(Value::scalar(Ty::NUMBER)),
-        (Property::Item(_)|Property::Index,_)=>list && d==Datum::Value(Value::scalar(Ty::VOID)),
-        _=>false,
+        (Property::Field(n),_) if (list || k is Literal || k==TyKind::Scalar(Primitive::String)) && t.spelling(n)==b"length"@ =>
+            d==Datum::Value(Value::scalar(Ty::NUMBER)),
+        (Property::Item(_)|Property::Index,_)=>if list {d==Datum::Value(Value::scalar(Ty::VOID))} else {open},
+        _=>open,
     }
 }
 
