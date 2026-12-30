@@ -2,6 +2,10 @@
 
 Correctness is relative to an observer. The source of a call supplies a binding and an ordered program. Analysis asks what may flow to each place. Execution asks which effects, values and exceptions occur in order. A caller can distinguish identity by writing through a second reference and reading back. A WIT client can observe the declared payload or a rejection, including when both sides use the same machine type.
 
+## Wire sequences
+
+A WIT list observes the source length and the value at each own index in order. A tuple also constrains the length. A list of bytes may arrive as native bytes or as a numeric sequence. Every element of the latter must be present and numeric before the byte writer applies the same narrowing as for a WIT byte. A missing or incompatible element rejects the entire result, including when nested in a variant. A list never takes its length from a field count in the target layout.
+
 ## Preservation at a use
 
 For every closed set of possible values, a use must see all of its admitted observations. These include either nullish value, absence of an own property, a thrown exception and the object reached by a successful read. A guard may refine these observations on its success edge. Its failure edge must retain the original operands for the ordinary operation or a contract rejection. A storage conversion alone cannot impose a new precondition.

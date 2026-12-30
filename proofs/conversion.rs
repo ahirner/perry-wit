@@ -21,9 +21,10 @@ impl Node {
     }
     pub open spec fn observe(self,arm:Option<Arm>)->Option<Cell> {
         if self.optional && self.absent() {Some(Cell::None)} else {match self.shape {
+            Shape::List if self.data is Array=>Some(Cell::List),
+            Shape::Atom(Scalar::Bytes) if self.data is Array=>Some(Cell::List),
             Shape::Atom(k)=>match self.data {Data::Atom(t,x) if t==k=>Some(Cell::Bits(x)),_=>None},
             Shape::Record if self.data==Data::Object=>Some(Cell::Record),
-            Shape::List if self.data==Data::Array(self.width)=>Some(Cell::List),
             Shape::Tuple if self.data==Data::Array(self.width)=>Some(Cell::Tuple),
             Shape::Variant=>match self.selected(arm) {Some(a)=>Some(Cell::Case(a)),None=>None},
             _=>None,
@@ -44,13 +45,20 @@ impl Source {
         &&& n.reply.is_some() ==> n.shape is Variant && n.width==2
         &&& n.accepts(self.arm) ==> self.children.len()==if n.shape is Variant {
             if n.selected(self.arm) matches Some(a) && a.payload {1} else {0}
-        } else if n.absent() || n.shape is Atom {0} else {n.width as int}
+        } else if n.absent() {0}
+          else if let Data::Array(size)=n.data {size as int}
+          else if n.shape is Atom {0} else {n.width as int}
+        &&& n.shape==Shape::Atom(Scalar::Bytes) && n.data is Array ==>
+            forall |i:int| 0<=i<self.children.len() ==> {
+                let item=(#[trigger] self.children[i]).node;
+                item.shape==Shape::Atom(Scalar::Number) && !item.optional
+            }
         &&& forall |i:int| 0<=i<self.children.len() ==> (#[trigger] self.children[i]).shaped()
     }
     pub open spec fn key(self,i:u32,k:Key)->bool {
         i<self.children.len() && match self.node.shape {
             Shape::Record=>k==Key::Field(i),
-            Shape::Tuple|Shape::List=>k==Key::Item(i),
+            Shape::Tuple|Shape::List|Shape::Atom(Scalar::Bytes)=>k==Key::Item(i),
             Shape::Variant=>match self.node.reply {
                 Some(r)=>match r.status { Some(true)=>k is Success,Some(false)=>k is Failure,None=>k is Returned },
                 None=>self.arm matches Some(a) && k==Key::Payload(a.index),
