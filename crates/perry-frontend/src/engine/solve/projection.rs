@@ -14,7 +14,8 @@ impl Summary {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
         out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),
         final(self).effects@==old(self).effects@.push(Effect::Resume(operand,mode,out)),
-        *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,..*old(self)})))]
+        if mode is Await {final(self).interrupts(*old(self))} else {final(self).block==old(self).block},
+        *final(self)==(Summary{requests:final(self).requests,effects:final(self).effects,block:final(self).block,..*old(self)})))]
     pub(super) fn resume(&mut self, operand: Register, mode: super::body::Suspension) -> Register {
         let r = self.register();
         self.effects.push(Effect::Resume(operand, mode, r));
@@ -75,7 +76,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
-        final(self).block==old(self).effects@.len()+1,
+        final(self).interrupts(*old(self)),final(self).block==old(self).effects@.len()+1,
         final(self).effects@==old(self).effects@.push(Effect::Control(branch)),
         *final(self)==(Summary{block:final(self).block,effects:final(self).effects,..*old(self)}),
         old(self).ordered() ==> final(self).ordered()
@@ -205,7 +206,7 @@ impl Summary {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>requires old(self).requests@.len()<LOCAL_LIMIT,ensures
-        old(self).ordered() ==> final(self).ordered(),final(self).entry==old(self).entry,
+        final(self).interrupts(*old(self)),old(self).ordered() ==> final(self).ordered(),final(self).entry==old(self).entry,
         out==old(self).requests@.len(),final(self).requests@==old(self).requests@.push(Ty::OPEN),final(self).effects@==old(self).effects@.push(Effect::Invoke(old(self).calls@.len() as usize)),
         final(self).calls@==old(self).calls@.push(Call{callee,arguments,spread,handler,result:out})))]
     pub(super) fn call(

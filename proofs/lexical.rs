@@ -52,7 +52,7 @@ impl Local {
 type Vars=Map<LocalId,Local>;
 type Keys=Seq<LocalId>;
 type Declarations=Seq<Option<LocalDeclaration>>;
-spec fn kind(src:Declarations,id:LocalId)->Option<Kind> {
+pub(super) closed spec fn kind(src:Declarations,id:LocalId)->Option<Kind> {
     if id<src.len() && src[id as int] is Some {src[id as int].unwrap().kind} else {None}
 }
 pub(super) closed spec fn linked(src:Declarations,id:LocalId,x:Local,a:Summary,b:Summary)->bool {
@@ -66,12 +66,12 @@ pub(super) closed spec fn available(keys:Keys,l:Vars,n:Vars)->bool {
     forall |k| #[trigger] keys.contains(k) ==> l.contains_key(k) && n.contains_key(k)
 }
 impl Local {
-    spec fn following(self,w:Local,events:Seq<Event>)->bool {
+    pub(super) open spec fn following(self,w:Local,events:Seq<Event>)->bool {
         &&& self.imported==w.imported && self.width==w.width && self.binding.slot==w.binding.slot && self.binding.scope==w.binding.scope
         &&& forall |h| #[trigger] self.binding.records(h) ==> w.binding.records(h+events)
     }
 }
-pub(super) closed spec fn accessed(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
+pub(super) open spec fn accessed(d:Declarations,e:&Expr,rhs:Option<Register>,head:Option<Register>,l:Vars,m:Vars,a:Summary,b:Summary,out:Option<Register>)->bool {
     let op=match e {
         Expr::LocalGet(k)=>Some((*k,Event::Read)),
         Expr::LocalSet(k,_)=>Some((*k,Event::Assign)),
@@ -106,6 +106,19 @@ pub(super) closed spec fn accessed(d:Declarations,e:&Expr,rhs:Option<Register>,h
             _=>false,
         }
     } else {out is None && l==m && a==b}
+}
+impl Summary {
+    /// Any module read separated from its saved operand by this step must sample the
+    /// binding anew, even after further straight-line edits.
+    pub(super) open spec fn interrupts(self,before:Summary)->bool {
+        forall |d:Declarations,i:LocalId,v:Vars,w:Vars,a:Summary,b:Summary,out:Option<Register>|
+            #[trigger] accessed(d,&Expr::LocalGet(i),None,None,v,w,a,b,out) &&
+            kind(d,i)==Some(Kind::Module) && v.contains_key(i) &&
+            a.block>=self.block && a.calls@.len()>=self.calls@.len() &&
+            (v[i].version matches Some(s) ==> s.0<=before.effects@.len() && s.1<=before.calls@.len())
+            ==> (out matches Some(x) && x==a.requests@.len() &&
+                b.effects@==a.effects@.push(Effect::Copy(v[i].binding.slot,Place::Local(x))))
+    }
 }
 /// Until a potentially observing call or a new block, unrelated edits preserve an unshared stored operand.
 proof fn read_after_write(d:Declarations,e:&Expr,i:LocalId,v:Register,l:Vars,m:Vars,a:Summary,b:Summary,x:Vars,y:Vars,c:Summary,z:Summary,r:Option<Register>)
