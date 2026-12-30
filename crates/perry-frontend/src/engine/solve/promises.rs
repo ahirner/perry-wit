@@ -64,11 +64,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::Static(Resolve(plan)));
                 let settled = self.types.promise_rejecting(plan.value(), reason);
                 let promise = self.created(s.inst, expr, settled);
-                if let ([value], TyKind::Layout(Layout::Promise(slot, _))) =
+                if let ([_], TyKind::Layout(Layout::Promise(slot, _))) =
                     (args, self.types.kind(promise))
                     && matches!(plan, Settlement::Direct(_))
                 {
-                    self.record_coercion(s.inst, value, first, slot);
+                    self.record_coercion(s.inst, first, slot);
                 }
                 return Ok(promise);
             }
@@ -144,7 +144,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(item) = self.iterated_item(source) else {
             return Ok(None);
         };
-        let mut item = self.element_read(reader, operand, source, item);
+        let mut item = self.element_read(reader, source, item);
         if self.types.is_promise_ty(item) {
             // Coercing a promise to a wider payload adds an observable reaction.
             if self.types.strip_nullish(item).1.is_some() {
@@ -397,7 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (plan, reason) = self.adoption(s.inst, raw, Adoption::Observe)?;
         self.raise_type(reason);
         if let Settlement::Thenable(target) = plan {
-            self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
+            self.record_coercion(s.inst, raw, Ty::DYNAMIC);
             self.record_site(s.inst, expr, SiteResolution::DynamicAwait(target));
         } else {
             self.clear_site(s.inst, expr);

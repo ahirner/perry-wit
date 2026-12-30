@@ -41,7 +41,7 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         reason: Ty,
     ) -> Result<()> {
-        self.box_function(s.inst, expr, reason);
+        self.box_function(s.inst, reason);
         let receiver = self.exception_payload(s.inst, reason);
         self.site_mut(s.inst, expr)?.throw_payload = receiver;
         Ok(())

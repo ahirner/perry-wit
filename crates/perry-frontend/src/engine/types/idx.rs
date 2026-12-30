@@ -12,8 +12,8 @@ use perry_mir::{
 };
 use pliron::context::Context;
 
-mod keys;
 mod dense;
+mod keys;
 pub(crate) use dense::IdxVec;
 pub(in crate::engine) use dense::materialize;
 mod bitmap;
@@ -35,28 +35,11 @@ impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, V, S: std::hash::BuildHasher> 
         self.data.get_index_of(key).map(I::from_usize)
     }
 
-    pub(in crate::engine) fn get(&self, key: &T) -> Option<&V> {
-        self.data.get(key)
-    }
-    pub(in crate::engine) fn rows(&self) -> impl Iterator<Item = (I, &T, &V)> {
-        self.data
-            .iter()
-            .enumerate()
-            .map(|(i, (k, v))| (I::from_usize(i), k, v))
-    }
-
-    pub(in crate::engine) fn row_at(&self, id: I) -> (&T, &V) {
-        self.data.get_index(id.index()).unwrap()
-    }
-
     pub(in crate::engine) fn insert_row(&mut self, key: T, value: V) -> I {
         let entry = self.data.entry(key);
         let id = I::from_usize(entry.index());
         entry.or_insert(value);
         id
-    }
-    pub(in crate::engine) fn len(&self) -> usize {
-        self.data.len()
     }
 }
 
@@ -98,10 +81,6 @@ pub(crate) type Pool<S, T> = dense::Table<S, Vec<T>>;
 
 #[allow(private_bounds)]
 impl<S: sealed::MintSpan, T> Pool<S, T> {
-    pub(in crate::engine) fn clear(&mut self) {
-        self.data.clear();
-    }
-
     pub(crate) fn extend(&mut self, items: impl IntoIterator<Item = T>) -> S {
         let start = self.data.len();
         self.data.extend(items);

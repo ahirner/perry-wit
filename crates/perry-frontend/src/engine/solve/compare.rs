@@ -26,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         // A typeof probe can ask for a property absent from the known prototype.
         if op_ty == Ty::OPEN && matches!(operand, Expr::PropertyGet { .. }) {
-            self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, operand, SiteResolution::DynamicMember);
             return Ok(Ty::STRING);
         }
         if let Some(tag @ perry_mir::TypeOf::Function) = self
@@ -189,7 +189,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some(known) = self.types.instance_test(value, class) else {
                 return Ok(Ty::BOOLEAN);
             };
-            if self.hides_builtin(s.inst, object, value, None) {
+            if self.hides_builtin(s.inst, value, None) {
                 self.make_dynamic(value);
                 return Ok(Ty::BOOLEAN);
             }
@@ -260,7 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if name.is_static {
             self.facts.escape_constructor(self.index, id);
         }
-        self.read_dynamic(s.inst, object, value);
+        self.read_dynamic(s.inst, value);
         Ok(if check { Ty::BOOLEAN } else { Ty::DYNAMIC })
     }
 
@@ -324,8 +324,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.common(present, TyKind::direct)
             });
             if scalar_equality(a, b, true).is_none() {
-                self.read_dynamic(s.inst, left, l);
-                self.read_dynamic(s.inst, right, r);
+                self.read_dynamic(s.inst, l);
+                self.read_dynamic(s.inst, r);
                 let args = [(left, l), (right, r)];
                 self.record_runtime_call(s.inst, Runtime::LooseEqual, &args)?;
                 return Ok(Ty::BOOLEAN);
@@ -346,8 +346,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.mark_escaping_env(l);
                     self.mark_escaping_env(r);
                     let ty = self.types.union(&[l, r]);
-                    self.record_coercion(s.inst, left, l, ty);
-                    self.record_coercion(s.inst, right, r, ty);
+                    self.record_coercion(s.inst, l, ty);
+                    self.record_coercion(s.inst, r, ty);
                     self.record_site(
                         s.inst,
                         expr,
@@ -355,8 +355,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                 }
             } else if l.absence().is_none() && r.absence().is_none() {
-                self.read_dynamic(s.inst, left, l);
-                self.read_dynamic(s.inst, right, r);
+                self.read_dynamic(s.inst, l);
+                self.read_dynamic(s.inst, r);
             }
         }
         Ok(Ty::BOOLEAN)

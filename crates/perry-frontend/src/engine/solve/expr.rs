@@ -12,7 +12,11 @@ pub(super) struct Operands {
 
 impl Operands {
     fn get(&self, index: ExprIdx) -> Ty {
-        self.types.get(index).copied().flatten().unwrap_or(Ty::BOTTOM)
+        self.types
+            .get(index)
+            .copied()
+            .flatten()
+            .unwrap_or(Ty::BOTTOM)
     }
 
     fn set(&mut self, index: ExprIdx, ty: Ty) {
@@ -157,7 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if literal {
                 self.push_element(ty, Ty::DYNAMIC);
             }
-            self.record_coercion(owner, expr, ty, Ty::DYNAMIC);
+            self.record_coercion(owner, ty, Ty::DYNAMIC);
             let entry = self.inst_sites[owner].entry(index, SiteEntry::default);
             if literal {
                 entry.resolution = Some(SiteResolution::ResultType(Ty::DYNAMIC));
@@ -296,7 +300,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         destination: Ty,
     ) -> Result<Ty> {
         let ty = self.eval_expr(s, expr)?;
-        self.record_coercion(s.inst, expr, ty, destination);
+        self.record_coercion(s.inst, ty, destination);
         Ok(ty)
     }
 
@@ -315,7 +319,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(local) = local {
             self.store_local(s, local, stored, declared)?;
             if let Some(held) = self.read_local_value(s.inst, local) {
-                self.record_coercion(s.inst, value, stored, held);
+                self.record_coercion(s.inst, stored, held);
             }
         }
         Ok(stored)
@@ -425,7 +429,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     match self.iteration_of(s.inst, resolved, inner)? {
                         Iteration::Protocol => Ok(Ty::DYNAMIC),
                         Iteration::Native(None) if resolved != Ty::OPEN => {
-                            self.record_coercion(s.inst, inner, ty, Ty::DYNAMIC);
+                            self.record_coercion(s.inst, ty, Ty::DYNAMIC);
                             Ok(Ty::DYNAMIC)
                         }
                         Iteration::Native(_) => Ok(ty),
@@ -555,7 +559,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(input);
             }
             self.plan_runtime_call(s.inst, Runtime::CloneData, &[(source, input)])?;
-            self.read_dynamic(s.inst, source, input);
+            self.read_dynamic(s.inst, input);
             self.record_site(s.inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
             return Ok(Ty::DYNAMIC);
         }
@@ -784,8 +788,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let res = builtins::logical_result(self.types, *op, l, r);
                 self.share_slot(res);
                 self.record_site(s.inst, expr, SiteResolution::ResultType(res));
-                self.record_coercion(s.inst, left, l, res);
-                self.record_coercion(s.inst, right, r, res);
+                self.record_coercion(s.inst, l, res);
+                self.record_coercion(s.inst, r, res);
                 Ok(res)
             }
             Expr::Conditional {
@@ -815,8 +819,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let joined = self.types.join(then_ty, else_ty);
                 self.share_slot(joined);
                 self.record_site(s.inst, expr, SiteResolution::ResultType(joined));
-                self.record_coercion(s.inst, then_expr, then_ty, joined);
-                self.record_coercion(s.inst, else_expr, else_ty, joined);
+                self.record_coercion(s.inst, then_ty, joined);
+                self.record_coercion(s.inst, else_ty, joined);
                 Ok(joined)
             }
             Expr::Void(operand) => {
@@ -970,13 +974,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.facts.escape_constructor(self.index, class);
                     SuperPlan::Static(self.materialize_class(s.inst, class)?)
                 } else {
-                    let template = self.instances[s.inst].template;
-                    let class = self
-                        .index
-                        .view(template)
-                        .class_environment()
-                        .or_else(|| self.index.captured_class(template));
-                    SuperPlan::Instance(class)
+                    SuperPlan::Instance
                 };
                 match member.key {
                     MemberKey::Named(name, _) => {
@@ -1008,7 +1006,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let mut inputs = (Vec::new(), None);
                     for (argument, mode) in args.inputs() {
                         let ty = self.push_input(s, &mut inputs, argument, mode, None)?;
-                        self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
+                        self.record_coercion(s.inst, ty, Ty::DYNAMIC);
                     }
                     self.bind_constructor(
                         parent,
@@ -1070,7 +1068,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         );
                     }
                     if hir_compat::is_array_insertion(method)
-                        && self.push_values(s.inst, stripped, args, &arg_tys)
+                        && self.push_values(s.inst, stripped, &arg_tys)
                     {
                         return Ok(Ty::NUMBER);
                     }

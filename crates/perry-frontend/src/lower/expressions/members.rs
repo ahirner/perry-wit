@@ -291,7 +291,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             key,
             access,
         } = reference;
-        let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember(_)));
+        let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember));
         let locals = &self.shapes.specialization.instances.locals;
         if let Some((id, expr)) = locals.checked_class_write(reference) {
             let ty = self.local_binding(ctx, id)?.writes.carrier;
@@ -437,7 +437,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     std::iter::once(object),
                 )
             }
-            Some(SiteResolution::DynamicMember(_)) => {
+            Some(SiteResolution::DynamicMember) => {
                 let slot = self.member_slot(ctx, site, JsonType::get(ctx).into(), key)?;
                 let object = self.receiver(ctx, site, value, key.offset())?;
                 receiver = self.box_json(ctx, object)?;

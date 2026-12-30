@@ -466,16 +466,6 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
-    pub(super) fn closure_references(
-        &self,
-        template: TemplateId,
-    ) -> impl Iterator<Item = LocalIdx> + '_ {
-        self.template_captures(template)
-            .iter()
-            .chain(&self.capture_pool[self.layouts[template].module_references])
-            .copied()
-    }
-
     pub(super) fn activation_slots(&self, t: TemplateId) -> usize {
         self.layouts[t].activation_slots as usize
     }

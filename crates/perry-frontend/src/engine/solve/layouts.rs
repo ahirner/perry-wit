@@ -586,7 +586,7 @@ impl<'h> Solver<'h, '_> {
                 _ => Some(object),
             };
             if let Some(slot) = slot {
-                self.record_coercion(reader, value, self.operand(value), slot);
+                self.record_coercion(reader, self.operand(value), slot);
             }
         }
     }
@@ -595,7 +595,11 @@ impl<'h> Solver<'h, '_> {
     fn reflects_fields(&mut self, reader: InstanceId, object: Ty, props: &[ObjectProp]) -> bool {
         let object = self.types.canonical(object);
         (props.iter()).any(|field| {
-            self.changed(reader, object, Probe::Descriptor(Property::Field(field.name)))
+            self.changed(
+                reader,
+                object,
+                Probe::Descriptor(Property::Field(field.name)),
+            )
         })
     }
 }

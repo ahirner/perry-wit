@@ -36,15 +36,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let value = self.eval_expr(s, input)?;
         let [replacer, space] = hir_compat::stringify_options(expr);
         if replacer.is_some() {
-            self.pass_dynamic(s.inst, input, value);
+            self.pass_dynamic(s.inst, value);
         } else {
-            self.read_dynamic(s.inst, input, value);
+            self.read_dynamic(s.inst, value);
         }
         let list = if let Some(arg) = replacer {
             let item = self.eval_expr(s, arg)?;
-            self.record_coercion(s.inst, arg, item, Ty::DYNAMIC);
-            if !self.types.has_func(item)
-                && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
+            self.record_coercion(s.inst, item, Ty::DYNAMIC);
+            if !self.types.has_func(item) && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
             {
                 let names = builtins::iterated_element(self.types, item).unwrap_or(Ty::DYNAMIC);
                 self.read_listed_keys(s.inst, names);
@@ -55,7 +54,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let gap = if let Some(arg) = space {
             let item = self.eval_expr(s, arg)?;
-            self.record_coercion(s.inst, arg, item, Ty::DYNAMIC);
+            self.record_coercion(s.inst, item, Ty::DYNAMIC);
             item
         } else {
             Ty::VOID
@@ -99,12 +98,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(identity.template);
         if let Some(site) = view.kind.resolve_site()
             && let Some(&ty) = arg_tys.first()
-            && let Some(value) = args.and_then(|args| args.first())
+            && args.is_some_and(|args| !args.is_empty())
             && !self.types.is_promise_ty(ty)
         {
             let promise = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
             if let Some(Layout::Promise(target, _)) = self.types.layout(promise) {
-                self.record_coercion(s.inst, value, ty, target);
+                self.record_coercion(s.inst, ty, target);
             }
         }
         if recv_ty.is_none()

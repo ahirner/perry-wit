@@ -110,7 +110,8 @@ impl<'h> Solver<'h, '_> {
                 use perry_mir::Intrinsic::*;
                 match hir_compat::runtime_call(callee, args) {
                     Some(hir_compat::RuntimeCall::Intrinsic(
-                        JsonCreate | JsonCreateWith | JsonDescriptors | JsonNewError | JsonDescriptor,
+                        JsonCreate | JsonCreateWith | JsonDescriptors | JsonNewError
+                        | JsonDescriptor,
                         _,
                     )) => Place::Fresh,
                     Some(hir_compat::RuntimeCall::Intrinsic(
@@ -161,9 +162,7 @@ impl<'h> Solver<'h, '_> {
                         .filter(|&&object| self.types.may_reference(object))
                         .map(|&object| Place::Object(self.types.canonical(object))),
                 ),
-                None => {
-                    places.push(expr.map_or(Place::Dynamic, |expr| self.place_of(owner, expr)))
-                }
+                None => places.push(expr.map_or(Place::Dynamic, |expr| self.place_of(owner, expr))),
             }
         }
         places
@@ -196,11 +195,7 @@ impl<'h> Solver<'h, '_> {
             .collect()
     }
 
-    pub(super) fn inputs(
-        &mut self,
-        receiver: Option<&'h Expr>,
-        args: Arguments<'h>,
-    ) -> Inputs<'h> {
+    pub(super) fn inputs(&mut self, receiver: Option<&'h Expr>, args: Arguments<'h>) -> Inputs<'h> {
         let mut inputs = Inputs::of(receiver.map(|expr| (expr, self.operand(expr))));
         for (expr, mode) in args.inputs() {
             let ty = self.operand(expr);
@@ -229,8 +224,16 @@ impl<'h> Solver<'h, '_> {
     ) {
         let view = self.index.view(self.instances[target].template);
         if matches!(view.property_call, Some(PropertyCall::Get)) {
-            let key = property::supplied(&inputs.args, inputs.spread).0.get(1).map(|&(_, ty)| ty);
-            self.record_typed_key(owner, Homes::ALL, key.unwrap_or(Ty::DYNAMIC), MemberRead::Exact);
+            let key = property::supplied(&inputs.args, inputs.spread)
+                .0
+                .get(1)
+                .map(|&(_, ty)| ty);
+            self.record_typed_key(
+                owner,
+                Homes::ALL,
+                key.unwrap_or(Ty::DYNAMIC),
+                MemberRead::Exact,
+            );
         }
         let receivers = match inputs.receiver {
             Some((expr, ty)) => self.places(owner, Some(expr), ty),
@@ -260,7 +263,11 @@ impl<'h> Solver<'h, '_> {
                 site,
                 when: self.job_of(site),
                 callee: target,
-                receiver: receivers.get(arm).or(receivers.last()).copied().unwrap_or(Place::Fresh),
+                receiver: receivers
+                    .get(arm)
+                    .or(receivers.last())
+                    .copied()
+                    .unwrap_or(Place::Fresh),
                 args: (arguments.iter())
                     .filter_map(|arms| arms.get(arm).or(arms.last()).copied())
                     .collect(),
@@ -317,8 +324,15 @@ impl<'h> Solver<'h, '_> {
         {
             return;
         }
-        let writes = self.effects.all(function).map(|write| (function, write)).collect();
-        self.publish_writes(Added { writes, ..Added::default() });
+        let writes = self
+            .effects
+            .all(function)
+            .map(|write| (function, write))
+            .collect();
+        self.publish_writes(Added {
+            writes,
+            ..Added::default()
+        });
     }
 
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {
@@ -486,15 +500,25 @@ impl<'h> Solver<'h, '_> {
                 continue;
             }
             if self.is_boxed(arm) {
-                if self.facts.published(self.types, reader, Reach::Named, probe) {
+                if self
+                    .facts
+                    .published(self.types, reader, Reach::Named, probe)
+                {
                     return true;
                 }
                 continue;
             }
             let exposed = self.is_exposed(reader, arm);
-            let edits = self.heap.objects.get(&arm).map(|history| &history.edits[..]);
+            let edits = self
+                .heap
+                .objects
+                .get(&arm)
+                .map(|history| &history.edits[..]);
             if (edits.unwrap_or_default().iter()).any(|&edit| probe.answered_by(edit, self.types))
-                || exposed && self.facts.published(self.types, reader, Reach::Dynamic, probe)
+                || exposed
+                    && self
+                        .facts
+                        .published(self.types, reader, Reach::Dynamic, probe)
             {
                 return true;
             }
@@ -552,14 +576,13 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn every_edit(
-        &mut self,
-        reader: InstanceId,
-        object: Ty,
-        test: impl Fn(Edit) -> bool,
-    ) -> bool {
+    fn every_edit(&mut self, reader: InstanceId, object: Ty, test: impl Fn(Edit) -> bool) -> bool {
         let exposed = self.is_exposed(reader, object);
-        let edits = self.heap.objects.get(&object).map(|history| &history.edits[..]);
+        let edits = self
+            .heap
+            .objects
+            .get(&object)
+            .map(|history| &history.edits[..]);
         edits.unwrap_or_default().iter().all(|&edit| test(edit))
             && (!exposed || self.facts.all_published(reader, test))
     }
@@ -806,11 +829,16 @@ impl<'h> Solver<'h, '_> {
             | Expr::ObjectSeal(object)
             | Expr::ObjectPreventExtensions(object) => {
                 let target = (object.as_ref(), self.operand(object));
-                self.edit(owner, site, target, (Change::Integrity, Property::Any), None);
+                self.edit(
+                    owner,
+                    site,
+                    target,
+                    (Change::Integrity, Property::Any),
+                    None,
+                );
             }
             Expr::ArraySpread(items)
-                if (items.iter())
-                    .any(|item| matches!(item, perry_hir::ir::ArrayElement::Hole)) =>
+                if (items.iter()).any(|item| matches!(item, perry_hir::ir::ArrayElement::Hole)) =>
             {
                 self.leave_holes(owner, site, expr, ty);
             }
@@ -826,7 +854,13 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn leave_holes(&mut self, owner: InstanceId, site: Option<ExprIdx>, array: &Expr, ty: Ty) {
-        self.edit(owner, site, (array, ty), (Change::Absent, Property::Element), None);
+        self.edit(
+            owner,
+            site,
+            (array, ty),
+            (Change::Absent, Property::Element),
+            None,
+        );
     }
 
     fn edit_member(
@@ -881,8 +915,14 @@ impl<'h> Solver<'h, '_> {
         match self.copy_shape(owner, from) {
             Some(fields) => {
                 for field in fields {
-                    let value = Some((source, field.ty)).filter(|_| change == Change::Value);
-                    self.edit(owner, site, to, (change, Property::Field(field.name)), value);
+                    let value = (change == Change::Value).then_some((source, field.ty));
+                    self.edit(
+                        owner,
+                        site,
+                        to,
+                        (change, Property::Field(field.name)),
+                        value,
+                    );
                 }
             }
             None => {
@@ -909,18 +949,36 @@ impl<'h> Solver<'h, '_> {
                     let ty = self.settled(ty);
                     (value, self.types.listed(ty).unwrap_or(Ty::DYNAMIC))
                 });
-                self.edit(owner, site, target, (Change::Value, Property::Element), value);
+                self.edit(
+                    owner,
+                    site,
+                    target,
+                    (Change::Value, Property::Element),
+                    value,
+                );
                 let length = Property::Field(self.types.intern_name("length"));
                 let count = Some((object, Ty::NUMBER));
                 self.edit(owner, site, target, (Change::Value, length), count);
             }
             JsonSetPrototype | JsonReflectSetPrototype => {
-                self.edit(owner, site, target, (Change::Prototype, Property::Any), None);
+                self.edit(
+                    owner,
+                    site,
+                    target,
+                    (Change::Prototype, Property::Any),
+                    None,
+                );
             }
             NewCollectionEntry => {
                 for (slot, value) in (0..).zip(args.take(2)) {
                     let stored = Some((value, self.operand(value)));
-                    self.edit(owner, site, target, (Change::Value, Property::Entry(slot)), stored);
+                    self.edit(
+                        owner,
+                        site,
+                        target,
+                        (Change::Value, Property::Entry(slot)),
+                        stored,
+                    );
                 }
             }
             JsonPropertyWrite => {
@@ -987,7 +1045,7 @@ impl<'h> Solver<'h, '_> {
             }
         };
         let keys = self.property_keys(owner, receiver, key);
-        if matches!(resolution, Some(SiteResolution::DynamicMember(_)))
+        if matches!(resolution, Some(SiteResolution::DynamicMember))
             && (keys.iter()).any(|&key| self.runs_accessor(owner, receiver, key))
         {
             self.record_write(owner, site, Write::Reentry);
@@ -1121,10 +1179,9 @@ impl<'h> Solver<'h, '_> {
                 self.link_target(owner, None, call, &Inputs::unknown());
             }
             DisplayException { cases, .. } => {
-                for case in self.exception_displays[cases].to_vec() {
-                    if let Some(target) = case.method {
-                        self.link_target(owner, site, target, &Inputs::of(None));
-                    }
+                let cases = self.exception_displays[cases].iter();
+                for target in cases.filter_map(|case| case.method).collect::<Vec<_>>() {
+                    self.link_target(owner, site, target, &Inputs::of(None));
                 }
             }
             Generator { driver } => {

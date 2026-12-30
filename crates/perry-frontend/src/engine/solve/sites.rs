@@ -35,7 +35,10 @@ pub(in crate::engine) enum PropertyCall {
 
 impl PropertyCall {
     fn stores_argument(self, position: usize) -> bool {
-        matches!((self, position), (Self::MapSet | Self::SetAdd, 0) | (Self::MapSet, 1))
+        matches!(
+            (self, position),
+            (Self::MapSet | Self::SetAdd, 0) | (Self::MapSet, 1)
+        )
     }
 
     pub(super) fn write_context(

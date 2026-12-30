@@ -39,9 +39,9 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
-    FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx,
-    LocationSpan, ObjectProp, Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeContext,
-    TypeTable, element, parameters, placed,
+    FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx, LocationSpan, ObjectProp,
+    Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable, element, parameters,
+    placed,
 };
 use crate::{
     Absence, hir_compat,
@@ -61,8 +61,8 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-use property::{Change, Probe, Reach};
 pub(super) use property::Property;
+use property::{Change, Probe, Reach};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
 use runtime::Iteration;
@@ -794,9 +794,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ));
         }
         if self.effects.len() != calls {
-            return Err(Diagnostic::internal(
-                "fixed-point check linked a call",
-            ));
+            return Err(Diagnostic::internal("fixed-point check linked a call"));
         }
         if self.facts.len() != prev_loc_count || self.types.object_count() != prev_object_count {
             return Err(Diagnostic::internal(

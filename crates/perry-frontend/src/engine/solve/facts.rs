@@ -1,4 +1,4 @@
-use super::property::{Change, Edit, Edits, Probe, Property, Reach};
+use super::property::{Edit, Edits, Probe, Reach};
 pub(super) use super::subscriptions::Subscriptions;
 use super::*;
 use crate::engine::types::Access;

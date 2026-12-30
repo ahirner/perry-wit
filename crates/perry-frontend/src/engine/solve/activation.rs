@@ -379,7 +379,8 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Whether an edit can give any object a property that hides the built-in one.
     pub(super) fn protocol_write(&mut self, reader: InstanceId, key: Property) -> bool {
-        self.facts.published(self.types, reader, Reach::Named, Probe::Member(key))
+        self.facts
+            .published(self.types, reader, Reach::Named, Probe::Member(key))
     }
 
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.

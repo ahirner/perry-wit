@@ -445,7 +445,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     })
                 })
             {
-                self.read_dynamic(s.inst, object, value);
+                self.read_dynamic(s.inst, value);
                 return Ok(Ty::DYNAMIC);
             }
             return Ok(value);
@@ -484,13 +484,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn coerce_array_write(
-        &mut self,
-        inst_id: InstanceId,
-        arr_def: Ty,
-        args: &[Expr],
-        arg_tys: &[Ty],
-    ) {
+    pub(super) fn coerce_array_write(&mut self, inst_id: InstanceId, arr_def: Ty, arg_tys: &[Ty]) {
         for &at in arg_tys {
             self.mark_escaping_env(at);
         }
@@ -498,30 +492,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(Layout::Array(elem_ty)) = self.types.layout(array) else {
             return;
         };
-        for (expr, &ty) in args.iter().zip(arg_tys) {
-            self.record_coercion(inst_id, expr, ty, elem_ty);
+        for &ty in arg_tys {
+            self.record_coercion(inst_id, ty, elem_ty);
         }
     }
 
-    pub(super) fn coerce_arguments(
-        &mut self,
-        inst: InstanceId,
-        args: &[Expr],
-        types: &[Ty],
-        destination: Ty,
-    ) {
-        for (expr, &ty) in args.iter().zip(types) {
-            self.record_coercion(inst, expr, ty, destination);
+    pub(super) fn coerce_arguments(&mut self, inst: InstanceId, types: &[Ty], destination: Ty) {
+        for &ty in types {
+            self.record_coercion(inst, ty, destination);
         }
     }
 
-    pub(super) fn record_coercion(
-        &mut self,
-        inst_id: InstanceId,
-        expr: &Expr,
-        src_ty: Ty,
-        dst_ty: Ty,
-    ) {
+    pub(super) fn record_coercion(&mut self, inst_id: InstanceId, src_ty: Ty, dst_ty: Ty) {
         if self.is_boxed(dst_ty) {
             if matches!(
                 self.types.layout(src_ty),
@@ -529,23 +511,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             ) {
                 self.push_element(src_ty, Ty::DYNAMIC);
             }
-            self.pass_dynamic(inst_id, expr, src_ty);
+            self.pass_dynamic(inst_id, src_ty);
         }
     }
 
-    pub(super) fn box_function(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+    pub(super) fn box_function(&mut self, inst: InstanceId, ty: Ty) {
         if self.types.has_func(ty) {
-            self.pass_dynamic(inst, expr, ty);
+            self.pass_dynamic(inst, ty);
         }
     }
 
-    /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
+    /// A value of type `ty`, read as a dynamic one that is not kept, as a serializer or
     /// ToPrimitive reads it. Only guest code that the read calls can hold the value.
-    pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+    pub(super) fn read_dynamic(&mut self, inst: InstanceId, ty: Ty) {
         if self.is_plain(inst, ty) {
             self.view_dynamic(ty);
         } else {
-            self.pass_dynamic(inst, expr, ty);
+            self.pass_dynamic(inst, ty);
         }
     }
 
@@ -563,12 +545,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Bottom | TyKind::Union(_) => false,
             kind => ty == Ty::DYNAMIC || kind.refers(),
         });
-        !runs && objects.into_iter().all(|object| self.shows_code(reader, object))
+        !runs
+            && objects
+                .into_iter()
+                .all(|object| self.shows_code(reader, object))
     }
 
     /// `expr` of type `ty` handed to dynamic code: its functions become function objects, and an
     /// array keeps its element type.
-    pub(super) fn pass_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+    pub(super) fn pass_dynamic(&mut self, inst: InstanceId, ty: Ty) {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
             self.make_dynamic(ty);

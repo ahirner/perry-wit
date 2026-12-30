@@ -280,7 +280,7 @@ pub(crate) enum SuperPlan {
     Construct,
     Captured,
     Static(ClassInstId),
-    Instance(Option<ClassId>),
+    Instance,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -352,7 +352,7 @@ pub(crate) enum SiteResolution {
     DynamicData,
     VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
-    DynamicMember(Option<super::BoxedId>),
+    DynamicMember,
     Super(SuperPlan),
     TypedArray(Ty),
     NullishReceiver,
@@ -388,7 +388,7 @@ pub(crate) enum SiteResolution {
 
 impl SiteResolution {
     pub(crate) fn requires_member_read(self) -> bool {
-        matches!(self, Self::Accessor(_) | Self::DynamicMember(_))
+        matches!(self, Self::Accessor(_) | Self::DynamicMember)
     }
 
     pub(crate) fn source_call(

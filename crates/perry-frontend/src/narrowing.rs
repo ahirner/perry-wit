@@ -1,9 +1,6 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-use crate::{
-    Absence,
-    engine::types::{ExprIdx, comparison},
-};
+use crate::{Absence, engine::types::comparison};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
@@ -68,7 +65,6 @@ enum Fact<'s> {
     Array(bool),
     Present(LocalId, Presence),
     Assigned,
-    Stored(&'s str, ExprIdx),
     NotNull,
     Defined,
 }
@@ -383,19 +379,6 @@ impl<'s> Guards<'s> {
         }
     }
 
-    pub(crate) fn store(&mut self, local: LocalId, name: &'s str, value: ExprIdx) {
-        self.push(Path::local(local), Fact::Stored(name, value));
-    }
-
-    pub(crate) fn stored(&self, local: LocalId, name: &str) -> Option<ExprIdx> {
-        self.facts(&Path::local(local))
-            .rev()
-            .find_map(|fact| match fact {
-                Fact::Stored(key, value) if key == name => Some(value),
-                _ => None,
-            })
-    }
-
     pub(crate) fn mark_assigned(&mut self, local: LocalId) {
         if !self.was_assigned(local) {
             self.push(Path::local(local), Fact::Assigned);
@@ -422,7 +405,7 @@ impl<'s> Guards<'s> {
             let tag = match guard.fact {
                 Fact::Assigned => return false,
                 Fact::Present(..) => return true,
-                Fact::Tag(Discriminant::Property(name), ..) | Fact::Stored(name, _) => Some(name),
+                Fact::Tag(Discriminant::Property(name), ..) => Some(name),
                 _ => None,
             };
             affected(guard.path.root(), &guard.path.1, tag)

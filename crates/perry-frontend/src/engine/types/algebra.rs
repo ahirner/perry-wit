@@ -30,12 +30,6 @@ pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
     }
 }
 
-/// Whether an object of a type can be a record or class instance, and whether it can be anything else.
-pub(crate) struct Holders {
-    pub(crate) record: bool,
-    pub(crate) other: bool,
-}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == nullish(ty)))]
@@ -66,27 +60,6 @@ impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !(form::<TyKind>(ty) is Union), ensures !out ==> forall |later: &Self| !(#[trigger] later.look(ty)).thrown_as_is()))]
     pub(crate) fn can_be_thrown_as_is(&self, ty: Ty) -> bool {
         matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.record == can_be(self, ty, true), out.other == can_be(self, ty, false)))]
-    pub(crate) fn holders(&self, ty: Ty) -> Holders {
-        let mut found = Holders {
-            record: false,
-            other: false,
-        };
-        let members = self.alternatives(ty);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant found.record == (exists |i: int| 0 <= i < it.index@ && can_be_one(self, #[trigger] members@[i], true)), found.other == (exists |i: int| 0 <= i < it.index@ && can_be_one(self, #[trigger] members@[i], false))))]
-        for &member in members {
-            match self.kind(member).is_record() {
-                Some(true) => found.record = true,
-                Some(false) => found.other = true,
-                None => {
-                    found.record = true;
-                    found.other = true;
-                }
-            }
-        }
-        found
     }
 
     /// The type that names every object which a value of `ty` is or carries, unless one can stay unnamed.

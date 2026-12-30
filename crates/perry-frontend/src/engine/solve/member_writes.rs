@@ -6,7 +6,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         expr: &'h Expr,
-        (object, receiver): (&'h Expr, Ty),
+        receiver: Ty,
         key: hir_compat::MemberKey<'h>,
         value: &'h Expr,
     ) -> Result<Ty> {
@@ -16,7 +16,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             None => None,
         };
         if let Some(template) = setter
-            && !self.hides_builtin(s.inst, object, receiver, key.name())
+            && !self.hides_builtin(s.inst, receiver, key.name())
         {
             let ty = self.eval_expr(s, value)?;
             let target = self.request_instance(
@@ -74,7 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.note_element_write(receiver);
             return Ok(ty);
         }
-        self.write_member(s.inst, receiver, (key, key_type), ty)?;
+        self.write_member(s.inst, receiver, key_type, ty)?;
         // A class value is its constructor object, which holds the static members and inherits
         // from the constructor of the class it extends.
         let mut constructor = false;
@@ -112,21 +112,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             || self.empty_record(receiver)
             || reflective;
         if boxed {
-            self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
-            self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
+            self.record_site(s.inst, expr, SiteResolution::DynamicMember);
+            self.record_coercion(s.inst, ty, Ty::DYNAMIC);
             return Ok(ty);
         }
         if let Some(name) = key.name() {
-            self.assign_property(s, expr, receiver, name, value, ty)?;
+            self.assign_property(s, expr, receiver, name, ty)?;
         } else if let hir_compat::MemberKey::Computed(index, _) = key
             && let position = hir_compat::tuple_position(index).map(|i| i.to_string())
             && let Some(stored) = self.write_field(receiver, position.as_deref(), ty)
         {
-            self.record_coercion(s.inst, value, ty, stored);
+            self.record_coercion(s.inst, ty, stored);
         } else if let Some(entry) = property.or(entry) {
-            self.record_coercion(s.inst, value, ty, entry);
+            self.record_coercion(s.inst, ty, entry);
         } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
-            self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
+            self.coerce_array_write(s.inst, receiver, &[ty]);
         }
         Ok(ty)
     }
@@ -172,7 +172,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         site: &'h Expr,
         obj_def: Ty,
         property: &str,
-        value: &'h Expr,
         val_ty: Ty,
     ) -> Result<()> {
         if obj_def == Ty::BOTTOM {
@@ -183,7 +182,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let field_ty = match self.types.layout(obj_def) {
             Some(Layout::Instance { class, .. }) => {
                 if self.instance_field(class, property).is_some() {
-                    self.write_class_field(s.inst, class, property, value, val_ty)
+                    self.write_class_field(s.inst, class, property, val_ty)
                 } else if val_ty != Ty::BOTTOM
                     && let Some(setter) =
                         self.request_accessor(s.inst, class, property, Some(val_ty))?
@@ -205,15 +204,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if self.facts.assigned.insert(name.index()) {
                         self.facts.mark(Fact::Flag(Flag::Assigned(name)));
                     }
-                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember);
+                    self.record_coercion(s.inst, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 }
             }
             _ => {
                 let Some(slot) = builtins::property_type(self.types, obj_def, property) else {
-                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember);
+                    self.record_coercion(s.inst, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
                 (self.write_field(obj_def, Some(property), val_ty)).unwrap_or(slot)
@@ -226,7 +225,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::ZeroSizedFieldSet);
         } else {
             self.clear_site(s.inst, site);
-            self.record_coercion(s.inst, value, val_ty, field_ty);
+            self.record_coercion(s.inst, val_ty, field_ty);
         }
         Ok(())
     }
@@ -236,7 +235,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         inst_id: InstanceId,
         class: ClassInstId,
         name: &str,
-        value: &Expr,
         ty: Ty,
     ) -> Ty {
         let object = self.class_insts[class].ty;
@@ -251,7 +249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .identity_template()
             .is_some_and(|template| self.facts.query(inst_id, Flag::Dynamic(template)))
         {
-            self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
+            self.record_coercion(inst_id, ty, Ty::DYNAMIC);
         }
         self.instance_field(class, name).unwrap_or(storage)
     }
@@ -288,7 +286,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         reader: InstanceId,
         receiver: Ty,
-        (field, key): (hir_compat::MemberKey<'_>, Ty),
+        key: Ty,
         value: Ty,
     ) -> Result<()> {
         let indexed = self.may_index(key);

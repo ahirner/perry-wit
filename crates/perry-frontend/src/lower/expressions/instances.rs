@@ -150,7 +150,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Accessor(_)
                 | VariantTags(_)
                 | MissingProperty
-                | DynamicMember(_)
+                | DynamicMember
                 | DisplayException { .. },
             ) => {}
             Some(site) => {

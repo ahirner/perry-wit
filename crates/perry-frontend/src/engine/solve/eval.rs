@@ -186,8 +186,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.eval_expected(&mut s, init, declared)?;
                 self.share_slot(ty);
                 self.place(ty)?;
-                let dest = self.write_class_field(inst_id, id, &field.name, init, ty);
-                self.record_coercion(inst_id, init, ty, dest);
+                let dest = self.write_class_field(inst_id, id, &field.name, ty);
+                self.record_coercion(inst_id, ty, dest);
             }
             return Ok(());
         }
@@ -304,15 +304,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn push_values(
-        &mut self,
-        inst: InstanceId,
-        target: Ty,
-        values: &[Expr],
-        types: &[Ty],
-    ) -> bool {
+    pub(super) fn push_values(&mut self, inst: InstanceId, target: Ty, types: &[Ty]) -> bool {
         let pushed = self.infer_element_write(target, types);
-        self.coerce_array_write(inst, target, values, types);
+        self.coerce_array_write(inst, target, types);
         pushed
     }
 
@@ -329,7 +323,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn append_slot(&mut self, inst: InstanceId, array: &Expr, item: &Expr) {
         let base = self.operand(array);
         let value = self.operand(item);
-        self.push_values(inst, base, std::slice::from_ref(item), &[value]);
+        self.push_values(inst, base, &[value]);
         let edit = (Change::Value, Property::Element);
         let site = self.index.expressions.index(item);
         self.edit(inst, site, (array, base), edit, Some((item, value)));
@@ -348,7 +342,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.infer_element_write(target, &[element]);
             }
         } else {
-            self.push_values(inst, target, std::slice::from_ref(value), &[ty]);
+            self.push_values(inst, target, &[ty]);
         }
         Ok(())
     }
@@ -406,7 +400,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if matches!(
             res,
-            SiteResolution::DynamicMember(_) | SiteResolution::NullishReceiver
+            SiteResolution::DynamicMember | SiteResolution::NullishReceiver
         ) {
             self.raise_type(Ty::BOXED_REASON);
         }
@@ -435,7 +429,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if mode != crate::source::ArgumentMode::Single {
                 expanded = true;
             } else if expanded || i >= position {
-                self.record_coercion(reader, value, self.operand(value), element);
+                self.record_coercion(reader, self.operand(value), element);
             }
         }
     }
@@ -524,7 +518,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.write_local_value(s, lidx, stored)?;
             }
             if let Some(cur) = self.read_local_value(s.inst, lidx) {
-                self.record_coercion(s.inst, init_expr, init_ty, cur);
+                self.record_coercion(s.inst, init_ty, cur);
             }
         }
         Ok(())
@@ -670,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     {
                         self.facts
                             .mark_dynamic(self.index.class(class).identity_template());
-                        self.pass_dynamic(s.inst, expr, returned);
+                        self.pass_dynamic(s.inst, returned);
                     }
                     return Ok(RETURN);
                 }
@@ -688,7 +682,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 s.returned = self.types.join(s.returned, norm);
                 self.share_slot(s.returned);
-                if let Some(e) = value {
+                if value.is_some() {
                     let inst = &self.instances[s.inst];
                     let dst = match declared {
                         _ if inst.invocation.boxed() => Ty::DYNAMIC,
@@ -704,7 +698,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.types.join(previous, s.returned)
                         }
                     };
-                    self.record_coercion(s.inst, e, norm, dst);
+                    self.record_coercion(s.inst, norm, dst);
                 }
                 return Ok(RETURN);
             }
@@ -949,7 +943,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Iteration reads a hole as `undefined` only on arrays that can have holes.
-    pub(super) fn element_read(&mut self, inst: InstanceId, source: &Expr, ty: Ty, elem: Ty) -> Ty {
+    pub(super) fn element_read(&mut self, inst: InstanceId, ty: Ty, elem: Ty) -> Ty {
         if !matches!(elem, Ty::DYNAMIC | Ty::OPEN)
             && self.type_may_be_array(ty)
             && self.facts.has_source(inst, DynamicSource::SparseArrays)
@@ -965,16 +959,25 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn waits_first(&mut self, body: &[Stmt]) -> bool {
         let value = match body.first() {
             Some(Stmt::Expr(Expr::LocalSet(_, value))) => value.as_ref(),
-            Some(Stmt::Expr(value) | Stmt::Let { init: Some(value), .. }) => value,
+            Some(
+                Stmt::Expr(value)
+                | Stmt::Let {
+                    init: Some(value), ..
+                },
+            ) => value,
             _ => return false,
         };
         let Expr::Await(operand, _) = value else {
             return false;
         };
         match operand.as_ref() {
-            Expr::LocalGet(id) => (self.index.locals.row(*id))
-                .is_some_and(|local| local.sharing.guard().is_none()),
-            operand => self.literal_type(operand).is_some() || matches!(operand, Expr::Null | Expr::Undefined),
+            Expr::LocalGet(id) => {
+                (self.index.locals.row(*id)).is_some_and(|local| local.sharing.guard().is_none())
+            }
+            operand => {
+                self.literal_type(operand).is_some()
+                    || matches!(operand, Expr::Null | Expr::Undefined)
+            }
         }
     }
 
@@ -985,4 +988,3 @@ impl<'h, 'a> Solver<'h, 'a> {
             .any(|&member| self.types.instance_test(member, "Array") == Some(true))
     }
 }
-

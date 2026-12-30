@@ -70,7 +70,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
         } else if self.may_be_object(ty) {
             if !self.native_error(receiver) {
-                self.read_dynamic(s.inst, object, ty);
+                self.read_dynamic(s.inst, ty);
             }
             self.reflective_call(s.inst, Runtime::ToPrimitive, Some(&[(object, ty)]))?;
         }
@@ -327,7 +327,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn hides_builtin(
         &mut self,
         reader: InstanceId,
-        object: &Expr,
         receiver: Ty,
         name: Option<&str>,
     ) -> bool {
@@ -365,8 +364,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn may_inherit_elements(&mut self, reader: InstanceId, object: &Expr) -> bool {
-        !self.runs_natively(reader)
-            && self.changed(reader, self.operand(object), Probe::Prototype)
+        !self.runs_natively(reader) && self.changed(reader, self.operand(object), Probe::Prototype)
     }
 
     pub(super) fn eval_index(
@@ -383,7 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let key = hir_compat::MemberKey::Computed(index, byte_offset);
         let idx_ty = self.eval_key(s, key)?;
         if idx_ty == Ty::NEVER {
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, site, SiteResolution::DynamicMember);
             return Ok(Ty::NEVER);
         }
         if idx_ty == Ty::BOTTOM {
@@ -428,7 +426,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.reach_homes(receiver);
             self.record_key(s.inst, receiver, (key, idx_ty), MemberRead::Exact);
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, site, SiteResolution::DynamicMember);
             return Ok(Ty::DYNAMIC);
         }
         let is_class = self.types.alternatives(obj_def).iter().any(|&a| {
@@ -447,12 +445,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.kind(idx_ty),
                     TyKind::String | TyKind::Literal(_) | TyKind::Symbol
                 ) {
-                    self.record_coercion(s.inst, index, idx_ty, Ty::DYNAMIC);
+                    self.record_coercion(s.inst, idx_ty, Ty::DYNAMIC);
                 }
             }
         }
         if boxed || is_class {
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, site, SiteResolution::DynamicMember);
         }
         if let Some(Layout::Array(element)) = self.types.layout(receiver)
             && self.is_index(idx_ty)
@@ -506,7 +504,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.make_dynamic(constructor);
                 let homes = self.member_homes(constructor);
                 self.read_builtins_at(s.inst, homes, property);
-                self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                self.record_site(s.inst, site, SiteResolution::DynamicMember);
                 return Ok(Ty::DYNAMIC);
             }
             if property == "length"
@@ -540,7 +538,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match access {
             Assign(value) => {
-                return self.eval_member_assignment(s, site, (object, receiver), key, value);
+                return self.eval_member_assignment(s, site, receiver, key, value);
             }
             Delete => return self.eval_delete(s, receiver, key),
             Read | Update { .. } => {}
@@ -570,7 +568,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Named(name, _) => self.types.literal(self.ctx, name),
             Computed(index, _) => self.operand(index),
         };
-        self.write_member(s.inst, receiver, (key, key_type), updated)?;
+        self.write_member(s.inst, receiver, key_type, updated)?;
         Ok(updated)
     }
 
@@ -601,7 +599,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(path) = crate::narrowing::path(object)
             && let Some(arms) = self.guarded_alternatives(&path, stripped)
-            && let Some(payload) = self.guarded_payload(s.inst, object, &arms, property)
+            && let Some(payload) = self.guarded_payload(s.inst, &arms, property)
         {
             if property == "val" {
                 self.site_mut(s.inst, site)?.narrowed = Some(payload);
@@ -621,12 +619,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(stripped);
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
-            if matches!(
-                self.read_record(s.inst, object, stripped, property),
-                Read::Supplied
-            ) {
+            if matches!(self.read_record(s.inst, stripped, property), Read::Supplied) {
                 self.box_receiver(s.inst, stripped, property);
-                self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                self.record_site(s.inst, site, SiteResolution::DynamicMember);
                 return Ok(Ty::DYNAMIC);
             }
             if !self.guards.is_empty()
@@ -644,20 +639,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if self.own_error_property(stripped, property) || self.native_properties(stripped) {
             self.box_receiver(s.inst, stripped, property);
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, site, SiteResolution::DynamicMember);
             return Ok(Ty::DYNAMIC);
         }
-        if matches!(
-            self.read_record(s.inst, object, stripped, property),
-            Read::Absent
-        ) {
+        if matches!(self.read_record(s.inst, stripped, property), Read::Absent) {
             self.record_site(s.inst, site, SiteResolution::MissingProperty);
             return Ok(Ty::VOID);
         }
         if stripped == Ty::OPEN || self.lacks_dynamic_form(stripped) {
             return Ok(Ty::OPEN);
         }
-        self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+        self.record_site(s.inst, site, SiteResolution::DynamicMember);
         Ok(Ty::DYNAMIC)
     }
 
@@ -676,7 +668,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             .find(|&&home| crate::engine::boundary::lacks(home, property));
         match missing {
             Some(home)
-                if !self.may_be_object(receiver) || !self.gains_member(reader, receiver, property) =>
+                if !self.may_be_object(receiver)
+                    || !self.gains_member(reader, receiver, property) =>
             {
                 Err(Diagnostic::unsupported(format!(
                     "{}.prototype.{property} is not supported yet",
@@ -730,16 +723,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// What the slots of `arms` hold under the name, if nothing else can supply the member.
-    fn guarded_payload(
-        &mut self,
-        inst: InstanceId,
-        object: &'h Expr,
-        arms: &[Ty],
-        property: &str,
-    ) -> Option<Ty> {
+    fn guarded_payload(&mut self, inst: InstanceId, arms: &[Ty], property: &str) -> Option<Ty> {
         let mut payload = Ty::BOTTOM;
         for &arm in arms {
-            let held = match self.read_record(inst, object, arm, property) {
+            let held = match self.read_record(inst, arm, property) {
                 Read::Field(ty) => ty,
                 Read::Absent if self.builtin_member(arm, property).is_none() => Ty::VOID,
                 Read::Foreign => builtins::property_type(self.types, arm, property)?,
@@ -759,30 +746,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         self.read_builtins_at(inst, homes, property);
         let functions = Homes::of(&[Home::FunctionPrototype]);
-        let plan = if homes.intersects(functions)
+        if homes.intersects(functions)
             && let Some(template) = self.index.builtin_at(functions, property)
         {
-            Some(self.boxed_arm(template.uncaptured(), inst)?)
-        } else {
-            None
-        };
-        self.record_site(inst, site, SiteResolution::DynamicMember(plan));
+            self.boxed_arm(template.uncaptured(), inst)?;
+        }
+        self.record_site(inst, site, SiteResolution::DynamicMember);
         Ok(())
     }
 
-    fn read_record(
-        &mut self,
-        inst: InstanceId,
-        object: &'h Expr,
-        record: Ty,
-        property: &str,
-    ) -> Read {
+    fn read_record(&mut self, inst: InstanceId, record: Ty, property: &str) -> Read {
         let name = self.types.intern_name(property);
         let probe = match self.types.read_field(record, name, false) {
             // A write under the name reaches the slot.
-            Read::Field(ty) if self.types.may_be_undefined(ty) => {
-                Probe::Prototype
-            }
+            Read::Field(ty) if self.types.may_be_undefined(ty) => Probe::Prototype,
             Read::Absent => Probe::Member(Property::Field(name)),
             read => return read,
         };
@@ -824,7 +801,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || self.types.kind(stripped).iterator_view().is_some()
                 && self.iterator_member(inst, site, property);
         if stripped == Ty::OPEN || boxed {
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(inst, site, SiteResolution::DynamicMember);
         }
         let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| self.types.kind(member) == TyKind::Native(Home::Uint8ArrayPrototype)));
         let constructor = self.types.alternatives(stripped).iter().any(|&a| {
@@ -841,9 +818,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .is_some()
             || !boxed
                 && self.builtin_member(stripped, property).is_some()
-                && hir_compat::member(site).is_some_and(|(object, _)| {
-                    self.hides_builtin(inst, object, stripped, Some(property))
-                });
+                && hir_compat::member(site).is_some()
+                && self.hides_builtin(inst, stripped, Some(property));
         if stripped == Ty::DYNAMIC || dynamic_receiver {
             let homes = self.member_homes(stripped);
             self.dynamic_property_plan(inst, site, homes, property)?;
@@ -866,7 +842,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.reach(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins_at(inst, Homes::ALL, property);
             self.boxed_dispatcher();
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(inst, site, SiteResolution::DynamicMember);
         }
         if let Some(class) = class {
             let update =
@@ -926,7 +902,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.make_dynamic(stripped);
                 self.read_builtins_at(inst, Homes::ALL, property);
             }
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            self.record_site(inst, site, SiteResolution::DynamicMember);
             return Ok(Some(Ty::DYNAMIC));
         }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Getter(property))? {
@@ -948,14 +924,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.facts.reach(homes);
             self.read_builtins_at(inst, homes, property);
-            let plan = match self.types.common(stripped, |kind| {
+            if let Some(template) = self.types.common(stripped, |kind| {
                 self.index
                     .method_template(self.prototypes(kind), BuiltinKey::Name(property))
             }) {
-                Some(template) => Some(self.boxed_arm(template.uncaptured(), inst)?),
-                None => None,
-            };
-            self.record_site(inst, site, SiteResolution::DynamicMember(plan));
+                self.boxed_arm(template.uncaptured(), inst)?;
+            }
+            self.record_site(inst, site, SiteResolution::DynamicMember);
             return Ok(Some(Ty::DYNAMIC));
         }
         if ty.is_none() && matches!(self.types.kind(stripped), TyKind::Union(_)) {
@@ -1114,7 +1089,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             }
             if let Some(key) = hir_compat::static_property(part) {
-                self.record_coercion(s.inst, val_expr, val_ty, Ty::DYNAMIC);
+                self.record_coercion(s.inst, val_ty, Ty::DYNAMIC);
                 self.share_slot(val_ty);
                 let norm = self.types.normalize_for_storage(val_ty);
                 let field = self.types.property(key, norm, false);

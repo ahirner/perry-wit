@@ -211,7 +211,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return host;
         }
         let form = self.outbound_present(present, wanted);
-        self.types.with_absences(form, admitted.map(|state| absence.unwrap_or(state)))
+        self.types
+            .with_absences(form, admitted.map(|state| absence.unwrap_or(state)))
     }
 
     fn outbound_present(&mut self, ty: Ty, host: Ty) -> Ty {
@@ -273,11 +274,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     field.optional || types.may_be_absent(field.ty, Absence::Both)
                 };
                 types.object_slice(wanted).iter().all(|field| {
-                    let own = types.object_slice(own).iter().find(|own| own.name == field.name);
+                    let own = types
+                        .object_slice(own)
+                        .iter()
+                        .find(|own| own.name == field.name);
                     own.is_some_and(|own| !own.optional || absent(field))
                 })
             }
-            (kind, target) => !kind.lists() || !target.lists() || kind.is_array() == target.is_array(),
+            (kind, target) => {
+                !kind.lists() || !target.lists() || kind.is_array() == target.is_array()
+            }
         }
     }
 

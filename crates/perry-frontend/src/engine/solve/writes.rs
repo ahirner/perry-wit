@@ -26,7 +26,8 @@ impl<'h> Solver<'h, '_> {
             return;
         }
         let mut added = effects::Added::default();
-        self.effects.include(inst, (write, self.job_of(site)), &mut added);
+        self.effects
+            .include(inst, (write, self.job_of(site)), &mut added);
         self.publish_writes(added);
     }
 

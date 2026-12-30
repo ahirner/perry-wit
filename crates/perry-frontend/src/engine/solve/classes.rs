@@ -1,8 +1,8 @@
 //! Class instances and the operations of class definitions.
 use super::*;
 
-pub(super) enum Construction<'a> {
-    Direct(InstanceId, &'a [Expr]),
+pub(super) enum Construction {
+    Direct(InstanceId),
     Super(InstanceId, Option<usize>),
     Dynamic(InstanceId),
     Resource,
@@ -39,11 +39,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.expressions.symbol(self.decls, expr)?.class_id()
     }
 
-    pub(super) fn eval_captures(
-        &mut self,
-        s: &mut EvalState,
-        captures: &'h [Expr],
-    ) -> Result<()> {
+    pub(super) fn eval_captures(&mut self, s: &mut EvalState, captures: &'h [Expr]) -> Result<()> {
         for value in captures {
             self.eval_coerced(s, value, Ty::DYNAMIC)?;
         }
@@ -78,7 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.mark_escaping_env(ty);
             }
             self.record_site(s.inst, expr, SiteResolution::ClassNew(class_inst));
-            self.bind_constructor(class_inst, &arg_tys, Construction::Direct(s.inst, args));
+            self.bind_constructor(class_inst, &arg_tys, Construction::Direct(s.inst));
             return Ok(self.instance_type(s.inst, class_inst));
         }
         if class_name == "Array" {
@@ -88,7 +84,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             if !matches!(arg_tys.as_slice(), [ty] if matches!(self.types.widened(*ty), Ty::NUMBER | Ty::INT32))
             {
-                self.push_values(s.inst, array, args, &arg_tys);
+                self.push_values(s.inst, array, &arg_tys);
             }
             return Ok(array);
         }
@@ -101,9 +97,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.demand_response_init_hooks(s.inst, init_ty)?;
         }
         if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
-            for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
+            for (i, &ty) in arg_tys.iter().enumerate() {
                 if op.kind().takes_json(i) {
-                    self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                    self.record_coercion(s.inst, ty, Ty::DYNAMIC);
                 }
             }
         } else {
@@ -201,30 +197,19 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Constructions of the same class instance share an activation. Only parameters
     /// whose substituted annotations leave the layout open accumulate argument types.
-    pub(super) fn bind_constructor(
-        &mut self,
-        class: ClassInstId,
-        args: &[Ty],
-        call: Construction<'_>,
-    ) {
+    pub(super) fn bind_constructor(&mut self, class: ClassInstId, args: &[Ty], call: Construction) {
         let call = match call {
-            Construction::Direct(reader, expressions)
-                if self.class_insts[class].mode.reflective() =>
-            {
-                self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
+            Construction::Direct(reader) if self.class_insts[class].mode.reflective() => {
+                self.coerce_arguments(reader, args, Ty::DYNAMIC);
                 Construction::Dynamic(reader)
             }
             call => call,
-        };
-        let direct = match call {
-            Construction::Direct(_, expressions) => Some(expressions),
-            _ => None,
         };
         let Some(ctor) = self.class_insts[class].ctor_inst else {
             return;
         };
         let reader = match call {
-            Construction::Direct(reader, _)
+            Construction::Direct(reader)
             | Construction::Super(reader, _)
             | Construction::Dynamic(reader) => reader,
             Construction::Resource => ctor,
@@ -242,11 +227,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if matches!(call, Construction::Dynamic(_)) {
                     self.infer_element_write(rest, &[Ty::DYNAMIC]);
                 } else if let Some(extra) = args.get(i..) {
-                    if let Some(values) = direct.and_then(|exprs| exprs.get(i..)) {
-                        self.push_values(reader, rest, values, extra);
-                    } else {
-                        self.infer_element_write(rest, extra);
-                    }
+                    self.push_values(reader, rest, extra);
                 }
                 break;
             }
@@ -260,10 +241,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let value = self.types.widened(source);
                 let stored = self.stored_layout(declared, value);
                 self.write_loc(slot, stored);
-                if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
-                    let parameter = self.read_slot(reader, slot);
-                    self.record_coercion(reader, expr, source, parameter);
-                }
+                let parameter = self.read_slot(reader, slot);
+                self.record_coercion(reader, source, parameter);
             }
             let target = self.read_slot(reader, slot);
             self.types.connect(target, source);

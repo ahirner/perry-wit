@@ -75,7 +75,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         call: SourceCall<'h>,
-        function: &'h Expr,
         callee: Ty,
         apply: bool,
     ) -> Result<Ty> {
@@ -88,7 +87,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             },
         ) = call.forwarded(apply)
         else {
-            return self.eval_dynamic_method(s, call, function, callee, method);
+            return self.eval_dynamic_method(s, call, callee, method);
         };
         let receiver = match receiver {
             Some(expr) => self.eval_expr(s, expr)?,
@@ -108,7 +107,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if non_sequence_apply {
-            return self.eval_dynamic_method(s, call, function, callee, method);
+            return self.eval_dynamic_method(s, call, callee, method);
         }
         let (inputs, spread) = inputs;
         let origin = calls::CallOrigin::Source(forwarded, spread);
@@ -126,7 +125,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         call: SourceCall<'h>,
-        object: &'h Expr,
         obj_ty: Ty,
         name: &str,
     ) -> Result<Ty> {
@@ -135,7 +133,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
         }
         self.make_dynamic(obj_ty);
-        self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
+        self.record_coercion(s.inst, obj_ty, Ty::DYNAMIC);
         let (arg_tys, spread) = self.call_inputs(s, call.args, None)?;
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
@@ -145,26 +143,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         call: SourceCall<'h>,
-        object: &'h Expr,
         receiver: Ty,
         name: &str,
     ) -> Result<Ty> {
         let homes = Homes::of(self.prototypes(self.types.kind(receiver)));
-        let (Some(template), Some(original), Some(args), crate::source::Callee::Value(member)) = (
+        let (Some(template), Some(original), Some(_), crate::source::Callee::Value(member)) = (
             self.member_function(receiver, BuiltinKey::Name(name))?,
             self.index.builtin_at(homes, name),
             call.args.plain(),
             call.callee,
         ) else {
-            return self.eval_dynamic_method(s, call, object, receiver, name);
+            return self.eval_dynamic_method(s, call, receiver, name);
         };
         let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, receiver)))? else {
             return Ok(Ty::NEVER);
         };
         self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
         self.make_dynamic(receiver);
-        self.record_coercion(s.inst, object, receiver, Ty::DYNAMIC);
-        self.coerce_arguments(s.inst, args, &inputs.0, Ty::DYNAMIC);
+        self.record_coercion(s.inst, receiver, Ty::DYNAMIC);
+        self.coerce_arguments(s.inst, &inputs.0, Ty::DYNAMIC);
         self.boxed_dispatcher();
         if inputs.0.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
@@ -198,8 +195,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             if matches!(object, Expr::GlobalGet(0))
                 && matches!(name, "log" | "info" | "debug" | "error" | "warn")
             {
-                for (arg, ty) in args.iter().zip(self.eval_args(s, args)?) {
-                    self.box_function(s.inst, arg, ty);
+                for ty in self.eval_args(s, args)? {
+                    self.box_function(s.inst, ty);
                 }
                 return Ok(Ty::VOID);
             }
@@ -221,7 +218,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let receiver = self.eval_receiver(s, object, key)?;
             if self.types.is_function_set(receiver) {
                 self.clear_site(s.inst, callee);
-                return self.eval_forwarded_call(s, call, object, receiver, name == "apply");
+                return self.eval_forwarded_call(s, call, receiver, name == "apply");
             }
             receiver
         } else {
@@ -283,7 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if obj_ty.is_nullish_or_never() {
-            self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, callee, SiteResolution::DynamicMember);
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
 
@@ -292,8 +289,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        if self.hides_builtin(s.inst, object, stripped, Some(name)) {
-            return self.eval_replaceable_method(s, call, object, stripped, name);
+        if self.hides_builtin(s.inst, stripped, Some(name)) {
+            return self.eval_replaceable_method(s, call, stripped, name);
         }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped)
@@ -301,7 +298,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self.may_be_object(stripped)
                     && self.conversion_may_change(s.inst, stripped)
             {
-                return self.eval_dynamic_method(s, call, object, stripped, name);
+                return self.eval_dynamic_method(s, call, stripped, name);
             }
             let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
@@ -325,7 +322,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || !self.types.may_reference(stripped)
                 && crate::engine::boundary::prototype_method(name)
         {
-            return self.eval_dynamic_method(s, call, object, stripped, name);
+            return self.eval_dynamic_method(s, call, stripped, name);
         }
         let class = self.types.class_of(stripped);
         let method = class.and_then(|id| {
@@ -334,7 +331,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         let member = self.types.intern_name(name);
         if method.is_some() && self.facts.query(s.inst, Flag::Assigned(member)) {
-            return self.eval_dynamic_method(s, call, object, stripped, name);
+            return self.eval_dynamic_method(s, call, stripped, name);
         }
         let context = method.map(|template| (template, Ty::VOID));
         let (arg_tys, spread) = self.call_inputs(s, call.args, context)?;
@@ -342,7 +339,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && hir_compat::is_array_insertion(name)
         {
             let boxed = self.is_boxed(stripped);
-            if self.push_values(s.inst, stripped, args, &arg_tys) && !boxed {
+            if self.push_values(s.inst, stripped, &arg_tys) && !boxed {
                 return Ok(Ty::NUMBER);
             }
             if boxed {
@@ -371,7 +368,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || matches!(self.types.kind(stripped), TyKind::Union(_))
         {
             let ty = member.unwrap_or_else(|| {
-                self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
+                self.record_site(s.inst, callee, SiteResolution::DynamicMember);
                 Ty::DYNAMIC
             });
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);

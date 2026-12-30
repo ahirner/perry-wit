@@ -154,8 +154,17 @@ impl Summary {
     }
 
     fn all(&self) -> impl Iterator<Item = (Write, When)> {
-        let now = self.before_return.0.iter().map(|&write| (write, When::BeforeReturn));
-        now.chain(self.in_later_jobs.0.iter().map(|&write| (write, When::InLaterJob)))
+        let now = self
+            .before_return
+            .0
+            .iter()
+            .map(|&write| (write, When::BeforeReturn));
+        now.chain(
+            self.in_later_jobs
+                .0
+                .iter()
+                .map(|&write| (write, When::InLaterJob)),
+        )
     }
 }
 
@@ -206,11 +215,17 @@ impl Effects {
         let mut pending = vec![(function, write, when)];
         while let Some((function, write, when)) = pending.pop() {
             let summary = &mut self.functions[function];
-            if summary.covering(when).any(|writes| writes.0.contains(&write)) {
+            if summary
+                .covering(when)
+                .any(|writes| writes.0.contains(&write))
+            {
                 continue;
             }
             added.writes.push((function, write));
-            if summary.covering(when).any(|writes| writes.stands_for(write)) {
+            if summary
+                .covering(when)
+                .any(|writes| writes.stands_for(write))
+            {
                 continue;
             }
             match when {

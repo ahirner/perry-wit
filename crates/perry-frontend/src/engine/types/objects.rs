@@ -1,7 +1,7 @@
 //! Object locations. Every object has one layout, and its slots may name any object.
 use super::{
-    BitSet, Callee, ChildPairs, ClassInstId, Collection, Idx, IdxVec, Layout, NameId, ObjectId,
-    ObjectProp, PropertiesId, Ty, TyKind, TypeContext, TypeTable,
+    BitSet, Callee, ChildPairs, ClassInstId, Idx, IdxVec, Layout, ObjectId, ObjectProp,
+    PropertiesId, Ty, TyKind, TypeContext, TypeTable,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};

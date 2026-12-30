@@ -312,7 +312,7 @@ impl<'h> Solver<'h, '_> {
         operand: &Expr,
     ) -> Result<Ty> {
         let element = self.iteration_of(caller, source, operand)?.element();
-        Ok(self.element_read(caller, operand, source, element.unwrap_or(Ty::DYNAMIC)))
+        Ok(self.element_read(caller, source, element.unwrap_or(Ty::DYNAMIC)))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
@@ -377,7 +377,7 @@ impl<'h> Solver<'h, '_> {
                     self.reach_homes(ty);
                     self.box_own_properties(ty);
                 } else {
-                    self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                    self.record_coercion(s.inst, ty, Ty::DYNAMIC);
                 }
                 operands.push((arg, ty));
             }
@@ -457,7 +457,9 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn conversion_changed(&mut self, reader: InstanceId) -> bool {
-        self.conversion_members().into_iter().any(|key| self.protocol_write(reader, key))
+        self.conversion_members()
+            .into_iter()
+            .any(|key| self.protocol_write(reader, key))
     }
 
     fn conversion_members(&mut self) -> Vec<Property> {

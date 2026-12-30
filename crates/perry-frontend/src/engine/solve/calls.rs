@@ -88,7 +88,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Layout(Layout::Tuple(fields)) => {
                 let field = *self.types.ty_slice(fields).get(slot?)?;
                 if op == SetCollectionSlot {
-                    self.record_coercion(inst, args.get(2)?, *types.get(2)?, field);
+                    self.record_coercion(inst, *types.get(2)?, field);
                     Some(Ty::VOID)
                 } else {
                     Some(field)
@@ -114,9 +114,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if op == NewCollectionEntry {
                     let [key, _] = entry.key_value();
-                    self.record_coercion(inst, args.get(1)?, *types.get(1)?, key);
+                    self.record_coercion(inst, *types.get(1)?, key);
                     if let Yield::Pair(_, value) = entry {
-                        self.record_coercion(inst, args.get(2)?, *types.get(2)?, value);
+                        self.record_coercion(inst, *types.get(2)?, value);
                     }
                     Some(row)
                 } else if op == CollectionSlot {
@@ -303,7 +303,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let this = if call.args.plain().is_some() && self.types.is_function_set(callee) {
                     receiver.map_or(Ok(Ty::VOID), |value| self.eval_expr(s, value))?
                 } else {
-                    self.record_coercion(s.inst, function, callee, Ty::DYNAMIC);
+                    self.record_coercion(s.inst, callee, Ty::DYNAMIC);
                     callee = Ty::DYNAMIC;
                     receiver.map_or(Ok(Ty::VOID), |value| {
                         self.eval_coerced(s, value, Ty::DYNAMIC)
@@ -343,15 +343,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                             byte_offset,
                             Some(s.inst),
                         )?;
-                        self.bind_constructor(
-                            id,
-                            &inputs,
-                            classes::Construction::Direct(s.inst, args),
-                        );
+                        self.bind_constructor(id, &inputs, classes::Construction::Direct(s.inst));
                         self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
                         return Ok(self.instance_type(s.inst, id));
                     }
-                    self.coerce_arguments(s.inst, args, &inputs, Ty::DYNAMIC);
+                    self.coerce_arguments(s.inst, &inputs, Ty::DYNAMIC);
                 } else if let Arguments::Packed(list) = call.args {
                     self.eval_expr(s, list)?;
                 } else {
@@ -362,7 +358,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.make_dynamic(ty);
                     }
                 }
-                self.record_coercion(s.inst, constructor, ty, Ty::DYNAMIC);
+                self.record_coercion(s.inst, ty, Ty::DYNAMIC);
                 if let Some(target) = new_target {
                     self.eval_coerced(s, target, Ty::DYNAMIC)?;
                 }
@@ -413,13 +409,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
                         let homes = self.constructor_homes(cid);
                         self.read_builtins_at(s.inst, homes, method);
-                        if let Some(args) = call.args.plain() {
-                            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                        } else {
-                            for &ty in &arg_tys {
-                                self.make_dynamic(ty);
-                            }
-                        }
+                        self.coerce_arguments(s.inst, &arg_tys, Ty::DYNAMIC);
                         let target = self.boxed_dispatcher().call(true);
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
@@ -603,7 +593,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         self.facts.add_source(DynamicSource::DynamicIterable);
                         self.read_home(s.inst, home);
-                        self.record_coercion(s.inst, input, source, Ty::DYNAMIC);
+                        self.record_coercion(s.inst, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }
                     Is(class) => {
@@ -655,7 +645,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     Literal(op, _) => {
                         use hir_compat::LiteralOp::*;
-                        self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        self.coerce_arguments(s.inst, &arg_tys, Ty::DYNAMIC);
                         if let (Key, [ty]) = (op, arg_tys.as_slice()) {
                             self.convert_to_primitive(s.inst, *ty)?;
                             // ToPropertyKey preserves a symbol, including a well-known class key.
@@ -700,7 +690,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.global_binding(s.inst, name)?;
                         let target = self.runtime_instance(function, Some(s.inst))?;
                         if function == Runtime::AssignGlobal {
-                            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                            self.coerce_arguments(s.inst, &arg_tys, Ty::DYNAMIC);
                         }
                         self.record_site(
                             s.inst,
@@ -967,9 +957,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.make_dynamic(receiver);
             }
             if let CallOrigin::Source(call, _) = invocation
-                && let Some(args) = call.args.plain()
+                && call.args.plain().is_some()
             {
-                self.coerce_arguments(s.inst, args, inputs, Ty::DYNAMIC);
+                self.coerce_arguments(s.inst, inputs, Ty::DYNAMIC);
             } else {
                 for &ty in inputs {
                     self.make_dynamic(ty);
@@ -1084,7 +1074,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     .unwrap_or(Ty::OPEN);
                     let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {
-                        self.element_read(s.inst, expr, present, element)
+                        self.element_read(s.inst, present, element)
                     } else {
                         element
                     };

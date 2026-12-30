@@ -61,6 +61,10 @@ impl Subscriptions {
     }
 
     pub(super) fn count(&self) -> usize {
-        self.rows.iter().flatten().map(|row| row.readers.len()).sum()
+        self.rows
+            .iter()
+            .flatten()
+            .map(|row| row.readers.len())
+            .sum()
     }
 }
