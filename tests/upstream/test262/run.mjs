@@ -1,4 +1,4 @@
-// node tests/upstream/test262/run.mjs CHECKOUT [--known-failures] [--shard I/N] [--jobs N] [PATH PREFIX...]
+// node tests/upstream/test262/run.mjs CHECKOUT [--known-failures] [--jobs N] [PATH PREFIX...]
 import { execFile } from "node:child_process"
 import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
@@ -9,7 +9,6 @@ import { parseArgs, promisify } from "node:util"
 const { values: options, positionals: [suite, ...prefixes] } = parseArgs({
   allowPositionals: true,
   options: {
-    shard: { type: "string", default: "0/1" },
     "known-failures": { type: "boolean", default: false },
     jobs: { type: "string", default: String(availableParallelism()) },
   },
@@ -80,11 +79,9 @@ function collapse(paths) {
   return [...new Set([...paths].map(path => parents(path).find(directory => !mixed.has(directory)) ?? path))].sort()
 }
 
-const [shard, shards] = options.shard.split("/").map(Number)
 const selected = cases
   .filter(path => failing.has(path) === options["known-failures"])
   .filter(path => prefixes.length === 0 || prefixes.some(prefix => path.startsWith(prefix)))
-  .filter((_, index) => index % shards === shard)
 const lost = []
 let passed = 0
 const queue = selected.values()

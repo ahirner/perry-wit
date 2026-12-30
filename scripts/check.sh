@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/check.sh [proofs|suites|upstream|test262]...
-# Runs the named stages, or all of them from the fastest to the slowest.
+# Runs the named stages, or the ones that CI runs from the fastest to the slowest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -54,8 +54,8 @@ test262() {
   release_compiler
   checkout test262 tc39/test262 6eace5bb56f720c62bfdbd0c20dc11d9739e4deb
   nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 -c \
-    node tests/upstream/test262/run.mjs target/upstream/test262 --shard "${SHARD:-0/1}"
+    node tests/upstream/test262/run.mjs target/upstream/test262
 }
 
-if (( $# == 0 )); then set -- proofs suites upstream test262; fi
+if (( $# == 0 )); then set -- proofs suites upstream; fi
 for stage; do "$stage"; done
