@@ -386,8 +386,11 @@ impl<'h> Solver<'h, '_> {
         pushed
     }
 
-    pub(super) fn share_slots(&mut self, collection: Ty, iterator: Ty) {
-        let slots: Vec<_> = self.types.children(self.types.kind(iterator)).collect();
+    pub(super) fn share_slots(&mut self, collection: Ty, holder: Ty) {
+        let Some(layout) = self.types.layout(holder) else {
+            return;
+        };
+        let slots: Vec<_> = self.types.children(layout).collect();
         for arm in self.types.alternatives(collection).to_vec() {
             if self.types.object_of(arm).is_some() {
                 let mut slots = slots.iter().copied();

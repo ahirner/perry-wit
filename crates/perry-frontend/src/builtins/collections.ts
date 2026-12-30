@@ -224,7 +224,7 @@ function removeEntry<C, R, E>(collection: C, entries: R, entry: E): void {
     let write = 0;
     for (let read = 0; read < entries.length; read++) {
       const row = entries[read];
-      if (liveEntry(row)) { entries[write++] = row; }
+      if (row !== undefined && liveEntry(row)) { entries[write++] = row; }
     }
     entries.length = write;
     set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);

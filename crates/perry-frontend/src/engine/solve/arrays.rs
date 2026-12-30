@@ -87,14 +87,18 @@ impl<'h> Solver<'h, '_> {
         let elem_tys = (elements.iter())
             .map(|value| self.eval_expected(s, value, element))
             .collect::<Result<Vec<_>>>()?;
-        if elem_tys.contains(&Ty::BOTTOM) {
+        self.filled_array(s.inst, expr, &elem_tys)
+    }
+
+    fn filled_array(&mut self, inst: InstanceId, expr: &Expr, elements: &[Ty]) -> Result<Ty> {
+        if elements.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        for &et in &elem_tys {
-            self.mark_escaping_env(et);
+        for &element in elements {
+            self.mark_escaping_env(element);
         }
-        let array = self.created_array(s.inst, expr, Ty::BOTTOM)?;
-        self.push_values(s.inst, array, &elem_tys);
+        let array = self.created_array(inst, expr, Ty::BOTTOM)?;
+        self.push_values(inst, array, elements);
         Ok(array)
     }
 
@@ -115,17 +119,10 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         items: &'h [perry_hir::ir::ArrayElement],
     ) -> Result<Ty> {
-        let (mut joined, mut has_bottom) = (Ty::BOTTOM, false);
-        let mut functions = Vec::new();
+        let mut elements = Vec::with_capacity(items.len());
         for item in items {
-            let t = match item {
-                perry_hir::ir::ArrayElement::Expr(e) => {
-                    let v = self.eval_expr(s, e)?;
-                    if self.types.has_func(v) {
-                        functions.push((e, v, false));
-                    }
-                    v
-                }
+            elements.push(match item {
+                perry_hir::ir::ArrayElement::Expr(e) => self.eval_expr(s, e)?,
                 perry_hir::ir::ArrayElement::Hole => Ty::VOID,
                 perry_hir::ir::ArrayElement::Spread(Expr::Array(elems, _)) if elems.is_empty() => {
                     Ty::NEVER
@@ -133,26 +130,10 @@ impl<'h> Solver<'h, '_> {
                 perry_hir::ir::ArrayElement::Spread(e) => {
                     let input = self.eval_expr(s, e)?;
                     let input = self.as_list(input);
-                    let element = self.items_of(s.inst, input, e)?;
-                    if self.types.has_func(element) {
-                        functions.push((e, input, true));
-                    }
-                    element
+                    self.items_of(s.inst, input, e)?
                 }
-            };
-            has_bottom |= t == Ty::BOTTOM;
-            joined = self.types.join(joined, t);
+            });
         }
-        if has_bottom {
-            return Ok(Ty::BOTTOM);
-        }
-        if self.types.has_func(joined) {
-            let array = self.created_array(s.inst, expr, joined)?;
-            for (value, ty, spread) in functions {
-                self.push_argument(s.inst, array, value, ty, spread)?;
-            }
-            return Ok(array);
-        }
-        self.created_array(s.inst, expr, joined)
+        self.filled_array(s.inst, expr, &elements)
     }
 }

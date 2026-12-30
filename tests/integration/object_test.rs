@@ -447,6 +447,27 @@ export function run() {
 }
 "#,
         &[("run", &[], 0.0)],
+    )?;
+    assert_numbers(
+        r#"
+const steps = new Map([[2, () => 1]]);
+export function run(): number {
+    let sum = 0;
+    for (const [key, step] of steps) sum += key * step();
+    steps.forEach((step) => { sum += step(); });
+    return sum;
+}
+"#,
+        &[("run", &[], 3.0)],
+    )?;
+    assert_numbers(
+        r#"
+export function run(): number {
+    const mixed = [...JSON.parse("[1]"), () => 3, { step: () => 4 }];
+    return mixed[0] + mixed[1]() + mixed[2].step();
+}
+"#,
+        &[("run", &[], 8.0)],
     )
 }
 

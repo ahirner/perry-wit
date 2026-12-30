@@ -37,14 +37,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             rest = match self.shapes.specialization.instances.locals.element(rest) {
                 Some((element, rest)) => {
-                    let element_ty = self
-                        .declared_local(ctx, self.local_storage(element.id))?
-                        .carrier;
-                    let element_ty = crate::lower::coerce::admitting(
-                        ctx,
-                        element_ty,
-                        perry_mir::Absence::Undefined,
-                    );
+                    let element_ty = match self.local_storage(element.id) {
+                        Some(Storage::ErasedFunction { .. }) => None,
+                        storage => {
+                            let carrier = self.declared_local(ctx, storage)?.carrier;
+                            let undefined = perry_mir::Absence::Undefined;
+                            Some(crate::lower::coerce::admitting(ctx, carrier, undefined))
+                        }
+                    };
                     let done = self.condition(ctx, element.condition)?;
                     let available = self.choose(
                         ctx,
@@ -58,19 +58,30 @@ impl<'s> FunctionBuilder<'s, '_> {
                     )?;
                     let value = self.choose(
                         ctx,
-                        element_ty,
+                        element_ty.unwrap_or(done.get_type(ctx)),
                         available,
                         |b, ctx| {
-                            let value = b.expression_with(ctx, element.value, Some(element_ty))?;
+                            let value = match element_ty {
+                                Some(_) => b.expression_with(ctx, element.value, element_ty)?,
+                                None => {
+                                    b.discard_function_operand(ctx, element.value)?;
+                                    available
+                                }
+                            };
                             if let Some(advance) = element.advance {
                                 b.effect(ctx, advance)?;
                             }
                             Ok(value)
                         },
-                        |b, ctx| b.absent_literal(ctx, Absent::Undefined, Some(element_ty)),
+                        |b, ctx| match element_ty {
+                            Some(_) => b.absent_literal(ctx, Absent::Undefined, element_ty),
+                            None => Ok(available),
+                        },
                     )?;
-                    let binding = self.initialized_local(ctx, value);
-                    self.shapes.bindings.insert(element.id, binding)?;
+                    if element_ty.is_some() {
+                        let binding = self.initialized_local(ctx, value);
+                        self.shapes.bindings.insert(element.id, binding)?;
+                    }
                     let done = self.not(ctx, available);
                     let local = self.local_binding(ctx, element.done)?;
                     self.assign_local(ctx, local, done)?;

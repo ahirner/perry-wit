@@ -124,10 +124,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let rows = self.created(inst, site, rows);
                     let row = self.types.element_slot(rows)?;
                     self.private_rows.insert(row.index());
-                    let entry: Vec<_> = (self.types.children(self.types.kind(row)))
-                        .take(self.types.ty_slice(parameters).len())
-                        .collect();
-                    self.store_entry(collection, &entry);
+                    self.share_slots(collection, row);
                     Some(rows)
                 } else {
                     None

@@ -614,6 +614,20 @@ export function liveGrouping() {
  return 0;
 }
 
+export function deletedLists() {
+ const lists=new Map<string,number[]>();
+ for(let i=0;i<100;i++)lists.set(String(i),[i]);
+ const kept=lists.get('99');
+ for(let i=0;i<80;i++)if(!lists.delete(String(i)))return 1;
+ if(lists.size!==20 || lists.has('3') || kept===undefined)return 2;
+ kept.push(7);
+ if(lists.get('99')!==kept || lists.get('99')?.length!==2)return 3;
+ if([...lists.keys()][0]!=='80' || lists.delete('0'))return 4;
+ const groups=Map.groupBy([1,2,3],(value)=>value%2===0);
+ if(!groups.delete(true) || groups.size!==1 || groups.get(false)?.length!==2)return 5;
+ return 0;
+}
+
 export function unknownAbsence() {
  const values=new Map<string,unknown>();
  values.set('undefined',undefined);
@@ -867,6 +881,7 @@ export function widenedAlias(): number {
             ("weakKeys", &[], 0.0),
             ("intersectionOrder", &[], 0.0),
             ("liveGrouping", &[], 0.0),
+            ("deletedLists", &[], 0.0),
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
@@ -877,6 +892,25 @@ export function widenedAlias(): number {
             ("mixedValues", &[129.0], 0.0),
             ("widenedAlias", &[], 5.0),
         ],
+    )?;
+    assert_numbers(
+        r#"
+const absent = new Set<string | null>([null, null]);
+export function run(): number {
+    return absent.size * 10 + absent.symmetricDifference(absent).size;
+}
+"#,
+        &[("run", &[], 10.0)],
+    )?;
+    assert_numbers(
+        r#"
+const lists = new Map<string, number[]>();
+export function run(n: number): number {
+    lists.set("a", [n]);
+    return lists.delete("a") && lists.size === 0 ? 1 : 0;
+}
+"#,
+        &[("run", &[4.0], 1.0)],
     )
 }
 

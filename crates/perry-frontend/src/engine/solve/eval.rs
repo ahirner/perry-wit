@@ -332,24 +332,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.edit((inst, site), (array, base), edit, Some((item, value)));
     }
 
-    pub(super) fn push_argument(
-        &mut self,
-        inst: InstanceId,
-        target: Ty,
-        value: &Expr,
-        ty: Ty,
-        spread: bool,
-    ) -> Result<()> {
-        if spread {
-            if let Some(element) = self.iteration_of(inst, ty, value)?.element() {
-                self.infer_element_write(target, &[element]);
-            }
-        } else {
-            self.push_values(inst, target, &[ty]);
-        }
-        Ok(())
-    }
-
     pub(super) fn settled(&self, ty: Ty) -> Ty {
         let pending = (self.types.alternatives(ty).iter())
             .any(|&arm| self.types.kind(arm) == TyKind::Layout(Layout::Array(Ty::BOTTOM)));
