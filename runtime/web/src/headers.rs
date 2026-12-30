@@ -209,15 +209,23 @@ pub(crate) extern "C" fn web_headers_has(h: *mut u8, key: *mut u8) -> u32 {
     u32::from(headers(h).fields().any(|(name, _)| name == key))
 }
 
-/// The distinct names in ascending order.
+/// The names in ascending order, `set-cookie` once for each of its values.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_headers_names(h: *mut u8) -> *mut u8 {
     let mut last: &[u8] = &[];
+    let mut repeats = 0;
     perry_rt_sys::array(core::iter::from_fn(move || {
+        if repeats > 0 {
+            repeats -= 1;
+            return Some(from_bytes(last));
+        }
         last = fields(h)
             .map(|(name, _)| name)
             .filter(|name| *name > last)
             .min()?;
+        if last == b"set-cookie" {
+            repeats = fields(h).filter(|(name, _)| *name == last).count() - 1;
+        }
         Some(from_bytes(last))
     }))
 }

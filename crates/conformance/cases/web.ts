@@ -327,7 +327,10 @@ try {
   headers.forEach((value, name, all) => seen.push(name + value + (all === headers)));
   for (const [name, value] of headers) seen.push(name + value);
   console.log("header-lists", seen.join(), JSON.stringify([...headers.entries()]), [...headers.keys()].join(), [...headers.values()].join());
-  const sent = await new Response(headers.get("b")).arrayBuffer();
+  headers.forEach((_, name) => name === "a" && headers.append("aa", "4"));
+  for (const name of headers.keys()) headers.delete(name);
+  console.log("header-changes", [...headers].join());
+  const sent = await new Response("23").arrayBuffer();
   const asked = await new Request("https://example.test", { method: "POST", body: "é" }).arrayBuffer();
   console.log("body-buffers", sent.byteLength, new Uint8Array(asked).join(), sent instanceof ArrayBuffer);
   const silent = new ReadableStream<Uint8Array>();

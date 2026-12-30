@@ -139,17 +139,27 @@ export function headersAppend(this: unknown, name: string, value: string) { head
 export function headersSet(this: unknown, name: string, value: string) { headers_set(this, textOr(name, "undefined"), textOr(value, "undefined")); }
 export function headersDelete(this: unknown, name: string) { headers_delete(this, textOr(name, "undefined")); }
 export function headersGet(this: unknown, name: string) { return headers_get(this, textOr(name, "undefined")); }
-function headerRows(headers: Headers) {
-  const rows: [string, string][] = [];
-  for (const name of headers_names(headers)) {
-    const values = name === "set-cookie" ? headers_cookies(headers) : [headers_get(headers, name) ?? ""];
-    for (const value of values) rows.push([name, value]);
-  }
-  return rows;
+function headerRow(headers: Headers, index: number): [string, string] | undefined {
+  const names = headers_names(headers);
+  if (index >= names.length) return undefined;
+  const name = names[index];
+  if (name === "set-cookie") return [name, headers_cookies(headers)[index - names.indexOf(name)]];
+  return [name, headers_get(headers, name) ?? ""];
 }
-export function headersEntries(this: unknown) { return makeIterator(headerRows(this), "ArrayValues"); }
-export function headersKeys(this: unknown) { return makeIterator(headerRows(this).map(([name]) => name), "ArrayValues"); }
-export function headersValues(this: unknown) { return makeIterator(headerRows(this).map(([, value]) => value), "ArrayValues"); }
+function headerRows(source: unknown, column?: number) {
+  const headers: Headers = source;
+  return headerSteps(headers, column);
+}
+function* headerSteps(headers: Headers, column?: number) {
+  for (let index = 0; ; index++) {
+    const row = headerRow(headers, index);
+    if (row === undefined) return;
+    yield column === undefined ? row : row[column];
+  }
+}
+export function headersEntries(this: unknown) { return headerRows(this); }
+export function headersKeys(this: unknown) { return headerRows(this, 0); }
+export function headersValues(this: unknown) { return headerRows(this, 1); }
 export function headersForEach<F, S>(this: unknown, callback: F, self: S): void {
   const visit = callable(callback);
   for (const [name, value] of headerRows(this)) Reflect.apply(visit, self, [value, name, this]);
