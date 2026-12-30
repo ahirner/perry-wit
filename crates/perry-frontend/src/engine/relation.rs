@@ -116,3 +116,18 @@ impl InstanceId {
         }
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl OriginId {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==owner(refs@,self)))]
+    pub(crate) fn original(self, refs: &[Self]) -> Option<Self> {
+        let mut x = self;
+        let mut left = refs.len();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant step(refs@,x,left as nat)==owner(refs@,self),decreases left))]
+        while x.forwarded() {
+            left = left.checked_sub(1)?;
+            x = *refs.get(x.0.1 as usize)?;
+        }
+        Some(x)
+    }
+}

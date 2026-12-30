@@ -215,7 +215,7 @@ impl<'a> Instructions<'a> {
     spec fn body(self)->Summary { self.dispatch.code@[self.plan.template.index() as int] }
     pub(super) closed spec fn factory(self)->Option<(OriginId,crate::TemplateId,Self)> {
         let f=*self.dispatch.frames;
-        let home=match self.plan.receiver {Some(o)=>crate::packet::owner(f.origins@,o),None=>None};
+        let home=match self.plan.receiver {Some(o)=>crate::relation::owner(f.origins@,o),None=>None};
         match home {
             Some(OriginId((i,pc))) if self.body().environment@.len()>0 && f.groups@.contains_key(i)
                 && f.groups@[i]@.len()>0 && f.has(f.groups@[i]@[0])=>{

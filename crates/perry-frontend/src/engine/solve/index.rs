@@ -771,6 +771,60 @@ impl Index {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
         ensures old(self).same(*final(self)),
+            consensus(published(old(self)@,slot),names@,active@,out),
+            final(self).reads().len()<=old(self).reads().len()+published(old(self)@,slot).len()))]
+    pub(super) fn factory(
+        &mut self,
+        slot: Slot,
+        _types: &TypeTable,
+        names: &[OriginId],
+        active: &[bool],
+    ) -> Option<OriginId> {
+        let row = postings(&self.positions, Node::Slot(slot));
+        let mut found = None;
+        proof_decl! {let ghost owners=published(self@,slot).map_values(|f|live_origin(names@,active@,f));}
+        #[cfg_attr(verus_keep_ghost,verus_spec(invariant
+            self.valid(_types),old(self).same(*self),self.reads().len()==old(self).reads().len()+j,
+            found is Some ==> owners.take(j as int).contains(found),
+            forall |i:int| 0<=i<j && (#[trigger] owners[i]) is Some ==> owners[i]==found))]
+        for j in 0..row.len() {
+            let item = self.entries.read(row[j]);
+            let current = match item {
+                Fact::Publish(
+                    _,
+                    Datum::Value(Value {
+                        origin: Provenance::Object(alias),
+                        ..
+                    }),
+                ) => match alias.original(names) {
+                    Some(o) if (o.0.0 as usize) < active.len() && active[o.0.0 as usize] => Some(o),
+                    _ => None,
+                },
+                _ => None,
+            };
+            proof_decl! {assert(current==owners[j as int]);}
+            if let Some(o) = current {
+                if matches!(found,Some(other) if other!=o) {
+                    proof_decl! {
+                        let ghost k=owners.take(j as int).lemma_contains_to_index(found);
+                        assert(owners[k]==found && owners.contains(current));
+                    }
+                    return None;
+                }
+                found = current;
+            }
+        }
+        proof_decl! {
+            assert(owners.take(owners.len() as int) =~= owners);
+            assert forall |id:OriginId| #[trigger] owners.contains(Some(id)) implies found==Some(id) by {
+                owners.lemma_contains_to_index(Some(id));
+            }
+        }
+        found
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>requires old(self).valid(_types),
+        ensures old(self).same(*final(self)),
             out==evidence(published(old(self)@,slot)),
             final(self).reads().len()==old(self).reads().len()+if published(old(self)@,slot).len()==1 {1int} else {0int}))]
     pub(super) fn elements(&mut self, slot: Slot, _types: &TypeTable) -> Evidence {

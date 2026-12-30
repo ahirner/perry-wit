@@ -1,6 +1,15 @@
 use vstd::prelude::*;
 
 verus! {
+pub(super) open spec fn step(p:Seq<OriginId>,x:OriginId,n:nat)->Option<OriginId>
+    decreases n
+{
+    if !x.forwarded() {Some(x)}
+    else if n==0 || x.0.1>=p.len() {None}
+    else {step(p,p[x.0.1 as int],(n-1) as nat)}
+}
+pub(super) open spec fn owner(p:Seq<OriginId>,x:OriginId)->Option<OriginId> {step(p,x,p.len())}
+
 type Env<T> = spec_fn(Place) -> T;
 
 impl InstanceId {

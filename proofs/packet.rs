@@ -1,4 +1,5 @@
 verus! {
+use crate::relation::{step,owner};
 use vstd::std_specs::hash::hash_map_inv;
 impl View for PortId {type V=Self;open spec fn view(&self)->Self{*self}}
 impl View for Payload {type V=Self;open spec fn view(&self)->Self{*self}}
@@ -161,13 +162,6 @@ spec fn indexed(m:Atoms)->bool {
     &&& forall |i:Atom| m.contains_key(i) ==> #[trigger] m[i]<m.len()
     &&& forall |i:Atom,j:Atom| m.contains_key(i) && m.contains_key(j) && #[trigger] m[i]==#[trigger] m[j] ==> i==j
 }
-pub(super) open spec fn step(p:Objects,x:OriginId,n:nat)->Option<OriginId>
-    decreases n
-{
-    if !x.forwarded() {Some(x)}
-    else if n==0 || x.0.1>=p.len() {None}
-    else {step(p,p[x.0.1 as int],(n-1) as nat)}
-}
 spec fn resolved(p:Objects,n:nat)->Set<int>{
     vstd::set_lib::set_int_range(0,p.len() as int).filter(|i:int|n>0 && step(p,p[i],(n-1) as nat).is_some())
 }
@@ -196,7 +190,6 @@ proof fn gain(p:Objects,n:nat,x:OriginId)
     }
     vstd::set_lib::lemma_len_subset(a.insert(i),b);
 }
-pub(super) open spec fn owner(p:Objects,x:OriginId)->Option<OriginId> {step(p,x,p.len())}
 pub(super) proof fn relay(p:Objects,x:OriginId)
     requires x.forwarded(),x.0.1<p.len()
     ensures owner(p,x)==owner(p,p[x.0.1 as int])

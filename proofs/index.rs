@@ -20,7 +20,7 @@ type Row=Seq<Fact>;
 pub(super) open spec fn live_origin(names:Seq<OriginId>,active:Seq<bool>,f:Fact)->Option<OriginId> {
     match f {
         Fact::Publish(_,Datum::Value(Value{origin:Provenance::Object(alias),..}))=>
-            match crate::packet::owner(names,alias){
+            match crate::relation::owner(names,alias){
                 Some(id) if id.0.0<active.len() && active[id.0.0 as int]=>Some(id),_=>None,
             },
         _=>None,

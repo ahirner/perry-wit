@@ -218,13 +218,16 @@ fn frame<I: Interner>(
         };
         let (observed, plan) = index.select(at, t, need, prior, checks, render)?;
         if j == 0 {
-            if let Evidence::One(Value {
-                origin: Provenance::Object(id),
-                ..
-            }) = observed
-            {
-                receiver = Some(id);
-            }
+            receiver = match observed {
+                Evidence::One(Value {
+                    origin: Provenance::Object(id),
+                    ..
+                }) => Some(id),
+                Evidence::Mixed if !summary.environment.is_empty() => {
+                    index.factory(at, t, origins, &d.frames.active)
+                }
+                _ => None,
+            };
         }
         proof_decl! {
             assert(at==node.at(old(index)@,d,j as u32));
@@ -334,6 +337,7 @@ impl Transfer {
             &&& final(self).valid(d.types) && old(self).handoff::<I>(d,v,roots)
         }
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn plan<I: Interner>(
         &mut self,
         d: &Dispatch<'_>,
