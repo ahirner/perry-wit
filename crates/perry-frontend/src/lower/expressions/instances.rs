@@ -511,16 +511,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     Some(context)
                         if !(dynamic_aggregate || self.shapes.types.source.is_promise_ty(ty))
-                            && matches!(
-                                Kind::of(ctx, present_type(ctx, context)),
+                            && match Kind::of(ctx, present_type(ctx, context)) {
                                 Some(
-                                    Kind::Record
-                                        | Kind::Callable
-                                        | Kind::Variant
-                                        | Kind::ValueUnion
-                                        | Kind::Array
-                                )
-                            ) =>
+                                    Kind::Record | Kind::Callable | Kind::Variant | Kind::Array,
+                                ) => true,
+                                // A copy takes the layout of its own fields.
+                                Some(Kind::ValueUnion) => !spread,
+                                _ => false,
+                            } =>
                     {
                         context
                     }

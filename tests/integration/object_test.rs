@@ -220,6 +220,17 @@ export function run(n: number): number {
 }
 "#,
         &[("run", &[1.], 0.), ("run", &[0.], 6.)],
+    )?;
+    assert_numbers(
+        r#"
+const base = { a: 1 };
+export function run(n: number): number {
+    const item: { slot: number | { a: number, b: string } } = { slot: n };
+    item.slot = { ...base, b: "xyz" };
+    return typeof item.slot === "number" ? -1 : item.slot.a + item.slot.b.length;
+}
+"#,
+        &[("run", &[7.], 4.)],
     )
 }
 
