@@ -6,6 +6,7 @@ impl View for Agenda {
     closed spec fn view(&self)->Facts { ISet::new(|x:Fact| self.pending@.contains(x)) }
 }
 impl Agenda {
+    pub(super) proof fn scope(self) ensures self@==crate::fact::facts(self.pending@) {}
     pub(super) open spec fn size(self)->nat { self.pending@.len() }
 }
 
@@ -148,65 +149,61 @@ impl Effect {
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
         }
     }
-    pub(super) open spec fn additional(self,b:InstanceId,i:int)->(Option<Fact>,Option<Fact>) {
-        use crate::site::Sequence;
-        use crate::body::Suspension;
-        if let Effect::Resume(x,s,_)=self {
-            let rule=if s is Await || s is Forward {
+    pub(super) open spec fn batch(self,b:InstanceId,i:int)->Seq<Fact> {
+        use crate::{site::Sequence,body::Suspension};
+        use Fact::*;
+        let id=OriginId((b.0,i as u32));
+        let at=|r|b.at(r);
+        match self {
+            Effect::Control(crate::body::Branch::Protect(r))=>seq![Publish(at(r),Datum::Value(Value::dynamic(Provenance::Open)))],
+            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>seq![],
+            Effect::Resume(x,s,r) if s is Await || s is Forward=>{
                 let h=match s {Suspension::Await(h)=>h,_=>None};
-                Fact::Consume(b.at(x),Use::Resume(Selector::Rejected,(b.env())(Place::Exception(h))))
-            } else {
-                Fact::Site(Access{object:Object::Local(OriginId((b.0,i as u32))),port:Port::Write(b.at(x)),
-                    property:if s is Reject {Selector::Rejected} else {Selector::Fulfilled}})
-            };
-            (Some(rule),None)
-        } else if let Effect::Compute(Expression::Update(_,src,before),_)=self {
-            (Some(Fact::Consume(b.at(src),Use::Unary(Apply::Numeric,b.at(before)))),None)
-        } else if let Effect::Access(m)=self {
-            let r=m.bind(b);
-            let result=match r.edit.status() { Some(x)=>Some(Fact::Publish(x,Datum::Value(Value::scalar(Ty::BOOLEAN)))),None=>None };
-            let implicit=match (r.edit.port(),r.edit.sequence(),r.key) {
-                (Port::Read(x),Some(Sequence::Each(_)),_)=>Some(Use::Builtin(Property::Index,x)),
-                (Port::Read(x),None,Key::Fixed(k)) if r.edit.part()==Part::Data && (k is Field || k is Item)=>Some(Use::Builtin(k,x)),
-                (Port::Read(x),None,Key::Computed(_)) if r.edit.part()==Part::Data=>Some(Use::Builtin(Property::Index,x)),
-                (Port::Write(_),None,Key::Computed(_)) if r.edit.part()==Part::Data=>Some(Use::Select(r.key,Part::Gap,Port::Write(UNDEFINED))),
-                _=>None,
-            };
-            (result,match implicit{Some(u)=>Some(Fact::Consume(r.owner(),u)),_=>None})
-        } else {(None,None)}
+                seq![Consume(at(x),Use::Resume(Selector::Rejected,(b.env())(Place::Exception(h)))),
+                    Consume(at(x),Use::Resume(Selector::Fulfilled,at(r)))]
+            },
+            Effect::Resume(x,s,r)=>{
+                let property=if s is Reject {Selector::Rejected} else {Selector::Fulfilled};
+                seq![Site(Access{object:Object::Local(id),port:Port::Write(at(x)),property}),
+                    if s is Resolve {Consume(at(x),Use::Resolve(id,at(r)))}
+                    else {Publish(at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))}]
+            },
+            Effect::Callable(x,y)=>seq![Consume(at(x),Use::Callable(at(y)))],
+            Effect::Compute(e,r)=>{
+                let result=Fact::calculate(b,e,r);
+                if let Expression::Update(_,x,y)=e {seq![Consume(at(x),Use::Unary(Apply::Numeric,at(y))),result]}
+                else {seq![result]}
+            },
+            Effect::Gather(_,x,y)=>seq![Consume(at(x),Use::Copy(at(y)))],
+            Effect::Counter(_,k,r)=>seq![Consume(at(k.1),Use::Unary(Apply::Counter(k.0),at(r)))],
+            Effect::Copy(x,y)=>seq![Consume(at(x),Use::Copy((b.env())(y)))],
+            Effect::Literal(r,x)=>seq![Publish(at(r),Datum::Value(x))],
+            Effect::Allocate(r,ty)=>seq![Publish(at(r),Datum::Value(Value{ty,origin:Provenance::Object(id)}))],
+            Effect::Access(m)=>{
+                let r=m.bind(b);
+                let status=match r.edit.status() {
+                    Some(x)=>seq![Publish(x,Datum::Value(Value::scalar(Ty::BOOLEAN)))],
+                    None=>seq![],
+                };
+                let edge=|u|Consume(r.owner(),u);
+                let implicit=match (r.edit.port(),r.edit.sequence(),r.key) {
+                    (Port::Read(x),Some(Sequence::Each(_)),_)=>seq![edge(Use::Builtin(Property::Index,x))],
+                    (Port::Read(x),None,Key::Fixed(k)) if r.edit.part()==Part::Data && (k is Field || k is Item)=>seq![edge(Use::Builtin(k,x))],
+                    (Port::Read(x),None,Key::Computed(_)) if r.edit.part()==Part::Data=>seq![edge(Use::Builtin(Property::Index,x))],
+                    (Port::Write(_),None,Key::Computed(_)) if r.edit.part()==Part::Data=>seq![edge(Use::Select(r.key,Part::Gap,Port::Write(UNDEFINED)))],
+                    _=>seq![],
+                };
+                status+implicit+seq![select(r)]
+            },
+        }
     }
-    spec fn weight(self)->nat {
-        let (x,y)=self.additional(InstanceId(0),0);
-        self.primary(InstanceId(0),0).is_some() as nat+x.is_some() as nat+y.is_some() as nat
-    }
+    spec fn weight(self)->nat {self.batch(InstanceId(0),0).len()}
     pub(super) open spec fn produces(self,b:InstanceId,i:int,f:Fact)->bool {
-        let (x,y)=self.additional(b,i);
-        self.primary(b,i)==Some(f) || x==Some(f) || y==Some(f)
+        let xs=self.batch(b,i);
+        xs.len()>0 && (xs.last()==f || xs.drop_last().contains(f))
     }
     spec fn requires_at(self,b:InstanceId,i:int,z:Facts)->bool {
-        let (x,y)=self.additional(b,i);
-        let holds=|o:Option<Fact>| o matches Some(f) ==> z.contains(f);
-        holds(self.primary(b,i)) && holds(x) && holds(y)
-    }
-    pub(super) open spec fn primary(self,b:InstanceId,i:int)->Option<Fact> {
-        match self {
-            Effect::Control(crate::body::Branch::Protect(r))=>Some(Fact::Publish(b.at(r),Datum::Value(Value::dynamic(Provenance::Open)))),
-            Effect::Control(_)|Effect::Invoke(_)|Effect::CheckBinding(_)=>None,
-            Effect::Resume(x,s,r)=>Some({
-                let id=OriginId((b.0,i as u32));
-                if s is Await || s is Forward {Fact::Consume(b.at(x),Use::Resume(Selector::Fulfilled,b.at(r)))}
-                else if s is Resolve {Fact::Consume(b.at(x),Use::Resolve(id,b.at(r)))}
-                else {Fact::Publish(b.at(r),Datum::Value(Value{ty:Ty::PENDING,origin:Provenance::Object(id)}))}
-            }),
-            Effect::Callable(x,y)=>Some(Fact::Consume(b.at(x),Use::Callable(b.at(y)))),
-            Effect::Compute(e,r)=>Some(Fact::calculate(b,e,r)),
-            Effect::Gather(_,x,y)=>Some(Fact::Consume(b.at(x),Use::Copy(b.at(y)))),
-            Effect::Counter(_,k,r)=>Some(Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r)))),
-            Effect::Copy(x,y)=>Some(Fact::Consume(b.at(x),Use::Copy((b.env())(y)))),
-            Effect::Access(m)=>Some(select(m.bind(b))),
-            Effect::Literal(r,x)=>Some(Fact::Publish(b.at(r),Datum::Value(x))),
-            Effect::Allocate(r,ty)=>Some(Fact::Publish(b.at(r),Datum::Value(Value{ty,origin:Provenance::Object(OriginId((b.0,i as u32)))}))),
-        }
+        crate::fact::facts(self.batch(b,i))<=z
     }
 }
 pub(super) open spec fn valid(e:Seq<Effect>,n:nat)->bool {

@@ -92,41 +92,47 @@ impl Default for Transfer {
 impl Transfer {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(self).start(types),
-        ensures old(self).saturated(*final(self),*old(q),types),old(self).informs(*final(self)),final(self).start(types),final(q).size()==0,
+        ensures old(self).saturated(*final(self),*old(q),*final(q),types),old(self).informs(*final(self)),final(self).start(types),final(q).size()==0,
             crate::fact::solution(types,old(self).facts().union(old(q)@),final(self).facts())
     ))]
     pub(super) fn finish(&mut self, q: &mut Agenda, types: &TypeTable) {
+        let mut i = self.index.seed(&q.pending, types);
+        q.pending.clear();
         proof_decl! {
-            let ghost start=old(self).facts().union(old(q)@);
+            let ghost system=rules(types);
+            old(q).scope();
+            let ghost start=old(self).index.cut(old(q).pending@);
+            crate::index::legal(types);
+            system.start(start,self.index.log());
+            assert(self.history().take(i as int) =~= old(self).history());
         }
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant self.valid(types),frontier(types,start,self.facts(),q@),old(self).informs(*self),old(self).cost(*self,old(q).size(),q.size(),types),
-            decreases usize::MAX-self.index@.len(),q.size()
+            invariant self.index.through(types,i as int),self.ready.sound(),i<=self.history().len(),
+                system.progress(start,self.index.log(),i as int),old(self).notified(*self,self.history().take(i as int)),
+            decreases usize::MAX-i
         ))]
-        while let Some(a) = q.take() {
-            proof_decl! {
-                let ghost h=*self;
-                let ghost tail=*q;
-            }
+        while i < self.index.len() {
+            proof_decl! { let ghost h=*self; }
+            let (a, _visited) = self.index.record(i, types);
             #[cfg(test)]
-            if matches!(a, Fact::Publish(_, Datum::Value(_)) | Fact::Declare(..)) {
-                self.offers += 1;
+            if matches!(a, Fact::Site(_)) {
+                self.probes += _visited;
             }
-            if let Some(_visited) = self.index.record(a, q, types) {
-                #[cfg(test)]
-                if matches!(a, Fact::Site(_)) {
-                    self.probes += _visited;
+            if let Some((node, _)) = a.relation() {
+                if let Some(readers) = self.readers.get(&node.bucket()) {
+                    notify(&mut self.ready, readers);
                 }
-                if let Some((node, _)) = a.relation() {
-                    if let Some(readers) = self.readers.get(&node.bucket()) {
-                        notify(&mut self.ready, readers);
+            }
+            proof_decl! {
+                let ghost p=h.history().take(i as int);
+                let ghost z=self.history().take(i+1);
+                assert(z =~= p.push(a));
+                assert(old(self).history().is_prefix_of(z));
+                assert(!old(self).facts().contains(a)) by {
+                    if old(self).facts().contains(a) {
+                        let j=old(self).history().index_of(a);assert(self.history()[j]==a);
                     }
                 }
-                proof_decl! { assert(self.index@.drop_last() =~= h.index@);
-                assert(old(self).index@.is_prefix_of(self.index@)); }
-            }
-            proof_decl! {
-                assert(self.facts() =~= h.facts().insert(a));
                 assert forall |r:Reader| #[trigger] self.ready@.contains(r) && !old(self).ready@.contains(r)
                     implies exists |f:Fact| #[trigger] old(self).causes(*self,r,f) by {
                     if h.ready@.contains(r) {
@@ -134,13 +140,25 @@ impl Transfer {
                         assert(old(self).causes(*self,r,f));
                     } else {assert(old(self).causes(*self,r,a));}
                 }
-                advance(types,start,h.facts(),a,tail@,q@);
+                system.advance(start,h.index.log(),self.index.log(),i as int,_visited);
             }
+            i += 1;
+        }
+        #[cfg(test)]
+        {
+            self.offers = self.index.offers;
         }
         proof_decl! {
-            assert(self.facts().union(ISet::empty()) =~= self.facts());
+            self.index.drained(types);
+            self.index.finite(types);
+            system.finish(start,self.index.log());
+            assert forall |z:Facts| #[trigger] closed(types,z) implies (start.all()<=z <==> self.facts()<=z) by {
+                assert(system.closed(z));
+            }
+            assert forall |a:Fact,b:Fact,c:Fact| self.facts().contains(a) && self.facts().contains(b)
+                && #[trigger] crate::fact::interaction(types,a,b,c) implies self.facts().contains(c)
+                by {assert((system.yields)(a,b,c));}
             crate::fact::finish(types,old(self).facts(),old(q)@,self.facts());
-            crate::index::owned(self.index,types,old(self).index@.len() as int);
         }
     }
 
@@ -417,16 +435,11 @@ impl Transfer {
     }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(ensures final(ready)@==old(ready)@.union(readers@.to_iset()),old(ready)@<=final(ready)@,old(ready).sound()==>final(ready).sound(),forall |r:Reader| #[trigger] readers@.contains(r)==>final(ready)@.contains(r)))]
+#[cfg_attr(verus_keep_ghost,verus_spec(ensures final(ready)@==old(ready)@.union(readers@.to_iset()),old(ready).sound()==>final(ready).sound()))]
 fn notify(ready: &mut Worklist<Reader>, readers: &[Reader]) {
-    #[cfg_attr(verus_keep_ghost,verus_spec(invariant ready@==old(ready)@.union(readers@.take(i as int).to_iset()),old(ready)@<=ready@,old(ready).sound()==>ready.sound(),forall |j:int| 0<=j<i ==> ready@.contains(#[trigger] readers@[j])))]
+    #[cfg_attr(verus_keep_ghost,verus_spec(invariant ready@==old(ready)@.union(readers@.take(i as int).to_iset()),old(ready).sound()==>ready.sound()))]
     for i in 0..readers.len() {
         ready.insert(readers[i]);
-        proof_decl! {
-            let ghost p=readers@.take(i as int);
-            assert(readers@.take(i+1) =~= p.push(readers@[i as int]));
-            assert(ready@ =~= old(ready)@.union(p.push(readers@[i as int]).to_iset()));
-        }
     }
 }
 
@@ -462,22 +475,26 @@ impl Candidates {
         origins: Vec<crate::engine::relation::OriginId>,
         groups: HashMap<u32, Vec<InstanceId>>,
     ) -> Bodies {
-        let leaders = self.partition();
+        let mut positions = self.partition();
+        proof_decl! { let ghost leaders=positions@; }
         let plans = self.items;
-        let mut positions = Vec::with_capacity(plans.len());
         let mut unique = Vec::new();
+        let mut i = 0;
         #[cfg_attr(verus_keep_ghost,verus_spec(it=>invariant
-            it.iter.obeys_prophetic_iter_laws(),it.seq()==plans@,positions@.len()==it.index@,
-            picks(plans@,leaders@,positions@,unique@)
+            it.iter.obeys_prophetic_iter_laws(),it.seq()==plans@,i==it.index@,
+            picks(plans@,leaders,positions@,unique@,i as int),
+            forall |j:int| i<=j<plans@.len() ==> #[trigger] positions@[j]==leaders[j]
         ))]
         for candidate in plans {
-            let i = positions.len();
-            if leaders[i] == i {
-                positions.push(unique.len());
+            let leader = positions[i];
+            positions[i] = if leader == i {
+                let rank = unique.len();
                 unique.push(candidate);
+                rank
             } else {
-                positions.push(positions[leaders[i]]);
-            }
+                positions[leader]
+            };
+            i += 1;
         }
         let out = Bodies {
             origins,
@@ -485,7 +502,7 @@ impl Candidates {
             plans: unique,
             positions,
         };
-        proof_decl! { self.project(leaders@,out); }
+        proof_decl! { self.project(leaders,out); }
         out
     }
 }

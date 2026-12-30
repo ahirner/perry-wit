@@ -2,16 +2,12 @@ use vstd::std_specs::hash::hash_map_inv;
 verus! {
 use crate::site::Route;
 use crate::root::RegisterPlan;
-use crate::fact::{Facts,advance,closed,frontier,incremental,facts};
+use crate::fact::{Facts,closed,incremental,facts};
 broadcast use {crate::index::distinct,crate::index::unrelated,crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_filter_push,Seq::<_>::lemma_filter_len_push,Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len};
 type History=Seq<Fact>;
 use crate::index::chooses;
 use crate::contexts::{Context,derived};
-use crate::index::{partners,deliveries};
-spec fn work(t:&TypeTable,s:History,success:bool)->nat {
-    crate::law::total(crate::law::arrivals(s),|a:(History,Fact)|
-        if success {deliveries(a.0,a.1,t)} else {partners(a.0,a.1,t).len()})
-}
+use crate::index::rules;
 pub(super) open spec fn listeners(m:Map<Bucket,Vec<Reader>>)->ISet<(Node,Reader)> {
     ISet::new(|x:(Node,Reader)|m.contains_key(x.0.bucket()) && m[x.0.bucket()]@.contains(x.1))
 }
@@ -30,12 +26,6 @@ impl Transfer {
         &&& self.ready.sound() && self.index.valid(t) && hash_map_inv(&self.readers)
         &&& forall |k:Bucket| self.readers@.contains_key(k) ==> (#[trigger] self.readers@[k])@.no_duplicates()
     }
-    spec fn cost(self,z:Self,budget:nat,remaining:nat,t:&TypeTable)->bool {
-        let extra=z.index.reads().len()+work(t,self.index@,false)-self.index.reads().len()-work(t,z.index@,false);
-        &&& self.index@.is_prefix_of(z.index@)
-        &&& z.index.probes()+work(t,self.index@,true)+remaining==self.index.probes()+work(t,z.index@,true)+budget
-        &&& extra==0
-    }
     pub(super) open spec fn pending(self)->ISet<Reader>{self.ready@}
     pub(super) open spec fn jobs(self)->nat{self.ready.order().len()}
     pub(super) open spec fn at(self,i:Slot)->Evidence{crate::index::evidence(crate::index::published(self.history(),i))}
@@ -48,25 +38,26 @@ impl Transfer {
     pub(super) open spec fn listens(self,i:Node,r:Reader)->bool {
         self.watchers().contains((i,r))
     }
-    pub(super) open spec fn alerts(self,z:Self)->bool {
+    pub(super) open spec fn alerts(self,z:Self,h:History)->bool {
         forall |i:Node,r:Reader| #[trigger] self.listens(i,r) ==>
-            z.listens(i,r) && (z.pending().contains(r) || crate::index::history(self.history(),i)==crate::index::history(z.history(),i))
+            z.listens(i,r) && (z.pending().contains(r) || crate::index::history(self.history(),i)==crate::index::history(h,i))
     }
     pub(super) open spec fn causes(self,z:Self,r:Reader,f:Fact)->bool {
         !self.facts().contains(f) && z.facts().contains(f) &&
             (crate::index::owner(f) matches Some(n) && self.watchers().contains((n,r)))
     }
-    pub(super) open spec fn informs(self,z:Self)->bool {
-        self.alerts(z) && self.readers==z.readers && self.ready@<=z.ready@
-            && self.history().is_prefix_of(z.history())
-            && (self.history()==z.history() ==> self.ready==z.ready)
+    pub(super) open spec fn informs(self,z:Self)->bool { self.notified(z,z.history()) }
+    pub(super) open spec fn notified(self,z:Self,h:History)->bool {
+        self.alerts(z,h) && self.readers==z.readers && self.ready@<=z.ready@
+            && self.history().is_prefix_of(h)
+            && (self.history()==h ==> self.ready==z.ready)
             && (forall |r:Reader| #[trigger] z.ready@.contains(r) ==> self.ready@.contains(r)
                 || (exists |f:Fact| #[trigger] self.causes(z,r,f)))
     }
     pub(super) open spec fn start(self,t:&TypeTable)->bool { self.valid(t) && closed(t,self.facts()) }
-    pub(super) closed spec fn saturated(self,z:Self,q:Agenda,t:&TypeTable)->bool {
-        z.valid(t) && self.informs(z) && self.cost(z,q.size(),0,t) && incremental(t,self.facts(),q@,z.facts())
-            && crate::index::once(z.index@,t,self.index@.len() as int)
+    pub(super) closed spec fn saturated(self,z:Self,q:Agenda,r:Agenda,t:&TypeTable)->bool {
+        z.valid(t) && self.informs(z) && incremental(t,self.facts(),q@,z.facts()) &&
+            r.size()==0 && rules(t).saturated(self.index.cut(q.pending@),z.index.log())
     }
     pub(super) open spec fn scheduled(self,z:Self,out:Option<Reader>)->bool {
         self.index==z.index && self.readers==z.readers && z.ready.sound() && self.ready.fifo(z.ready,out)
@@ -163,17 +154,18 @@ impl Observations {
     }
 }
 use crate::instances::{Shapes,live,Viewpoint,Label,observations};
-    spec fn picks(a:Shapes,c:Seq<usize>,p:Seq<usize>,v:Seq<FramePlan>)->bool {
-        &&& forall |k:int| 0<=k<v.len() ==> {
-            let b=#[trigger] v[k];
-            let i=b.owner.0 as int;
-            i<p.len() && live(a,i) && p[i]==k && c[i]==i && a[i]==b
-        }
-        &&& forall |i:int| live(a,i) && i<p.len() ==> {
-            let j=#[trigger] p[i] as int;
-            j<v.len() && v[j].owner.0==c[i] && p[c[i] as int]==j
-        }
+spec fn picks(a:Shapes,c:Seq<usize>,p:Seq<usize>,v:Seq<FramePlan>,n:int)->bool {
+    &&& p.len()==a.len()
+    &&& forall |k:int| live(v,k) ==> {
+        let b=#[trigger] v[k];
+        let i=b.owner.0 as int;
+        i<n && p[i]==k && c[i]==i && a[i]==b
     }
+    &&& forall |i:int| 0<=i<n ==> {
+        let j=#[trigger] p[i] as int;
+        j<v.len() && v[j].owner.0==c[i] && p[c[i] as int]==j
+    }
+}
 impl Bodies {
     spec fn system(self)->crate::law::System<int,int,Option<Label>> {
         observations(self.positions@.len(),|i:int|self.chosen(InstanceId(i as u32)))
@@ -184,6 +176,13 @@ impl Bodies {
     pub(super) closed spec fn compact(self)->bool {
         crate::requests::linear(self.bodies())
     }
+    spec fn preserves(self,a:Shapes,id:InstanceId)->bool {
+        let i=id.0 as int;
+        let p=self.chosen(id);
+        &&& self.has(id) && p.template==a[i].template && p.layout()==a[i].layout()
+        &&& self.system().view(i)==observations(a.len(),|j:int|a[j]).view(i)
+        &&& p.observation(self.positions@)==a[i].observation(self.positions@)
+    }
     spec fn represents(self,a:Shapes)->bool {
         &&& self.positions@.len()==a.len()
         &&& forall |k:int| live(self.plans@,k) ==> {
@@ -191,19 +190,13 @@ impl Bodies {
             let i=b.owner.0 as int;
             live(a,i) && self.positions@[i]==k && a[i]==b
         }
-        &&& forall |id:InstanceId| id.0<a.len() ==> {
-            let i=id.0 as int;
-            let p=#[trigger] self.chosen(id);
-            &&& self.has(InstanceId(i as u32)) && p.template==a[i].template && p.layout()==a[i].layout()
-            &&& self.system().view(i)==observations(a.len(),|j:int|a[j]).view(i)
-            &&& p.observation(self.positions@)==a[i].observation(self.positions@)
-        }
+        &&& forall |id:InstanceId| id.0<a.len() ==> #[trigger] self.preserves(a,id)
     }
 }
 impl Candidates {
     proof fn project(self,c:Seq<usize>,v:Bodies)
         requires self.graph(),self.items@.len()<=u32::MAX,self.stable(c),v.positions@.len()==self.items@.len(),
-            picks(self.items@,c,v.positions@,v.plans@)
+            picks(self.items@,c,v.positions@,v.plans@,self.items@.len() as int)
         ensures v.represents(self.items@),v.compact()
     {
         let a=self.items@;
@@ -215,7 +208,6 @@ impl Candidates {
             if live(a,i) {
                 let x=a[i];
                 let y=v.chosen(InstanceId(j as u32));
-                assert(v.positions@[j]<v.plans@.len());
                 assert(y==a[c[j] as int]);
                 assert(self.key(c,i)==self.key(c,c[j] as int));
                 assert(x.observation(c).len()==x.calls@.len() && y.observation(c).len()==y.calls@.len());
@@ -225,19 +217,11 @@ impl Candidates {
             }
         }
         m.equivalent(n,r);
-        assert forall |id:InstanceId| id.0<a.len() implies {
+        assert forall |id:InstanceId| id.0<a.len() implies #[trigger] v.preserves(a,id) by {
             let i=id.0 as int;
-            let p=#[trigger] v.chosen(id);
-            &&& v.has(InstanceId(i as u32)) && p.template==a[i].template && p.layout()==a[i].layout()
-            &&& m.view(i)==n.view(i)
-            &&& p.observation(v.positions@)==a[i].observation(v.positions@)
-        } by {
-            let i=id.0 as int;
-            assert(v.positions@[i]<v.plans@.len());
             assert(r(i,i));
             let x=a[i];
             let y=v.chosen(id);
-            assert(self.key(c,i)==self.key(c,c[i] as int));
             assert(y.observation(v.positions@) =~= x.observation(v.positions@)) by {
                 assert forall |j:int| live(x.calls@,j) implies
                     v.positions@[#[trigger] x.calls@[j] as int]==v.positions@[y.calls@[j] as int] by {
@@ -252,9 +236,7 @@ impl Candidates {
                 #[trigger] ys[i]!=#[trigger] ys[j] by {
                 let u=v.plans@[i].owner.0 as int;
                 let w=v.plans@[j].owner.0 as int;
-                assert(c[u]!=c[w]);
                 assert(r(u,u) && r(w,w));
-                assert(self.view_at(u)==ys[i].1 && self.view_at(w)==ys[j].1);
             }
         }
         crate::requests::charge_once(ys);
@@ -317,22 +299,12 @@ impl Transfer {
         ensures (Emission{frames:&b,code:d.code,types:d.types}).ready(),self.handoff::<I>(d,b,roots)
     {
         let e=Emission{frames:&b,code:d.code,types:d.types};
-        assert forall |l:int| live(b.plans@,l) implies {
-            let v=#[trigger] b.plans@[l];
-            let j=v.owner.0 as int;
-            &&& v.aligned(&e) && b.positions@[j]==l && v.safe(b.positions@.len())
-            &&& v.template.index()<d.code@.len() && v.calls@.len()==d.code@[v.template.index() as int].calls@.len() && d.code@[v.template.index() as int].defined()
-        } by {
+        assert forall |l:int| live(b.plans@,l) implies (#[trigger] b.plans@[l]).aligned(&e) by {
             let j=b.plans@[l].owner.0 as int;
-            let u=w.nodes@[j].actor.0 as int;
-            assert(ps[j]==b.plans@[l]);
-            assert(w.nodes@[j].basis(d));
-            assert(d.frames.items@[u].index()<d.code@.len());
-            assert(d.code@[ps[j].template.index() as int]==d.summary(u));
-            assert(ps[j].aligned(&e));
+            assert(ps[j]==b.plans@[l] && w.nodes@[j].basis(d));
         }
         assert forall |id:InstanceId| id.0<b.positions@.len() implies #[trigger] b.has(id) by {
-            assert(b.chosen(id).template==ps[id.0 as int].template);
+            assert(b.preserves(ps,id));
         }
         assert(e.ready());
         assert forall |u:u32,j:usize| u<ps.len() && j<ps[u as int].calls@.len() implies
@@ -340,18 +312,11 @@ impl Transfer {
             let i=u as int;
             let x=w.nodes@[i].actor;
             let v=InstanceId(ps[i].calls@[j as int] as u32);
-            let k=v.0 as int;
-            assert(ps[i].calls@[j as int]==k);
             let start=b.chosen(InstanceId(u));
-            assert(ps[i].layout()==start.layout());
+            assert(b.preserves(ps,InstanceId(u)) && b.preserves(ps,v));
             assert(ps[i].observation(b.positions@)[j as int]==start.observation(b.positions@)[j as int]);
-            assert(w.nodes@[k].key(self.index@,d)==d.request(self.index@,x,j,ps[i].layout().1));
+            assert(w.nodes@[v.0 as int].key(self.index@,d)==d.request(self.index@,x,j,ps[i].layout().1));
             assert(d.assigned(x.0,j));
-            assert(ps[k].layout()==b.chosen(v).layout());
-            let key=d.request(self.index@,x,j,start.layout().1);
-            let actual=InstanceId(start.calls@[j as int] as u32);
-            assert(b.chosen(actual)==b.chosen(v));
-            assert(d.fits(key,b.chosen(actual).layout()));
         }
         reveal(crate::contexts::located);
         let g=d.frames.graph(d.code@);

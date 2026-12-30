@@ -21,13 +21,13 @@ impl Cell {
         &self.alternatives
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |c:Child| Some(c)==out <==>
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall |c:Child| (out matches Some(x) && *x==c) <==>
         (!self@.1.contains(None) && #[trigger] self@.1.contains(Some(c)))))]
-    pub(crate) fn child(&self) -> Option<Child> {
+    pub(crate) fn child(&self) -> Option<&Child> {
         if self.alternatives.is_empty() {
             None
         } else {
-            self.child
+            self.child.as_ref()
         }
     }
 

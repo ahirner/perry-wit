@@ -76,7 +76,7 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,d:Datum,f:Fact) -> bool {
 }
 
 pub(super) type Facts = ISet<Fact>;
-pub(super) open spec fn facts(s:Seq<Fact>)->Facts { ISet::new(|x:Fact|s.contains(x)) }
+pub(super) open spec fn facts<A>(s:Seq<A>)->ISet<A> { ISet::new(|x:A|s.contains(x)) }
 
 pub(super) open spec fn projection(i:Slot,p:Part,k:Property) -> Fact {
     Fact::Publish(i,Datum::Descriptor(p,crate::property::canonical(k)))
@@ -92,9 +92,6 @@ pub(super) open spec fn interaction(t:&TypeTable,x:Fact,y:Fact,f:Fact) -> bool {
     }
 }
 
-pub(super) open spec fn fires(t:&TypeTable,x:Fact,y:Fact)->bool {
-    exists |f:Fact| #[trigger] interaction(t,x,y,f)
-}
 pub(super) open spec fn closed(t:&TypeTable,w:Facts) -> bool {
     forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> w.contains(f)
 }
@@ -105,81 +102,156 @@ pub(super) open spec fn equivalent(t:&TypeTable,a:Facts,b:Facts)->bool {
     forall |z:Facts| #[trigger] closed(t,z) ==> (a<=z <==> b<=z)
 }
 
-enum Derivation { Input(Fact), Step(Fact,Box<Self>,Box<Self>) }
-impl Derivation {
-    spec fn conclusion(self)->Fact {
-        match self { Self::Input(f)|Self::Step(f,_,_)=>f }
-    }
-    spec fn proves(self,t:&TypeTable,s:Facts)->bool decreases self {
-        match self {
-            Self::Input(f)=>s.contains(f),
-            Self::Step(f,x,y)=>x.proves(t,s) && y.proves(t,s) &&
-                interaction(t,x.conclusion(),y.conclusion(),f),
-        }
-    }
-    proof fn sound(self,t:&TypeTable,s:Facts,z:Facts)
-        requires self.proves(t,s),closed(t,z),s<=z
-        ensures z.contains(self.conclusion())
-        decreases self
-    {
-        if let Self::Step(f,x,y)=self {
-            x.sound(t,s,z);
-            y.sound(t,s,z);
-        }
-    }
+use crate::{adapters::Trace,law::{Match,row,owner}};
+
+/// A firing has at most one consequence. A diagonal firing needs no lookup.
+/// The two selectors are independent so the model accounts for candidate misses.
+#[verifier::reject_recursive_types(A)]
+pub(super) ghost struct Rules<A> {
+    pub query: Match<A>,
+    pub yields: spec_fn(A,A,A)->bool,
 }
-spec fn finite(t:&TypeTable,s:Facts)->Facts {
-    ISet::new(|f:Fact| exists |d:Derivation| #[trigger] d.proves(t,s) && d.conclusion()==f)
+#[verifier::reject_recursive_types(A)]
+pub(super) ghost struct Cut<A> {
+    pub log: crate::adapters::Trace<A>,
+    pub seed: Seq<A>,
 }
-proof fn completeness(t:&TypeTable,s:Facts,z:Facts)
-    requires solution(t,s,z)
-    ensures z==finite(t,s)
-{
-    let w=finite(t,s);
-    assert forall |f:Fact| #[trigger] s.contains(f) implies w.contains(f) by {assert(Derivation::Input(f).proves(t,s));}
-    assert forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f)
-        implies w.contains(f) by {
-        let a=choose |d:Derivation|d.proves(t,s) && d.conclusion()==x;
-        let b=choose |d:Derivation|d.proves(t,s) && d.conclusion()==y;
-        assert(Derivation::Step(f,Box::new(a),Box::new(b)).proves(t,s));
+impl<A> Cut<A> {
+    pub(super) open spec fn all(self)->ISet<A> { facts(self.log.items).union(facts(self.seed)) }
+    pub(super) open spec fn seeded(self,z:Trace<A>)->bool {
+        self.log.items.is_prefix_of(z.items) && self.all()==facts(z.items) &&
+            z.offers==self.log.offers+self.seed.len() && z.reads==self.log.reads
     }
-    assert(closed(t,w));assert(z<=w);
-    assert forall |f:Fact| #[trigger] w.contains(f) implies z.contains(f) by {
-        let d=choose |d:Derivation|d.proves(t,s) && d.conclusion()==f;
-        d.sound(t,s,z);
-    }
-    assert(z =~= w);
 }
 
-pub(super) open spec fn frontier(t:&TypeTable,seeds:Facts,w:Facts,todo:Facts) -> bool {
-    let b=w.union(todo);
-    &&& forall |z:Facts| #[trigger] closed(t,z) && seeds<=z ==> b<=z
-    &&& seeds<=b
-    &&& forall |x:Fact,y:Fact,f:Fact| w.contains(x) && w.contains(y) && #[trigger] interaction(t,x,y,f) ==> b.contains(f)
-}
-/// The batch contains exactly the results forced by the new fact and its partners.
-/// Quantifying over upper bounds works for a prefix of either arrival order.
-pub(super) open spec fn covers(t:&TypeTable,a:Fact,v:Facts,z:Facts)->bool {
-    forall |b:Fact,f:Fact| (b==a || v.contains(b)) && #[trigger] interaction(t,a,b,f) ==> z.contains(f)
-}
-pub(super) open spec fn image(t:&TypeTable,a:Fact,v:Facts,q:Facts,r:Facts)->bool {
-    crate::law::generated(q,r,|z:Facts|covers(t,a,v,z))
-}
-pub(super) open spec fn transition(t:&TypeTable,w:Facts,a:Fact,q:Facts,r:Facts)->bool {
-    if w.contains(a) {q==r} else {image(t,a,w,q,r)}
-}
-pub(super) proof fn advance(t:&TypeTable,s:Facts,w:Facts,a:Fact,q:Facts,r:Facts)
-    requires frontier(t,s,w,q.insert(a)),transition(t,w,a,q,r)
-    ensures frontier(t,s,w.insert(a),r)
-{
-    let next=w.insert(a).union(r);
-    assert(r<=r);
-    assert forall |x:Fact,y:Fact,f:Fact| w.insert(a).contains(x) && w.insert(a).contains(y)
-        && #[trigger] interaction(t,x,y,f) implies next.contains(f) by {
-        if !w.contains(y) {assert(interaction(t,a,x,f));}
+impl<A> Rules<A> {
+    pub(super) open spec fn active(self,x:A,y:A)->bool {
+        exists |f:A| #[trigger] (self.yields)(x,y,f)
     }
-    assert forall |z:Facts| s<=z && #[trigger] closed(t,z) implies next<=z by {
-        assert(covers(t,a,w,z)); assert(r<=z);
+    pub(super) open spec fn valid(self)->bool {
+        &&& forall |x:A,y:A| #[trigger] (self.query)(x,y) ==> x!=y && (self.query)(y,x)
+        &&& forall |x:A,y:A,f:A| #[trigger] (self.yields)(x,y,f) ==>
+            (self.yields)(y,x,f) && (x==y || (self.query)(x,y))
+    }
+    pub(super) open spec fn closed(self,z:ISet<A>)->bool {
+        forall |x:A,y:A,f:A| z.contains(x) && z.contains(y) && #[trigger] (self.yields)(x,y,f) ==> z.contains(f)
+    }
+    spec fn work(self,h:Seq<A>,m:Match<A>)->nat {
+        crate::law::total(crate::law::arrivals(h),|r:(Seq<A>,A)|row(r.0,r.1,m).len()+m(r.1,r.1) as nat)
+    }
+    pub(super) open spec fn effect(self,h:Seq<A>,a:A,f:A)->bool {
+        (self.yields)(a,a,f) || exists |b:A| h.contains(b) && #[trigger] (self.yields)(a,b,f)
+    }
+    pub(super) open spec fn image(self,h:Seq<A>,a:A,q:ISet<A>,r:ISet<A>)->bool {
+        forall |f:A| #[trigger] r.contains(f) <==> q.contains(f) || self.effect(h,a,f)
+    }
+    pub(super) open spec fn count(self,h:Seq<A>,a:A)->nat {
+        row(h,a,|x:A,y:A|self.active(x,y)).len()+self.active(a,a) as nat
+    }
+    pub(super) open spec fn step(self,l:Trace<A>,r:Trace<A>,i:int,visits:usize)->bool {
+        let p=l.items.take(i);
+        let a=l.items[i];
+        let seen=row(p,a,self.query);
+        &&& l.items.is_prefix_of(r.items)
+        &&& self.image(p,a,facts(l.items),facts(r.items))
+        &&& r.reads==l.reads.push(a)+seen && visits==seen.len()
+        &&& r.offers==l.offers+self.count(p,a)<=l.offers+seen.len()+self.active(a,a) as nat
+    }
+
+    /// The actual insertion order is a finite derivation for every accepted fact.
+    spec fn made(self,h:Seq<A>,f:A)->bool {
+        exists |x:A,y:A| h.contains(x) && h.contains(y) && #[trigger] (self.yields)(x,y,f)
+    }
+    pub(super) closed spec fn trace(self,s:ISet<A>,h:Seq<A>)->bool {
+        forall |i:int| 0<=i<h.len() ==> s.contains(#[trigger] h[i]) || self.made(h.take(i),h[i])
+    }
+    pub(super) closed spec fn paid(self,b:Cut<A>,z:Trace<A>,p:Seq<A>)->bool {
+        let x=b.log;
+        let send=|x:A,y:A|self.active(x,y);
+        &&& x.items.is_prefix_of(p)
+        &&& z.offers+self.work(x.items,send)==x.offers+b.seed.len()+self.work(p,send)
+        &&& z.reads.len()+self.work(x.items,self.query)+x.items.len()==x.reads.len()+self.work(p,self.query)+p.len()
+    }
+    pub(super) closed spec fn progress(self,b:Cut<A>,z:Trace<A>,i:int)->bool {
+        let p=z.items.take(i);
+        &&& self.paid(b,z,p) && self.trace(b.all(),z.items)
+        &&& b.all()<=facts(z.items)
+        &&& forall |x:A,y:A,f:A| p.contains(x) && p.contains(y) && #[trigger] (self.yields)(x,y,f) ==> z.items.contains(f)
+    }
+    pub(super) proof fn start(self,b:Cut<A>,z:Trace<A>)
+        requires self.closed(facts(b.log.items)),b.seeded(z)
+        ensures self.progress(b,z,b.log.items.len() as int)
+    {
+        broadcast use Seq::<_>::lemma_index_contains;
+        assert(z.items.take(b.log.items.len() as int) =~= b.log.items);
+    }
+    pub(super) proof fn advance(self,b:Cut<A>,l:Trace<A>,r:Trace<A>,i:int,visits:usize)
+        requires self.valid(),0<=i<l.items.len(),self.progress(b,l,i),self.step(l,r,i,visits),r.items.no_duplicates()
+        ensures self.progress(b,r,i+1)
+    {
+        broadcast use {crate::law::charge,crate::law::after,vstd::seq_lib::lemma_seq_contains_after_push, Seq::<_>::lemma_index_contains};
+        let h=l.items;
+        let k=r.items;
+        let p=h.take(i);
+        let a=h[i];
+        let z=k.take(i+1);
+        assert(z =~= p.push(a));
+        assert(b.log.items.is_prefix_of(z));
+        assert forall |j:int| 0<=j<k.len() implies b.all().contains(#[trigger] k[j]) || self.made(k.take(j),k[j]) by {
+            if j<h.len() {assert(k.take(j) =~= h.take(j));assert(k[j]==h[j]);} else {
+                if h.contains(k[j]) {let v=h.index_of(k[j]);assert(k[v]==k[j]);assert(false);}
+                assert(facts(k).contains(k[j]));
+                assert(self.effect(p,a,k[j]));
+                assert(k.take(j).contains(a));
+                assert(facts(p)<=facts(k.take(j)));
+                assert(self.made(k.take(j),k[j]));
+            }
+        }
+        assert forall |x:A,y:A,f:A| z.contains(x) && z.contains(y) && #[trigger] (self.yields)(x,y,f)
+            implies k.contains(f) by {
+            if x==a || y==a {assert(self.effect(p,a,f));}
+            assert(facts(k).contains(f));
+        }
+    }
+
+    proof fn sound(self,s:ISet<A>,h:Seq<A>,w:ISet<A>)
+        requires self.trace(s,h),s<=w,self.closed(w)
+        ensures facts(h)<=w
+        decreases h.len()
+    {
+        if h.len()>0 {
+            let v=h.take(h.len()-1);
+            assert forall |i:int| 0<=i<v.len() implies s.contains(#[trigger] v[i]) || self.made(v.take(i),v[i]) by {
+                assert(v.take(i) =~= h.take(i));
+            }
+            self.sound(s,v,w);
+            assert(h =~= v.push(h.last()));
+            assert(w.contains(h.last()));
+        }
+    }
+    pub(super) open spec fn saturated(self,b:Cut<A>,z:Trace<A>)->bool {
+        let h=z.items;
+        let start=b.log.items.len() as int;
+        let s=b.all();
+        let out=facts(h);
+        &&& self.paid(b,z,h) && self.trace(s,h) && self.closed(out) && s<=out
+        &&& forall |w:ISet<A>| #[trigger] self.closed(w) ==> (s<=w <==> out<=w)
+        &&& forall |v:Seq<A>| #[trigger] self.trace(s,v) ==> facts(v)<=out
+        &&& forall |i:int,j:int,k:int,m:Match<A>| 0<=i<=j<h.len() ==>
+            #[trigger] owner(h,start,k,m,h[j],h[i]) == (k==j && m(h[j],h[i]) && j>=start)
+    }
+    pub(super) proof fn finish(self,b:Cut<A>,z:Trace<A>)
+        requires self.valid(),self.progress(b,z,z.items.len() as int),z.items.no_duplicates()
+        ensures self.saturated(b,z)
+    {
+        broadcast use crate::law::arrival;
+        let h=z.items;
+        let s=b.all();
+        let out=facts(h);
+        assert(h.take(h.len() as int) =~= h);
+        assert(self.closed(out));
+        assert forall |w:ISet<A>| #[trigger] self.closed(w) && s<=w implies out<=w by {self.sound(s,h,w);}
+        assert forall |v:Seq<A>| #[trigger] self.trace(s,v) implies facts(v)<=out by {self.sound(s,v,out);}
     }
 }
 
@@ -193,7 +265,7 @@ pub(super) closed spec fn incremental(t:&TypeTable,w:Facts,new:Facts,z:Facts)->b
     let s=w.union(new);
     &&& forall |base:Facts,body:spec_fn(Facts)->bool| #[trigger] crate::law::generated(base,new,body) ==>
         forall |u:Facts| #[trigger] closed(t,u) ==> (z<=u <==> (w<=u && base<=u && body(u)))
-    &&& solution(t,s,z) && z==finite(t,s)
+    &&& solution(t,s,z)
     &&& forall |q:crate::quotient::Rename,a:Facts,x:Facts| #![trigger crate::quotient::project(a,q), solution(t,a,x)]
         crate::quotient::project(a,q)==s && solution(t,a,x) ==> crate::quotient::reflects(t,q,a,x,z)
     &&& forall |a:Facts| #[trigger] equivalent(t,a,w) ==> solution(t,a.union(new),z)
@@ -210,14 +282,11 @@ broadcast proof fn upper<T>(a:ISet<T>,b:ISet<T>,u:ISet<T>)
     ensures #[trigger] a.union(b).subset_of(u) <==> (a<=u && b<=u)
 {}
 pub(super) proof fn finish(t:&TypeTable,w:Facts,new:Facts,z:Facts)
-    requires frontier(t,w.union(new),z,ISet::empty()),
+    requires solution(t,w.union(new),z),
     ensures incremental(t,w,new,z)
 {
     broadcast use {upper,crate::quotient::quotient};
     let s=w.union(new);
-    assert(z.union(ISet::empty()) =~= z);
-    assert(solution(t,s,z));
-    completeness(t,s,z);
     assert forall |u:Facts| #[trigger] closed(t,u) implies
         (z<=u <==> (w<=u && new<=u)) by {}
     assert forall |p:Facts,r:Facts| #[trigger] solution(t,p,r) implies (s<=p ==> z<=r) &&

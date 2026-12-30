@@ -1,37 +1,21 @@
 use vstd::std_specs::hash::hash_map_inv;
 verus! {
-use crate::ordered;
-use crate::fact::{fires,interaction,image,transition,Facts,facts};
+use crate::{ordered,law::row};
+use crate::fact::{interaction,Rules,Cut,Facts,facts};
 broadcast use {Seq::<_>::to_set_ensures,crate::unions::flattening,vstd::seq_lib::lemma_seq_contains_after_push,Seq::<_>::lemma_index_contains,Seq::<_>::lemma_take_succ_push,Seq::<_>::lemma_filter_push,Seq::<_>::lemma_take_len};
-pub(super) open spec fn unary(a:Fact)->nat { if a is Declare {1} else {0} }
-pub(super) open spec fn matching(t:&TypeTable,emit:bool)->crate::law::Match<Fact> {
-    |a:Fact,b:Fact| if emit {fires(t,a,b)} else {a.candidate(t,b)}
+pub(super) open spec fn rules(t:&TypeTable)->Rules<Fact> {
+    Rules{query:|a:Fact,b:Fact|a.candidate(t,b),yields:|a:Fact,b:Fact,f:Fact|interaction(t,a,b,f)}
 }
-#[verifier::opaque]
-pub(super) closed spec fn once(p:Row,t:&TypeTable,start:int)->bool {
-    forall |i:int,j:int,k:int,emit:bool| #![trigger crate::law::owner(p,start,k,matching(t,emit),p[j],p[i])] 0<=i<=j<p.len() ==> {
-        crate::law::owner(p,start,k,matching(t,emit),p[j],p[i]) == (k==j && matching(t,emit)(p[i],p[j]) && j>=start)
-    }
-}
-pub(super) proof fn owned(z:Index,t:&TypeTable,start:int)
-    requires z.valid(t),0<=start<=z@.len()
-    ensures once(z@,t,start)
+pub(super) proof fn legal(t:&TypeTable)
+    ensures rules(t).valid()
 {
-    let p=z@;
-    reveal(once); reveal(Fact::candidate);
-    assert forall |i:int,j:int,k:int,emit:bool| #![trigger crate::law::owner(p,start,k,matching(t,emit),p[j],p[i])] 0<=i<=j<p.len() implies {
-        let m=matching(t,emit);
-        (crate::law::owner(p,start,k,m,p[j],p[i])) == (k==j && m(p[i],p[j]) && j>=start)
-    } by {
-        crate::law::arrival(p,start,k,matching(t,emit),i,j);
-        assert forall |f:Fact| #![trigger interaction(t,p[i],p[j],f)] #![trigger interaction(t,p[j],p[i],f)] interaction(t,p[i],p[j],f)==interaction(t,p[j],p[i],f) by {}
+    broadcast use crate::adapters::interned;
+    reveal(Fact::candidate);
+    assert forall |x:Fact,y:Fact,f:Fact| #[trigger] interaction(t,x,y,f) implies interaction(t,y,x,f) && (x==y || x.candidate(t,y)) by {
+        if let (Fact::Site(a),Fact::Site(r),Fact::Consume(i,crate::fact::Use::Copy(j)))=(x,y,f) {
+            assert(a.pair(r,t,i,j));
+        }
     }
-}
-pub(super) open spec fn partners(p:Row,a:Fact,t:&TypeTable)->Row {
-    crate::law::row(p,a,matching(t,false))
-}
-pub(super) open spec fn deliveries(p:Row,a:Fact,t:&TypeTable)->nat {
-    crate::law::row(p,a,matching(t,true)).len()+unary(a)
 }
 type Row=Seq<Fact>;
 type List=Seq<usize>;
@@ -274,6 +258,7 @@ spec fn presents(t:&TypeTable,k:TyKind,xs:Writes,b:Body)->bool {
     }
 }
 /// A layout determines every cell observation, including child identity.
+#[verifier::opaque]
 spec fn exact(t:&TypeTable,k:TyKind,xs:Writes,b:Body)->bool {
     presents(t,k,xs,b) && forall |ys:Writes,n:Option<crate::NameId>| #[trigger] presents(t,k,ys,b) &&
         initializes(t,k,n) ==> terms(t,xs,n)==#[trigger] terms(t,ys,n)
@@ -282,6 +267,7 @@ proof fn unique(t:&TypeTable,k:TyKind,xs:Writes,b:Body)
     requires presents(t,k,xs,b)
     ensures exact(t,k,xs,b)
 {
+    reveal(exact);
     if let Body::Values(_,r)=b {
         assert forall |n| #[trigger] initializes(t,k,Some(n)) implies r.has(n) by {}
     }
@@ -338,14 +324,15 @@ impl RegisterPlan {
         exists |n:Need| #[trigger] chooses::<I>(p,self.source,t,n,self,self.kept)
     }
 }
-spec fn listed(p:Row,t:&TypeTable,m:&Recipes,o:Object,ty:Ty)->bool {
-    let k=t.form(ty);
+spec fn assessed(p:Row,t:&TypeTable,o:Object,k:TyKind,out:Option<Checked>)->bool {
     let xs=writes(p,o);
+    &&& (out matches Some(Checked::Fixed)) == (k matches TyKind::Fixed(a) && permits(p,o,t,a))
+    &&& (out matches Some(Checked::Projected(_))) == complete(t,k,xs)
+    &&& out matches Some(Checked::Projected(b)) ==> exact(t,k,xs,*b)
+}
+spec fn listed(p:Row,t:&TypeTable,m:&Recipes,o:Object,ty:Ty)->bool {
     let i=o.address(ty);
-    &&& (m@.contains_key(i) && (m@[i] matches Some(Checked::Fixed))) == (k matches TyKind::Fixed(a) && permits(p,o,t,a))
-    &&& (m@.contains_key(i) && (m@[i] matches Some(Checked::Projected(_)))) == complete(t,k,xs)
-    &&& m@.contains_key(i) ==> (m@[i] matches Some(Checked::Projected(b)) ==>
-        exact(t,k,xs,*b))
+    assessed(p,t,o,t.form(ty),if m@.contains_key(i) {m@[i]}else{None})
 }
 spec fn catalog(p:Row,t:&TypeTable,m:&Recipes,len:int)->bool {
     &&& hash_map_inv(m)
@@ -443,22 +430,24 @@ impl Index {
         &&& forall |c:Checks,t:&TypeTable| #[trigger] c.current(self,t) ==> c.current(y,t)
         &&& forall |c:Lifetimes,t:&TypeTable| #[trigger] c.valid(self,t) ==> c.valid(y,t)
     }
-    pub(super) proof fn finite(self,t:&TypeTable) requires self.valid(t) ensures self@.len()<=usize::MAX {reveal(indexed);}
+    pub(super) proof fn finite(self,t:&TypeTable) requires self.valid(t) ensures self@.len()<=usize::MAX,self@.no_duplicates() {reveal(indexed);}
     pub(super) closed spec fn valid(self,t:&TypeTable)->bool {
         crate::root::current(&self.fields,t) && self@.no_duplicates() && hash_map_inv(&self.positions) && indexed(self@,self.positions@,t)
     }
     pub(super) closed spec fn reads(self)->Row {self.entries@.reads}
     pub(super) closed spec fn probes(self)->nat {self.entries@.offers}
-    pub(super) open spec fn recorded(self,z:Self,a:Fact,visited:Option<usize>,q:Agenda,r:Agenda,t:&TypeTable)->bool {
-        let fresh=visited is Some;
-        let out=if fresh {partners(self@,a,t)} else {Seq::empty()};
-        &&& fresh == !self@.contains(a) && z.valid(t) && z@.len()<=usize::MAX
-        &&& z@ == if fresh {self@.push(a)} else {self@}
-        &&& transition(t,facts(self@),a,q@,r@)
-        &&& if fresh {visited->Some_0==out.len() && r.size()==q.size()+deliveries(self@,a,t) && r.size()<=q.size()+out.len()+unary(a)} else {r==q}
-
-        &&& z.probes()==self.probes()+1 && z.reads()==self.reads()+out
+    pub(super) open spec fn log(self)->crate::adapters::Trace<Fact> {
+        crate::adapters::Trace{items:self@,offers:self.probes(),reads:self.reads()}
     }
+    pub(super) open spec fn cut(self,seed:Row)->Cut<Fact> {
+        Cut{log:self.log(),seed}
+    }
+    pub(super) closed spec fn through(self,t:&TypeTable,n:int)->bool {
+        &&& crate::root::current(&self.fields,t) && self@.no_duplicates() && hash_map_inv(&self.positions)
+        &&& 0<=n<=self@.len()<=usize::MAX && indexed(self@.take(n),self.positions@,t)
+    }
+    pub(super) proof fn drained(self,t:&TypeTable) requires self.through(t,self@.len() as int)
+        ensures self.valid(t) {}
 }
 /// A cursor separates earlier offsets from those still to visit.
 spec fn cursor(x:List,i:int,n:int)->bool {
@@ -466,11 +455,11 @@ spec fn cursor(x:List,i:int,n:int)->bool {
 }
 
 proof fn gap(p:Row,t:&TypeTable,a:Fact,x:List,y:List,i:int,j:int,lo:int,hi:int,q:Facts,r:Facts)
-    requires image(t,a,facts(p.take(lo)),q,r),!p.contains(a),selected(p,|b:Fact|a.candidate(t,b),x,y),0<=lo<=hi<=p.len(),
+    requires rules(t).valid(),rules(t).image(p.take(lo),a,q,r),!p.contains(a),selected(p,|b:Fact|a.candidate(t,b),x,y),0<=lo<=hi<=p.len(),
         cursor(x,i,lo),cursor(y,j,lo),cursor(x,i,hi),cursor(y,j,hi)
-    ensures partners(p.take(hi),a,t)==partners(p.take(lo),a,t),
-        deliveries(p.take(hi),a,t)==deliveries(p.take(lo),a,t),
-        image(t,a,facts(p.take(hi)),q,r)
+    ensures row(p.take(hi),a,rules(t).query)==row(p.take(lo),a,rules(t).query),
+        rules(t).count(p.take(hi),a)==rules(t).count(p.take(lo),a),
+        rules(t).image(p.take(hi),a,q,r)
     decreases hi
 {
     if hi>lo {
@@ -480,23 +469,8 @@ proof fn gap(p:Row,t:&TypeTable,a:Fact,x:List,y:List,i:int,j:int,lo:int,hi:int,q
         if y.contains(k) {let h=y.index_of(k);assert(false);}
         let b=p[hi-1];
         assert(!a.candidate(t,b));
-        if fires(t,a,b) {a.covers(b,t,choose |z:Fact|interaction(t,a,b,z));}
+        assert(!rules(t).active(a,b));
         p.lemma_take_succ_push(hi-1);
-        assert forall |z:Facts| #[trigger] r.subset_of(z) <==> (q<=z && crate::fact::covers(t,a,facts(p.take(hi)),z))
-            by {assert(r.subset_of(z) <==> (q<=z && crate::fact::covers(t,a,facts(p.take(hi-1)),z)));}
-
-    }
-}
-impl Fact {
-    pub(super) proof fn covers(self,b:Self,t:&TypeTable,f:Self)
-        requires crate::fact::interaction(t,self,b,f),self!=b
-        ensures self.candidate(t,b)
-    {
-        broadcast use crate::adapters::interned;
-        reveal(Fact::candidate);
-        if let (Fact::Site(a),Fact::Site(r),Fact::Consume(i,crate::fact::Use::Copy(j)))=(self,b,f) {
-            assert(a.pair(r,t,i,j));
-        }
     }
 }
 }

@@ -1,4 +1,5 @@
 use vstd::std_specs::hash::hash_map_inv;
+use crate::types::NameId;
 verus! {
 pub(super) closed spec fn valid(g:Option<&Recipes>)->bool {
     g matches Some(p) ==> hash_map_inv(p)
@@ -9,24 +10,17 @@ spec fn follows(c:crate::records::Profile,g:Option<&Recipes>,k:Child)->bool {
             (p@[k.address()] matches Some(Checked::Projected(_))))
 }
 spec fn edge(c:crate::records::Profile,g:Option<&Recipes>,e:Edge)->bool {
-    &&& forall |k:Child| (e matches Edge::Allocation(i) && i==k) <==>
+    &&& forall |k:Child| (e matches Edge::Allocation(i) && *i==k) <==>
         #[trigger] follows(c,g,k)
     &&& match e {
-        Edge::Allocation(k)=>follows(c,g,k),
+        Edge::Allocation(k)=>follows(c,g,*k),
         Edge::Alternatives(ts)=>ts@.to_set()==c.0,
         _=>false,
     }
 }
 impl Product<'_> {
-    pub(super) closed spec fn ready(self)->bool { self matches Product::Joined(_,g) ==> valid(g) }
     pub(super) closed spec fn width(self,t:&TypeTable)->nat {
         match self { Product::Declared(id)=> t.data.props(id).len(), Product::Joined(r,_)=>r.width() }
-    }
-    pub(super) closed spec fn field_at(self,t:&TypeTable,i:int,v:(NameId,Edge,bool))->bool {
-        match self {
-            Product::Declared(id)=>{let p=t.data.props(id)[i]; v==(p.name,Edge::Type(p.ty),p.optional)},
-            Product::Joined(r,g)=>{let c=r.fields@[i]; v.0==c.key() && edge(c.profile(),g,v.1) && v.2==r.missing(i)},
-        }
     }
 }
 /// Every i32 bit pattern denotes a value. A slot that also needs an
@@ -42,11 +36,15 @@ pub(super) trait Dictionary: Sized {
 }
 impl Product<'_> {
     spec fn emitted<I:Dictionary>(self,t:&TypeTable,i:int,f:(String,TypeHandle))->bool {
-            exists |p:(NameId,Edge,bool),x| #[trigger] self.field_at(t,i,p) && #[trigger] I::assigned(t,p.1,x) && t.spelling(p.0)==vstd::utf8::encode_utf8(f.0@) &&
-                (if p.2 {I::contains(t,Constructor::Optional(readable(t,x),crate::Absence::Undefined),f.1)} else {x==f.1})
+        let placed=|name:NameId,optional:bool,x:TypeHandle| t.spelling(name)==vstd::utf8::encode_utf8(f.0@)
+            && if optional { I::contains(t,Constructor::Optional(readable(t,x),crate::Absence::Undefined),f.1) } else {x==f.1};
+        match self {
+            Product::Declared(k)=>{let p=t.data.props(k)[i]; exists |x| #[trigger] I::assigned(t,Edge::Type(p.ty),x) && placed(p.name,p.optional,x)},
+            Product::Joined(r,g)=>{let c=r.fields@[i]; exists |e,x| edge(c.profile(),g,e) && #[trigger] I::assigned(t,e,x) && placed(c.key(),r.missing(i),x)},
+        }
     }
-    spec fn prefix<I:Dictionary>(self,t:&TypeTable,fs:Seq<(String,TypeHandle)>)->bool {
-        forall |i:int| 0<=i<fs.len() ==> self.emitted::<I>(t,i,#[trigger] fs[i])
+    spec fn prefix<I:Dictionary>(self,t:&TypeTable,f:Seq<(String,TypeHandle)>)->bool {
+        forall |i:int| 0<=i<f.len() ==> self.emitted::<I>(t,i,#[trigger] f[i])
     }
     spec fn built<I:Dictionary>(self,t:&TypeTable,id:Option<Child>,h:TypeHandle)->bool {
         exists |fs:Vec<(String,TypeHandle)>,forward| #[trigger] I::contains(t,Constructor::Object(fs,id,forward),h) && (forward is Some ==> forward==Some(h)) &&
@@ -123,45 +121,30 @@ pub(super) trait Semantics: Dictionary {
     proof fn link(t:&TypeTable,id:Child,m:&Recipes,h:TypeHandle)
         requires completed::<Self>(t,m,id,h) || Self::reserved(t,id,h) ||
             (m@[id.address()] matches Some(Checked::Projected(b)) && *b is List && h==t.registers.dynamic),
-        ensures Self::assigned(t,Edge::Allocation(id),h);
+        ensures Self::assigned(t,Edge::Allocation(&id),h);
 }
-use crate::law::later;
-broadcast use {vstd::seq_lib::lemma_seq_contains_after_push,crate::law::later_push, Seq::<_>::lemma_prefix_index_eq};
-type Stack=Seq<(Child,bool)>;
-spec fn needs(b:Body,m:&Recipes,i:int,k:Child)->bool {
-    match b {
-        Body::Promise(c)|Body::List(c)=>i==0 && follows(c@,Some(m),k),
-        Body::Values(_,r)=>0<=i<r.width() && follows(r.fields@[i].profile(),Some(m),k),
-        _=>false,
+broadcast use {Seq::<_>::lemma_push_map_commute,vstd::seq_lib::lemma_seq_contains_after_push};
+spec fn projected(m:&Recipes,k:Child)->bool {m@.contains_key(k.address()) && (m@[k.address()] matches Some(Checked::Projected(_)))}
+impl Record {
+    spec fn scanned(self,v:Set<Address>,m:&Recipes,n:Option<usize>)->bool {
+        forall |i:int,k:Child| 0<=i<self.width() && (n is None || i+n.unwrap()>=self.width()) &&
+            #[trigger] follows(self.fields@[i].profile(),Some(m),k) ==> v.contains(k.address())
     }
 }
-spec fn extension(w:Stack,y:Stack)->bool {
-    &&& w.is_prefix_of(y)
-    &&& forall |x| w.contains(x) ==> #[trigger] y.contains(x)
-    &&& forall |p:int| w.len()<=p<y.len() ==> !(#[trigger] y[p]).1
-}
-spec fn sent(b:Body,m:&Recipes,w:Stack,p:int,n:int)->bool {
-    forall |i:int,k:Child| (n<0 || i<n) && #[trigger] needs(b,m,i,k) ==> later(w,p,k)
-}
-spec fn available(v:Map<Address,Visit>,m:&Recipes,k:Child)->bool {
-    let a=k.address();
-    v.contains_key(a) && (m@[a] matches Some(Checked::Projected(_))) && (v[a] !is Active || (m@[a] matches Some(Checked::Projected(b)) && *b is List))
-}
-impl Product<'_> {
-    spec fn supplied(self,v:Map<Address,Visit>,m:&Recipes)->bool {
-        self matches Product::Joined(r,Some(g)) ==> (forall |i:int,k:Child| 0<=i<r.width() &&
-            #[trigger] follows(r.fields@[i].profile(),Some(g),k) ==> available(v,m,k))
+impl Body {
+    spec fn scanned(self,v:Set<Address>,m:&Recipes,n:Option<usize>)->bool {
+        match self {
+            Body::List(c)=>n!=Some(0usize) ==> (forall |k:Child| #[trigger] follows(c@,Some(m),k) ==> v.contains(k.address())),
+            Body::Promise(c)=>n!=Some(0usize) ==> (forall |k:Child| #[trigger] follows(c@,Some(m),k) ==> v.contains(k.address())),
+            Body::Values(_,r)=>r.scanned(v,m,n),
+            _=>true,
+        }
     }
-}
-spec fn ordered(v:Map<Address,Visit>,m:&Recipes,w:Stack)->bool {
-    forall |p:int| 0<=p<w.len() && (#[trigger] w[p]).1 ==>
-        (m@[w[p].0.address()] matches Some(Checked::Projected(b)) ==> forall |i:int,k:Child| #[trigger] needs(*b,m,i,k) ==> available(v,m,k) || later(w,p,k))
-
 }
 impl<I:Interner> Pool<I>{
-    spec fn pending(self,w:Seq<(Child,bool)>)->bool {
+    spec fn pending(self,w:Seq<(&Child,usize)>)->bool {
         forall |id:Child| #[trigger] self.local@.contains_key(id.address()) && self.local@[id.address()] !is Done
-            ==> w.contains((id,true))
+            ==> w.map_values(|p:(&Child,usize)|*p.0).contains(id)
     }
     pub(super) closed spec fn sealed(self,t:&TypeTable,m:&Recipes)->bool {
         self.valid(t,m) && self.pending(seq![])
@@ -176,7 +159,11 @@ impl<I:Interner> Pool<I>{
                 Visit::Forward(x)|Visit::Done(x)=>x==h,
             }
     }
-    pub(super) closed spec fn stable(self,z:Self,t:&TypeTable,m:&Recipes)->bool {z.local==self.local && z.valid(t,m)}
+    pub(super) closed spec fn stable(self,z:Self,t:&TypeTable,m:&Recipes)->bool {
+        &&& z.valid(t,m) && self.local@.dom() =~= z.local@.dom()
+        &&& forall |k| #[trigger] self.local@.contains_key(k) ==> self.local@[k]==z.local@[k]
+            || (self.local@[k] is Active && z.local@[k] is Forward)
+    }
     pub(super) closed spec fn valid(self,t:&TypeTable,m:&Recipes)->bool{
         &&& hash_map_inv(m) && hash_map_inv(&self.known) && hash_map_inv(&self.local)
         &&& forall |s:Storage,k| #[trigger] s.address()==Some(k) && #[trigger] self.known@.contains_key(k)
@@ -186,7 +173,7 @@ impl<I:Interner> Pool<I>{
         &&& self.local@.dom().subset_of(m@.dom())
         &&& forall |id:Child| #[trigger] self.local@.contains_key(id.address()) ==> match self.local@[id.address()] {
             Visit::Done(h)=>completed::<I>(t,m,id,h),
-            Visit::Forward(h)=>I::reserved(t,id,h),
+            Visit::Forward(h)=>I::reserved(t,id,h) && (m@[id.address()] matches Some(Checked::Projected(b)) && *b matches Body::Values(ts,_) && ts@.len()==0),
             _=>true,
         }
     }

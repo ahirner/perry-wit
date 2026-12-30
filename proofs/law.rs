@@ -146,9 +146,9 @@ pub open spec fn owner<T>(p:Seq<T>,start:int,k:int,m:Match<T>,x:T,y:T)->bool {
     start<=k && k<p.len() && p[k]==x &&
         (row(p.take(k),x,m).contains(y) || (x==y && m(x,y)))
 }
-pub proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
+pub broadcast proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
     requires p.no_duplicates(), 0<=start<=p.len(), 0<=i<=j<p.len()
-    ensures owner(p,start,k,m,p[j],p[i]) == (k==j && m(p[j],p[i]) && j>=start),
+    ensures #[trigger] owner(p,start,k,m,p[j],p[i]) == (k==j && m(p[j],p[i]) && j>=start),
         (j>=start)==!(p.take(start).contains(p[i]) && p.take(start).contains(p[j]))
 {
     if p.take(start).contains(p[j]) {
@@ -164,23 +164,6 @@ pub proof fn arrival<T>(p:Seq<T>,start:int,k:int,m:Match<T>,i:int,j:int)
 
 pub open spec fn arrivals<T>(p:Seq<T>)->Seq<(Seq<T>,T)> {
     p.map(|i:int,a:T| (p.take(i),a))
-}
-pub open spec fn later<T>(w:Seq<(T,bool)>,p:int,k:T)->bool {
-    exists |j:int| 0<=j && p<j<w.len() && (#[trigger] w[j]).0==k
-}
-pub broadcast proof fn later_push<T>(w:Seq<(T,bool)>,p:int,k:T,x:(T,bool))
-    ensures #[trigger] later(w.push(x),p,k) == (later(w,p,k) || p<w.len() && x.0==k)
-{
-    let y=w.push(x);
-    assert(y[w.len() as int]==x);
-    if later(w,p,k) {
-        let j=choose |j:int| 0<=j && p<j<w.len() && w[j].0==k;
-        assert(y[j].0==k);
-    }
-    if later(y,p,k) && !(p<w.len() && x.0==k) {
-        let j=choose |j:int| 0<=j && p<j<y.len() && y[j].0==k;
-        assert(w[j].0==k);
-    }
 }
 pub broadcast proof fn after<T>(p:Seq<T>,a:T)
     ensures #[trigger] arrivals(p.push(a)) =~= arrivals(p).push((p,a))

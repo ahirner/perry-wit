@@ -122,13 +122,13 @@ One insertion log stores all facts. Register and member indexes hold offsets int
 
 ## Time complexity
 
-Let B count initial queue entries, including duplicates. Let P sum the product of exports and consumers at each register. Let D count distinct original descriptors and M count opposite-port pairs on one object with compatible index buckets. Δ measures growth across one batch.
+A batch starts with the existing ordered fact log. Its cursor separates processed facts from new facts awaiting delivery. M counts opposite-port pairs on one object with compatible index buckets. Δ measures growth across one batch.
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
 | [Body count](requests.rs) | R3 | For any nonnegative source cost per template, the [issued plans](transfer.rs) cost at most the sum of template costs multiplied by their respective numbers of admitted layouts. | Bounds emitted copies. Distinct analysis requests, partition lookup work and final encoded bytes require separate bounds. |
 | [Member matching](index.rs) | R3 | New accesses read exactly ΔM entries in insertion order. A duplicate reads none. Each fresh access adds two postings and looks up at most two lists. | Text, symbol, index and capture lists are disjoint. Canonical decimal text shares the matching index. Unresolved keys can visit the whole opposite list. The descriptor part can still rule out a flow. |
-| [Batch work](transfer.rs) | R3 | Each queue removal probes the insertion log once. Candidate reads total Δ(P + M). Probes total B + ΔD plus one per productive pair, at most B + Δ(P + D + M). The last arrival owns each pair, including two new facts. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
+| [Batch work](transfer.rs) | R3 | A seed costs one insertion attempt, including duplicates. The [last premise](fact.rs) owns each new interaction. Each productive pair costs one insertion attempt. Reads count one per fresh fact plus one per indexed candidate. | The [log adapter](adapters.rs) counts insertions and indexed reads. This excludes internal hashing, allocations, notification scans and reader execution. |
 | [Fact delivery](transfer.rs) | R3 | Extending the closure spends no additional log reads on layout invalidation. Each of the two escape queries traverses the final log once. | The permission graph has at most one edge per input fact. Planning and allocation have separate costs. |
 | [List result](index.rs) | R3 | The WIT element witness reads one log entry for a singleton row and zero for any other length. | The posting list is already indexed. Runtime validation is separate. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. MIR determines how often it presents that dependency. |
@@ -215,9 +215,9 @@ These are checks on the named operations. The last column names the contract exp
 | `Transfer::finish` | Bypass propagation | Batch closure |
 | `Index::partners` | Mix unrelated capture keys, skip the later write, forget a wildcard or drop a consumer | Batch closure |
 | `Fact::interact` | Reverse a directed copy or publish an unprojected key | Descriptor closure |
-| `Index::record` | Probe a duplicate twice | Batch work |
+| `Index::seed` | Probe a duplicate twice | Batch work |
 | `Offsets::push` | Reverse the first two positions or drop one when the list grows | Batch work |
-| `Index::record` | Queue each delivery twice | Batch work |
+| `Index::record` | Insert each delivery twice | Batch work |
 | `notify` | Skip a waiting reader | Notifications |
 | `Transfer::subscribe` | Drop an empty slot or an earlier listener | Subscriptions |
 | `Kernel::start` | Watch the wrong return row or omit its element read | Root decisions |
@@ -231,7 +231,7 @@ These are checks on the named operations. The last column names the contract exp
 | `Index::select` | Use the wrong allocation or type, skip the receiving guard or discard a fresh projection | Fresh storage |
 | `Index::select` | Keep a conflicting layout or box a compatible one | Mutable storage |
 | `Pool::project`, `enqueue`, `Pool::resolve` | Skip a child, change its identity, finish out of order, bypass a reservation or reuse a tuple as a record | Nested storage |
-| `Body::build`, `Pool::base`, `Product::build`, `Pool::intern` | Rename a field, erase optionality, replace a list with a promise, drop a case payload or erase a closure environment | MIR constructors |
+| `Pool::assemble`, `Pool::base`, `Product::build`, `Pool::intern` | Rename a field, erase optionality, replace a list with a promise, drop a case payload or erase a closure environment | MIR constructors |
 | `Pool::signature`, `FramePlan::crossing`, `Instruction::cross` | Substitute a result or operand, skip a result, reverse the handles or change the WIT port | Root decisions |
 | `Crossing::transport` | Keep a fixed view of a writable input, skip an optional child, swap ports, pass an unchecked result or force every result through a decoder | Root decisions |
 | `Instructions::next`, `Assignment::deliver`, `Movement::reading`, `Movement::packing` | Restrict dynamic reads to numbers, rebox a reference, lose integer recovery, narrow an unchecked number, drop a throw, redirect a return, overwrite a different local, force an exception handle, skip a conversion, reverse presence inclusion, change either endpoint, pick case zero or forge a compatible view | Guest copies |

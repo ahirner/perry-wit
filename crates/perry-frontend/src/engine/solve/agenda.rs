@@ -12,7 +12,6 @@ use crate::engine::{
     relation::{Place, Register, UNDEFINED},
     types::{Ty, TypeTable},
 };
-use std::collections::VecDeque;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Fact {
@@ -63,9 +62,10 @@ impl Fact {
 
 impl Effect {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires i<u32::MAX,ensures
+        final(q).pending@==old(q).pending@+self.batch(b,i as int),
         generated(old(q)@,final(q)@,|z:Facts|self.requires_at(b,i as int,z)),
-        self matches Effect::Compute(e,r) ==> evaluates(self.primary(b,i as int).unwrap(),b,e,r),
-        self matches Effect::Counter(_,limit,r) ==> bounded(self.primary(b,i as int).unwrap(),b,limit,r),
+        self matches Effect::Compute(e,r) ==> evaluates(self.batch(b,i as int).last(),b,e,r),
+        self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int).last(),b,limit,r),
         final(q).size()==old(q).size()+self.weight()))]
     fn instantiate(self, b: InstanceId, i: usize, q: &mut Agenda) {
         use super::member::Edit;
@@ -182,7 +182,7 @@ impl Effect {
 }
 
 pub(super) struct Agenda {
-    pub(super) pending: VecDeque<Fact>,
+    pub(super) pending: Vec<Fact>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -190,7 +190,7 @@ impl Default for Agenda {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out@ =~= ISet::empty()))]
     fn default() -> Self {
         Self {
-            pending: VecDeque::new(),
+            pending: Vec::new(),
         }
     }
 }
@@ -200,19 +200,7 @@ impl Agenda {
         final(self)@ == old(self)@.insert(f), final(self).pending@==old(self).pending@.push(f),
         generated(old(self)@,final(self)@,|z:Facts|z.contains(f))))]
     pub(super) fn push(&mut self, f: Fact) {
-        self.pending.push_back(f);
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures match out {
-        None => old(self).size()==0 && old(self)@ =~= ISet::empty() && final(self)@ == old(self)@ && final(self).size()==0,
-        Some(f) => old(self)@ =~= final(self)@.insert(f) && old(self).size()==1+final(self).size(),
-    }))]
-    pub(super) fn take(&mut self) -> Option<Fact> {
-        let v = self.pending.pop_front();
-        proof_decl! {
-            if let Some(f)=v {assert(old(self).pending@ =~= seq![f]+self.pending@);}
-        }
-        v
+        self.pending.push(f);
     }
 }
 
