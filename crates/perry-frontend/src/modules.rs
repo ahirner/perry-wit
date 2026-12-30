@@ -156,6 +156,7 @@ pub(crate) static RUNTIME: (&str, std::sync::LazyLock<String>) = (
                 include_str!("builtins/typed_array.ts"),
                 include_str!("builtins/array.ts"),
                 include_str!("builtins/collections.ts"),
+                include_str!("builtins/iterator.ts"),
                 include_str!("builtins/regex.ts"),
                 include_str!("builtins/host.ts"),
                 include_str!("builtins/reflect.ts")

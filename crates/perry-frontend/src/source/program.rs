@@ -319,6 +319,12 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            Expr::IteratorFrom(source) => (
+                Callee::Builtin("iteratorFrom"),
+                Arguments::Plain(std::slice::from_ref(source)),
+                &[][..],
+                0,
+            ),
             Expr::ObjectKeys(object) if !matches!(&**object, Expr::ProcessEnv) => (
                 Callee::Builtin("keys"),
                 Arguments::Plain(std::slice::from_ref(object)),

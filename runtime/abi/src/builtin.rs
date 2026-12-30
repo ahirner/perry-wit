@@ -180,7 +180,7 @@ objects! {
     Global "ArrayBuffer" => ArrayBufferPrototype, ArrayBufferConstructor [tag] = JSON_BUFFER;
     Global "DataView" => DataViewPrototype [tag] = JSON_DATA_VIEW;
     Internal "%TypedArray%" => TypedArrayPrototype, TypedArrayConstructor;
-    Internal "%Iterator%" => IteratorPrototype;
+    Global "Iterator" => IteratorPrototype, IteratorConstructor [tag];
     Internal "%AsyncIterator%" => AsyncIteratorPrototype;
     Internal "Generator" => GeneratorPrototype: IteratorPrototype [tag];
     Internal "AsyncGenerator" => AsyncGeneratorPrototype: AsyncIteratorPrototype [tag];

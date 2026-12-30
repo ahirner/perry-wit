@@ -434,7 +434,6 @@ fn unsupported_forms_have_exact_diagnostics() {
          format!("case.ts:2:1: error[unsupported-construct]: Timeout member 'h{member}' is not supported"))
     });
     let members = [
-        ("[1].values()", "%Iterator%", "map"),
         ("new Uint8Array(1)", "%TypedArray%", "map"),
         ("new URLSearchParams()", "URLSearchParams", "has"),
         (

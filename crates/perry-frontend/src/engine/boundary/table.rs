@@ -86,6 +86,12 @@ impl<'k> BuiltinKey<'k> {
         matches!(self, Self::Name(s) | Self::Getter(s) | Self::Setter(s) if s == name)
     }
 
+    /// Whether an unknown key leaves this member out: if a computed call could be
+    /// `__defineGetter__`, every property read could run code.
+    pub(crate) fn needs_name(self) -> bool {
+        self.name().starts_with("__")
+    }
+
     pub(crate) fn is_getter(self) -> bool {
         matches!(self, Self::Getter(_) | Self::SymbolGetter(_))
     }
@@ -318,14 +324,7 @@ pub(crate) fn drops_arguments(home: Home, name: &str, supplied: usize) -> bool {
 
 pub(crate) fn lacks(home: Home, name: &str) -> bool {
     match home {
-        ObjectPrototype => matches!(
-            name,
-            "__defineGetter__"
-                | "__defineSetter__"
-                | "__lookupGetter__"
-                | "__lookupSetter__"
-                | "toLocaleString"
-        ),
+        ObjectPrototype => name == "toLocaleString",
         StringPrototype => matches!(
             name,
             "anchor"
@@ -335,7 +334,6 @@ pub(crate) fn lacks(home: Home, name: &str) -> bool {
                 | "fixed"
                 | "fontcolor"
                 | "fontsize"
-                | "isWellFormed"
                 | "italics"
                 | "link"
                 | "matchAll"
@@ -344,7 +342,6 @@ pub(crate) fn lacks(home: Home, name: &str) -> bool {
                 | "sub"
                 | "substr"
                 | "sup"
-                | "toWellFormed"
         ),
         NumberPrototype => matches!(name, "toExponential" | "toLocaleString" | "toPrecision"),
         BigIntPrototype => name == "toLocaleString",
@@ -353,20 +350,6 @@ pub(crate) fn lacks(home: Home, name: &str) -> bool {
         MapPrototype | WeakMapPrototype => {
             matches!(name, "getOrInsert" | "getOrInsertComputed")
         }
-        IteratorPrototype => matches!(
-            name,
-            "drop"
-                | "every"
-                | "filter"
-                | "find"
-                | "flatMap"
-                | "forEach"
-                | "map"
-                | "reduce"
-                | "some"
-                | "take"
-                | "toArray"
-        ),
         ArrayBufferPrototype => name == "resize",
         TextEncoderPrototype => name == "encodeInto",
         URLSearchParamsPrototype => matches!(
@@ -446,6 +429,7 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     matches!(
         class,
         "Uint8Array"
+            | "Iterator"
             | "Reflect"
             | "Map"
             | "String"
@@ -1004,6 +988,8 @@ builtins! {
     StringPrototype, Name("concat"), 1, Script("concat");
     StringPrototype, Name("localeCompare"), 1, Script("localeCompare");
     StringPrototype, Name("normalize"), 0, Script("normalize");
+    StringPrototype, Name("isWellFormed"), 0, Script("isWellFormed");
+    StringPrototype, Name("toWellFormed"), 0, Script("toWellFormed");
     StringPrototype, Name("split"), 2, Script("split");
     StringPrototype, Name("replace"), 2, Script("replace");
     StringPrototype, Name("replaceAll"), 2, Script("replaceAll");
@@ -1046,7 +1032,21 @@ builtins! {
     MapPrototype, Name("keys"), 0, Script("mapKeys");
     SetPrototype, Name("values"), 0, Script("setValues"), alias Symbol("iterator"), alias Name("keys");
     SetPrototype, Name("entries"), 0, Script("setEntries");
+    Global, Class(IteratorPrototype), 0, Script("iteratorNew"), call "iteratorCall";
+    IteratorConstructor, Name("from"), 1, Script("iteratorFrom");
+    IteratorConstructor, Name("concat"), 0, Script("iteratorConcat");
     IteratorPrototype, Symbol("iterator"), 0, Script("receiverOf");
+    IteratorPrototype, Name("reduce"), 1, Script("iteratorReduce");
+    IteratorPrototype, Name("toArray"), 0, Script("iteratorToArray");
+    IteratorPrototype, Name("forEach"), 1, Script("iteratorForEach");
+    IteratorPrototype, Name("some"), 1, Script("iteratorSome");
+    IteratorPrototype, Name("every"), 1, Script("iteratorEvery");
+    IteratorPrototype, Name("find"), 1, Script("iteratorFind");
+    IteratorPrototype, Name("map"), 1, Script("iteratorMap");
+    IteratorPrototype, Name("filter"), 1, Script("iteratorFilter");
+    IteratorPrototype, Name("take"), 1, Script("iteratorTake");
+    IteratorPrototype, Name("drop"), 1, Script("iteratorDrop");
+    IteratorPrototype, Name("flatMap"), 1, Script("iteratorFlatMap");
     ArrayIteratorPrototype, Name("next"), 0, Script("arrayIteratorNext");
     StringIteratorPrototype, Name("next"), 0, Script("stringIteratorNext");
     MapIteratorPrototype, Name("next"), 0, Script("mapIteratorNext");
@@ -1099,4 +1099,8 @@ builtins! {
     ObjectPrototype, Name("isPrototypeOf"), 1, Script("objectIsPrototypeOf");
     ObjectPrototype, Name("hasOwnProperty"), 1, Script("objectHasOwnProperty");
     ObjectPrototype, Name("propertyIsEnumerable"), 1, Script("objectPropertyIsEnumerable");
+    ObjectPrototype, Name("__defineGetter__"), 2, Script("objectDefineGetter");
+    ObjectPrototype, Name("__defineSetter__"), 2, Script("objectDefineSetter");
+    ObjectPrototype, Name("__lookupGetter__"), 1, Script("objectLookupGetter");
+    ObjectPrototype, Name("__lookupSetter__"), 1, Script("objectLookupSetter");
 }

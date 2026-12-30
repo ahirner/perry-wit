@@ -126,9 +126,12 @@ export function objectIsFrozen(object: unknown): boolean { return json_is_frozen
 export function objectIsSealed(object: unknown): boolean { return json_is_sealed(object); }
 export function keys<T>(object: T): string[] { return json_keys(object); }
 
+/** The names for a caller that skips the built-in members, which are not enumerable. */
+function ownNames<T>(object: T) { return Object.getOwnPropertyNames(object); }
+
 export function entries<T>(object: T) {
   const result: [string, T[keyof T]][] = [];
-  for (const key of Object.getOwnPropertyNames(object)) {
+  for (const key of ownNames(object)) {
     if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
   }
   return result;
@@ -136,7 +139,7 @@ export function entries<T>(object: T) {
 
 export function values<T>(object: T) {
   const result = [];
-  for (const key of Object.getOwnPropertyNames(object)) {
+  for (const key of ownNames(object)) {
     if (json_enumerable_property(object, key)) { result.push(object[key]); }
   }
   return result;
@@ -184,6 +187,26 @@ export function objectIsPrototypeOf(this: unknown, value: unknown): boolean {
 }
 export function objectHasOwnProperty(this: unknown, key: unknown): boolean { return json_has_property(this, key, false); }
 export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean { return json_enumerable_property(this, key); }
+function defineAccessor(receiver: unknown, key: unknown, name: string, accessor: unknown): void {
+  const {} = receiver;
+  if (typeof accessor !== "function") { throw new TypeError("Object.prototype.__define" + name + "__: Expecting function"); }
+  const attributes = name === "Getter" ? { get: accessor, enumerable: true, configurable: true } : { set: accessor, enumerable: true, configurable: true };
+  json_define_property(Object(receiver), propertyKey(key), attributes);
+}
+export function objectDefineGetter(this: unknown, key: unknown, getter: unknown): void { defineAccessor(this, key, "Getter", getter); }
+export function objectDefineSetter(this: unknown, key: unknown, setter: unknown): void { defineAccessor(this, key, "Setter", setter); }
+/** The nearest property that `key` names on `receiver` or its prototypes. */
+function inheritedDescriptor(receiver: unknown, key: unknown): any {
+  const {} = receiver;
+  const name = propertyKey(key);
+  for (let holder = Object(receiver); holder !== null; holder = json_get_prototype(holder)) {
+    const found = json_descriptor(holder, name);
+    if (found !== undefined) { return found; }
+  }
+  return {};
+}
+export function objectLookupGetter(this: unknown, key: unknown): unknown { return inheritedDescriptor(this, key).get; }
+export function objectLookupSetter(this: unknown, key: unknown): unknown { return inheritedDescriptor(this, key).set; }
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 
@@ -613,6 +636,10 @@ export function toLowerCase(this: unknown): string { return string_lower(stringT
 export function toUpperCase(this: unknown): string { return string_upper(stringThis(this, "toUpperCase")); }
 export function repeat<C>(this: unknown, count: C): string { return string_repeat(stringThis(this, "repeat"), numberOr(count, 0)); }
 export function normalize<F>(this: unknown, form: F): string { return string_normalize(stringThis(this, "normalize"), textOr(form, "NFC")); }
+
+/** A string holds Unicode scalars, so a lone surrogate already reads as U+FFFD. */
+export function toWellFormed(this: unknown): string { return stringThis(this, "toWellFormed"); }
+export function isWellFormed(this: unknown): boolean { stringThis(this, "isWellFormed"); return true; }
 
 export function localeCompare<T>(this: unknown, that: T): number {
   const value = stringThis(this, "localeCompare");

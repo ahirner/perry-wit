@@ -260,6 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if homes.intersects(Homes::of(&[entry.home]))
                 && (to_string && entry.property == tag || key.overlaps(entry.property, self.types))
                 && (!listed || entry.key.is_getter() || entry.key == BuiltinKey::Name(PROTO))
+                && (source != KeySource::Computed || !entry.key.needs_name())
             {
                 self.observe_template(entry.template, reader, observed);
             }
@@ -420,19 +421,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         matches!(self.key(key), Key::Number | Key::IndexName)
     }
 
-    /// Records that a value reaches `home` and that the runtime reads each of its built-in
-    /// functions: the iteration protocol calls a generator's methods without naming them.
+    /// Records that a value reaches `home` and that the runtime reads its built-in functions and
+    /// the symbols it inherits: the iteration protocol calls a generator's methods without naming
+    /// them, but never a helper of `Iterator.prototype`.
     pub(super) fn read_home(&mut self, reader: InstanceId, home: Home) {
         self.record_home_read(reader, MemberRead::Exact, home);
     }
 
     fn record_home_read(&mut self, reader: InstanceId, observed: MemberRead, home: Home) {
-        self.facts.reach(Homes::of(home.chain()));
-        for &target in home.chain() {
-            for entry in &self.index.builtin_members {
-                if entry.home == target && entry.primary {
-                    self.observe_template(entry.template, reader, observed);
-                }
+        let chain = Homes::of(home.chain());
+        self.facts.reach(chain);
+        for entry in &self.index.builtin_members {
+            let inherited = matches!(entry.key, BuiltinKey::Symbol(_))
+                && chain.intersects(Homes::of(&[entry.home]));
+            if entry.primary && (entry.home == home || inherited) {
+                self.observe_template(entry.template, reader, observed);
             }
         }
     }

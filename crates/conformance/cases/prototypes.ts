@@ -1417,3 +1417,15 @@ export {};
   const has = (value: object, names: string[]) => [names[0] in value, "send" in value, "level" in value].join();
   console.log("tested-members", has(new Signal(), ["level"]), has({ send() {} }, ["send"]), "send" in Signal);
 }
+
+{
+  const box: any = { n: 1 };
+  box.__defineGetter__("next", function (this: any) { return this.n + 1; });
+  box.__defineSetter__("next", function (this: any, value: number) { this.n = value; });
+  const child = Object.create(box);
+  child.next = 4;
+  console.log("legacy-accessors", child.next, box.next, Object.keys(box).join(), child.__lookupGetter__("next").call({ n: 8 }),
+    typeof child.__lookupSetter__("next"), child.__lookupGetter__("n"));
+  const failing: any = { toString() { throw new RangeError("key"); } };
+  try { box.__defineGetter__(failing, () => 1); } catch (error) { console.log("legacy-accessor-key", String(error)); }
+}
