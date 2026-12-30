@@ -226,6 +226,10 @@ export function run() {
   if (host !== undefined || typeof missing !== "undefined") return 1;
   try { Buffer; return 11; }
   catch (e) { if (!(e instanceof ReferenceError)) return 12; }
+  const bytes = new ArrayBuffer(8);
+  if (typeof bytes.resize !== "undefined") return 16;
+  try { bytes.resize(4); return 17; }
+  catch (e) { if (!(e instanceof TypeError)) return 18; }
   let effects = 0;
   try { missing = ++effects; return 2; }
   catch (e) { if (!(e instanceof ReferenceError) || effects !== 1) return 3; }

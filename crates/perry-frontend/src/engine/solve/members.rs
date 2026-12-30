@@ -654,7 +654,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Rejects a member that the standard defines and the compiler does not implement, unless
-    /// guest code may give the receiver one of that name.
+    /// guest code may give the receiver one of that name. JavaScript sources read `undefined`.
     pub(super) fn check_standard_member(
         &mut self,
         reader: InstanceId,
@@ -662,6 +662,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         byte_offset: u32,
     ) -> Result<()> {
+        if self.hir.locations.is_javascript(byte_offset) {
+            return Ok(());
+        }
         let homes = self.prototypes(self.types.kind(receiver));
         let missing = (homes.iter())
             .flat_map(|home| home.chain().iter().chain(&[Home::ObjectPrototype]))
