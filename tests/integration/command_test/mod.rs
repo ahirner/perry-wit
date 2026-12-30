@@ -396,7 +396,7 @@ export function double(x: number) {
     );
     let pending = error(
         "func",
-        "import { setTimeout } from 'node:timers/promises'; export function double(x: number) { queueMicrotask(() => { setTimeout(1); }); return x * 2; }",
+        "import { setTimeout } from 'node:timers/promises'; const factor = Number('2'); export function double(x: number) { queueMicrotask(() => { setTimeout(1); }); return x * factor; }",
     );
     assert!(
         pending.contains("double can start asynchronous host work"),

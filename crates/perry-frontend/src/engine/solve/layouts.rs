@@ -541,7 +541,11 @@ impl<'h> Solver<'h, '_> {
         expected: Option<Ty>,
     ) -> Result<Ty> {
         let written = self.types.object(&props, None);
-        let destination = self.destination(expr, &props, expected);
+        let placed = (self.index.expressions.index(expr))
+            .filter(|_| props.is_empty())
+            .and_then(|site| self.inst_sites[reader].get(site)?.object);
+        let destination = (self.destination(expr, &props, expected))
+            .or_else(|| placed.map(|object| (object, object)));
         let dictionary = destination.is_some_and(|(_, object)| {
             matches!(self.types.layout(object), Some(Layout::Dictionary(_)))
         });

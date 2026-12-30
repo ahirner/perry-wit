@@ -1056,6 +1056,47 @@ export function split(plain: boolean): WitInput<Parts>[] {
 }
 
 #[test]
+fn properties_outside_a_layout_reach_the_host() -> Result<()> {
+    boundary!(
+        r#"
+package test:edited;
+world boundary {
+    record row { x: option<f64>, y: f64 }
+    export stored: func() -> list<row>;
+    export parsed: func(text: string) -> row;
+    export computed: func() -> row;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+const own = { y: 1 };
+const view: { x?: number; y: number } = own;
+view.x = 5;
+export function stored(): { x?: number; y: number }[] { return [view, own, { y: 2 }]; }
+export function parsed(text: string): { x?: number; y: number } {
+    return JSON.parse(text) as { y: number };
+}
+export function computed(): { x?: number; y: number } {
+    const row: { x?: number; y: number } = { y: 3 };
+    let reads = 0;
+    Object.defineProperty(row, "x", { get() { return ++reads; } });
+    return row;
+}
+"#,
+    )?;
+    let row = |x, y| Row { x, y };
+    component.check(
+        "stored",
+        (),
+        &vec![row(Some(5.), 1.), row(Some(5.), 1.), row(None, 2.)],
+    )?;
+    component.check("parsed", (r#"{"y":1,"x":7}"#,), &row(Some(7.), 1.))?;
+    component.check("computed", (), &row(Some(1.), 3.))
+}
+
+#[test]
 fn a_payload_keeps_its_case_when_only_the_type_checker_narrows_it() -> Result<()> {
     boundary!(
         r#"

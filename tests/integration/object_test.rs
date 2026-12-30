@@ -69,6 +69,23 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
         }
         "#,
         &[("indirect", &[], 7.), ("inherited", &[], 5.)],
+    )?;
+    assert_numbers(
+        include_str!("../fixtures/observations/edits.ts"),
+        &[
+            ("inheritedGetter", &[], 2.),
+            ("sharedLayout", &[], 53.),
+            ("emptyLiteral", &[], 2.),
+            ("hole", &[], 3.),
+            ("computedKey", &[1.], 4.),
+            ("computedKey", &[0.], 1.),
+            ("untypedCallee", &[0.], -1.),
+            ("untypedCallee", &[1.], 2.),
+            ("untypedCallee", &[2.], -1.),
+            ("untypedCallee", &[3.], 4.),
+            ("laterJob", &[], 2.),
+            ("parsedMembers", &[], 3.),
+        ],
     )
 }
 

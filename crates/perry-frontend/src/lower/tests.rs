@@ -165,13 +165,6 @@ fn nullable_property_guards_follow_control_flow() {
           check();
           return 0;
         "#,
-        r#"
-          function invoke(f:any, arg:any) { f(arg); }
-          const holder = {values};
-          if (holder.values === null) return 0;
-          invoke(JSON.parse("null"), holder);
-          return holder.values.length;
-        "#,
         "const pick = (): number[] | null => values; return pick().length;",
         "const rows: (number[] | null)[] = [values]; const row = rows[0]; if (row === undefined) return 0; return row.length;",
         "for (let i = 0; i < 3; i++) { if (values === null) return 0; } return values.length;",
