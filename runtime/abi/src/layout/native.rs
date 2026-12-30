@@ -116,6 +116,7 @@ pub const COPY_FIELD: i32 = 1;
 pub const COPY_ELEMENT: i32 = 2;
 
 /// JSON numbers have one zero. Nonfinite binary64 values become null.
+#[cfg_attr(verus_keep_ghost, verus_spec(returns (if bits == 0x8000_0000_0000_0000 { Some(0u64) } else if bits % 0x8000_0000_0000_0000 < 0x7ff0_0000_0000_0000 { Some(bits) } else { None })))]
 pub fn json_float(bits: u64) -> Option<u64> {
     match bits % 0x8000_0000_0000_0000 {
         0 => Some(0),
@@ -127,7 +128,7 @@ pub fn json_float(bits: u64) -> Option<u64> {
 impl Repr {
     pub const VALUE_UNION: Self = Self::Boxed;
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.marks_numbers(optional)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self is Boxed || self is F64 && optional))]
     pub fn marks_numbers(self, optional: bool) -> bool {
         match self {
             Self::F64 => optional,
@@ -139,6 +140,7 @@ impl Repr {
 
 impl Repr {
     /// Whether this storage can represent every integer in the source domain exactly.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self { Self::Integer(target) => domain.limits().le(target.limits()), Self::F64 => domain.limits().le(doubles()), _ => false }))]
     pub fn holds(self, domain: Integer) -> bool {
         match self {
             Self::Integer(target) => domain.limits().is_subset_of(target.limits()),

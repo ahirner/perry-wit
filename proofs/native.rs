@@ -1,5 +1,5 @@
 verus! {
-use crate::json::ValueClass;
+use crate::{json::ValueClass, law::Order as _, numeric::doubles};
 pub open spec fn held(total: int, unit: StringUnit) -> Option<u32> {
     if total <= match unit { StringUnit::Bytes => u32::MAX as int / 4, StringUnit::Utf16 => MAX_STRING_UNITS as int } { Some(total as u32) } else { None }
 }
@@ -23,7 +23,9 @@ pub proof fn a_word_identifies_its_member(repr: Repr, optional: bool, quiets: bo
     requires repr.marks_numbers(optional) ==> quiets, repr.stores(optional, quiets, a, word), repr.stores(optional, quiets, b, word),
     ensures
         match (a, b) { (Member::Number(x), Member::Number(y)) if is_nan(x) => is_nan(y), (Member::Reference(_, x), Member::Reference(_, y)) if repr is Ref => x == y, _ => a == b },
-        forall |class: ValueClass| class is Boolean || class is String || class is BigInt || class is Object ==> #[trigger] member_head(class) is Some,
+        forall |class: ValueClass| class is Number || class is Boolean || class is String || class is BigInt || class is Object ==> #[trigger] member_head(class) is Some,
+        forall |a: ValueClass, b: ValueClass| #[trigger] member_head(a) == #[trigger] member_head(b) ==> a == b || member_head(a) is None,
+        forall |absent: Absent| #[trigger] absent.bits(repr) is None ==> repr is Integer,
         repr == Repr::VALUE_UNION ==> match a {
             Member::Reference(class, address) => member_head(class) == Some(word_head(word)) && word % 0x1_0000_0000 == address,
             Member::Boolean(truth) => member_head(ValueClass::Boolean) == Some(word_head(word)) && word % 0x1_0000_0000 == truth as u32,

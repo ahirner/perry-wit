@@ -59,13 +59,15 @@ fn is_open_end(end: i128) -> bool {
 }
 
 impl Operator {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.yields_integers(precision)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns precision is Exact || !(self is Div || self.shifts() || self.is_bitwise())))]
     pub fn yields_integers(self, precision: Precision) -> bool {
         precision == Precision::Exact
             || matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Rem)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires x != -i128::MAX, y != -i128::MAX, ensures self.meets(2 * ceiling(), x, y, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), x != -i128::MAX, y != -i128::MAX, ensures self.meets(2 * ceiling(), x, y, out), match out {
+        Some(i) => self is Rem && !modeled(y as int) || i.upper - i.lower == if self is Rem { abs(Self::furthest(x as int, y as int)) } else { 0 },
+        None => !(modeled(x as int) && modeled(y as int) && self.accepts_second(y as int)) }))]
     fn corner(self, x: i128, y: i128) -> Option<Interval> {
         let (lower, upper) = match self {
             Self::Add => {
@@ -106,7 +108,7 @@ impl Operator {
         Some(Interval { lower, upper })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), a.opens(), b.opens(), ensures out matches Some(i) ==> self.gives_corners(a, b, i)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), a.opens(), b.opens(), ensures out matches Some(i) ==> self.gives_corners(a, b, i), forall |d: Interval| #[trigger] self.stays(Range::Bounds(a), Range::Bounds(b), d) ==> (out matches Some(i) && i.le(d))))]
     fn hull(self, a: Interval, b: Interval) -> Option<Interval> {
         let (low, high) = (
             self.corner(a.lower, b.lower)?,
@@ -119,7 +121,7 @@ impl Operator {
         Some(low.join(high).join(rise.join(fall)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> self.maps(a.values(), b.values(), i.values()) && self.accepts(a.values(), b.values())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> self.maps(a.values(), b.values(), i.values()) && self.accepts(a.values(), b.values()), self.is_bitwise() ==> out is Some, forall |d: Interval| !self.is_bitwise() && #[trigger] self.stays(Range::Bounds(a), Range::Bounds(b), d) ==> (out matches Some(i) && i.le(d))))]
     pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
         if matches!(self, Self::And | Self::Or | Self::Xor) {
             return Some(self.bits(a, b));
@@ -159,7 +161,11 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.yields_integers(precision), ensures out matches Some(r) ==> forall |x: int, y: int| modeled(x) && modeled(y) && lhs.values()(x) && rhs.values()(y) ==> #[trigger] self.returned_by(r, precision, observed, x, y)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.yields_integers(precision), ensures
+        self is And && precision is Exact && (lhs.masks(domain) && !(rhs is Bottom) || rhs.masks(domain) && !(lhs is Bottom)) ==> out == Some(domain),
+        forall |d: Interval| #[trigger] self.stays(lhs, rhs, d) && d.le(domain.limits()) && lhs.le(Range::Bounds(d)) && rhs.le(Range::Bounds(d)) && (self.shifts() ==> !rhs.reaches_up(domain.bits() as int))
+            && (precision is Double ==> d.le(doubles()) && !(observed is All && self.makes_negative_zero(lhs, rhs))) ==> out == Some(domain),
+        out matches Some(r) ==> forall |x: int, y: int| modeled(x) && modeled(y) && lhs.values()(x) && rhs.values()(y) ==> #[trigger] self.returned_by(r, precision, observed, x, y)))]
     pub fn register(
         self,
         lhs: Range,
@@ -234,7 +240,9 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |x: int, u: int, y: int| other.values()(y) ==> #[trigger] self.reads_alike(operand, observed, out, x, u, y)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        forall |x: int, u: int, y: int| other.values()(y) ==> #[trigger] self.reads_alike(operand, observed, out, x, u, y),
+        forall |r: Integer| self is And && !(other is Bottom) && other.le(Range::Bounds(Interval { lower: 0, upper: #[trigger] r.limits().upper })) || observed == Some(r) && self.keeps_low_bits(operand) ==> (out matches Some(read) && read.bits() <= r.bits())))]
     pub fn read_bits(
         self,
         operand: Operand,
@@ -256,7 +264,9 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out || forall |x: int, y: int| modeled(x) && modeled(y) && lhs.values()(x) && rhs.values()(y) ==> !#[trigger] self.negative_zero(x, y)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out || forall |x: int, y: int| modeled(x) && modeled(y) && lhs.values()(x) && rhs.values()(y) ==> !#[trigger] self.negative_zero(x, y),
+        out ==> self.makes_negative_zero(lhs, rhs)))]
     pub fn may_return_negative_zero(self, lhs: Range, rhs: Range) -> bool {
         match (
             self,
@@ -273,7 +283,7 @@ impl Operator {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires x != -i128::MAX, y != -i128::MAX, ensures Operator::Add.meets(2 * ceiling(), x, y, single(out))))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires x != -i128::MAX, y != -i128::MAX, ensures Operator::Add.meets(2 * ceiling(), x, y, single(out)), out is None ==> !modeled(x as int) && !modeled(y as int)))]
 fn sum(x: i128, y: i128) -> Option<i128> {
     match (is_open_end(x), is_open_end(y)) {
         (true, true) if x != y => None,
@@ -310,7 +320,7 @@ fn negate(end: i128) -> i128 {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires x != -i128::MAX, y != -i128::MAX, ensures Operator::Mul.meets(ceiling(), x, y, single(out)), out is None ==> x == 0 || y == 0))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires x != -i128::MAX, y != -i128::MAX, ensures Operator::Mul.meets(ceiling(), x, y, single(out)), out is None ==> (x == 0 || y == 0) && !(modeled(x as int) && modeled(y as int))))]
 fn product(x: i128, y: i128) -> Option<i128> {
     match (is_open_end(x) || is_open_end(y), x == 0 || y == 0) {
         (true, true) => None,
@@ -324,7 +334,7 @@ fn product(x: i128, y: i128) -> Option<i128> {
 }
 
 impl Interval {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.opens(), covers(out.values(), self.values())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.opens(), covers(out.values(), self.values()), self.is_finite() ==> out == self))]
     fn opened(self) -> Self {
         Self {
             lower: if self.lower <= -i128::MAX {
@@ -343,6 +353,7 @@ impl Range {
         Self::Bounds(Interval::point(value))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self { Self::Bounds(i) => Some(i), _ => None }))]
     pub fn interval(self) -> Option<Interval> {
         match self {
             Self::Bounds(interval) => Some(interval),
@@ -372,14 +383,17 @@ impl Range {
         self.is_subset_of(Self::Bounds(domain.limits()))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Bounds(doubles()))))]
     pub fn fits_exact_number(self) -> bool {
         self.is_subset_of(Self::Bounds(Interval::CONSECUTIVE_DOUBLES))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match domain { Some(r) => Self::Bounds(r.limits()), None => Self::Unknown }))]
     pub fn of(domain: Option<Integer>) -> Self {
         Self::Unknown.clamp(domain)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match domain { Some(r) => self.within(r.limits()), None => self }))]
     pub fn clamp(self, domain: Option<Integer>) -> Self {
         match domain {
             Some(width) => self.held_by(width.limits()),
@@ -392,7 +406,7 @@ impl Range {
         self.join(Self::Bounds(register.limits()))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (if self.le(Self::Bounds(limits)) { self } else { Self::Bounds(limits) })))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.within(limits)))]
     fn held_by(self, limits: Interval) -> Self {
         let limits = Self::Bounds(limits);
         if self.is_subset_of(limits) {
@@ -402,7 +416,7 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures operator.maps(self.values(), rhs.values(), out.values()), out is Unknown || operator.accepts(self.values(), rhs.values())))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures operator.maps(self.values(), rhs.values(), out.values()), out is Unknown || operator.accepts(self.values(), rhs.values()), operator.is_bitwise() && !(self is Unknown) && !(rhs is Unknown) ==> !(out is Unknown), forall |d: Interval| !operator.is_bitwise() && #[trigger] operator.stays(self, rhs, d) ==> (out matches Self::Bounds(i) && i.le(d))))]
     fn exact(self, operator: Operator, rhs: Self) -> Self {
         match (self, rhs) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
@@ -414,7 +428,7 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| #![trigger out.values()(v)] #![trigger self.values()(v)] out.values()(v) == self.values()(v), self is Unknown || out == self, out is Unknown ==> precision is Double))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (if self is Unknown && precision is Exact { Self::Bounds(Interval::FULL) } else { self })))]
     fn integers(self, precision: Precision) -> Self {
         match (self, precision) {
             (Self::Unknown, Precision::Exact) => Self::Bounds(Interval::FULL),
@@ -433,7 +447,7 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |x: int, y: int| #[trigger] self.values()(x) && #[trigger] other.values()(y) ==> out.values()(if greatest { max(x, y) } else { min(x, y) })))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out is Unknown ==> self is Unknown || other is Unknown, forall |x: int, y: int| #[trigger] self.values()(x) && #[trigger] other.values()(y) ==> out.values()(if greatest { max(x, y) } else { min(x, y) })))]
     pub fn extreme(self, other: Self, greatest: bool) -> Self {
         match (self, other) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
@@ -449,7 +463,7 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(r) ==> self.le(Self::Bounds(r.limits()))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(r) => self.le(Self::Bounds(r.limits())), None => forall |r: Integer| !self.le(Self::Bounds(#[trigger] r.limits())) }))]
     pub fn register(self, domain: Integer) -> Option<Integer> {
         match self {
             Self::Bottom => Some(domain),
@@ -471,7 +485,7 @@ impl Range {
         exact.held_by(limits)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int, u: int| #[trigger] self.values()(v) && #[trigger] bound.values()(u) && (if strict { v < u } else { v <= u }) ==> out.values()(v)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| v != floor() ==> #[trigger] out.values()(v) == (self.values()(v) && (self is Unknown || bound.reaches_up(v + strict as int)))))]
     pub fn below(self, bound: Self, strict: bool) -> Self {
         let upper = match (self, bound) {
             (Self::Bounds(_), Self::Bounds(bound)) => bound.upper,
@@ -489,7 +503,7 @@ impl Range {
         }))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int, u: int| #[trigger] self.values()(v) && #[trigger] bound.values()(u) && (if strict { u < v } else { u <= v }) ==> out.values()(v)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| v != ceiling() ==> #[trigger] out.values()(v) == (self.values()(v) && (self is Unknown || bound.reaches_down(v - strict as int)))))]
     pub fn above(self, bound: Self, strict: bool) -> Self {
         let lower = match (self, bound) {
             (Self::Bounds(_), Self::Bounds(bound)) => bound.lower,
@@ -531,7 +545,7 @@ impl Range {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.le(out), next.le(out), self matches Self::Bounds(a) ==> (out matches Self::Bounds(i) ==> feedback is Impossible || (i.lower == a.lower || is_end(i.lower)) && (i.upper == a.upper || is_end(i.upper)))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.le(out), next.le(out), feedback is Impossible ==> least(self, next, out), self matches Self::Bounds(a) ==> (out matches Self::Bounds(i) ==> feedback is Impossible || (i.lower == a.lower || is_end(i.lower)) && (i.upper == a.upper || is_end(i.upper)))))]
     pub fn widen(self, next: Self, feedback: Feedback) -> Self {
         match (self, self.join(next)) {
             (Self::Bounds(old), Self::Bounds(joined)) if feedback == Feedback::Possible => {

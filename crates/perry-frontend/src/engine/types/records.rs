@@ -96,24 +96,24 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(final(self)@, item, out), stores_all(final(self)@, types(fields), out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(item, out), stores_all(types(fields), out)))]
     pub(in crate::engine) fn join_members(&mut self, fields: PropertiesId, item: Ty) -> Ty {
         let mut joined = item;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(self@, item, joined), stores_all(self@, types(fields).take(i as int), joined), self.extends(old(self))))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(item, joined), stores_all(types(fields).take(i as int), joined)))]
         for i in 0..self.object_slice(fields).len() {
             joined = self.grow(joined, self.object_slice(fields)[i].ty);
         }
         joined
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(final(self)@, props(left), props(out)), carries(final(self)@, props(right), props(out)), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(props(left), props(out)), carries(props(right), props(out))))]
     pub(in crate::engine) fn join_fields(
         &mut self,
         left: PropertiesId,
         right: PropertiesId,
     ) -> PropertiesId {
         let mut fields: Vec<ObjectProp> = Vec::new();
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(self@, props(left), i as int, props(right), 0, fields@), self.extends(old(self))))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(props(left), i as int, props(right), 0, fields@)))]
         for i in 0..self.object_slice(left).len() {
             let field = self.object_slice(left)[i];
             let field = match field_index(self.object_slice(right), i, field.name) {
@@ -133,7 +133,7 @@ impl TypeTable {
             };
             fields.push(field);
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(self@, props(left), props(left).len() as int, props(right), i as int, fields@)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(props(left), props(left).len() as int, props(right), i as int, fields@)))]
         for i in 0..self.object_slice(right).len() {
             let field = self.object_slice(right)[i];
             if field_index(self.object_slice(left), i, field.name).is_none() {

@@ -3,6 +3,7 @@ use super::property::{Change, Edit, Needs, Probe};
 use super::writes::At;
 use super::*;
 use crate::engine::types::ExprIdx;
+use std::rc::Rc;
 
 pub(super) struct Inputs<'e> {
     pub(super) receiver: Option<(&'e Expr, Ty)>,
@@ -225,7 +226,7 @@ impl<'h> Solver<'h, '_> {
             .max()
             .unwrap_or(1);
         for arm in 0..arms {
-            let call = Call {
+            let call = Rc::new(Call {
                 caller: owner,
                 site,
                 when: self.job_of(site),
@@ -238,11 +239,12 @@ impl<'h> Solver<'h, '_> {
                 args: (arguments.iter())
                     .filter_map(|arms| arms.get(arm).or(arms.last()).copied())
                     .collect(),
-            };
+            });
             let mut added = Added::default();
             let calls = &mut self.writes.entry(at).or_default().calls;
-            if !calls.iter().any(|&id| *self.effects.call(id) == call) {
-                calls.push(self.effects.link(call, &mut added));
+            if !calls.contains(&call) {
+                calls.push(Rc::clone(&call));
+                self.effects.link(call, &mut added);
                 self.facts.mark(Fact::Writes(owner));
             }
             self.publish_writes(added);

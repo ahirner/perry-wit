@@ -29,15 +29,15 @@ proof fn decimals_read_back(v: nat)
     decreases v,
 {
     reveal_with_fuel(read, 2);
-    if v >= 10 { decimals_read_back(v / 10); assert(decimal(v).drop_last() == decimal(v / 10)); assert(power((decimal(v).len() - 1) as nat) == power((decimal(v / 10).len() - 1) as nat) * 10 || decimal(v / 10).len() == 1); }
+    if v >= 10 { decimals_read_back(v / 10); assert(decimal(v).drop_last() == decimal(v / 10)); }
 }
 proof fn canonicals_are_decimal(s: Seq<u8>)
     requires canonical(s),
-    ensures decimal(read(s)) == s, s[0] != 48 ==> read(s) > 0,
+    ensures decimal(read(s)) == s,
     decreases s.len(),
 {
     reveal_with_fuel(read, 2);
-    if s.len() > 1 { canonicals_are_decimal(s.drop_last()); assert(s == s.drop_last().push(s.last())); } else { assert(s == seq![s[0]]); }
+    if s.len() > 1 { canonicals_are_decimal(s.drop_last()); }
 }
 proof fn powers_grow(m: nat, n: nat)
     requires m <= n,
@@ -46,7 +46,7 @@ proof fn powers_grow(m: nat, n: nat)
 { if m < n { powers_grow(m, (n - 1) as nat); } }
 pub broadcast proof fn powers_fit(n: nat)
     ensures n <= 10 ==> #[trigger] power(n) <= 10_000_000_000,
-{ reveal_with_fuel(power, 11); if n <= 10 { powers_grow(n, 10); } }
+{ reveal_with_fuel(power, 11); }
 pub broadcast proof fn positions_are_unique(key: Seq<u8>, i: u32)
     ensures #[trigger] array_position(key, i) ==> read(key) == i && canonical(key),
 { decimals_read_back(i as nat); }

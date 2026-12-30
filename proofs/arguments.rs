@@ -11,7 +11,7 @@ mod laws {
     pub(crate) open spec fn among(s: Seq<Ty>, from: int, v: Content) -> bool { exists |i: int| from <= i < s.len() && admits(#[trigger] s[i], v) }
     pub(crate) broadcast proof fn tail(s: Seq<Ty>, from: int, rest: Seq<Ty>, v: Content)
         requires 0 <= from <= s.len(), rest =~= s.skip(from),
-        ensures #[trigger] among(s, from, v) == #[trigger] held(rest, v),
+        ensures #![trigger among(s, from, v), rest.len()] among(s, from, v) == held(rest, v),
     { assert(forall |i: int| from <= i < s.len() ==> #[trigger] s[i] == rest[i - from]); }
 }
 }

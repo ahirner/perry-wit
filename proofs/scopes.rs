@@ -22,7 +22,6 @@ pub(crate) broadcast proof fn one_by_one(declared: Seq<Declared>, block: usize)
     ensures #[trigger] also_var(declared, block) <==> forall |i: int| 0 <= i < declared.len() ==> !bars(#[trigger] declared[i], block)
 {
     let kept = |d: Declared| !own(d, block);
-    declared.filter_lemma(kept);
     let rest = declared.filter(kept);
     assert forall |i: int| 0 <= i < declared.len() && kept(#[trigger] declared[i]) implies rest.contains(declared[i]) by {}
     assert forall |i: int| 0 <= i < rest.len() implies declared.contains(#[trigger] rest[i]) by { declared.lemma_filter_contains_rev(kept, rest[i]); }

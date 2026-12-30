@@ -26,25 +26,21 @@ fn unread() -> Dependency {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(at => requires ordered(old(readers)@), ensures at < final(readers)@.len(), final(readers)@[at as int] == reader, ordered(final(readers)@), final(readers)@.to_set() =~= old(readers)@.to_set().insert(reader)))]
-fn insert_reader(readers: &mut Vec<InstanceId>, reader: InstanceId) -> usize {
-    match readers.binary_search(&reader) {
-        Ok(at) => at,
-        Err(at) => {
-            readers.insert(at, reader);
-            at
-        }
-    }
-}
-
 impl Subscriptions {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).subscribed(*final(self), reader, fact)))]
     pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) {
         let (kind, id) = fact.key();
         let row = materialize(&mut self.rows[kind], id, unread);
-        if row.recent >= row.readers.len() || row.readers[row.recent] != reader {
-            row.recent = insert_reader(&mut row.readers, reader);
+        if row.recent < row.readers.len() && row.readers[row.recent] == reader {
+            return;
         }
+        row.recent = match row.readers.binary_search(&reader) {
+            Ok(at) => at,
+            Err(at) => {
+                row.readers.insert(at, reader);
+                at
+            }
+        };
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).announced(*final(self), fact, old(pending)@, final(pending)@)))]
@@ -56,18 +52,17 @@ impl Subscriptions {
         let Some(row) = self.rows[kind].get_mut(id) else {
             return;
         };
-        let mut current = None;
-        let readers = row.readers.as_slice();
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant pending@ =~= old(pending)@.union(readers@.take(it.index@).to_set()), current == kept(self.active, readers@.take(it.index@).to_set())))]
+        let readers = &row.readers;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant pending@ =~= old(pending)@.union(readers@.take(it.index@).to_set())))]
         for &reader in readers {
             pending.insert(reader);
-            if matches!(self.active, Some((active, _)) if active == reader) {
-                current = Some(reader);
-            }
         }
-        row.readers.clear();
-        if let Some(reader) = current {
-            row.readers.push(reader);
+        match self.active {
+            Some((reader, _)) if row.readers.binary_search(&reader).is_ok() => {
+                row.readers.clear();
+                row.readers.push(reader);
+            }
+            _ => row.readers.clear(),
         }
     }
 }

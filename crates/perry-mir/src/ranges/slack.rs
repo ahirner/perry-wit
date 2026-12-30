@@ -13,17 +13,17 @@ impl Slack {
         self.0 >= 0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |index: int, length: int| #[trigger] self.holds(index, length) ==> weaker.holds(index, length)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns weaker.holds(self.most(), 0)))]
     pub(super) fn implies(self, weaker: Self) -> bool {
         weaker.0 >= self.0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(claim) ==> forall |index: int, operand: int, length: int| index <= operand + rise && #[trigger] claim.holds(operand, length) ==> #[trigger] self.holds(index, length)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(claim) => claim.most() + rise == self.most(), None => !(i128::MIN <= self.most() - rise <= i128::MAX) }))]
     pub(super) fn before_rise(self, rise: i128) -> Option<Self> {
         Some(Self(self.0.checked_sub(rise)?))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(claim) ==> forall |index: int, larger: int, length: int| index + strict as int <= larger && #[trigger] claim.holds(larger, length) ==> #[trigger] self.holds(index, length)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(claim) => claim.most() == self.most() + strict as int, None => self.most() == i128::MAX }))]
     pub(super) fn before_order(self, strict: bool) -> Option<Self> {
         Some(Self(self.0.checked_add(strict as i128)?))
     }

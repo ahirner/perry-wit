@@ -1,12 +1,12 @@
 use vstd::prelude::*;
 verus! {
-pub broadcast proof fn insert_keeps<T>(s: Set<T>, a: T, x: T)
-    ensures #![trigger s.insert(a), s.contains(x)] s.contains(x) ==> s.insert(a).contains(x),
-{}
+pub broadcast proof fn push_keeps<T>(s: Seq<T>, a: T, x: T)
+    ensures #![trigger s.push(a), s.contains(x)] s.contains(x) ==> s.push(a).contains(x),
+{ broadcast use vstd::seq_lib::lemma_seq_contains_after_push; }
 
-pub broadcast proof fn pop_set<T>(s: Seq<T>)
+pub broadcast proof fn popped<T>(s: Seq<T>)
     requires s.len() > 0,
-    ensures s.to_set() =~= (#[trigger] s.subrange(0, s.len() - 1)).to_set().insert(s.last()), s.to_set().contains(s.last()),
+    ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) == s, s.contains(s.last()),
 { assert(s.subrange(0, s.len() - 1).push(s.last()) =~= s); }
 
 pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
@@ -45,8 +45,6 @@ pub broadcast group order { dominated, reflexive }
 pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
     requires #[trigger] least(a, b, j),
     ensures a.le(b) <==> j == b,
-{
-    a.ordered(b, j); b.ordered(a, j); j.ordered(a, b); j.ordered(b, a);
-}
+{ b.ordered(a, j); j.ordered(b, a); }
 pub broadcast proof fn reflexive<T: Order>(x: T) ensures #[trigger] x.le(x) { x.ordered(x, x); }
 }

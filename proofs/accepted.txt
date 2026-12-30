@@ -11,7 +11,6 @@ crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::all -> impl 
 crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::all -> impl Iterator<Item = Write> with ::std::iter::once(Default::default()) #1
 crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::before_return -> &[Write] with Vec::leak(Vec::new()) #1
 crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::before_return -> &[Write] with Vec::leak(vec![Default::default()]) #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::call -> &Call with Box::leak(Box::new(Default::default())) #1
 crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::len -> usize with 0 #1
 crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::len -> usize with 1 #1
 crates/perry-frontend/src/engine/solve/effects.rs: replace Summary::holds -> bool with false #1
@@ -48,7 +47,6 @@ crates/perry-frontend/src/engine/solve/property.rs: replace Property::names_elem
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::names_item -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::overlaps -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace match guard !key.names_item(types) with false in Needs::of #1
-crates/perry-frontend/src/engine/solve/property.rs: replace no_edits -> Vec<(Reach, Edit)> with vec![] #1
 crates/perry-frontend/src/engine/solve/property.rs: replace touches -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace || with && in Property::is_of_list #1
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::count -> usize with 0 #1
@@ -151,27 +149,13 @@ crates/perry-frontend/src/engine/types/unions.rs: replace > with == in reduce #1
 crates/perry-frontend/src/engine/types/unions.rs: replace > with >= in reduce #1
 crates/perry-frontend/src/engine/types/unions.rs: replace Merged::absorb -> bool with false #1
 crates/perry-frontend/src/engine/types/unions.rs: replace reduce with () #1
-crates/perry-mir/src/attrs/keys.rs: delete match arm Range::Bottom in ArrayKeys::within #1
-crates/perry-mir/src/attrs/keys.rs: replace match guard keys.is_subset_of(dense_indices()) with false in ArrayKeys::within #1
-crates/perry-mir/src/attrs/keys.rs: replace match guard keys.is_subset_of(indices) with false in ArrayKeys::within #1
-crates/perry-mir/src/facts/carriers.rs: delete ! in Fact::held_by #1
-crates/perry-mir/src/facts/carriers.rs: delete match arm Self::Original in Fact::cast_range #1
-crates/perry-mir/src/facts/carriers.rs: replace Fact::cast_range -> Range with Default::default() #1
-crates/perry-mir/src/facts/carriers.rs: replace Fact::integer -> Option<Integer> with None #1
-crates/perry-mir/src/facts/carriers.rs: replace match guard !range.fits(register) with false in Fact::held_by #1
-crates/perry-mir/src/facts/carriers.rs: replace match guard !range.fits(register) with true in Fact::held_by #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard a == b with false in Fact::joined #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard held.fits(common) with false in Fact::joined #1
-crates/perry-mir/src/facts/requirements.rs: replace Demand::register -> Option<Integer> with None #1
 crates/perry-mir/src/facts/requirements.rs: replace match guard a.facts().parameter() != b.facts().parameter() with true in Queue::revisit #1
-crates/perry-mir/src/facts/requirements.rs: replace match guard matches!(self, Self::Truncated(_)) with false in Demand::register #1
 crates/perry-mir/src/facts/requirements.rs: replace match guard matches!(self, Self::Truncated(_)) with true in Demand::register #1
 crates/perry-mir/src/json_copy/record.rs: replace && with || in project #1
 crates/perry-mir/src/json_copy/record.rs: replace project -> Option<Vec<Option<CopySlot>>> with None #1
 crates/perry-mir/src/optional/carrier.rs: replace Carrier<T>::select -> Option<Carrier<Option<T>>> with None #1
-crates/perry-mir/src/ranges/slack.rs: replace Slack::before_order -> Option<Self> with None #1
-crates/perry-mir/src/ranges/slack.rs: replace Slack::before_rise -> Option<Self> with None #1
-crates/perry-mir/src/ranges/slack.rs: replace Slack::implies -> bool with false #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::BigInt in ValueKind::class #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Boolean in ValueKind::class #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Callable in ValueKind::class #1
@@ -195,84 +179,16 @@ runtime/abi/src/json/tags.rs: replace Absent::text -> &'static str with "" #1
 runtime/abi/src/json/tags.rs: replace Absent::text -> &'static str with "xyzzy" #1
 runtime/abi/src/json/tags.rs: replace ValueClass::constant_truth -> Option<bool> with Some(false) #1
 runtime/abi/src/json/tags.rs: replace ValueClass::constant_truth -> Option<bool> with Some(true) #1
-runtime/abi/src/layout/native.rs: delete match arm 0 in json_float #1
-runtime/abi/src/layout/native.rs: delete match arm 0x7ff0_0000_0000_0000.. in json_float #1
-runtime/abi/src/layout/native.rs: delete match arm ValueClass::Number in member_head #1
-runtime/abi/src/layout/native.rs: replace % with / in json_float #1
-runtime/abi/src/layout/native.rs: replace + with * in member_head #1
-runtime/abi/src/layout/native.rs: replace Absent::bits -> Option<Sentinel> with None #1
-runtime/abi/src/layout/native.rs: replace Repr::holds -> bool with false #1
-runtime/abi/src/layout/native.rs: replace Repr::holds -> bool with true #1
-runtime/abi/src/layout/native.rs: replace Repr::marks_numbers -> bool with true #1
-runtime/abi/src/layout/native.rs: replace json_float -> Option<u64> with None #1
-runtime/abi/src/layout/native.rs: replace json_float -> Option<u64> with Some(0) #1
-runtime/abi/src/layout/native.rs: replace json_float -> Option<u64> with Some(1) #1
-runtime/abi/src/layout/numeric.rs: delete - #1
-runtime/abi/src/layout/numeric.rs: replace - with + in Integer::normalize #1
-runtime/abi/src/layout/numeric.rs: replace - with / in Integer::normalize #1
-runtime/abi/src/layout/numeric.rs: replace < with <= in Interval::compare #1
-runtime/abi/src/layout/numeric.rs: replace < with <= in Interval::compare #2
-runtime/abi/src/layout/numeric.rs: replace < with == in Interval::compare #1
-runtime/abi/src/layout/numeric.rs: replace < with == in Interval::compare #2
-runtime/abi/src/layout/numeric.rs: replace < with > in Interval::compare #1
-runtime/abi/src/layout/numeric.rs: replace < with > in Interval::compare #2
-runtime/abi/src/layout/numeric.rs: replace << with >> in Integer::normalize #1
-runtime/abi/src/layout/numeric.rs: replace > with < in Interval::compare #1
-runtime/abi/src/layout/numeric.rs: replace > with < in Interval::compare #2
-runtime/abi/src/layout/numeric.rs: replace > with == in Interval::compare #1
-runtime/abi/src/layout/numeric.rs: replace > with == in Interval::compare #2
-runtime/abi/src/layout/numeric.rs: replace > with >= in Interval::compare #1
-runtime/abi/src/layout/numeric.rs: replace > with >= in Interval::compare #2
-runtime/abi/src/layout/numeric.rs: replace >> with << in Integer::normalize #1
-runtime/abi/src/layout/numeric.rs: replace >> with << in Integer::normalize #2
-runtime/abi/src/layout/numeric.rs: replace Integer::normalize -> u64 with 0 #1
-runtime/abi/src/layout/numeric.rs: replace Integer::normalize -> u64 with 1 #1
-runtime/abi/src/layout/numeric.rs: replace Interval::compare -> Option<bool> with None #1
-runtime/abi/src/layout/numeric.rs: replace Interval::compare -> Option<bool> with Some(false) #1
-runtime/abi/src/layout/numeric.rs: replace Interval::compare -> Option<bool> with Some(true) #1
-runtime/abi/src/layout/numeric.rs: replace Interval::register -> Option<Integer> with None #1
-runtime/abi/src/layout/range.rs: delete - in Interval::opened #1
 runtime/abi/src/layout/range.rs: delete field lower from struct Interval expression in Operator::bits #1
 runtime/abi/src/layout/range.rs: delete match arm (Self::And, false, false) in Operator::bits #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bottom, _) |(_, Self::Bottom) in Range::exact #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bottom, _) |(_, Self::Bottom) in Range::extreme #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bounds(_), Self::Bottom) in Range::above #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bounds(_), Self::Bottom) in Range::below #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bounds(_), Self::Bounds(bound)) in Range::above #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bounds(_), Self::Bounds(bound)) in Range::below #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bounds(a), Self::Bounds(b)) in Range::exact #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Bounds(a), Self::Bounds(b)) in Range::extreme #1
 runtime/abi/src/layout/range.rs: delete match arm (Self::Or, false, false) in Operator::bits #1
 runtime/abi/src/layout/range.rs: delete match arm (Self::Or, false, true) in Operator::bits #1
 runtime/abi/src/layout/range.rs: delete match arm (Self::Or, true, false) in Operator::bits #1
-runtime/abi/src/layout/range.rs: delete match arm (Some(mask), _) in Operator::read_bits #1
 runtime/abi/src/layout/range.rs: delete match arm (_, Range::Bottom, _) |(_, _, Range::Bottom) in Operator::rise #1
-runtime/abi/src/layout/range.rs: delete match arm (_, Range::Bounds(a), Range::Bounds(b), _) in Operator::register #1
-runtime/abi/src/layout/range.rs: delete match arm (false, Range::Bounds(a), Range::Bounds(b)) in Operator::register #1
-runtime/abi/src/layout/range.rs: delete match arm (true, Range::Bounds(a), Range::Bounds(b)) in Operator::register #1
-runtime/abi/src/layout/range.rs: delete match arm Self::Add in Operator::corner #1
-runtime/abi/src/layout/range.rs: delete match arm Self::Mul in Operator::corner #1
-runtime/abi/src/layout/range.rs: delete match arm Self::Sub in Operator::corner #1
-runtime/abi/src/layout/range.rs: replace && with || in Operator::may_return_negative_zero #1
-runtime/abi/src/layout/range.rs: replace && with || in Operator::may_return_negative_zero #2
-runtime/abi/src/layout/range.rs: replace && with || in Operator::may_return_negative_zero #3
-runtime/abi/src/layout/range.rs: replace && with || in Operator::may_return_negative_zero #4
-runtime/abi/src/layout/range.rs: replace && with || in Operator::register #4
-runtime/abi/src/layout/range.rs: replace + with * in Range::above #1
-runtime/abi/src/layout/range.rs: replace + with - in Range::above #1
-runtime/abi/src/layout/range.rs: replace - with + in Operator::corner #1
-runtime/abi/src/layout/range.rs: replace - with + in Range::below #1
-runtime/abi/src/layout/range.rs: replace - with / in Interval::opened #2
-runtime/abi/src/layout/range.rs: replace - with / in Operator::corner #1
-runtime/abi/src/layout/range.rs: replace - with / in Range::below #1
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #1
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #2
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #3
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::may_return_negative_zero #1
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::may_return_negative_zero #2
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::may_return_negative_zero #3
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::read_bits #1
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::register #1
 runtime/abi/src/layout/range.rs: replace < with <= in Range::intersect #1
 runtime/abi/src/layout/range.rs: replace < with <= in Range::intersect #2
 runtime/abi/src/layout/range.rs: replace < with <= in Range::rounded_to_double #1
@@ -281,56 +197,19 @@ runtime/abi/src/layout/range.rs: replace < with <= in Range::widen #1
 runtime/abi/src/layout/range.rs: replace < with <= in product #1
 runtime/abi/src/layout/range.rs: replace < with <= in product #2
 runtime/abi/src/layout/range.rs: replace < with <= in sum #1
-runtime/abi/src/layout/range.rs: replace < with == in Operator::corner #2
-runtime/abi/src/layout/range.rs: replace < with == in Operator::corner #3
-runtime/abi/src/layout/range.rs: replace < with == in Operator::read_bits #1
-runtime/abi/src/layout/range.rs: replace < with == in Operator::register #1
-runtime/abi/src/layout/range.rs: replace < with > in Operator::corner #2
-runtime/abi/src/layout/range.rs: replace < with > in Operator::corner #3
-runtime/abi/src/layout/range.rs: replace < with > in Operator::read_bits #1
-runtime/abi/src/layout/range.rs: replace < with > in Operator::register #1
 runtime/abi/src/layout/range.rs: replace < with > in Operator::register #2
 runtime/abi/src/layout/range.rs: replace < with > in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace <= with > in Operator::register #1
-runtime/abi/src/layout/range.rs: replace == with != in Operator::corner #2
 runtime/abi/src/layout/range.rs: replace > with < in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace > with >= in Range::rounded_to_double #1
 runtime/abi/src/layout/range.rs: replace > with >= in Range::rounded_to_double #2
 runtime/abi/src/layout/range.rs: replace > with >= in Range::widen #1
-runtime/abi/src/layout/range.rs: replace Operator::corner -> Option<Interval> with None #1
-runtime/abi/src/layout/range.rs: replace Operator::hull -> Option<Interval> with None #1
-runtime/abi/src/layout/range.rs: replace Operator::image -> Option<Interval> with None #1
-runtime/abi/src/layout/range.rs: replace Operator::may_return_negative_zero -> bool with true #1
-runtime/abi/src/layout/range.rs: replace Operator::read_bits -> Option<Integer> with None #1
-runtime/abi/src/layout/range.rs: replace Operator::register -> Option<Integer> with None #1
 runtime/abi/src/layout/range.rs: replace Operator::rise -> Option<i128> with None #1
-runtime/abi/src/layout/range.rs: replace Operator::yields_integers -> bool with false #1
-runtime/abi/src/layout/range.rs: replace Range::clamp -> Self with Default::default() #1
-runtime/abi/src/layout/range.rs: replace Range::fits_exact_number -> bool with false #1
-runtime/abi/src/layout/range.rs: replace Range::fits_exact_number -> bool with true #1
-runtime/abi/src/layout/range.rs: replace Range::interval -> Option<Interval> with None #1
-runtime/abi/src/layout/range.rs: replace Range::of -> Self with Default::default() #1
-runtime/abi/src/layout/range.rs: replace Range::register -> Option<Integer> with None #1
-runtime/abi/src/layout/range.rs: replace match guard !is_open_end(x) && y >= 0 with false in Operator::corner #1
-runtime/abi/src/layout/range.rs: replace match guard !is_open_end(x) && y >= 0 with false in Operator::corner #2
-runtime/abi/src/layout/range.rs: replace match guard !is_open_end(x) && y >= 1 with false in Operator::corner #1
-runtime/abi/src/layout/range.rs: replace match guard !is_open_end(x) && y >= 1 with false in Operator::corner #2
-runtime/abi/src/layout/range.rs: replace match guard a.lower >= 0 with false in Operator::register #1
 runtime/abi/src/layout/range.rs: replace match guard added.upper < i128::MAX with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard b.lower >= 0 && (a.lower < 0 || b.upper <= a.upper) with false in Operator::register #1
 runtime/abi/src/layout/range.rs: replace match guard domain.bits() < 64 with false in Operator::register #1
-runtime/abi/src/layout/range.rs: replace match guard feedback == Feedback::Possible with true in Range::widen #1
 runtime/abi/src/layout/range.rs: replace match guard held.lower >= 0 && (matches!(self, Self::Div | Self::Rem) && by.lower >= 1 || self == Self::Shr && by.lower >= 0) with false in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace match guard held.lower >= 0 with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard kept.bits() < mask.bits() with false in Operator::read_bits #1
-runtime/abi/src/layout/range.rs: replace match guard kept.bits() < mask.bits() with true in Operator::read_bits #1
-runtime/abi/src/layout/range.rs: replace match guard mask.lower >= 0 with false in Operator::read_bits #1
 runtime/abi/src/layout/range.rs: replace match guard taken.lower > i128::MIN with false in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace match guard x != y with true in sum #1
-runtime/abi/src/layout/range.rs: replace sum -> Option<i128> with None #1
-runtime/abi/src/layout/range.rs: replace || with && in Operator::register #1
-runtime/abi/src/layout/range.rs: replace || with && in Operator::register #2
 runtime/abi/src/layout/range.rs: replace || with && in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace || with && in Operator::yields_integers #1
 runtime/std/src/json/properties/holder.rs: delete match arm Self::Found(_, entry) in Lookup::entry #1
 runtime/std/src/json/properties/holder.rs: replace Lookup::entry -> Option<Entry> with None #1

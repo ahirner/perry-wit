@@ -1,6 +1,20 @@
 use crate::law::{Order, least};
 use vstd::arithmetic::div_mod::*;
 verus! {
+broadcast use laws::shifted;
+mod laws {
+    use super::*;
+    pub broadcast proof fn shifted(bits: u64, shift: u32) by (bit_vector)
+        requires shift == 0 || shift == 32 || shift == 48 || shift == 56,
+        ensures
+            ((#[trigger] (bits << shift)) >> shift) << shift == bits << shift && (((bits << shift) as i64 >> shift) as u64) << shift == bits << shift,
+            ((bits << shift) as i64 >> shift) as u64 as i64 == (bits << shift) as i64 >> shift,
+            shift == 32 ==> (bits << shift) >> shift <= 0xffff_ffff && -0x8000_0000 <= (bits << shift) as i64 >> shift <= 0x7fff_ffff,
+            shift == 48 ==> (bits << shift) >> shift <= 0xffff && -0x8000 <= (bits << shift) as i64 >> shift <= 0x7fff,
+            shift == 56 ==> (bits << shift) >> shift <= 0xff && -0x80 <= (bits << shift) as i64 >> shift <= 0x7f,
+    {}
+}
+pub open spec fn doubles() -> Interval { Interval { lower: -0x20_0000_0000_0000i128, upper: 0x20_0000_0000_0000 } }
 impl Integer {
     pub open spec fn patterns(self) -> int { self.limits().upper - self.limits().lower + 1 }
     #[verifier::opaque]

@@ -30,7 +30,6 @@ use pliron::context::Context;
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
 pub(in crate::engine) use unions::Item;
-use unions::insert_type;
 pub(crate) use wit::WitView;
 pub(super) use wit::host_input;
 
@@ -431,7 +430,7 @@ impl TypeTable {
         let mut flat = std::mem::take(&mut self.scratch);
         flat.clear();
         for &m in self.ty_slice(span) {
-            insert_type(&mut flat, self.normalize_atom(m));
+            unions::add(&mut flat, self.normalize_atom(m));
         }
         let res = unions::intern(self, &flat);
         self.scratch = flat;

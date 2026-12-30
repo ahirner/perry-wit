@@ -1,6 +1,6 @@
 verus! {
 use crate::{TypeTable, adapters::Idx, form::{Content, admits}, property::{Change, Name}};
-broadcast use { crate::form::laws::lists, crate::law::pop_set, crate::law::insert_keeps, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len, Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_contains_after_push };
+broadcast use { crate::form::laws::lists, crate::law::popped, crate::law::push_keeps, Seq::<_>::lemma_take_succ_push, vstd::seq_lib::lemma_seq_contains_after_push };
 type Owed = (InstanceId, Write, When);
 pub(super) closed spec fn passed(args: Seq<Actual>, position: u32) -> Actual { if position < args.len() { args[position as int] } else { unknown() } }
 pub(super) closed spec fn covered(held: Seq<Write>, write: Write) -> bool { held.contains(write) || !write.supplied() && held.contains(Write::Reentry) }
@@ -46,10 +46,11 @@ impl Call {
     spec fn owes(self, write: Write, when: When) -> Option<Owed> {
         match self.passes(write) { Some(w) => Some((self.caller, w, later(when, self.when))), None => None }
     }
-    spec fn brings(self, write: Write, when: When, pending: Set<Owed>) -> bool { self.owes(write, when) matches Some(x) ==> pending.contains(x) }
+    spec fn brings(self, write: Write, when: When, pending: Seq<Owed>) -> bool { self.owes(write, when) matches Some(x) ==> pending.contains(x) }
 }
-spec fn adds(a: Set<Owed>, b: Set<Owed>, to: InstanceId) -> bool {
-    (forall |x: Owed| a.contains(x) ==> #[trigger] b.contains(x)) && forall |x: Owed| #[trigger] b.contains(x) ==> a.contains(x) || x.0 == to
+spec fn grows(a: Seq<Owed>, b: Seq<Owed>) -> bool { forall |x: Owed| a.contains(x) ==> #[trigger] b.contains(x) }
+spec fn adds(a: Seq<Owed>, b: Seq<Owed>, to: InstanceId) -> bool {
+    grows(a, b) && forall |x: Owed| #[trigger] b.contains(x) ==> a.contains(x) || x.0 == to
 }
 impl Summary {
     spec fn at(self, when: When) -> Seq<Write> { match when { When::BeforeReturn => self.before_return.0@, When::InLaterJob => self.in_later_jobs.0@ } }
@@ -57,47 +58,41 @@ impl Summary {
         covered(self.at(When::BeforeReturn), write) || when is InLaterJob && covered(self.at(When::InLaterJob), write)
     }
     spec fn extends(self, before: Self, stored: Write, when: When) -> bool {
-        self.callers == before.callers && forall |w: Write, t: When| #[trigger] self.at(t).contains(w) == (before.at(t).contains(w) || w == stored && t == when)
+        forall |w: Write, t: When| #[trigger] self.at(t).contains(w) == (before.at(t).contains(w) || w == stored && t == when)
     }
 }
 impl Effects {
     pub(crate) closed spec fn size(self) -> nat { self.functions@.len() }
+    #[verifier::inline]
     spec fn of(self, f: InstanceId) -> Summary { self.functions@[f.at() as int] }
+    #[verifier::inline]
+    spec fn callers(self, f: InstanceId) -> Seq<Rc<Call>> { self.callers@[f.at() as int]@ }
     pub(crate) closed spec fn covers(self, f: InstanceId, write: Write, when: When) -> bool { f.at() < self.size() && self.of(f).covered(write, when) }
     pub(crate) closed spec fn extends(self, before: Self) -> bool {
-        &&& before.size() <= self.size() && forall |id: usize, call: Call| #![trigger before.makes(id, call)] #![trigger self.makes(id, call)] before.makes(id, call) ==> self.makes(id, call)
+        &&& before.size() <= self.size() && forall |call: Rc<Call>| #![trigger before.makes(call)] #![trigger self.makes(call)] before.makes(call) ==> self.makes(call)
         &&& forall |f: InstanceId, w: Write, t: When| #![trigger self.covers(f, w, t)] #![trigger before.covers(f, w, t)] before.covers(f, w, t) ==> self.covers(f, w, t)
     }
-    spec fn inserts(self, before: Self, f: InstanceId, stored: Write, when: When) -> bool {
-        &&& self.size() == before.size() && self.calls == before.calls
-        &&& forall |g: InstanceId| #[trigger] self.of(g).callers == before.of(g).callers
-        &&& forall |g: InstanceId, w: Write, t: When| g.at() < self.size() ==> #[trigger] self.of(g).at(t).contains(w) == (before.of(g).at(t).contains(w) || g == f && w == stored && t == when)
-    }
-    spec fn met(self, x: Owed) -> bool { self.covers(x.0, x.1, x.2) }
-    spec fn meets(self, pending: Set<Owed>, x: Owed) -> bool { self.met(x) || pending.contains(x) }
-    spec fn linked(self, pending: Set<Owed>) -> bool {
-        &&& forall |c: usize| c < self.calls@.len() ==> (#[trigger] self.calls@[c as int]).caller.at() < self.size() && self.calls@[c as int].callee.at() < self.size() && self.of(self.calls@[c as int].callee).callers@.contains(c)
-        &&& forall |f: InstanceId, i: int| #![trigger self.of(f).callers@[i]] #![trigger self.functions@[f.at() as int].callers@[i]] f.at() < self.size() && 0 <= i < self.of(f).callers@.len() ==> self.of(f).callers@[i] < self.calls@.len() && self.calls@[self.of(f).callers@[i] as int].callee == f
+    spec fn meets(self, pending: Seq<Owed>, x: Owed) -> bool { self.covers(x.0, x.1, x.2) || pending.contains(x) }
+    spec fn linked(self, pending: Seq<Owed>) -> bool {
+        &&& self.callers@.len() == self.size() && forall |f: InstanceId, i: int| f.at() < self.size() && 0 <= i < self.callers(f).len() ==> (#[trigger] self.callers(f)[i]).caller.at() < self.size()
         &&& forall |x: Owed| #[trigger] pending.contains(x) ==> x.0.at() < self.size()
     }
-    spec fn owes(self, pending: Set<Owed>) -> bool {
+    spec fn owes(self, pending: Seq<Owed>) -> bool {
         &&& self.linked(pending)
-        &&& forall |c: usize, w: Write, t: When| c < self.calls@.len() && #[trigger] self.of(self.calls@[c as int].callee).at(t).contains(w) ==> (self.calls@[c as int].owes(w, t) matches Some(x) ==> self.meets(pending, x))
+        &&& forall |f: InstanceId, w: Write, t: When| f.at() < self.size() && #[trigger] self.of(f).at(t).contains(w) ==> self.told(self.callers(f), w, t, pending)
     }
-    spec fn owes_but(self, f: InstanceId, write: Write, when: When, pending: Set<Owed>) -> bool {
-        forall |c: usize, w: Write, t: When| c < self.calls@.len() && #[trigger] self.of(self.calls@[c as int].callee).at(t).contains(w) && !(self.calls@[c as int].callee.at() == f.at() && w == write && t == when) ==> (self.calls@[c as int].owes(w, t) matches Some(x) ==> self.meets(pending, x))
-    }
-    spec fn told(self, f: InstanceId, write: Write, when: When, n: int, pending: Set<Owed>) -> bool {
-        forall |i: int| 0 <= i < n ==> (self.calls@[#[trigger] self.of(f).callers@[i] as int].owes(write, when) matches Some(x) ==> self.meets(pending, x))
+    spec fn told(self, callers: Seq<Rc<Call>>, write: Write, when: When, pending: Seq<Owed>) -> bool {
+        forall |c: Rc<Call>| #[trigger] callers.contains(c) ==> (c.owes(write, when) matches Some(x) ==> self.meets(pending, x))
     }
     pub(crate) closed spec fn tells(self, before: Self, had: Added, added: Added) -> bool {
+        &&& self.extends(before)
         &&& forall |x: (InstanceId, Write)| had.writes@.contains(x) ==> #[trigger] added.writes@.contains(x)
         &&& forall |f: InstanceId| had.grown@.contains(f) ==> #[trigger] added.grown@.contains(f)
         &&& forall |f: InstanceId, w: Write, t: When| f.at() < before.size() && #[trigger] self.of(f).at(t).contains(w) ==>
             before.of(f).at(t).contains(w) || (w is Reentry || added.writes@.contains((f, w))) && (t is BeforeReturn ==> added.grown@.contains(f))
     }
-    pub(crate) closed spec fn makes(self, id: usize, call: Call) -> bool { id < self.calls@.len() && self.calls@[id as int] == call }
-    pub(crate) closed spec fn closed(self) -> bool { self.owes(Set::empty()) }
+    pub(crate) closed spec fn makes(self, call: Rc<Call>) -> bool { call.callee.at() < self.size() && self.callers(call.callee).contains(call) }
+    pub(crate) closed spec fn closed(self) -> bool { self.owes(seq![]) }
 }
-proof fn starts(e: Effects) requires e.size() == 0, e.calls@ == Seq::<Call>::empty(), ensures e.closed() {}
+proof fn starts(e: Effects) requires e.size() == 0, e.callers@.len() == 0, ensures e.closed() {}
 }

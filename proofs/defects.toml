@@ -1,6 +1,6 @@
 ["a function in a block replaces a parameter of its name"]
 file = "crates/perry-frontend/src/source/scopes.rs"
-correct = 'matches!(self.by, Declarer::Parameter) || '
+correct = 'matches!(declaration.by, Declarer::Parameter) || '
 defective = ''
 
 ["a callee's delayed write counts as immediate (b9d4779f7)"]
@@ -62,3 +62,18 @@ defective = 'dense_lengths().upper'
 file = "runtime/abi/src/layout/range.rs"
 correct = 'exact.rounded_to_double()'
 defective = 'exact'
+
+["a cast trusts a range that says nothing about NaN"]
+file = "crates/perry-mir/src/facts/carriers.rs"
+correct = 'Self::Original => Range::Bounds(domain.limits()),'
+defective = ''
+
+["a comparison is decided by one end of the ranges"]
+file = "runtime/abi/src/layout/numeric.rs"
+correct = 'first == equal && equal == last'
+defective = 'first == equal || equal == last'
+
+["a mask that fits the register loses it"]
+file = "runtime/abi/src/layout/range.rs"
+correct = '(Self::And, Range::Bounds(a), _, _) if a.lower >= 0 => a,'
+defective = ''

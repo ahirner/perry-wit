@@ -4,7 +4,7 @@ The compiler describes a value by three independent facts: its type, the object 
 
 R0 is a specification. R1 verifies a model. R2 verifies production Rust. R3 connects the producer of a fact to its consumer. R4 would cover the entire observable execution. No row claims R4.
 
-The [checked files](verify.rs) hold 2.5% of the Rust source of the compiler and the runtime. [Outside the proofs](#outside-the-proofs) lists what that leaves open.
+The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and the runtime. [Outside the proofs](#outside-the-proofs) lists what that leaves open.
 
 ## Types
 
@@ -31,12 +31,12 @@ The [checked files](verify.rs) hold 2.5% of the Rust source of the compiler and 
 
 | Decisions | Level | What is established | Where it stops |
 | --- | --- | --- | --- |
-| [Number ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. One [law](law.rs) covers all operators: monotone operations take their extremes at the ends of the operands. Joins widen to the ends of integer types, and rounding opens ends beyond 2^53. | MIR states which values depend on themselves and which comparisons dominate an operation. |
+| [Number ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. One [law](law.rs) covers all operators: monotone operations take their extremes at the ends of the operands. Joins widen to the ends of integer types, and rounding opens ends beyond 2^53. A comparison is decided exactly if every pair of values decides it alike. | MIR states which values depend on themselves and which comparisons dominate an operation. |
 | [Integer registers](range.rs) | R2 | An operation uses an integer register only if it returns the exact result there, or its low bits where only those are read. For a `number`, rounding and a negative zero rule this out. | MIR supplies the ranges, the preferred register and the bits that are read. |
-| [Register choice](numeric.rs) for [held values](carriers.rs) | R2 | A register holds the whole range of its value. Two integer types get their least common type if one exists. | MIR supplies ranges and demand. |
+| [Register choice](numeric.rs) for [held values](carriers.rs) | R2 | A register holds the whole range of its value. A cast yields the low bits of every value, and any integer if its operand can be `NaN`. Two integer types get their least common type if one exists. | MIR supplies ranges and demand. |
 | [Lengths](slack.rs), [keys](keys.rs) and [array indices](index.rs) | R2 | An index stays below a length before an operation whenever the claim holds after it. A write stays within the elements exactly if dense storage can hold every index in its range. A key is an array index exactly if it is the decimal spelling of one. | MIR supplies the paths to a length. The runtime converts other keys to numbers. |
 | [Dense storage](native.rs) | R2 | Capacity covers a request and at least doubles where possible. Every index of a dense array has a slot, and a string stays within its longest length. | The allocator supplies the memory. The property store handles sparse writes. |
-| [Value words](native.rs) and [unions](storage.rs) | R2 | Members that share a word are equal, whatever bits a number arrives with. A union that is not boxed has one format for all its objects. | Generated code quiets NaNs from the host. |
+| [Value words](native.rs) and [unions](storage.rs) | R2 | Members that share a word are equal, whatever bits a number arrives with. A number in JSON keeps its bits, except that a negative zero becomes zero and an infinity or `NaN` has none. A union that is not boxed has one format for all its objects. | Generated code quiets NaNs from the host. |
 | [Optional values](carrier.rs) | R2 | A carrier has room for each absence that can occur. Selected cases agree on the present type. | The caller supplies the cases. |
 | JSON [fields](record.rs) and [absence](../crates/perry-mir/src/attrs/absence.rs) | R2, R3 | A plan maps each source field to one target. Null survives. Undefined is left out of objects and becomes null in arrays. | The codec that runs the plan is not checked. |
 | [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) and [helpers](implementations.rs) | R2 | An operation converts an operand itself only if the program cannot define how. All calls to a specialized helper link one function. | MIR supplies the kinds, the linker the calls. |
@@ -55,7 +55,7 @@ The [checked files](verify.rs) hold 2.5% of the Rust source of the compiler and 
 - **Composition.** The rows hold one by one. No theorem connects the solver to MIR, MIR to WebAssembly or WebAssembly to the host.
 - **Drivers.** The solver, the lowering and the code generator call the checked decisions. Verus does not see whether they call each one, or whether they use its answer.
 - **Compile time.** Queues and subscriptions hold no duplicates. The number of visits and the size of generated code have no bound.
-- **Accepted defects.** The proofs accept about one in three of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
+- **Accepted defects.** The proofs accept about one in five of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
 - **Assumptions.** The proofs assume the contracts below and a 64-bit host.
 
 ## Assumptions
@@ -66,6 +66,7 @@ The [checked files](verify.rs) hold 2.5% of the Rust source of the compiler and 
 | --- | --- |
 | Type table | Entries never change, equal kinds share one type and equal spellings share one name. Interned unions are sorted and flat, and their property names are distinct. |
 | Merged objects | After all merges, an object has one type and a merged type admits the same values as before. |
+| Outgrown objects | The table boxes every type on its list of types that a dynamic slot took over. |
 | Heap reads | Lookups change nothing, and a prototype ranks below its object. |
 | Libraries | Sets, binary search, slices and float literals behave as documented. |
 

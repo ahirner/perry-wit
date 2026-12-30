@@ -1,11 +1,12 @@
+use super::effects::Call;
 use super::*;
 use crate::engine::types::ExprIdx;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct SiteWrites {
     own: Vec<Write>,
-    pub(super) calls: Vec<usize>,
+    pub(super) calls: Vec<Rc<Call>>,
 }
 
 pub(super) type At = (InstanceId, Option<ExprIdx>);
@@ -44,8 +45,7 @@ impl<'h> Solver<'h, '_> {
         let mut writes = Vec::new();
         for (_, row) in self.writes.range(sites) {
             writes.extend(row.own.iter().copied());
-            for &id in &row.calls {
-                let call = self.effects.call(id);
+            for call in &row.calls {
                 (self.facts.subscriptions).read(inst, Fact::Effects(call.callee));
                 let callee = self.effects.before_return(call.callee).iter();
                 writes.extend(callee.filter_map(|&write| call.import(write)));
