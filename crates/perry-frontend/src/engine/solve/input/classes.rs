@@ -432,7 +432,7 @@ impl<'a, 'h> Input<'a, 'h> {
         ) {
             return Ok(result);
         }
-        let null = self.body.constant(Ty::NULL, Provenance::Scalar);
+        let null = self.body.scalar(Ty::NULL);
         let nonnull = self.body.compute(Expression::Compare(Ne, result, null));
         self.body.boundary(Branch::If(nonnull));
         let ty = self.body.compute(Expression::Run(
@@ -450,7 +450,7 @@ impl<'a, 'h> Input<'a, 'h> {
         }
         self.body.boundary(Branch::End);
         if class.extends_name.is_some() {
-            let undefined = self.body.constant(Ty::VOID, Provenance::Scalar);
+            let undefined = self.body.scalar(Ty::VOID);
             let invalid = self
                 .body
                 .compute(Expression::Compare(Ne, result, undefined));
@@ -568,7 +568,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 {
                     let array = self.body.fresh(self.types.list_literal());
                     while values.len() < n + 1 {
-                        values.push(self.body.constant(Ty::VOID, Provenance::Scalar));
+                        values.push(self.body.scalar(Ty::VOID));
                     }
                     for value in values.drain(n + 1..) {
                         self.body.sequence(

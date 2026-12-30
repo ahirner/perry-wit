@@ -254,7 +254,7 @@ impl<'a> Traversal<'a> {
             guard: CompareOp::Lt,
             step: UpdateOp::Increment,
         };
-        proof_decl! {cursor.spread(source.storage(),destination,first);}
+        proof_decl! {cursor.spread();}
         cursor
     }
 }

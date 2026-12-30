@@ -21,7 +21,7 @@ spec fn descend(init:Tree,base:Register,s:Seq<Child>,n:nat)->Tree decreases n {
         let (xs,prev)=descend(init,base,s,(n-1) as nat);
         let source=xs.len() as Register;
         let (ty,key,opt)=s[n-1];
-        let es=if opt {prev.push(Effect::Literal(source,Value::scalar(Ty::VOID)))} else {prev};
+        let es=if opt {prev.push(Effect::Compute(Expression::Constant(Value::scalar(Ty::VOID)),source))} else {prev};
         (xs.push(ty), es.push(match key {
             None=>Effect::Copy(source,Place::Local(base)),
             Some(k)=>Effect::Access(Member{base,receiver:base,key:Key::Fixed(k),edit:crate::member::Edit::Data(Port::Write(source))})
@@ -37,7 +37,7 @@ spec fn expansion(t:&TypeTable,p:Seq<Ty>,start:nat,n:nat)->Tree decreases n {
         let kids=children(t,x);
         let e=if k is Union {prev}
             else if k is Fixed || k is Indexed || k is Native || k is Promise {prev.push(Effect::Allocate(id,x))}
-            else {prev.push(Effect::Literal(id,Value{ty:x,origin:if k is Dynamic || k is Open {Provenance::Open} else {Provenance::Scalar}}))};
+            else {prev.push(Effect::Compute(Expression::Constant(Value{ty:x,origin:if k is Dynamic || k is Open {Provenance::Open} else {Provenance::Scalar}}),id))};
         descend((xs,e),id,kids,kids.len())
     }
 }

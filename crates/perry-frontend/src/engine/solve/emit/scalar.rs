@@ -241,6 +241,7 @@ impl Code<'_> {
     pub(super) fn compute(
         self,
         ctx: &mut Context,
+        types: &crate::engine::types::TypeTable,
         calc: Calculation,
         position: Option<Value>,
         mut read: impl FnMut(&mut Context, Register) -> Result<Value>,
@@ -250,6 +251,11 @@ impl Code<'_> {
         let mut previous = None;
         let d = calc.domain;
         let v = match calc.expression {
+            Constant(v) => super::value::literal(self.block, ctx, types, v, calc.result),
+            Counter(r, _) => {
+                let x = read(ctx, r)?;
+                self.adapt(ctx, x, calc.result)?
+            }
             Magnitude(key) => {
                 let magnitude = {
                     use pliron::{

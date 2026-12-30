@@ -1,7 +1,4 @@
-use super::{
-    body::Bound,
-    property::{Property, Provenance, Value},
-};
+use super::property::{Property, Provenance, Value};
 use crate::engine::types::Aggregate;
 use crate::engine::{
     relation::Register,
@@ -9,6 +6,15 @@ use crate::engine::{
 };
 use perry_hir::ir::{BinaryOp, CompareOp, UnaryOp};
 use perry_mir::Primitive;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Limit(pub Bound, pub Register);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Bound {
+    Value,
+    Length,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Resolution {
@@ -26,6 +32,8 @@ pub(super) enum Yield {
 
 #[derive(Clone, Copy)]
 pub(super) enum Expression {
+    Constant(Value),
+    Counter(Register, Limit),
     Property(Resolution),
     Unary(UnaryOp, Register),
     Update(perry_hir::ir::UpdateOp, Register, Register),

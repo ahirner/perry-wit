@@ -8,7 +8,6 @@ use crate::engine::{
     solve::{
         body::{Branch, Effect},
         issue::{Applied, Argument, CallWriter, FunctionReader, Instructions},
-        property::Provenance,
         transfer::Emission,
     },
     types::TyKind,
@@ -277,25 +276,6 @@ pub(super) fn body(
             Effect::Invoke(call) => {
                 invoke(block, ctx, &mut regs, &mut flow, call, functions)?;
             }
-            Effect::Literal(r, val) => {
-                let t = plan.registers[r as usize].site.storage;
-                let v = value::literal(
-                    block,
-                    ctx,
-                    dispatch.types,
-                    dispatch.types.kind(val.ty),
-                    val.origin == Provenance::Missing,
-                    t,
-                )?;
-                regs.store(r, v);
-            }
-            Effect::Counter(x, _, r) => {
-                let v = regs.read(block, ctx, x)?;
-                regs.store(
-                    r,
-                    code.adapt(ctx, v, plan.registers[r as usize].site.storage)?,
-                );
-            }
             Effect::Copy(r, dest) => {
                 let v = regs.read(block, ctx, r)?;
                 match deliver(block, ctx, v, &dest, code.types)? {
@@ -382,9 +362,10 @@ pub(super) fn body(
             Effect::CheckBinding(r) => regs.check(block, ctx, r)?,
             Effect::Control(..) => unreachable!(),
             Effect::Compute(calc, r) => {
-                let (v, previous) = code.compute(ctx, calc, flow.position(), |ctx, k| {
-                    regs.read(block, ctx, k)
-                })?;
+                let (v, previous) =
+                    code.compute(ctx, dispatch.types, calc, flow.position(), |ctx, k| {
+                        regs.read(block, ctx, k)
+                    })?;
                 if let Some((old, before)) = previous {
                     regs.store(
                         old,

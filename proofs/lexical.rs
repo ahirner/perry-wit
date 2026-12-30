@@ -40,11 +40,11 @@ impl Local {
             && (test matches Expr::Compare{op:crate::ir::CompareOp::Lt,left,..} && **left==Expr::LocalGet(*id))
             && (step matches Expr::Update{id:i,op:crate::ir::UpdateOp::Increment,..} && i==id)
     }
-    pub(super) closed spec fn snapshot(self,b:Summary,at:usize,k:crate::body::Limit)->Seq<Effect> {
+    pub(super) closed spec fn snapshot(self,b:Summary,at:usize,k:crate::arithmetic::Limit)->Seq<Effect> {
         let v=self.binding;
         match b.effects@[at as int] {
             Effect::Copy(src,Place::Local(dst)) if src==v.slot && !v.uses.writes && v.observers@.len()==0 && at<b.effects@.len() =>
-                b.effects@.update(at as int,Effect::Counter(src,k,dst)),
+                b.effects@.update(at as int,Effect::Compute(crate::arithmetic::Expression::Counter(src,k),dst)),
             _=>b.effects@,
         }
     }
@@ -83,7 +83,9 @@ pub(super) open spec fn accessed(d:Declarations,e:&Expr,rhs:Option<Register>,hea
         let w=m[i];
         let r=w.binding.slot;
         let old=l.contains_key(i);
-        let n=a.requests@.len()+(!old as int);
+        let slots=if old {a.requests@}else{a.requests@.push(Ty::OPEN)};
+        let n=slots.len() as Register;
+        let version=|r| b.calls@.len()<=usize::MAX && w.version==Some((b.block,b.calls@.len() as usize,r));
         &&& m==l.insert(i,w)
         &&& if old {v.following(w,seq![event])}else{r==a.requests@.len() && w.binding.records(seq![event]) && !w.imported}
         &&& match e {
@@ -91,17 +93,14 @@ pub(super) open spec fn accessed(d:Declarations,e:&Expr,rhs:Option<Register>,hea
                 let saved=v.version;
                 let cached=old && !v.imported && v.binding.observers@.len()==0 && saved is Some &&
                     saved.unwrap().0==a.block && (kind(d,i)!=Some(Kind::Module) || saved.unwrap().1==a.calls@.len()) && saved.unwrap().2!=r;
-                out matches Some(x) && x!=r && if cached {x==saved.unwrap().2 && a==b}
-                    else {x==n && b.effects@==a.effects@.push(Effect::Copy(r,Place::Local(x)))}
+                out matches Some(x) && x!=r && if cached {x==saved.unwrap().2 && a==b && w.version==saved}
+                    else {x==slots.len() && version(x) && a.writes(b,slots.push(Ty::OPEN),a.effects@.push(Effect::Copy(r,Place::Local(x))))}
             },
-            Expr::LocalSet(..)=>out==rhs && b.effects@==a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(r)))
-                && b.calls@.len()<=usize::MAX && w.version==Some((b.block,b.calls@.len() as usize,rhs.unwrap())),
+            Expr::LocalSet(..)=>out==rhs && version(rhs.unwrap()) &&
+                a.writes(b,slots,a.effects@.push(Effect::Copy(rhs.unwrap(),Place::Local(r)))),
             Expr::Update{op,prefix,..}=>{
-                let x=n as Register;
                 let y=(n+1) as Register;
-                let req=if old {a.requests@}else{a.requests@.push(Ty::OPEN)};
-                &&& out==Some(if *prefix {y} else {x}) && x<y && w.version==Some((b.block,b.calls@.len() as usize,y))
-                &&& exists |p:Vec<Ty>| #[trigger] p@==req && (Summary{requests:p,..a}).advances(b,r,*op,(x,y),true)
+                out==Some(if *prefix {y} else {n}) && version(y) && a.advances(b,slots,r,*op,(n,y),true)
             },
             _=>false,
         }
@@ -130,8 +129,7 @@ proof fn read_after_write(d:Declarations,e:&Expr,i:LocalId,v:Register,l:Vars,m:V
     ensures r==Some(v)
 {}
 pub(super) closed spec fn connected(a:Summary,b:Summary,l:Vars,c:Summary,d:Summary,m:Vars,n:Vars,keys:Keys,ty:Ty,at:Register,repeat:bool)->bool {
-    &&& c.requests@==a.requests@.push(Ty::OPEN) && c==(Summary{requests:c.requests,effects:c.effects,links:c.links,..a})
-    &&& c.effects@==a.effects@.push(Effect::Allocate(at,ty))
+    &&& (Summary{links:c.links,..a}).emits(c,Some(at),Effect::Allocate(at,ty))
     &&& d==(Summary{links:d.links,environment:d.environment,..b})
     &&& d.environment@==b.environment@+keys.map_values(|k:LocalId|crate::body::Capture{outer:l[k].binding.slot,inner:n[k].binding.slot})
     &&& c.links@==a.links@+keys.map_values(|k:LocalId|Link{address:Address::Enclose(at,LocalIdx(k),l[k].imported),local:l[k].binding.slot,read:n[k].binding.uses.writes,write:true})

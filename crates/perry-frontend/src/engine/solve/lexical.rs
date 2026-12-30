@@ -10,10 +10,7 @@ use crate::engine::relation::Place;
 use crate::engine::relation::Register;
 use perry_hir::ir::{Expr, Stmt};
 use perry_input::{Binding as Kind, LocalDeclaration};
-use perry_mir::{
-    capture::Scope,
-    site::{Extent, Sequence},
-};
+use perry_mir::{capture::Scope, site::Extent};
 use std::collections::hash_map::Entry;
 
 #[cfg_attr(verus_keep_ghost,verus_spec(requires hash_map_inv(old(vars)),
@@ -33,7 +30,7 @@ pub(super) fn begin_loop(
         if matches!(declaration(src, *id), Some(Kind::Element)) {
             if let Entry::Occupied(slot) = vars.entry(*id) {
                 let local = slot.into_mut();
-                local.binding.slot = body.iterate(local.binding.slot, Sequence::Each(Extent::Live));
+                local.binding.slot = body.iterate(local.binding.slot, Extent::Live);
                 body.block = body.effects.len();
                 local.version = None;
                 proof_decl! {
@@ -101,14 +98,15 @@ impl Local {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures final(body).effects@==self.snapshot(*old(body),at,limit), *final(body)==(Summary{effects:final(body).effects,..*old(body)})))]
-    pub(super) fn seal(&self, body: &mut Summary, at: usize, limit: super::body::Limit) {
+    pub(super) fn seal(&self, body: &mut Summary, at: usize, limit: super::arithmetic::Limit) {
         let v = &self.binding;
         if v.uses.writes || !v.observers.is_empty() || at >= body.effects.len() {
             return;
         }
         if let Effect::Copy(src, Place::Local(dst)) = body.effects[at] {
             if src == v.slot {
-                body.effects[at] = Effect::Counter(src, limit, dst);
+                body.effects[at] =
+                    Effect::Compute(super::arithmetic::Expression::Counter(src, limit), dst);
             }
         }
     }
@@ -159,8 +157,7 @@ impl Local {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures
         *final(self)==(Local{version:Some((old(body).block,old(body).calls@.len() as usize,value)),..*old(self)}),old(body).calls@.len()<=usize::MAX,
-        final(body).effects@==old(body).effects@.push(Effect::Copy(value,Place::Local(old(self).binding.slot))),
-        *final(body)==(Summary{effects:final(body).effects,..*old(body)})
+        old(body).emits(*final(body),None,Effect::Copy(value,Place::Local(old(self).binding.slot)))
     ))]
     pub(super) fn store(&mut self, body: &mut Summary, value: Register) {
         body.effects

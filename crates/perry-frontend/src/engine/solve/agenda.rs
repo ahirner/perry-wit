@@ -22,6 +22,8 @@ impl Fact {
         use perry_hir::ir::{BinaryOp, UnaryOp};
         let out = b.local(dst);
         match e {
+            Constant(v) => Self::Publish(out, v),
+            Counter(_, k) => Self::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), out)),
             Update(_, r, _) | Unary(UnaryOp::Neg, r) => {
                 Self::Consume(b.local(r), Use::Unary(Apply::Numeric, out))
             }
@@ -92,7 +94,6 @@ impl Effect {
         (self is Allocate && b.0<u32::MAX-2 && (b.0!=0 || group==0)) ==> (
             final(q).pending@.last() matches Fact::Publish(_,Value{origin:Provenance::Object(o),..})
             && (crate::packet::singleton(o)==(group==0))),
-        self matches Effect::Counter(_,limit,r) ==> bounded(self.batch(b,i as int,group).last(),b,limit,r),
         final(q).size()==old(q).size()+self.weight()))]
     fn instantiate(self, b: InstanceId, i: usize, group: u32, q: &mut Agenda) {
         use super::member::Edit;
@@ -237,10 +238,6 @@ impl Effect {
                 proof_decl! {evaluate(b,e,r,site);}
                 Fact::calculate(b, e, r, site)
             }
-            Self::Counter(_, k, r) => {
-                proof_decl! {propagate_index(b,k,r);}
-                Fact::Consume(b.local(k.1), Use::Unary(Apply::Counter(k.0), b.local(r)))
-            }
             Self::Copy(x, y) => {
                 let edge = b.compose(Place::Local(x), b, y);
                 Fact::Consume(edge.source, Use::Copy(edge.target))
@@ -280,7 +277,6 @@ impl Effect {
                 let origin = Provenance::Object(OriginId::allocation(b, i as u32, r, group));
                 Fact::Publish(b.local(r), Value { ty, origin })
             }
-            Self::Literal(r, x) => Fact::Publish(b.local(r), x),
         };
         q.push(fact);
     }

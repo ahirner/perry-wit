@@ -1,4 +1,4 @@
-use super::{LocalId, TemplateId, Ty, Value, member::Member};
+use super::{LocalId, TemplateId, Ty, member::Member};
 use crate::engine::relation::{Place, Register};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -48,10 +48,8 @@ pub(super) enum Effect<
     Invoke(C),
     Callable(F, Register, Option<(u32, bool)>),
     Copy(Register, D),
-    Counter(Register, Limit, Register),
     Compute(E, Register),
     Access(M),
-    Literal(Register, Value),
     Allocate(Register, A),
 }
 
@@ -62,15 +60,6 @@ pub(super) enum Suspension {
     Timer(Register),
     Resolve,
     Reject,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Limit(pub Bound, pub Register);
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Bound {
-    Value,
-    Length,
 }
 
 #[derive(Clone, Copy)]

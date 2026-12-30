@@ -63,7 +63,7 @@ impl Calculation {
                 &&& self.domain is Direct || self.domain is Number || self.domain is Dynamic
             },
             Magnitude(_)=>self.domain is BigInt,
-            FunctionCase(..)|Property(_)|Service(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
+            Constant(_)|Counter(..)|FunctionCase(..)|Property(_)|Service(..)|Registry|Narrow(..)|Inspect(_)|Print(..)|Run(..)=>self.domain is Direct,
             Imul(..)=>self.domain is Int32,
             Unary(UnaryOp::Not,_)=>self.domain is Direct,
             DateNow|Position|Math(..)|Unary(UnaryOp::Pos,_)|Binary(BinaryOp::UShr,..)=>self.domain is Number,
@@ -296,9 +296,7 @@ impl<'a> Instructions<'a> {
                         _=>p.movement.target==self.dispatch.types.registers.dynamic,
                     }
                 },
-                Effect::Counter(x,k,r)=>source[i as int]==Effect::Counter(x,k,r),
                 Effect::Compute(c,r)=>source[i as int] matches Effect::Compute(e,k) && r==k && c.agrees(*self.plan,self.dispatch.types.registers,e,k),
-                Effect::Literal(r,v)=>source[i as int]==Effect::Literal(r,v),
                 Effect::Allocate(r,init)=>{
                     use crate::fact::Fact;
                     let e=source[i as int];

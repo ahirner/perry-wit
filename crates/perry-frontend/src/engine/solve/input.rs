@@ -8,7 +8,7 @@ use super::{
     body::{Address, Branch, Callee, Link, Summary},
     lexical::{Local, begin_loop, enclose, project_local},
     member::{Key, Port},
-    property::{Property, Provenance},
+    property::{Property, Provenance, Value},
 };
 use super::{
     arithmetic::Expression,
@@ -217,7 +217,7 @@ impl<'h> ModuleIndex<'h> {
             use perry_input::Routine::{BuiltinPrototype, DefineMethod};
             for id in &self.errors {
                 let kind = self.bodies[id.index()].name;
-                let name = body.constant(types.literal(kind), Provenance::Scalar);
+                let name = body.scalar(types.literal(kind));
                 let ctor = functions[id];
                 let proto = body.compute(Expression::Run(BuiltinPrototype, name, None, None));
                 for (target, key, value) in [
@@ -226,7 +226,7 @@ impl<'h> ModuleIndex<'h> {
                     (ctor, "name", name),
                     (realm, kind, ctor),
                 ] {
-                    let key = body.constant(types.literal(key), Provenance::Scalar);
+                    let key = body.scalar(types.literal(key));
                     body.compute(Expression::Run(
                         DefineMethod,
                         target,
@@ -243,7 +243,7 @@ impl<'h> ModuleIndex<'h> {
                         continue;
                     };
                     let function = functions[template];
-                    let name = body.constant(types.literal(&f.name), Provenance::Scalar);
+                    let name = body.scalar(types.literal(&f.name));
                     body.compute(Expression::Run(
                         perry_input::Routine::DefineMethod,
                         host,
@@ -441,7 +441,7 @@ impl<'a, 'h> Input<'a, 'h> {
         if !self.block(view.body)? {
             let result = match self.scope {
                 Scope::Constructor(_, receiver) => receiver,
-                _ => self.body.constant(Ty::VOID, Provenance::Scalar),
+                _ => self.body.scalar(Ty::VOID),
             };
             self.body.effects.push(Effect::Copy(result, Place::Result));
         }
@@ -527,7 +527,7 @@ impl<'a, 'h> Input<'a, 'h> {
                             let reg = self.expecting(e, target, None)?;
                             narrow(&mut self.body, width, reg)
                         }
-                        None => self.body.constant(Ty::VOID, Provenance::Scalar),
+                        None => self.body.scalar(Ty::VOID),
                     };
                     let repeated = self.loops > 0 && !*lexical;
                     let local = Local::resolve(&mut self.locals, &mut self.body, *id);
@@ -747,7 +747,7 @@ impl<'a, 'h> Input<'a, 'h> {
     fn optional(&mut self, e: Option<&'h Expr>) -> Result<Register> {
         match e {
             Some(e) => self.expr(e),
-            None => Ok(self.body.constant(Ty::VOID, Provenance::Scalar)),
+            None => Ok(self.body.scalar(Ty::VOID)),
         }
     }
 
@@ -971,7 +971,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     let f = if count > 1 {
                         1
                     } else {
-                        visitor.body.constant(Ty::VOID, Provenance::Scalar)
+                        visitor.body.scalar(Ty::VOID)
                     };
                     (
                         Receiver::Array,
@@ -1053,7 +1053,7 @@ impl<'a, 'h> Input<'a, 'h> {
         let mut started = None;
         let initial = match method {
             V::Map | V::Filter => self.body.fresh(self.types.list_literal()),
-            V::ForEach | V::Find => self.body.constant(Ty::VOID, Provenance::Scalar),
+            V::ForEach | V::Find => self.body.scalar(Ty::VOID),
             V::Some | V::Every => self.literal(&Expr::Bool(matches!(method, V::Every)))?,
             V::FindIndex => self.literal(&Expr::Number(-1.))?,
             V::Reduce => match seed {
@@ -1076,7 +1076,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 .push(Effect::Copy(initial, Place::Local(r)));
             r
         };
-        let item = self.body.iterate(list, Sequence::Each(Extent::Snapshot));
+        let item = self.body.iterate(list, Extent::Snapshot);
         let index = self.body.compute(Expression::Position);
         let present = !matches!(method, V::Find | V::FindIndex);
         if present {
@@ -1241,15 +1241,11 @@ impl<'a, 'h> Input<'a, 'h> {
                     values.push(self.expr(e)?);
                 }
                 let message = match values.split_first() {
-                    None => self
-                        .body
-                        .constant(self.types.literal(""), Provenance::Scalar),
+                    None => self.body.scalar(self.types.literal("")),
                     Some((&x, [])) => self.body.compute(Inspect(x)),
                     Some((&x, tail)) => {
                         let mut text = self.body.compute(Inspect(x));
-                        let space = self
-                            .body
-                            .constant(self.types.literal(" "), Provenance::Scalar);
+                        let space = self.body.scalar(self.types.literal(" "));
                         for &v in tail {
                             text = self.body.compute(Binary(Add, text, space));
                             let part = self.body.compute(Inspect(v));
@@ -1408,9 +1404,7 @@ impl<'a, 'h> Input<'a, 'h> {
             let (op, key, value) = match part {
                 ObjectPart::Spread(src) => (Routine::CopyProperties, self.expr(src)?, None),
                 ObjectPart::Define(name, value) => {
-                    let key = self
-                        .body
-                        .constant(self.types.literal(name), Provenance::Scalar);
+                    let key = self.body.scalar(self.types.literal(name));
                     (Routine::Define, key, Some(self.expr(value)?))
                 }
                 ObjectPart::Computed { key, value } => {
@@ -1437,7 +1431,7 @@ impl<'a, 'h> Input<'a, 'h> {
         let keys = self
             .body
             .compute(Expression::Run(Routine::ObjectKeys, src, None, None));
-        let key = self.body.iterate(keys, Sequence::Each(Extent::Snapshot));
+        let key = self.body.iterate(keys, Extent::Snapshot);
         let value = self.body.register();
         self.body.member(src, Key::Computed(key), Port::Read(value));
         match output {
@@ -1513,9 +1507,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 self.body
                     .effects
                     .push(Effect::Copy(yes, Place::Local(done)));
-                let item = self
-                    .body
-                    .iterate(source, Sequence::Each(Extent::Resume(from)));
+                let item = self.body.iterate(source, Extent::Resume(from));
                 let position = self.body.compute(Expression::Position);
                 let next = self.body.compute(Expression::Binary(
                     perry_hir::ir::BinaryOp::Add,
@@ -1569,7 +1561,7 @@ impl<'a, 'h> Input<'a, 'h> {
                         requests: vec![Ty::OPEN; 2],
                         ..Default::default()
                     };
-                    let kind = body.constant(self.types.literal(name), Provenance::Scalar);
+                    let kind = body.scalar(self.types.literal(name));
                     let value = body.compute(Expression::Run(
                         perry_input::Routine::NewError,
                         kind,
@@ -1600,7 +1592,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     .func(crate::engine::types::FuncIdentity::Static(template));
                 let identity = self.module_value(ModuleBinding::Function(template))?;
                 if arguments.is_empty() {
-                    arguments.push(self.body.constant(Ty::VOID, Provenance::Scalar));
+                    arguments.push(self.body.scalar(Ty::VOID));
                 }
                 if arguments.len() > 1 {
                     arguments[1] = identity
@@ -1641,9 +1633,7 @@ impl<'a, 'h> Input<'a, 'h> {
                 PromiseOperation::Timer(duration, value) => {
                     let delay = match duration {
                         Some(d) => self.expr(d)?,
-                        None => self
-                            .body
-                            .constant(self.types.number_literal(1.), Provenance::Scalar),
+                        None => self.body.scalar(self.types.number_literal(1.)),
                     };
                     (Suspension::Timer(delay), value)
                 }
@@ -1743,10 +1733,10 @@ impl<'a, 'h> Input<'a, 'h> {
                 return Ok(self.enumerate(src, output));
             }
             Expr::ObjectFromEntries(src) => {
-                use perry_mir::site::{Extent, Sequence};
+                use perry_mir::site::Extent;
                 let source = self.expr(src)?;
                 let result = self.body.compute(Expression::Registry);
-                let pair = self.body.iterate(source, Sequence::Each(Extent::Snapshot));
+                let pair = self.body.iterate(source, Extent::Snapshot);
                 let key = self.body.register();
                 self.body
                     .member(pair, Key::Fixed(Property::item(0)), Port::Read(key));
@@ -2125,7 +2115,7 @@ impl<'a, 'h> Input<'a, 'h> {
                     } else {
                         f64::NEG_INFINITY
                     });
-                    return Ok(self.body.constant(ty, Provenance::Scalar));
+                    return Ok(self.body.scalar(ty));
                 }
                 let op = if min { MathMin } else { MathMax };
                 let v = args
@@ -2168,9 +2158,10 @@ impl<'a, 'h> Input<'a, 'h> {
                 if let Ok(index) = u32::try_from(*n)
                     && index != u32::MAX
                 {
-                    return Ok(self
-                        .body
-                        .constant(ty, Provenance::Key(Property::Item(index))));
+                    return Ok(self.body.compute(Expression::Constant(Value {
+                        ty,
+                        origin: Provenance::Key(Property::Item(index)),
+                    })));
                 }
                 ty
             }
@@ -2178,7 +2169,7 @@ impl<'a, 'h> Input<'a, 'h> {
             Expr::Bool(b) => self.types.boolean_literal(*b),
             _ => unimplemented!("project HIR operand into a summary"),
         };
-        Ok(self.body.constant(ty, Provenance::Scalar))
+        Ok(self.body.scalar(ty))
     }
 }
 

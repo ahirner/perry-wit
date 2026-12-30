@@ -250,9 +250,7 @@ impl Input<'_, '_> {
                 };
                 let called = arm.callback(Some(2 + receiver), arguments, None, None);
                 let result = match operation {
-                    ReflectSet => {
-                        arm.constant(self.types.boolean_literal(true), Provenance::Scalar)
-                    }
+                    ReflectSet => arm.scalar(self.types.boolean_literal(true)),
                     Assign => 4,
                     Read | ReflectGet => called,
                 };

@@ -356,8 +356,8 @@ impl FramePlan {
                 }
             }
             Magnitude(_) => BigInt,
-            FunctionCase(..) | Property(_) | Service(..) | Registry | Narrow(..) | Inspect(_)
-            | Print(..) | Run(..) => Direct,
+            Constant(_) | Counter(..) | FunctionCase(..) | Property(_) | Service(..) | Registry
+            | Narrow(..) | Inspect(_) | Print(..) | Run(..) => Direct,
             Imul(..) => Int32,
             DateNow | Position | Math(..) | Binary(BinaryOp::UShr, ..) | Unary(UnaryOp::Pos, _) => {
                 Number
@@ -546,7 +546,6 @@ impl<'a> Instructions<'a> {
             Effect::Control(b) => Effect::Control(b),
             Effect::Resume(x, how, r) => Effect::Resume(x, how, r),
             Effect::CheckBinding(r) => Effect::CheckBinding(r),
-            Effect::Counter(x, k, r) => Effect::Counter(x, k, r),
             Effect::Copy(r, place) => {
                 let source = self.plan.registers[r as usize].site.storage;
                 let target = match place {
@@ -585,7 +584,6 @@ impl<'a> Instructions<'a> {
                 self.plan.calculation(self.dispatch.types.registers(), e, r),
                 r,
             ),
-            Effect::Literal(r, v) => Effect::Literal(r, v),
             Effect::Allocate(r, t) => Effect::Allocate(r, self.dispatch.types.kind(t)),
         };
         Some((pc as u32, op))

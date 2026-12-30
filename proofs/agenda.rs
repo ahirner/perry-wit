@@ -27,15 +27,23 @@ pub(super) open spec fn converted(k:TyKind)->Option<Primitive> {
 spec fn text(k:TyKind)->bool {
     k is Literal || k==TyKind::Scalar(Primitive::String)
 }
-spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId,source:Ty)->Value {
+spec fn domain(e:Expression,x:TyKind,y:TyKind,site:OriginId,source:Value)->Value {
     use Expression::*;
     use perry_input::Routine::*;
     let a=match converted(x) {Some(Primitive::BigInt)=>Ty::BIGINT,Some(_)=>Ty::NUMBER,None=>Ty::DYNAMIC};
     match e {
+        Constant(v)=>v,
+        Counter(_,limit)=>{
+            let valid=match limit.0 {
+                crate::arithmetic::Bound::Value=>source.origin matches Provenance::Key(crate::Property::Item(_)|crate::Property::Element),
+                crate::arithmetic::Bound::Length=>x is ListLiteral || x matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) || text(x),
+            };
+            Value{ty:Ty::NUMBER,origin:Provenance::Key(if valid {crate::Property::Element} else {crate::Property::Any})}
+        },
         Property(Resolution::Extract(..))=>Value::dynamic(Provenance::Missing),
         Property(_)=>Value::scalar(Ty::DYNAMIC),
         Registry=>Value::dynamic(Provenance::Open),
-        Service(_,_,Yield::View)=>Value{ty:if x is Native {source} else {Ty::DYNAMIC},origin:Provenance::Open},
+        Service(_,_,Yield::View)=>Value{ty:if x is Native {source.ty} else {Ty::DYNAMIC},origin:Provenance::Open},
         Service(_,_,Yield::Fixed(ty))=>Value{ty,origin:if
             ty==Ty::NUMBER || ty==Ty::STRING || ty==Ty::BIGINT || ty==Ty::BOOLEAN || ty==Ty::VOID
             {Provenance::Scalar}else{Provenance::Open}},
@@ -65,70 +73,55 @@ spec fn inputs(e:Expression,b:InstanceId,z:Facts,x:Value,y:Value)->bool {
     use Expression::*;
     let v=|r:Register,d:Value|z.contains(Fact::Publish(b.at(r),d));
     match e {
+        Counter(_,k)=>v(k.1,x),
         Unary(UnaryOp::Neg|UnaryOp::BitNot,r)|Update(_,r,_)=>v(r,x),
         Binary(op,r,s)=>op is UShr || v(r,x) && v(s,y),
         Service(_,args,Yield::View)=>v(args.ordered()[0],x),
         _=>true,
     }
 }
-spec fn outcome(b:InstanceId,t:&TypeTable,e:Expression,r:Register,x:Value,y:Value,site:OriginId)->Fact {
-    Fact::Publish(b.at(r),domain(e,t.form(x.ty),t.form(y.ty),site,x.ty))
-}
-/// Every computed reader and writer of a guarded counter must see an array
-/// index. An incompatible bound arriving later must also expose a general key.
-spec fn bounded(f:Fact,b:InstanceId,k:crate::body::Limit,r:Register)->bool {
-    use crate::{body::Bound,member::{Object,Access}};
-    forall |z:Facts,t:&TypeTable,v:Value| z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] z.contains(Fact::Publish(b.at(k.1),v)) ==> {
-        let form=t.form(v.ty);
-        let valid=match k.0 {
-            Bound::Value=>v.origin matches Provenance::Key(Property::Item(_)|Property::Element),
-            Bound::Length=>form is ListLiteral || form matches TyKind::Fixed(Aggregate::Array(_)|Aggregate::Tuple(_)) || text(form),
-        };
-        let key=if valid {Property::Element} else {Property::Any};
-        forall |o:Object,p:Part,port:Port<Slot>,group:u32|
-            #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) ==>
-            z.contains(crate::fact::access(Access{group,object:o,property:p.selector(key),port}))
-    }
-}
-proof fn propagate_index(b:InstanceId,k:crate::body::Limit,r:Register)
-    ensures bounded(Fact::Consume(b.at(k.1),Use::Unary(Apply::Counter(k.0),b.at(r))),b,k,r)
-{
-    reveal(interaction);
-    use crate::member::{Access,Object,property};
-    let op=Apply::Counter(k.0);
-    let at=|value|Fact::Publish(b.at(r),value);
-    let f=Fact::Consume(b.at(k.1),Use::Unary(op,b.at(r)));
-    assert forall |z:Facts,t:&TypeTable,v:Value,o:Object,p:Part,port:Port<Slot>,group:u32|
-        z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] z.contains(Fact::Publish(b.at(k.1),v)) &&
-        #[trigger] z.contains(Fact::Consume(b.at(r),Use::Name(group,o,p,port))) implies
-        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(t,op.result(t.form(v.ty),v))),port})) by {
-        let x=op.result(t.form(v.ty),v);
-        assert(interaction(t,f,Fact::Publish(b.at(k.1),v),at(x)));
-        assert(interaction(t,at(x),Fact::Consume(b.at(r),Use::Name(group,o,p,port)),
-            crate::fact::access(Access{group,object:o,property:p.selector(property(t,x)),port})));
-    }
+/// Every arithmetic result reaches its register and every use as a key,
+/// including a later incompatible bound which widens an index to Any.
+spec fn observed(z:Facts,t:&TypeTable,slot:Slot,v:Value)->bool {
+    use crate::member::{Object,Access};
+    let key=match (v.origin,t.form(v.ty)) {
+        (Provenance::Key(k),_)=>k,
+        (Provenance::Scalar,TyKind::Literal(n))=>Property::Field(n),
+        _=>Property::Any,
+    };
+    z.contains(Fact::Publish(slot,v)) && forall |o:Object,p:Part,port:Port<Slot>,group:u32|
+        #[trigger] z.contains(Fact::Consume(slot,Use::Name(group,o,p,port))) && (p==Part::Gap ==> key.could_skip(t)) ==>
+        z.contains(crate::fact::access(Access{group,object:o,property:p.selector(key),port}))
 }
 spec fn evaluates(f:Fact,b:InstanceId,e:Expression,r:Register,site:OriginId)->bool {
     forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] inputs(e,b,z,x,y) ==> z.contains(outcome(b,t,e,r,x,y,site))
+        #[trigger] inputs(e,b,z,x,y) ==> observed(z,t,b.at(r),domain(e,t.form(x.ty),t.form(y.ty),site,x))
 }
 proof fn evaluate(b:InstanceId,e:Expression,r:Register,site:OriginId)
     ensures evaluates(Fact::calculate(b,e,r,site),b,e,r,site)
 {
     reveal(interaction);
+    use crate::member::{Object,Access,property};
     let f=Fact::calculate(b,e,r,site);
+    let at=b.at(r);
     assert forall |z:Facts,t:&TypeTable,x:Value,y:Value| z.contains(f) && #[trigger] closed(t,z) &&
-        #[trigger] inputs(e,b,z,x,y) implies z.contains(outcome(b,t,e,r,x,y,site)) by {
-        let v=outcome(b,t,e,r,x,y,site);
+        #[trigger] inputs(e,b,z,x,y) implies observed(z,t,at,domain(e,t.form(x.ty),t.form(y.ty),site,x)) by {
+        let v=domain(e,t.form(x.ty),t.form(y.ty),site,x);
+        let q=Fact::Publish(at,v);
         if let Fact::Consume(i,u)=f {
             let left=Fact::Publish(i,x);
             if let Use::Binary(a,j,k)=u {
                 let g=Fact::Consume(j,Use::Unary(Apply::Right(a,Operand::of(t.form(x.ty))),k));
                 assert(interaction(t,f,left,g));
-                assert(interaction(t,g,Fact::Publish(j,y),v));
-            } else {assert(interaction(t,f,left,v));}
+                assert(interaction(t,g,Fact::Publish(j,y),q));
+            } else {assert(interaction(t,f,left,q));}
+        }
+        assert(z.contains(q));
+        assert forall |o:Object,p:Part,port:Port<Slot>,group:u32|
+            #[trigger] z.contains(Fact::Consume(at,Use::Name(group,o,p,port))) && (p==Part::Gap ==> property(t,v).could_skip(t)) implies
+            z.contains(crate::fact::access(Access{group,object:o,property:p.selector(property(t,v)),port})) by {
+            assert(interaction(t,q,Fact::Consume(at,Use::Name(group,o,p,port)),
+                crate::fact::access(Access{group,object:o,property:p.selector(property(t,v)),port})));
         }
     }
 }
@@ -146,6 +139,8 @@ impl Effect {
                 _=>true,
             },
             Compute(e,r)=>r<n && match e {
+                Counter(x,k)=>x<n && k.1<n,
+                Constant(v)=>!(v.origin is Object),
                 FunctionCase(x,_)|Inspect(x)|Print(_,x)|Unary(_,x)|Narrow(_,x)|Property(Extract(x,..))=>x<n,
                 Update(_,x,y)|Binary(_,x,y)|Imul(x,y)|Compare(_,x,y)|Property(Read(x,y))=>x<n && y<n,
                 Property(Write(x,k,v,receiver))=>x<n && k<n && v<n && (receiver matches Some(i) ==> i<n),
@@ -156,9 +151,7 @@ impl Effect {
                 DateNow|Registry|Position|Magnitude(_)=>true,
             },
             Callable(x,y,_)=>x<n && y<n,
-            Counter(x,k,r)=>x<n && r<n && k.1<n,
             Copy(x,y)=>x<n && match y {Place::Local(k)|Place::Exception(Some(k))=>k<n,_=>true},
-            Literal(r,v)=>r<n && !(v.origin is Object),
             Access(m)=>m.base<n && m.receiver<n && (m.key matches Key::Computed(k) ==> k<n) &&
                 (m.edit.sequence() matches Some(crate::site::Sequence::Each(crate::site::Extent::Resume(i))) ==> i<n) &&
                 (m.edit.status() matches Some(j) ==> j<n) && match m.edit.port() {Port::Read(r)|Port::Write(r)=>r<n}
@@ -220,9 +213,7 @@ impl Effect {
                     _=>seq![result],
                 }
             },
-            Effect::Counter(_,k,r)=>seq![Consume(at(k.1),Use::Unary(Apply::Counter(k.0),at(r)))],
             Effect::Copy(x,y)=>seq![Consume(at(x),Use::Copy((b.env())(y)))],
-            Effect::Literal(r,x)=>seq![Publish(at(r),x)],
             Effect::Allocate(r,ty)=>{
                 let origin=if group==0 && b.0>0 {OriginId((b.0,(crate::relation::INPUT_BASE+r) as u32))}else{id};
                 seq![Publish(at(r),Value{ty,origin:Provenance::Object(origin)})]

@@ -122,40 +122,20 @@ spec fn prefix(p:Elements,a:Elements,u:int,n:int)->Elements {
     p+a.take(n).map_values(|v:Option<int>|Some(v.unwrap_or(u)))
 }
 impl Traversal<'_> {
-    /// Observe the receiver, destination, selected position and continuation.
+    /// A native cursor selects every index below the requested length. An
+    /// iterator can skip entries and resumes after the position it selected.
     spec fn visit(self,j:nat,entry:Bound,live:Bound,seek:Seek)->Option<(Slot,Slot,int,int)> {
-        let source=self.source.storage();
-        let delta=match self.step {UpdateOp::Increment=>1, UpdateOp::Decrement=>-1};
-        let i=self.first+j*delta;
-        let probe=seek(source,self.extent,i as nat);
-        // Only order matters. Exhaustion compares equal to the +infinity sentinel.
-        let (position,limit)=if self.source.indexed() {
-            (i,(if self.extent.array_like() {entry}else{live})(source,"length"@) as int)
-        } else {
-            match probe {
-                Some(pos)=>(pos as int,pos as int+1),
-                None=>(0,0),
-            }
-        };
-        let take=match self.guard {
-            CompareOp::Lt=>position<limit, CompareOp::Le=>position<=limit,
-            CompareOp::Gt=>position>limit, CompareOp::Ge=>position>=limit,
-            CompareOp::Eq|CompareOp::LooseEq=>position==limit, CompareOp::Ne|CompareOp::LooseNe=>position!=limit,
-        };
-        if take {Some((source,self.destination,position,position+delta))}else{None}
+        let base=self.source.storage();
+        let i=self.first as nat+j;
+        let selected=if self.source.indexed() {
+            if i<(if self.extent.array_like() {entry}else{live})(base,"length"@) {Some(i)} else {None}
+        } else {seek(base,self.extent,i)};
+        match (self.guard,self.step,selected) {
+            (CompareOp::Lt,UpdateOp::Increment,Some(k))=>Some((base,self.destination,k as int,k as int+1)),
+            _=>None,
+        }
     }
 
-    /// Indexed receivers yield all positions up to length. An opaque iterable
-    /// may skip deleted entries or have no length property at all.
-    spec fn visits(self,base:Slot,dst:Slot,mode:Extent,opaque:bool,start:usize)->bool {
-        forall |j:nat,entry:Bound,live:Bound,next:Seek|
-            #![trigger self.visit(j,entry,live,next)]
-            opaque || next(base,mode,start as nat+j)==(if start+j<(if mode is Snapshot {entry}else{live})(base,"length"@) {Some(start as nat+j)} else {None}) ==>
-            self.visit(j,entry,live,next)==match next(base,mode,start as nat+j){
-                Some(i)=>Some((base,dst,i as int,i as int+1)),
-                None=>None,
-            }
-    }
     spec fn extends(self,p:Elements,a:Elements,u:int,j:nat)->bool {
         let v=self.visit(j,|_,_|self.first as nat+a.len(),|_,_|self.first as nat+a.len(),|_,_,i:nat|if i<self.first as nat+a.len(){Some(i)}else{None});
         &&& prefix(p,a,u,0)==p
@@ -171,11 +151,18 @@ impl Traversal<'_> {
         };
         &&& self.source==source && self.extent==mode && self.first==start
         &&& self.source.storage()==base && self.source.indexed()==!opaque
-        &&& self.visits(base,dst,mode,opaque,start)
+        &&& self.guard is Lt && self.step is Increment && self.destination==dst
+        &&& forall |j:nat,entry:Bound,live:Bound,next:Seek|
+            #![trigger self.visit(j,entry,live,next)]
+            opaque || next(base,mode,start as nat+j)==(if start+j<(if mode is Snapshot {entry}else{live})(base,"length"@) {Some(start as nat+j)} else {None}) ==>
+            self.visit(j,entry,live,next)==match next(base,mode,start as nat+j){
+                Some(i)=>Some((base,dst,i as int,i as int+1)),
+                None=>None,
+            }
         &&& forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] self.extends(p,a,u,j)
     }
-    proof fn spread(self,base:Slot,dst:Slot,start:usize)
-        requires self.first==start,self.visits(base,dst,self.extent,false,start)
+    proof fn spread(self)
+        requires self.guard is Lt,self.step is Increment
         ensures forall |p:Elements,a:Elements,u:int,j:nat| j<=a.len() ==> #[trigger] self.extends(p,a,u,j)
     {
         broadcast use {Seq::<_>::lemma_push_map_commute,Seq::<_>::push_distributes_over_add};

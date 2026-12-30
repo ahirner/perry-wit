@@ -52,15 +52,14 @@ pub(super) fn literal(
     block: Block,
     ctx: &mut Context,
     types: &crate::engine::types::TypeTable,
-    kind: TyKind,
-    missing: bool,
+    v: super::super::property::Value,
     t: TypeHandle,
-) -> Result<Value> {
-    let out = match kind {
+) -> Value {
+    match types.kind(v.ty) {
         TyKind::Void => absent(
             block,
             ctx,
-            if missing {
+            if v.origin == super::super::property::Provenance::Missing {
                 Absent::Omitted
             } else {
                 Absent::Undefined
@@ -85,9 +84,8 @@ pub(super) fn literal(
                 v
             }
         }
-        _ => unimplemented!("literal payload {kind:?}"),
-    };
-    checked(ctx, out, t)
+        kind => unimplemented!("literal payload {kind:?}"),
+    }
 }
 
 pub(super) fn checked(ctx: &Context, v: Value, t: TypeHandle) -> Result<Value> {

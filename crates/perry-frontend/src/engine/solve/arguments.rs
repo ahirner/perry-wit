@@ -1,5 +1,6 @@
 use super::{
     TemplateId, Ty, TypeTable,
+    arithmetic::Expression,
     body::{Effect, Summary},
     member::{Key, Port},
     property::{Property, Provenance, Value},
@@ -122,14 +123,17 @@ impl Summary {
                 | TyKind::Indexed { .. }
                 | TyKind::Promise(..)
                 | TyKind::Native(_) => self.effects.push(Effect::Allocate(reg, ty)),
-                TyKind::Open | TyKind::Dynamic => self.effects.push(Effect::Literal(
-                    reg,
-                    Value {
+                TyKind::Open | TyKind::Dynamic => self.effects.push(Effect::Compute(
+                    Expression::Constant(Value {
                         ty,
                         origin: Provenance::Open,
-                    },
+                    }),
+                    reg,
                 )),
-                _ => self.effects.push(Effect::Literal(reg, Value::scalar(ty))),
+                _ => self.effects.push(Effect::Compute(
+                    Expression::Constant(Value::scalar(ty)),
+                    reg,
+                )),
             }
             let n = match kind {
                 TyKind::Union(s) | TyKind::Fixed(Aggregate::Tuple(s)) => t.ty_slice(s).len(),
@@ -168,8 +172,10 @@ impl Summary {
                 };
                 inputs.push(ty);
                 if optional {
-                    self.effects
-                        .push(Effect::Literal(child, Value::scalar(Ty::VOID)));
+                    self.effects.push(Effect::Compute(
+                        Expression::Constant(Value::scalar(Ty::VOID)),
+                        child,
+                    ));
                 }
                 match key {
                     Some(k) => self.member(reg, Key::Fixed(k), Port::Write(child)),

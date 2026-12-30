@@ -57,6 +57,14 @@ pub(super) open spec fn access(a:Access)->Fact {
         _=>Fact::Site(a),
     }
 }
+impl Property {
+    pub(super) open spec fn could_skip(self,t:&TypeTable)->bool {
+        match self {
+            Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
+            k=>k.positions() && k!=Property::Item(0),
+        }
+    }
+}
 pub(super) open spec fn delivery(t:&TypeTable,u:Use,v:Value,f:Fact) -> bool {
     match u {
         Use::Copy(i)=>f==Fact::Publish(i,v),
@@ -89,10 +97,7 @@ pub(super) open spec fn delivery(t:&TypeTable,u:Use,v:Value,f:Fact) -> bool {
                 Key::Computed(i) => Fact::Consume(i,Use::Name(group,o,p,port)),
             },
         Use::Name(group,o,p,port) =>
-            (p==Part::Gap ==> match property(t,v) {
-                Property::Field(n)=>crate::array_position(t.spelling(n)) matches Some(i) && i>0,
-                k=>k.positions() && k!=Property::Item(0),
-            }) && f==access(Access{group,object:o,property:p.selector(property(t,v)),port}),
+            (p==Part::Gap ==> property(t,v).could_skip(t)) && f==access(Access{group,object:o,property:p.selector(property(t,v)),port}),
     }
 }
 

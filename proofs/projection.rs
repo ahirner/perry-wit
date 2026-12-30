@@ -4,20 +4,31 @@ pub(super) closed spec fn initializers(r:Register,fields:Seq<crate::ObjectProp>,
     Seq::new(fields.len(),|i:int| Effect::Access(Member{base:r,receiver:r,key:Key::Fixed(Property::Field(fields[i].name)),edit:Edit::Data(Port::Write(values[i]))}))
 }
 impl Summary {
-    pub(super) closed spec fn resolves_property(self,z:Summary,t:&TypeTable,action:Resolution,r:(Register,Register))->bool {
-        let (raw,callback)=r;
-        &&& raw==self.requests@.len() && callback==raw+1 && z.requests@==self.requests@.push(Ty::OPEN).push(Ty::OPEN)
-        &&& z.effects@.drop_last() =~= self.effects@.push(Effect::Compute(Expression::Property(action),raw))
-        &&& match z.effects@.last(){
-            Effect::Compute(Expression::Property(Resolution::Extract(slot,key,setter)),out)=>
-                slot==raw && out==callback && (setter==(action is Write)) &&
-                t.spelling(key)==vstd::utf8::encode_utf8(if action is Write {"set"@} else {"get"@}),
-            _=>false,
+    /// An edit preserves every component outside the declared outputs.
+    pub(super) open spec fn writes(self,z:Summary,requests:Seq<Ty>,effects:Seq<Effect>)->bool {
+        z==(Summary{requests:z.requests,effects:z.effects,..self}) && z.requests@==requests && z.effects@==effects
+    }
+    pub(super) open spec fn appended(self,z:Summary,r:Option<Register>,effects:Seq<Effect>)->bool {
+        match r {
+            Some(i)=>i==self.requests@.len() && self.writes(z,self.requests@.push(Ty::OPEN),effects),
+            None=>z.requests==self.requests && self.writes(z,self.requests@,effects),
         }
     }
+    pub(super) open spec fn emits(self,z:Summary,r:Option<Register>,e:Effect)->bool {
+        self.appended(z,r,self.effects@.push(e))
+    }
+    pub(super) closed spec fn resolves_property(self,z:Summary,t:&TypeTable,action:Resolution,r:(Register,Register))->bool {
+        let (raw,callback)=r;
+        let setter=action is Write;
+        &&& raw==self.requests@.len() && callback==raw+1
+        &&& exists |key| #[trigger] t.spelling(key)==vstd::utf8::encode_utf8(if setter {"set"@} else {"get"@}) && self.writes(z,
+            self.requests@.push(Ty::OPEN).push(Ty::OPEN),
+            self.effects@.push(Effect::Compute(Expression::Property(action),raw))
+                .push(Effect::Compute(Expression::Property(Resolution::Extract(raw,key,setter)),callback)))
+    }
 
-    pub(super) closed spec fn test_bound(self,t:&TypeTable)->Option<crate::body::Limit> {
-        use crate::body::{Bound,Limit};
+    pub(super) closed spec fn test_bound(self,t:&TypeTable)->Option<crate::arithmetic::Limit> {
+        use crate::arithmetic::{Bound,Limit};
         let es=self.effects@;
         match es.last() { Effect::Compute(Expression::Compare(crate::ir::CompareOp::Lt,_,r),_) if es.len()>0 => {
             match es[es.len()-2] {
@@ -43,6 +54,9 @@ spec fn at(t:&TypeTable,p:Part,x:Value,k:Value,w:crate::Slot,present:bool,group:
 spec fn occupancy(p:Part,present:bool)->bool {
     forall |t:&TypeTable,x:Value,k:Value,w:crate::Slot,group:u32| #[trigger] at(t,p,x,k,w,present,group)
 }
+spec fn missing(n:Register)->Effect {
+    Effect::Compute(Expression::Constant(Value{ty:Ty::VOID,origin:Provenance::Missing}),n)
+}
 pub(super) open spec fn visit(list:Register,mode:Extent,item:Register)->Effect {
     Effect::Access(Member{base:list,receiver:list,key:Key::Fixed(Property::Element),edit:Edit::Sequence(Sequence::Each(mode),item)})
 }
@@ -66,21 +80,15 @@ impl Summary {
         expands(self.effects@,self.requests@,z,a,b,mode)
     }
     pub(super) closed spec fn element_at(self,z:Self,list:Register,key:Property,item:&ArrayElement,input:Option<Register>)->bool {
+        let hole=item is Hole;
         let n=self.requests@.len() as Register;
-        let vacant=item is Hole;
-        !(item is Spread) && (z.effects@.last() matches Effect::Access(m) && {
-            &&& m.base==list && m.receiver==list && m.key==Key::Fixed(key)
-            &&& m.edit.port()==Port::Write(if vacant {n} else {input.unwrap()})
-            &&& m.edit.sequence()==Some(match item {
-                ArrayElement::Hole=>Sequence::Hole, _=>Sequence::Append
-            })
-            &&& m.edit.status() is None && occupancy(m.edit.part(),!vacant)
-            &&& if vacant {
-                z.effects@==self.effects@.push(Effect::Literal(n,Value{ty:Ty::VOID,origin:Provenance::Missing})).push(Effect::Access(m))
-            } else {z.effects@==self.effects@.push(Effect::Access(m))}
-        })
+        let step=if hole {Sequence::Hole}else{Sequence::Append};
+        let edit=Edit::Sequence(step,if hole {n} else {input.unwrap()});
+        let prefix=if hole {self.effects@.push(missing(n))} else {self.effects@};
+        &&& item !is Spread && edit.port()==Port::Write(if hole {n} else {input.unwrap()})
+        &&& edit.sequence()==Some(step) && edit.status() is None && occupancy(edit.part(),!hole)
+        &&& self.appended(z,if hole {Some(n)} else {None},prefix.push(Effect::Access(Member{base:list,receiver:list,key:Key::Fixed(key),edit})))
     }
-
     pub(super) closed spec fn supplies(self,z:Self,a:Seq<Register>,b:Seq<Register>,prior:Option<Register>,tail:Option<Register>,x:Register,spread:bool,ty:Ty)->bool {
         &&& b==if !spread && prior is None {a.push(x)} else {a}
         &&& if spread {
@@ -97,49 +105,50 @@ impl Summary {
         }
     }
 
-    pub(super) open spec fn advances(self,z:Self,x:Register,op:UpdateOp,p:(Register,Register),commit:bool)->bool {
-        &&& p.0==self.requests@.len() && p.1==p.0+1
-        &&& z==(Summary{requests:z.requests,effects:z.effects,..self})
-        &&& z.requests@==self.requests@.push(Ty::OPEN).push(Ty::OPEN)
-        &&& {let es=self.effects@.push(Effect::Compute(Expression::Update(op,x,p.0),p.1));
-            z.effects@==if commit {es.push(Effect::Copy(p.1,Place::Local(x)))} else {es}}
+    pub(super) open spec fn advances(self,z:Self,requests:Seq<Ty>,x:Register,op:UpdateOp,p:(Register,Register),commit:bool)->bool {
+        let es=self.effects@.push(Effect::Compute(Expression::Update(op,x,p.0),p.1));
+        p.0==requests.len() && p.1==p.0+1 && self.writes(z,requests.push(Ty::OPEN).push(Ty::OPEN),
+            if commit {es.push(Effect::Copy(p.1,Place::Local(x)))} else {es})
     }
     pub(super) closed spec fn projects(self,z:Self,r:Reference<Register>,t:&TypeTable,out:Register)->bool {
-        let n=self.requests@.len() as Register;
-        let next=(n+1) as Register;
-        let written=(n+2) as Register;
-        let a=match r.access {Access::Assign(v)|Access::ReflectSet(v,_)=>v,_=>n};
-        let recv=match r.access {Access::ReflectGet(x)|Access::ReflectSet(_,x)=>x,_=>None};
-        let xs=self.effects@;
+        let base=r.object;
+        let slots=self.requests@;
+        let n=slots.len() as Register;
+        let first=slots.push(Ty::OPEN);
+        let es=self.effects@;
         z.effects@.last() matches Effect::Access(m) && {
-            &&& r.access matches Access::Update{prefix,..} ==> (m.edit.port() matches Port::Write(written) && (prefix==(out==written)))
-            &&& out==match r.access {
-                Access::Assign(_)=>a,Access::Update{prefix,..}=>if prefix {written} else {next},_=>n,
-            }
-            &&& z.requests@.len()==n+(r.access !is Assign) as int+(r.access is Delete) as int+2*(r.access is Update) as int
-            &&& z.requests@.take(n as int)=~=self.requests@
-            &&& z==(Summary{requests:z.requests,effects:z.effects,..self})
+            let at=|edit|Effect::Access(Member{base,receiver:base,key:m.key,edit});
+            let (requests,prefix,receiver,edit,value)=match r.access {
+                Access::Read=>(first,es,base,Edit::Data(Port::Read(n)),n),
+                Access::Has=>(first,es,base,Edit::Has(n),n),
+                Access::Assign(v)=>(slots,es,base,Edit::Data(Port::Write(v)),v),
+                Access::ReflectGet(x)=>(first,es,x.unwrap_or(base),Edit::ReflectGet(n),n),
+                Access::ReflectSet(v,x)=>(first,es,x.unwrap_or(base),Edit::ReflectSet(v,n),n),
+                Access::Delete=>{
+                    let absent=(n+1) as Register;
+                    (first.push(Ty::OPEN),es.push(missing(absent)),base,Edit::Delete(absent,n),n)
+                },
+                Access::Update{op,prefix,..}=>{
+                    let old=(n+1) as Register;
+                    let new=(n+2) as Register;
+                    let step=if *op is Add {UpdateOp::Increment} else {UpdateOp::Decrement};
+                    let trace=es.push(at(Edit::Data(Port::Read(n)))).push(Effect::Compute(Expression::Update(step,n,old),new));
+                    (first.push(Ty::OPEN).push(Ty::OPEN),trace,base,Edit::Data(Port::Write(new)),if prefix {new} else {old})
+                },
+            };
+            &&& out==value && self.writes(z,requests,prefix.push(Effect::Access(Member{base,receiver,key:m.key,edit})))
             &&& match r.key {
                 MemberKey::Named(s,_)=>m.key matches Key::Fixed(Property::Field(id)) && t.spelling(id)==vstd::utf8::encode_utf8(s@),
-                MemberKey::Computed(k,_)=>m.key==Key::Computed(k)
+                MemberKey::Computed(k,_)=>m.key==Key::Computed(k),
             }
-            &&& m.base==r.object && m.receiver==recv.unwrap_or(m.base)
-            &&& if m.edit.port() is Write {occupancy(m.edit.part(),r.access !is Delete)} else if r.access is Has {m.edit.part().selector(Property::Any)==Selector::Has(Property::Any)} else {m.edit.part()==Part::Data}
-            &&& m.edit==match r.access {
-                Access::Read=>Edit::Data(Port::Read(n)),
-                Access::Has=>Edit::Has(n),
-                Access::ReflectGet(_)=>Edit::ReflectGet(n),
-                Access::Delete=>Edit::Delete(next,n),
-                Access::ReflectSet(v,_)=>Edit::ReflectSet(v,n),
-                Access::Update{..}=>Edit::Data(Port::Write(written)),
-                Access::Assign(v)=>Edit::Data(Port::Write(v)),
+            &&& match edit.port() {
+                Port::Write(w)=>occupancy(edit.part(),r.access !is Delete) &&
+                    (r.access matches Access::Update{prefix,..} ==> w==n+2 && prefix==(out==w)),
+                Port::Read(k)=>k==n && if r.access is Has {
+                    edit.part().selector(Property::Any)==Selector::Has(Property::Any)
+                } else {edit.part()==Part::Data},
             }
-            &&& z.effects@==(match r.access {
-                Access::Delete=>xs.push(Effect::Literal(next,Value{ty:Ty::VOID,origin:Provenance::Missing})),
-                Access::Update{op,..}=>xs.push(Effect::Access(Member{edit:Edit::Data(Port::Read(n)),..m}))
-                    .push(Effect::Compute(Expression::Update(if *op is Add {UpdateOp::Increment} else {UpdateOp::Decrement},n,next),written)),
-                _=>xs,
-            }).push(Effect::Access(m))
+            &&& (edit.port() is Read)==matches!(r.access,Access::Has|Access::Read|Access::ReflectGet(_))
         }
     }
 }
