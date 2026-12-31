@@ -3,8 +3,9 @@ use super::*;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
-use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
+use crate::engine::builtins::GeneratorRequest;
 use crate::engine::solve::{ArmLink, Runtime};
+use crate::engine::types::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
 
 #[derive(Clone, Copy)]
@@ -878,15 +879,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let tag = func_tag(identity);
         let payload = payload.unwrap_or_else(|| self.boolean(ctx, true));
-        let record = self
-            .shapes
-            .records
-            .structural(
-                ctx,
-                RecordKind::Callable,
-                vec![(tag, payload.get_type(ctx))],
-            )
-            .to_diag(ctx)?;
+        let fields = vec![(tag, payload.get_type(ctx))];
+        let record = (self.shapes).mir_record(ctx, RecordKind::Callable, fields)?;
         let value = self.emit_value(AllocOp::new(ctx, record, vec![payload]), ctx);
         match expected.filter(|&ty| {
             perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))

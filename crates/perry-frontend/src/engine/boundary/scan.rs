@@ -38,7 +38,7 @@ impl<'h> GlobalReceivers<'h> {
         }
     }
 
-    pub(super) fn keys(self, index: &ModuleIndex<'h>) -> FxHashMap<ExprIdx, Vec<&'h str>> {
+    pub(super) fn keys(self, expressions: &Expressions<'h>) -> FxHashMap<ExprIdx, Vec<&'h str>> {
         let mut keys = FxHashMap::<_, BTreeSet<_>>::default();
         for &(local, _) in &self.bindings {
             if !self.escapes.contains(local as usize) {
@@ -54,10 +54,7 @@ impl<'h> GlobalReceivers<'h> {
             .into_iter()
             .filter_map(|(local, expr)| {
                 let names = keys.get(&local)?;
-                Some((
-                    index.expressions.index(expr)?,
-                    names.iter().copied().collect(),
-                ))
+                Some((expressions.index(expr)?, names.iter().copied().collect()))
             })
             .collect()
     }
@@ -334,7 +331,7 @@ impl<'h> ModuleIndex<'h> {
         } = expr
         {
             view.generator
-                .get_or_insert(crate::engine::builtins::GeneratorKind::Sync);
+                .get_or_insert(crate::engine::types::GeneratorKind::Sync);
             view.constructible = false;
         }
         let super_member = hir_compat::super_member(expr);

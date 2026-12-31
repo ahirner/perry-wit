@@ -1,6 +1,7 @@
 //! The built-in members a dynamic value can reach, by the object that holds them.
 
-use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
+use crate::engine::builtins::GeneratorRequest;
+use crate::engine::types::GeneratorKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {

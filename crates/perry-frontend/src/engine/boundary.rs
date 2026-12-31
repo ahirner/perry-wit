@@ -1,6 +1,6 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
-use super::plans::ExprIdx;
+use super::plans::{ExprIdx, Expressions};
 use super::solve::{Property, PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
@@ -108,14 +108,14 @@ pub(crate) struct TemplateView<'h> {
     pub(super) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 4]>,
     /// Whether the body makes generator objects: a generator function.
-    pub(crate) generator: Option<super::builtins::GeneratorKind>,
+    pub(crate) generator: Option<super::types::GeneratorKind>,
     pub(crate) explicit_return: bool,
     embedded: bool,
 }
 
 impl<'h> TemplateView<'h> {
     pub(crate) fn function_prototype(&self) -> &'static str {
-        use super::builtins::GeneratorKind;
+        use super::types::GeneratorKind;
         match self.generator {
             Some(GeneratorKind::Sync) => "%GeneratorFunction%",
             Some(GeneratorKind::Async) => "%AsyncGeneratorFunction%",
@@ -131,7 +131,7 @@ impl<'h> TemplateView<'h> {
     /// Whether each evaluation of this generator function expression makes its own function
     /// properties, which its environment holds ([crate::engine::EnvironmentField]); another
     /// generator function has one set, in a global.
-    pub(crate) fn generator_environment(&self) -> Option<super::builtins::GeneratorKind> {
+    pub(crate) fn generator_environment(&self) -> Option<super::types::GeneratorKind> {
         self.generator
             .filter(|_| matches!(self.kind, TemplateKind::Closure(_)))
     }
@@ -332,7 +332,7 @@ struct TemplateLayout {
 
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
-    pub(super) expressions: super::plans::Expressions<'h>,
+    pub(super) expressions: Expressions<'h>,
     pub(super) global_keys: FxHashMap<ExprIdx, Vec<&'h str>>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     runtime_functions: HashMap<&'h str, TemplateId>,

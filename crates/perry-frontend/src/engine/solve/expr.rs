@@ -633,7 +633,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
                 let driver = if self.index.view(self.instances[s.inst].template).generator
-                    == Some(builtins::GeneratorKind::Async)
+                    == Some(crate::engine::types::GeneratorKind::Async)
                 {
                     let target = self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst))?;
                     // The prototype methods dispatch through the returned closure.

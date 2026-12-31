@@ -93,13 +93,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Give each evaluation of the closure `template` an environment that identifies it.
-    pub(super) fn identify(&mut self, template: TemplateId) {
-        if self.facts.identified.insert(template.index()) {
-            self.facts.mark(Fact::Flag(Flag::Identity(template)));
-        }
-    }
-
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
         for id in self.types.func_members(ty) {
             self.facts
@@ -319,7 +312,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(parent) = parent {
                             pending.push(self.class_insts[parent].ty);
                         }
-                        if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
+                        if self.facts.flags.reads_constructor && self.facts.flags.mutates_dynamic {
                             self.facts.escape_constructor(self.index, class);
                         }
                         self.index.class(class).identity_template()

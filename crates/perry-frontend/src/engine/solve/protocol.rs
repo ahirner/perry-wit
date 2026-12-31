@@ -1,5 +1,5 @@
 use super::{Inputs, InstanceId, Result, Solver};
-use crate::engine::types::ExprIdx;
+use crate::engine::types::{ExprIdx, IdxVec};
 use std::collections::BTreeMap;
 
 /// Declares [Runtime], each function by its name in `runtime.ts`.
@@ -131,16 +131,46 @@ pub(crate) struct IteratorTargets {
     pub(crate) close: InstanceId,
 }
 
-pub(super) type Sites<K, V> = BTreeMap<(Option<ExprIdx>, K), V>;
+type Sites<K, V> = BTreeMap<(Option<ExprIdx>, K), V>;
 
-pub(super) fn at<K: Copy + Ord, V: Copy>(
-    map: &Sites<K, V>,
-    site: Option<ExprIdx>,
-    key: K,
-) -> Option<V> {
+fn at<K: Copy + Ord, V: Copy>(map: &Sites<K, V>, site: Option<ExprIdx>, key: K) -> Option<V> {
     map.get(&(site, key))
         .or_else(|| map.get(&(None, key)))
         .copied()
+}
+
+#[derive(Default)]
+pub(crate) struct GeneratedCalls {
+    pub(super) by_body: IdxVec<InstanceId, Sites<Runtime, InstanceId>>,
+    pub(super) iterations: Sites<InstanceId, IteratorTargets>,
+    pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
+    pub(crate) gained: std::collections::BTreeSet<String>,
+}
+
+impl GeneratedCalls {
+    pub(super) fn register_body(&mut self) {
+        self.by_body.push(BTreeMap::new());
+    }
+
+    pub(crate) fn iteration(
+        &self,
+        caller: InstanceId,
+        site: Option<ExprIdx>,
+    ) -> Option<IteratorTargets> {
+        at(&self.iterations, site, caller)
+    }
+
+    pub(crate) fn target(
+        &self,
+        caller: Option<InstanceId>,
+        site: Option<ExprIdx>,
+        function: Runtime,
+    ) -> Option<InstanceId> {
+        if let Some(&target) = self.shared.get(&function) {
+            return Some(target);
+        }
+        at(&self.by_body[caller?], site, function)
+    }
 }
 
 impl Solver<'_, '_> {

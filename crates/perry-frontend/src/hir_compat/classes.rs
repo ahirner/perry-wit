@@ -1,71 +1,8 @@
 //! Class field declarations and constructor assignments preserved by Perry.
-use super::{Access, Binding, Expr, LocalId, Locals, MemberKey, Reference, Stmt};
+use super::{Access, Expr, LocalId, MemberKey, Reference, Stmt};
 use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
 use swc_common::util::take::Take;
-
-/// HIR gives each class member a fresh parameter or prologue local for
-/// the same capture. Connect these by the environment slot, independent of
-/// whether the definition or its method bodies were indexed first.
-#[derive(Default)]
-pub(crate) struct ClassCaptures<'h> {
-    inputs: rustc_hash::FxHashMap<&'h str, &'h [Expr]>,
-    aliases: Vec<(LocalId, &'h str, u32)>,
-}
-
-impl<'h> ClassCaptures<'h> {
-    pub(crate) fn register(&mut self, expr: &'h Expr) {
-        if let Expr::RegisterClassCaptures {
-            class_name,
-            captures,
-        }
-        | Expr::ClassExprFresh {
-            template: class_name,
-            captured_args: captures,
-            ..
-        } = expr
-        {
-            self.inputs.insert(class_name, captures);
-        }
-    }
-
-    pub(super) fn alias(&mut self, id: LocalId, value: &'h Expr) {
-        if let Expr::ClassEnvGet {
-            class_name, index, ..
-        }
-        | Expr::ClassCaptureValue {
-            class_name, index, ..
-        } = value
-        {
-            self.aliases.push((id, class_name, *index));
-        }
-    }
-
-    pub(crate) fn bind(mut self, locals: &mut Locals<'_>) {
-        loop {
-            let count = self.aliases.len();
-            self.aliases.retain(|&(alias, name, slot)| {
-                let Some(Expr::LocalGet(id)) = self
-                    .inputs
-                    .get(name)
-                    .and_then(|values| values.get(slot as usize))
-                else {
-                    return false;
-                };
-                let Some(name) = locals.checked_class_capture(*id) else {
-                    return true;
-                };
-                if let Some(local) = locals.index(alias) {
-                    locals.rows[local].role = Some(Binding::ClassCell(name));
-                }
-                false
-            });
-            if count == self.aliases.len() {
-                break;
-            }
-        }
-    }
-}
 
 pub(crate) fn super_arguments(expr: &Expr) -> Option<crate::source::Arguments<'_>> {
     use crate::source::Arguments;

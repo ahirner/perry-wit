@@ -199,9 +199,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.make_dynamic(obj_def);
                     }
                     let name = self.types.intern_name(property);
-                    if self.facts.assigned.insert(name.index()) {
-                        self.facts.mark(Fact::Flag(Flag::Assigned(name)));
-                    }
+                    self.facts.assign(name);
                     self.record_site(s.inst, site, SiteResolution::DynamicMember);
                     self.record_coercion(s.inst, val_ty, Ty::DYNAMIC);
                     return Ok(());

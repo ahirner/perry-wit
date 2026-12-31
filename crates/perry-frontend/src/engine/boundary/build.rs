@@ -214,7 +214,7 @@ impl<'h> ModuleIndex<'h> {
             );
         }
 
-        idx.global_keys = scan.globals.keys(&idx);
+        idx.global_keys = scan.globals.keys(&idx.expressions);
         let mut references = idx.views.filled(BTreeSet::new());
         for (template, id, access, forward) in scan.external_uses {
             let Some(local) = idx.local_idx(id) else {

@@ -746,8 +746,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !dynamic {
             return Ok(None);
         }
-        let record = self.shapes.records.structural(ctx, kind, parts);
-        Ok(Some(record.to_diag(ctx)?.into()))
+        let record = self.shapes.mir_record(ctx, kind, parts)?;
+        Ok(Some(record.into()))
     }
 
     /// An expression that must be a string (`undefined` throws `TypeError`).

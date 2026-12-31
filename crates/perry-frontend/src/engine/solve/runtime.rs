@@ -17,43 +17,7 @@ impl Iteration {
     }
 }
 
-use super::protocol::{Sites, at};
-use crate::engine::types::{ChildPairs, ExprIdx};
-use std::collections::BTreeMap;
-
-#[derive(Default)]
-pub(crate) struct GeneratedCalls {
-    pub(super) by_body: IdxVec<InstanceId, Sites<Runtime, InstanceId>>,
-    pub(super) iterations: Sites<InstanceId, IteratorTargets>,
-    pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
-    pub(crate) gained: std::collections::BTreeSet<String>,
-}
-
-impl GeneratedCalls {
-    pub(super) fn register_body(&mut self) {
-        self.by_body.push(BTreeMap::new());
-    }
-
-    pub(crate) fn iteration(
-        &self,
-        caller: InstanceId,
-        site: Option<ExprIdx>,
-    ) -> Option<IteratorTargets> {
-        at(&self.iterations, site, caller)
-    }
-
-    pub(crate) fn target(
-        &self,
-        caller: Option<InstanceId>,
-        site: Option<ExprIdx>,
-        function: Runtime,
-    ) -> Option<InstanceId> {
-        if let Some(&target) = self.shared.get(&function) {
-            return Some(target);
-        }
-        at(&self.by_body[caller?], site, function)
-    }
-}
+use crate::engine::types::ChildPairs;
 
 impl<'h> Solver<'h, '_> {
     pub(super) fn plan_runtime_call(

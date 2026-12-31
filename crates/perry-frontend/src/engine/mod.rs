@@ -101,7 +101,7 @@ pub(crate) enum EnvironmentField {
     Settler(types::Ty),
     /// The own properties of a generator function expression's evaluation, which its function
     /// object and its generator objects share.
-    GeneratorProperties(builtins::GeneratorKind),
+    GeneratorProperties(types::GeneratorKind),
     Unit,
 }
 
@@ -304,9 +304,8 @@ pub(crate) fn lower_module<'r>(
         .map(|(id, &arm)| (id, arm))
         .collect();
     instances.dispatch_arms = solved.dispatch_arms;
-    let capture_free = index.capture_free_templates;
     let freezes_objects = solved.instances.iter_enumerated().any(|(id, inst)| {
-        solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
+        solved.live_instances.contains(id.index()) && index.view(inst.template).freezes_objects
     });
     instances.variables.instances = solved.instances;
     instances.variables.collapsed = solved.collapsed_locals;
@@ -318,7 +317,7 @@ pub(crate) fn lower_module<'r>(
         bodies,
         flags: solved.flags,
         builtins: solved.builtins,
-        capture_free,
+        capture_free: index.capture_free_templates,
 
         instances,
     };

@@ -1,5 +1,5 @@
 //! The boundary for source facts and compiler-generated forms that Perry HIR erases.
-use crate::engine::builtins::GeneratorKind;
+use crate::engine::types::GeneratorKind;
 use crate::modules;
 use perry_hir::{
     ir::{CompareOp, Expr, Stmt},
@@ -28,9 +28,9 @@ pub(crate) use calls::{
     runtime_call, stringify_options,
 };
 pub(crate) use classes::{
-    ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess,
-    assigned_value, class_op, direct_constructor, hidden_field, is_static_block, static_slot,
-    super_arguments, super_member,
+    ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, assigned_value,
+    class_op, direct_constructor, hidden_field, is_static_block, static_slot, super_arguments,
+    super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
@@ -44,8 +44,8 @@ mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
 pub(crate) use iteration::{
-    Availability, Binding, Iteration, Locals, RecordExpr, is_destructured_literal, is_iterated,
-    spelled_number, tuple_position,
+    Availability, Binding, ClassCaptures, Iteration, Locals, RecordExpr, is_destructured_literal,
+    is_iterated, spelled_number, tuple_position,
 };
 mod streams;
 mod timers;

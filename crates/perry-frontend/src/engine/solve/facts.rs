@@ -2,7 +2,7 @@ use super::property::{Edit, Edits, Probe, Reach};
 pub(super) use super::subscriptions::Subscriptions;
 use super::subscriptions::Worklist;
 use super::*;
-use crate::engine::types::Access;
+use crate::engine::types::{Access, NameId};
 use std::ops::Index;
 
 #[derive(Default)]
@@ -14,11 +14,10 @@ pub(super) struct Facts {
     pub(super) dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
     pub(super) dynamic_epoch: u32,
-    pub(super) identified: BitSet,
-    pub(super) assigned: BitSet,
+    identified: BitSet,
+    assigned: BitSet,
     pub(super) flags: ProgramFlags,
     published: Edits,
-    pub(super) reads_constructor: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -40,6 +39,7 @@ pub(crate) struct ProgramFlags {
     pub(crate) uses_global_this: bool,
     pub(crate) reads_prototype: bool,
     pub(crate) reads_to_string_tag: bool,
+    pub(super) reads_constructor: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
     pub(super) coerces_indexed_property: bool,
@@ -151,6 +151,19 @@ impl Facts {
         {
             self.dynamic_epoch = self.dynamic_epoch.wrapping_add(1);
             self.mark(Fact::Flag(Flag::Dynamic(template)));
+        }
+    }
+
+    /// Give each evaluation of the closure `template` an environment that identifies it.
+    pub(super) fn identify(&mut self, template: TemplateId) {
+        if self.identified.insert(template.index()) {
+            self.mark(Fact::Flag(Flag::Identity(template)));
+        }
+    }
+
+    pub(super) fn assign(&mut self, name: NameId) {
+        if self.assigned.insert(name.index()) {
+            self.mark(Fact::Flag(Flag::Assigned(name)));
         }
     }
 

@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Callee, Collection, Layout, Read, Ty, TyKind, TypeTable};
+use super::types::{Callee, Collection, GeneratorKind, Layout, Read, Ty, TyKind, TypeTable};
 use crate::Absence;
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
@@ -9,27 +9,11 @@ use perry_mir::{
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GeneratorKind {
-    Sync,
-    Async,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub(crate) enum GeneratorRequest {
     Next = 0,
     Return = 1,
     Throw = 2,
-}
-
-impl GeneratorKind {
-    pub(crate) fn of_home(home: Home) -> Option<Self> {
-        match home {
-            Home::GeneratorPrototype => Some(Self::Sync),
-            Home::AsyncGeneratorPrototype => Some(Self::Async),
-            _ => None,
-        }
-    }
 }
 
 fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {

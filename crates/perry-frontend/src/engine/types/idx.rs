@@ -1,6 +1,5 @@
 //! Index-typed vectors, dense IDs, and canonical type keys.
 use crate::{
-    engine::builtins::GeneratorKind,
     shapes::{self, TypeName},
     source::CollectionKind,
 };
@@ -227,6 +226,22 @@ pub(crate) use form::{Callee, INITIAL_KINDS, Layout, ScalarEquality, TyKind, sca
 impl From<Layout> for TyKind {
     fn from(layout: Layout) -> Self {
         Self::Layout(layout)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GeneratorKind {
+    Sync,
+    Async,
+}
+
+impl GeneratorKind {
+    pub(crate) fn of_home(home: BuiltinHome) -> Option<Self> {
+        match home {
+            BuiltinHome::GeneratorPrototype => Some(Self::Sync),
+            BuiltinHome::AsyncGeneratorPrototype => Some(Self::Async),
+            _ => None,
+        }
     }
 }
 

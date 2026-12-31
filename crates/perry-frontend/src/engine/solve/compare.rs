@@ -385,7 +385,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Some(self.types.union(&shared));
         }
         for template in unidentified {
-            self.identify(template);
+            self.facts.identify(template);
         }
         None
     }

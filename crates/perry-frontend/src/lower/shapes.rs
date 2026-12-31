@@ -85,7 +85,7 @@ pub(super) struct Preparing<'h> {
 
 pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) specialization: &'h crate::engine::Specialization<'h>,
-    pub(super) records: perry_mir::RecordLayouts,
+    records: perry_mir::RecordLayouts,
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
@@ -329,7 +329,7 @@ impl<'h> Shapes<'h> {
         fields.push(("v".into(), value));
         Ok((
             CellLayout {
-                record: self.mir_record(ctx, fields)?,
+                record: self.mir_record(ctx, RecordKind::Object, fields)?,
                 guard,
             },
             value,
@@ -495,7 +495,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                 .records
                 .fresh(ctx, RecordKind::Object, Some(fields))
                 .to_diag(ctx)?,
-            (None, ShapeKey::Structural(_)) => self.mir_record(ctx, fields)?,
+            (None, ShapeKey::Structural(_)) => self.mir_record(ctx, RecordKind::Object, fields)?,
         };
         self.types.projections.insert(identity, Some(record.into()));
         Ok(record.into())
@@ -507,11 +507,10 @@ impl<'h, T> Shapes<'h, T> {
     pub(super) fn mir_record(
         &mut self,
         ctx: &Context,
+        kind: RecordKind,
         fields: Vec<(String, TypeHandle)>,
     ) -> Result<TypedHandle<RecordType>> {
-        self.records
-            .structural(ctx, RecordKind::Object, fields)
-            .to_diag(ctx)
+        self.records.structural(ctx, kind, fields).to_diag(ctx)
     }
 
     pub(super) fn positional_record(
@@ -525,6 +524,6 @@ impl<'h, T> Shapes<'h, T> {
             .enumerate()
             .map(|(i, ty)| (format!("_{i}"), ty))
             .collect();
-        self.records.structural(ctx, kind, fields).to_diag(ctx)
+        self.mir_record(ctx, kind, fields)
     }
 }
