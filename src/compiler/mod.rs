@@ -309,7 +309,7 @@ fn optimize(
 
 fn finish(
     core: perry_codegen::Unlinked,
-    streams: Option<&perry_codegen::boundary::CanonicalAnchor>,
+    streams: Option<&perry_codegen::abi::CanonicalAnchor>,
     canonical: &link::canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,
 ) -> Result<(Vec<u8>, u32)> {

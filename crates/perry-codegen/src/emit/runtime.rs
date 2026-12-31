@@ -1,6 +1,7 @@
 //! Runtime and standard-library functions imported by compiled code, each declared once
-//! with its Wasm signature. Calls reference a [Runtime] variant, and each used function is
+//! with its Wasm signature. Calls carry their result type. Each used [Helper] is
 //! emitted once in the module's import section.
+use crate::emit::host;
 use perry_mir::Intrinsic;
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
@@ -20,12 +21,23 @@ pub(crate) enum W {
 }
 
 impl W {
-    fn mir(self, ctx: &mut Context) -> TypeHandle {
+    pub(crate) fn mir(self, ctx: &mut Context) -> TypeHandle {
         match self {
             W::I32 | W::ElementKind => IntegerType::get(ctx, 32, Signedness::Signless).into(),
             W::I64 | W::F64Bits => IntegerType::get(ctx, 64, Signedness::Signless).into(),
             W::F64 => FP64Type::get(ctx).into(),
         }
+    }
+}
+
+/// Only the catalog constructs these handles. Static callers must consume the
+/// declared result shape, even when choosing between helpers at run time.
+#[derive(Clone, Copy)]
+pub(crate) struct Runtime<R>(Helper, R);
+
+impl<R> Runtime<R> {
+    pub(crate) fn parts(self) -> (Helper, R) {
+        (self.0, self.1)
     }
 }
 
@@ -41,11 +53,13 @@ macro_rules! runtime_functions {
         }
     ) => {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-        pub(crate) enum Runtime {
+        pub(crate) enum Helper {
             $($variant,)*
         }
 
-        impl Runtime {
+        $(runtime_functions!(@handle $variant $(($result))? $($(($($output)?))+)?);)*
+
+        impl Helper {
             pub(crate) fn for_intrinsic(intrinsic: Intrinsic) -> Option<Self> {
                 match intrinsic {
                     $($($(Intrinsic::$intrinsic)|+ => Some(Self::$variant),)?)*
@@ -68,8 +82,7 @@ macro_rules! runtime_functions {
 
             pub(crate) fn result(self) -> Option<W> {
                 match self {
-                    $(Self::$variant => runtime_functions!(@result
-                        $(($result))? $($(($($output)?))+)?),)*
+                    $(Self::$variant => Runtime::$variant.result(),)*
                 }
             }
         }
@@ -77,9 +90,18 @@ macro_rules! runtime_functions {
     (@params ($($param:ident),*) $($alias:tt)*) => {
         &[$(runtime_functions!(@carrier $param)),*]
     };
-    (@result) => { None };
-    (@result () $($alias:tt)*) => { None };
-    (@result ($result:ident) $($alias:tt)*) => { Some(runtime_functions!(@carrier $result)) };
+    (@handle $variant:ident ($result:ident) $($rest:tt)*) => {
+        #[allow(non_upper_case_globals)]
+        impl Runtime<W> {
+            pub(crate) const $variant: Self = Self(Helper::$variant, runtime_functions!(@carrier $result));
+        }
+    };
+    (@handle $variant:ident $($rest:tt)*) => {
+        #[allow(non_upper_case_globals)]
+        impl Runtime<()> {
+            pub(crate) const $variant: Self = Self(Helper::$variant, ());
+        }
+    };
     (@carrier ElementKind) => { W::ElementKind };
     (@carrier I64) => { W::I64 };
     (@carrier F64) => { W::F64 };
@@ -91,6 +113,18 @@ macro_rules! runtime_functions {
 
 perry_mir::intrinsic_catalog!(runtime_functions);
 
+impl Runtime<W> {
+    fn result(self) -> Option<W> {
+        Some(self.1)
+    }
+}
+
+impl Runtime<()> {
+    fn result(self) -> Option<W> {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ThrownNumber {
     #[default]
@@ -99,11 +133,11 @@ pub(crate) enum ThrownNumber {
     Any,
 }
 
-impl Runtime {
+impl Helper {
     /// The symbol of the import in the compiled module.
     pub(crate) fn symbol(self) -> Identifier {
         let name = self.name();
-        crate::host::symbol(
+        host::symbol(
             pliron::ident!("rt_"),
             name.strip_prefix("perry_").unwrap_or(name),
         )

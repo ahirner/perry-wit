@@ -1,6 +1,7 @@
 //! Canonical built-ins and host functions that compiled code imports directly, outside the
 //! runtime's helper module.
-use crate::{MONOTONIC_CLOCK, boundary::core_types};
+
+use crate::{MONOTONIC_CLOCK, abi::core_types};
 use pliron::{
     context::Context,
     ident,
@@ -84,21 +85,26 @@ impl Host {
         }
     }
 
-    /// Wasm parameter and result types of the import: one result exactly for [Host::Value].
-    pub(crate) fn signature(&self, ctx: &mut Context) -> (Vec<TypeHandle>, Vec<TypeHandle>) {
-        use WasmType::{I32, I64};
-        let (params, result): (&[WasmType], &[WasmType]) = match self {
-            Host::Value(ValueHost::ContextGet0) => (&[], &[I32]),
-            Host::Value(ValueHost::WaitFor) => (&[I64], &[I32]),
-            Host::Value(ValueHost::Foreign(foreign, ty)) => {
-                (&foreign.params, std::slice::from_ref(ty))
-            }
-            Host::Effect(EffectHost::ContextSet0) => (&[I32], &[]),
-            Host::Effect(EffectHost::TaskCancel) => (&[], &[]),
-            Host::Effect(EffectHost::Foreign(foreign)) => (&foreign.params, &[]),
-            Host::Effect(EffectHost::TaskReturn(_, _, results)) => (results, &[]),
+    pub(crate) fn results(&self, ctx: &Context) -> Vec<TypeHandle> {
+        let result = match self {
+            Host::Value(ValueHost::Foreign(_, ty)) => *ty,
+            Host::Value(ValueHost::ContextGet0 | ValueHost::WaitFor) => WasmType::I32,
+            Host::Effect(_) => return Vec::new(),
         };
-        (core_types(ctx, params), core_types(ctx, result))
+        vec![crate::abi::flat_type(ctx, result)]
+    }
+
+    pub(crate) fn signature(&self, ctx: &Context) -> (Vec<TypeHandle>, Vec<TypeHandle>) {
+        use WasmType::{I32, I64};
+        let params: &[WasmType] = match self {
+            Host::Value(ValueHost::ContextGet0) | Host::Effect(EffectHost::TaskCancel) => &[],
+            Host::Value(ValueHost::WaitFor) => &[I64],
+            Host::Effect(EffectHost::ContextSet0) => &[I32],
+            Host::Value(ValueHost::Foreign(foreign, _))
+            | Host::Effect(EffectHost::Foreign(foreign)) => &foreign.params,
+            Host::Effect(EffectHost::TaskReturn(_, _, results)) => results,
+        };
+        (core_types(ctx, params), self.results(ctx))
     }
 }
 

@@ -1,0 +1,235 @@
+//! Shared native layout descriptors and JSON writing.
+use crate::{
+    emit::{Body, image::StaticTable, runtime::Runtime},
+    repr::{is_traced, optional_inner, repr},
+    value::{exceptions, json, numeric, optional, variants},
+};
+use perry_abi::layout::{
+    ElementKind, descriptor,
+    descriptor::{JSON_DICTIONARY, JSON_TUPLE, JSON_VARIANT, NULL_ALLOWED, UNDEFINED_ALLOWED},
+};
+use perry_mir::{ArrayType, JsonSchema, JsonType, PlironResultExt as _, RecordType};
+use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, unsupported};
+use pliron::{
+    context::{Context, Ptr},
+    operation::Operation,
+    printable::Printable,
+    r#type::{TypeHandle, Typed, TypedHandle},
+};
+
+pub(crate) mod decode;
+
+/// Share the indexed name table between cursor decoding and retained record graphs.
+pub(crate) fn json_field_table(
+    body: &mut Body<'_, '_>,
+    ctx: &Context,
+    ty: TypeHandle,
+) -> Result<(u32, usize)> {
+    let record = TypedHandle::<RecordType>::from_handle(ty, ctx).to_diag(ctx)?;
+    let layout = body.state.record_layouts.get(ctx, record)?;
+    Ok((
+        body.state
+            .static_table(ctx, StaticTable::FieldNames(record))?,
+        layout.fields.len(),
+    ))
+}
+
+pub(crate) fn layout_descriptor(
+    body: &mut Body<'_, '_>,
+    ctx: &Context,
+    ty: TypeHandle,
+) -> Result<u32> {
+    use perry_abi::layout::descriptor::{ARRAY, RECORD};
+    if let Some(&address) = body.state.layout_descriptors.get(&ty) {
+        return Ok(address);
+    }
+    if let Some(inner) = optional_inner(ctx, ty) {
+        ensure_internal!(
+            descriptor::Absent::Undefined
+                .bits(repr(ctx, inner)?)
+                .is_some(),
+            "optional integer lacks sentinel representation"
+        );
+        let absence = perry_mir::absence(ctx, ty)
+            .ok_or_else(|| Diagnostic::internal("optional descriptor without absence states"))?;
+        let address = layout_descriptor(body, ctx, inner)?
+            | (u32::from(absence.admits(perry_mir::Absent::Undefined)) * UNDEFINED_ALLOWED)
+            | (u32::from(absence.admits(perry_mir::Absent::Null)) * NULL_ALLOWED);
+        body.state.layout_descriptors.insert(ty, address);
+        return Ok(address);
+    }
+    let definition = ty.deref(ctx);
+    let union = definition.is::<perry_mir::ValueUnionType>();
+    let variant_schema = match JsonSchema::of(ctx, ty) {
+        Some(JsonSchema::Variant(variant) | JsonSchema::ValueUnion(variant)) => Some(variant),
+        _ => None,
+    };
+    let layout = perry_mir::typed::<RecordType>(ctx, ty)
+        .map(|record| body.state.record_layouts.get(ctx, record))
+        .transpose()?;
+    let count = layout.as_ref().map_or(0, |layout| layout.fields.len());
+    let bytes = if layout.is_some() {
+        24 + 12 * count
+    } else if let Some(variant) = variant_schema {
+        8 + 12 * (variant.deref(ctx).cases().len() + usize::from(!union))
+    } else if definition.is::<ArrayType>() {
+        12
+    } else {
+        8
+    };
+    let address = body.state.data.append(4, &vec![0; bytes]);
+    body.state.layout_descriptors.insert(ty, address);
+    let words = if let Some(layout) = layout {
+        let kind = match layout.record.deref(ctx).kind() {
+            perry_mir::RecordKind::Iterable(record) => record.descriptor(),
+            _ if layout.record.deref(ctx).is_tuple() => JSON_TUPLE,
+            _ => RECORD,
+        };
+        let mut words = Vec::with_capacity(bytes / 4);
+        words.extend([kind, count as u32]);
+        let mut required = 0u32;
+        for (name, slot) in &layout.fields {
+            let field_ty = slot.ty;
+            let name_addr = body.state.data.string(name);
+            let field = layout_descriptor(body, ctx, field_ty)?;
+            words.extend([name_addr, field, slot.offset]);
+            if !perry_mir::admits_undefined(ctx, field_ty) && !field_ty.deref(ctx).is::<JsonType>()
+            {
+                required += 1;
+            }
+        }
+        let shape = body
+            .state
+            .static_table(ctx, StaticTable::PointerShape(layout.record, true))?;
+        let table = body
+            .state
+            .static_table(ctx, StaticTable::FieldNames(layout.record))?;
+        words.extend([layout.size, shape, table, required]);
+        words
+    } else if let Some(variant) = variant_schema {
+        let variant = variant.deref(ctx);
+        let kind = if union {
+            descriptor::JSON_VALUE_UNION
+        } else {
+            JSON_VARIANT
+        };
+        let mut words = vec![kind, variant.cases().len() as u32];
+        for (name, payload) in variant.cases() {
+            let name = body.state.data.string(name);
+            let child = payload
+                .map(|ty| layout_descriptor(body, ctx, ty))
+                .transpose()?
+                .unwrap_or(0);
+            let detail = match payload {
+                Some(ty) if union => variants::member_head(ctx, *ty)?,
+                Some(ty) => u32::from(is_traced(ctx, *ty)?),
+                None => 0,
+            };
+            words.extend([name, child, detail]);
+        }
+        if union {
+            body.state.data.fill(address, words);
+            return Ok(address);
+        }
+        let shape = body.state.data.pointer_shape(&[
+            perry_abi::layout::variant::OWNER,
+            perry_abi::layout::variant::JSON,
+        ]);
+        let table = body.state.data.field_names(["tag", "val"].into_iter());
+        words.extend([shape, table, u32::from(body.state.retains_json)]);
+        words
+    } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, ty) {
+        vec![
+            descriptor::JSON_PROMISE,
+            json::layout_descriptor(body, ctx, promise.deref(ctx).value())?,
+        ]
+    } else if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
+        let element = array.deref(ctx).element();
+        let kind = repr(ctx, element)?.elements() as u32;
+        let element = layout_descriptor(body, ctx, element)?;
+        let dictionary = matches!(JsonSchema::of(ctx, ty), Some(JsonSchema::Dictionary { .. }));
+        vec![
+            if dictionary { JSON_DICTIONARY } else { ARRAY },
+            element,
+            kind,
+        ]
+    } else {
+        let (kind, width) = JsonSchema::scalar_descriptor(ctx, ty)
+            .ok_or_else(|| unsupported!("unsupported native cause field type {}", ty.disp(ctx)))?;
+        if let Some(element) = ElementKind::from_descriptor(kind) {
+            use crate::BoxedElements::*;
+            let required = match element {
+                ElementKind::Uint8 => Bytes,
+                kind if kind.bigint() => All,
+                _ => Numbers,
+            };
+            body.state.boxed_elements = body.state.boxed_elements.max(required);
+        }
+        body.state.bigint_values |= kind == descriptor::JSON_BIGINT
+            || matches!(kind, descriptor::SIGNED_INT | descriptor::UNSIGNED_INT) && width == 64;
+        let detail = match kind {
+            descriptor::JSON_OPAQUE => {
+                let class = perry_mir::ValueKind::of(ctx, ty)
+                    .ok_or_else(|| Diagnostic::internal("missing opaque value class"))?;
+                body.state.data.string(class.label())
+            }
+            descriptor::JSON_READ_RESULT => {
+                layout_descriptor(body, ctx, perry_mir::BytesType::get(ctx).into())?
+            }
+            _ => width,
+        };
+        vec![kind, detail]
+    };
+    body.state.data.fill(address, words);
+    Ok(address)
+}
+
+pub(crate) fn json_bits(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    ty: TypeHandle,
+    value: pliron::value::Value,
+) -> pliron::value::Value {
+    match perry_mir::integer_domain(ctx, ty) {
+        Some(domain) => numeric::integer_payload(body, ctx, value, domain),
+        None => body.cursor.slot_bits(ctx, value),
+    }
+}
+
+pub(crate) fn json_stringify(
+    body: &mut Body<'_, '_>,
+    ctx: &mut Context,
+    op: Ptr<Operation>,
+) -> Result<()> {
+    let input = op.deref(ctx).get_operand(0);
+    let ty = input.get_type(ctx);
+    let value = body.mapped(ctx, input)?;
+    if let Some(boxing) = Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx)
+        && boxing.boxing(ctx) == perry_mir::JsonBoxing::Reference
+    {
+        let value = optional::read_slot(body, ctx, ty, value)?;
+        body.define(ctx, op, value);
+        return Ok(());
+    }
+    let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
+    let kind = perry_mir::ValueKind::of(ctx, perry_mir::present_type(ctx, ty));
+    perry_wit_diagnostics::ensure_internal!(
+        stringify || kind != Some(perry_mir::ValueKind::Callable),
+        "a function without a dispatcher arm became a dynamic value"
+    );
+    let schema = layout_descriptor(body, ctx, ty)?;
+    let schema = body.cursor.i32_const(ctx, schema as i32);
+    let bits = json_bits(body, ctx, ty, value);
+    let runtime = if stringify {
+        Runtime::StdJsonStringify
+    } else {
+        Runtime::StdJsonBox
+    };
+    let result = body.runtime(ctx, runtime, vec![bits, schema]);
+    if stringify {
+        let status = body.runtime(ctx, Runtime::Status, vec![]);
+        exceptions::throw_status_if(body, ctx, status, status);
+    }
+    body.define(ctx, op, result);
+    Ok(())
+}

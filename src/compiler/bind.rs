@@ -1,6 +1,6 @@
 //! Binding WIT world exports to exported TypeScript functions.
 use super::abi::Layouts;
-use perry_codegen::boundary::{AbiKind, Export, ExportKind};
+use perry_codegen::abi::{AbiKind, Export, ExportKind};
 use perry_mir::PlironResultExt as _;
 use perry_wit_diagnostics::{Diagnostic, Result, diag};
 use pliron::{
@@ -187,9 +187,9 @@ pub(super) fn exports(
             ExportKind::Async {
                 task_return: (module, function.name.clone()),
                 completion: if command {
-                    perry_codegen::boundary::AsyncCompletion::Command
+                    perry_codegen::abi::AsyncCompletion::Command
                 } else {
-                    perry_codegen::boundary::AsyncCompletion::Function
+                    perry_codegen::abi::AsyncCompletion::Function
                 },
             }
         } else {

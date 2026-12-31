@@ -177,6 +177,10 @@ A native descriptor selects a physical representation and a JSON conversion inde
 
 ## Code generation
 
+In `perry-codegen`, `abi` describes canonical layouts. `boundary` reads and writes those layouts with the same instruction cursor that `function` uses to lower MIR. The cursor owns the insertion point. Each body tracks its own values, exits and roots, and borrows one module image for imports and static data.
+
+The MIR catalog gives each runtime helper a typed handle. A call that needs a value accepts only a handle with a result carrier. Dynamic intrinsic dispatch reads the same catalog to decide whether to bind a result.
+
 Optional values reserve sentinel encodings inside the value's own representation: signaling-NaN payloads `0x7ff0000000000001` to `0x7ff0000000000003` for `undefined`, `null`, and omitted properties in `f64` and value unions, addresses `0` to `2` for heap references, and `2` to `4` for booleans. WebAssembly arithmetic produces quiet NaNs exclusively, keeping every computed number disjoint from these sentinels. Programs with such values also quiet each `f64` that the host supplies to an export or returns from an import, and binary views quiet each number that they read.
 
 Throwing functions return a WebAssembly multi-value exception status. `try`/`catch`/`finally` blocks branch on non-zero status to shared unwinding blocks while letting `process.exit` bypass user handlers.

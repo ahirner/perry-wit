@@ -1,6 +1,6 @@
 //! Canonical wasm32 layouts at the WIT binding boundary.
 use crate::link::canonical::WorldAbi;
-use perry_codegen::boundary::{AbiField, AbiKind, AbiType, CanonicalAnchor, SumLayout};
+use perry_codegen::abi::{AbiField, AbiKind, AbiType, CanonicalAnchor, SumLayout};
 use perry_contract::{
     names::{canonical_type, to_camel_case},
     types::{Contract, project},

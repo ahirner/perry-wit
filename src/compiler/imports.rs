@@ -1,6 +1,6 @@
 //! Canonical bindings for the functions exposed by the frontend's WIT source view.
 use super::abi::Layouts;
-use perry_codegen::boundary::Import;
+use perry_codegen::abi::Import;
 use perry_frontend::wit::WorldTypes;
 
 pub(super) fn bindings<'r, 'w: 'r>(
