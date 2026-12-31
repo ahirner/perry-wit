@@ -41,13 +41,6 @@ impl<'a> LiveSet<'a> {
 }
 
 impl LiveValues {
-    fn at(&self, block: usize, position: u32) -> LiveSet<'_> {
-        LiveSet {
-            intervals: &self.intervals[block],
-            position,
-        }
-    }
-
     /// Values that die in `block` paired with the zero-based operation index of their last use.
     pub fn last_uses(&self, block: Ptr<BasicBlock>) -> impl Iterator<Item = (usize, Value)> + '_ {
         self.intervals(block)
@@ -58,16 +51,24 @@ impl LiveValues {
 
     pub fn after(&self, operation: Ptr<Operation>) -> LiveSet<'_> {
         let (block, position) = self.positions[&operation];
-        self.at(block, position)
+        LiveSet {
+            intervals: &self.intervals[block],
+            position,
+        }
     }
 
     pub fn before(&self, operation: Ptr<Operation>) -> LiveSet<'_> {
-        let (block, position) = self.positions[&operation];
-        self.at(block, position - 1)
+        let after = self.after(operation);
+        LiveSet {
+            position: after.position - 1,
+            ..after
+        }
     }
 
     pub fn on_entry(&self, block: Ptr<BasicBlock>, value: Value) -> bool {
-        self.at(self.blocks[&block], 0).contains(&value)
+        self.intervals(block)
+            .iter()
+            .any(|(live, range)| *live == value && range.start == 0)
     }
 
     /// Emit intervals in definition order. Folded operations run at their sole user in the same block.
