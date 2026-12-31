@@ -5,7 +5,7 @@
 //! Rewriting runs after the analysis converges, fixing semantic wrap points before
 //! SCCP, inlining and other algebraic transformations.
 use crate::{
-    attrs::BinaryKind,
+    attrs::{BinaryKind, attribute, set_attribute},
     calls::{FunctionId, Functions},
     rows::Rows,
     semantics::OperationKind,
@@ -74,20 +74,13 @@ pub fn constrain_signature(
     results: Vec<TypeHandle>,
 ) {
     let signature = FunctionType::get(ctx, args, results);
-    function
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(WIT_SIGNATURE.clone(), TypeAttr::new(signature.into()));
+    let signature = TypeAttr::new(signature.into());
+    set_attribute(ctx, function.get_operation(), &WIT_SIGNATURE, signature);
 }
 
 /// Return the attached WIT signature constraint, if any.
 pub fn wit_signature(ctx: &Context, function: &FuncOp) -> Option<TypeHandle> {
-    function
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<TypeAttr>(&WIT_SIGNATURE)
+    attribute::<TypeAttr>(ctx, function.get_operation(), &WIT_SIGNATURE)
         .map(|attr| attr.get_type(ctx))
 }
 
@@ -99,15 +92,13 @@ fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
         || name.as_ref() == "perry_main"
 }
 
+pub(crate) fn specialization(ctx: &Context, function: &FuncOp) -> Option<Identifier> {
+    attribute::<IdentifierAttr>(ctx, function.get_operation(), &SPECIALIZATION).map(Into::into)
+}
+
 /// Implementation selected for a constrained boundary, or the original function.
 pub fn specialized_implementation(ctx: &Context, function: &FuncOp) -> Identifier {
-    function
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<IdentifierAttr>(&SPECIALIZATION)
-        .map(|name| name.clone().into())
-        .unwrap_or_else(|| function.get_symbol_name(ctx))
+    specialization(ctx, function).unwrap_or_else(|| function.get_symbol_name(ctx))
 }
 
 #[derive(Clone, Copy)]
@@ -391,10 +382,7 @@ pliron::dict_key!(FACT_LIMITS, "perry_fact_limits");
 
 impl FactLimits {
     pub fn set(self, ctx: &mut Context, module: Ptr<Operation>) {
-        module
-            .deref_mut(ctx)
-            .attributes
-            .set(FACT_LIMITS.clone(), self);
+        set_attribute(ctx, module, &FACT_LIMITS, self);
     }
 }
 
@@ -815,12 +803,7 @@ impl ProgramFacts {
         dominance: &mut DomInfo,
         mut roots: Option<&mut IMap<ContextId, FuncOp>>,
     ) -> Result<Self> {
-        let limits = root
-            .deref(ctx)
-            .attributes
-            .get::<FactLimits>(&FACT_LIMITS)
-            .copied()
-            .unwrap_or_default();
+        let limits = attribute(ctx, root, &FACT_LIMITS).unwrap_or_default();
         let functions: Functions = crate::functions(root, ctx).into_iter().collect();
         let mut operations = functions.map(|_| Vec::new());
         let effects = crate::effects::prepare(ctx, &functions, |id, op, kind, target| {
@@ -873,13 +856,7 @@ impl ProgramFacts {
             let Some(roots) = roots.as_deref_mut() else {
                 continue;
             };
-            if function
-                .get_operation()
-                .deref(ctx)
-                .attributes
-                .0
-                .contains_key(&SPECIALIZATION)
-            {
+            if specialization(ctx, &function).is_some() {
                 continue;
             }
             let wit = solver.analysis.bodies[body].wit.as_ref();

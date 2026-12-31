@@ -1,4 +1,5 @@
 //! Source coordinates and diagnostic conversion for MIR operations and passes.
+use crate::attrs::set_attribute;
 use perry_wit_diagnostics::{Diagnostic, Note, Result as DiagResult};
 use pliron::{
     builtin::attributes::StringAttr,
@@ -75,20 +76,17 @@ pub fn set_caller_frames(
 ) {
     if !frames.is_empty() {
         frames.sort_unstable_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-        module
-            .get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(FRAMES, CallerFrames(frames));
+        set_attribute(ctx, module.get_operation(), &FRAMES, CallerFrames(frames));
     }
 }
 
 pub fn set_caller_origin(ctx: &mut Context, function: &pliron::builtin::ops::FuncOp, name: &str) {
-    function
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(ORIGIN, StringAttr::from(name));
+    set_attribute(
+        ctx,
+        function.get_operation(),
+        &ORIGIN,
+        StringAttr::from(name),
+    );
 }
 
 pub use perry_wit_diagnostics::SourceSpan;
@@ -136,11 +134,8 @@ fn decode_span(raw: &str) -> Option<SourceSpan> {
 }
 
 pub fn set_source_span(ctx: &mut Context, operation: &dyn Op, span: &SourceSpan) {
-    operation
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(SOURCE, StringAttr::new(encode_span(span)));
+    let span = StringAttr::new(encode_span(span));
+    set_attribute(ctx, operation.get_operation(), &SOURCE, span);
 }
 
 pub fn source_span(ctx: &Context, operation: &dyn Op) -> Option<SourceSpan> {

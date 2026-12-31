@@ -4,6 +4,7 @@ use super::{
     Specializations, WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
+    attrs::set_attribute,
     diagnostics::internal,
     optional::UnwrapOp,
     rows::Rows,
@@ -55,20 +56,17 @@ pub(crate) fn specialize(
         prune_unreachable_originals(root, ctx);
     }
     let previous = crate::pipeline::optimization_statistics(root, ctx);
-    root.deref_mut(ctx).attributes.set(
-        crate::pipeline::STATISTICS.clone(),
-        crate::attrs::OptimizationStatistics {
-            numeric_contexts: analysis.keys.len() as u64,
-            constraint_visits: analysis.constraint_visits as u64,
-            summarized_heap_sets: analysis.summarized_heap_sets as u64,
-            summarized_contexts: analysis.summarized_contexts as u64,
-            range_widenings: analysis.range_widenings as u64,
-            specializations: specializations as u64,
-            cleanup_rounds: 0,
-            parse_stringify_rewrites: previous.parse_stringify_rewrites,
-            parse_stringify_missed: previous.parse_stringify_missed,
-        },
-    );
+    let statistics = crate::attrs::OptimizationStatistics {
+        numeric_contexts: analysis.keys.len() as u64,
+        constraint_visits: analysis.constraint_visits as u64,
+        summarized_heap_sets: analysis.summarized_heap_sets as u64,
+        summarized_contexts: analysis.summarized_contexts as u64,
+        range_widenings: analysis.range_widenings as u64,
+        specializations: specializations as u64,
+        cleanup_rounds: 0,
+        ..previous
+    };
+    set_attribute(ctx, root, &crate::pipeline::STATISTICS, statistics);
     let mut result = PassResult::default();
     result.ir_changed = (changed || specializations != 0).into();
     Ok(result)
@@ -236,12 +234,7 @@ fn rewrite(
             continue;
         }
         let implementation = implementations.of(id)?;
-        if !original
-            .get_operation()
-            .deref(ctx)
-            .attributes
-            .0
-            .contains_key(&WIT_SIGNATURE)
+        if super::wit_signature(ctx, &original).is_none()
             && analysis.states[id].callers.is_empty()
             && analysis
                 .context_of(original.get_operation())
@@ -254,11 +247,8 @@ fn rewrite(
         }
         crate::calls::set_specialized_entry(ctx, &implementation.function);
         let name = implementation.function.get_symbol_name(ctx);
-        original
-            .get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(SPECIALIZATION.clone(), IdentifierAttr::new(name));
+        let name = IdentifierAttr::new(name);
+        set_attribute(ctx, original.get_operation(), &SPECIALIZATION, name);
     }
     Ok(changed.len())
 }

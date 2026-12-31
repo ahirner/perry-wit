@@ -48,9 +48,7 @@ pub(crate) fn normalize_json_copy(
         let mut stats = crate::pipeline::optimization_statistics(root, ctx);
         stats.parse_stringify_rewrites += rewrites.len() as u64;
         stats.parse_stringify_missed += missed;
-        root.deref_mut(ctx)
-            .attributes
-            .set(crate::pipeline::STATISTICS.clone(), stats);
+        crate::attrs::set_attribute(ctx, root, &crate::pipeline::STATISTICS, stats);
     }
     for (function, site) in rewrites {
         rewrite_site(ctx.edit(function), &site);

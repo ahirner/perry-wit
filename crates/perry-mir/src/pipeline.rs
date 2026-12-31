@@ -102,11 +102,7 @@ pub fn optimization_statistics(
     root: Ptr<Operation>,
     ctx: &Context,
 ) -> crate::attrs::OptimizationStatistics {
-    root.deref(ctx)
-        .attributes
-        .get::<crate::attrs::OptimizationStatistics>(&STATISTICS)
-        .copied()
-        .unwrap_or_default()
+    crate::attrs::attribute(ctx, root, &STATISTICS).unwrap_or_default()
 }
 
 /// Well-founded lexicographical ranking tuple proving termination of the `cleanup` fixed-point loop.
@@ -350,9 +346,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     ownership.run(root, ctx, &mut analyses)?;
     let mut measured = optimization_statistics(root, ctx);
     measured.cleanup_rounds = rounds;
-    root.deref_mut(ctx)
-        .attributes
-        .set(STATISTICS.clone(), measured);
+    crate::attrs::set_attribute(ctx, root, &STATISTICS, measured);
     if cfg!(any(test, debug_assertions)) {
         verify_operation(root, ctx)?;
     }

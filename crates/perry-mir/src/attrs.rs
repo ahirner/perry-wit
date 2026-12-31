@@ -6,8 +6,10 @@ use pliron::{
         attributes::{FPDoubleAttr, IntegerAttr},
         types::Signedness,
     },
-    context::Context,
+    context::{Context, Ptr},
     derive::pliron_attr,
+    identifier::Identifier,
+    operation::Operation,
 };
 
 /// Measurements of the numeric solver and convergent cleanup for one compilation.
@@ -202,6 +204,23 @@ impl Integral {
 
 pub fn integer_literal(number: f64) -> Option<i128> {
     Integral::of_number(number)?.literal()
+}
+
+pub(crate) fn attribute<A: Attribute + Clone>(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &Identifier,
+) -> Option<A> {
+    op.deref(ctx).attributes.get::<A>(key).cloned()
+}
+
+pub(crate) fn set_attribute(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &Identifier,
+    value: impl Attribute,
+) {
+    op.deref_mut(ctx).attributes.set(key.clone(), value);
 }
 
 /// Per-function metadata flags for exports, async splitting, entry specialization, and atomic construction.

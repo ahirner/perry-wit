@@ -165,8 +165,7 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edi
     }
     for from in graph.callees_first().flat_map(|group| group.nodes) {
         let function = functions[from];
-        let specialized = (function.get_operation().deref(ctx).attributes.0)
-            .contains_key(&crate::facts::SPECIALIZATION);
+        let specialized = crate::facts::specialization(ctx, &function).is_some();
         let mut budget = 256usize;
         for (call, to) in std::mem::take(&mut targets[from].sites) {
             let target = &mut targets[to];

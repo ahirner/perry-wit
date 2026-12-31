@@ -3,6 +3,7 @@
 //! Every MIR callee is a static module symbol, keeping interprocedural escape summaries and
 //! inlining exact.
 use crate::{
+    attrs::{attribute, set_attribute},
     rows::Rows,
     signatures::{OutputContract, ResultType, Signature, Ty},
     types::PromiseType,
@@ -164,22 +165,12 @@ fn update_meta(
 ) {
     let mut meta = function_meta(ctx, function);
     update(&mut meta);
-    function
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(FUNCTION_META.clone(), meta);
+    set_attribute(ctx, function.get_operation(), &FUNCTION_META, meta);
 }
 
 /// Read the function's [crate::attrs::FunctionMeta] flags.
 pub(crate) fn function_meta(ctx: &Context, function: &FuncOp) -> crate::attrs::FunctionMeta {
-    function
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<crate::attrs::FunctionMeta>(&FUNCTION_META)
-        .copied()
-        .unwrap_or_default()
+    attribute(ctx, function.get_operation(), &FUNCTION_META).unwrap_or_default()
 }
 
 /// Mark `function` as exported from the component so each invocation runs as a component task.

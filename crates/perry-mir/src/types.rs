@@ -191,7 +191,7 @@ impl RecordType {
             let mut record = handle.to_handle().deref_mut(ctx);
             let record = record
                 .downcast_mut::<RecordType>()
-                .expect("the handle was instantiated from a RecordType just above");
+                .ok_or_else(|| crate::diagnostics::internal("a record handle has another type"))?;
             match &record.fields {
                 Some(existing) if *existing != fields || record.kind != kind => {
                     input_err_noloc!(RecordErr::Mismatch(record.name.to_string()))?
