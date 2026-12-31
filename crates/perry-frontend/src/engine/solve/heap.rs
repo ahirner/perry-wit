@@ -303,7 +303,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn can_clone_layout(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        use perry_mir::{CloneMethod, TypedArrayOps, ValueKind};
+        use perry_mir::{CloneMethod, ValueKind};
         let mut carrier = None;
         for arm in self.types.alternatives(ty).to_vec() {
             let kind = match self.types.kind(arm) {
@@ -334,10 +334,7 @@ impl<'h> Solver<'h, '_> {
                     let Some(kind) = other.scalar().or_else(|| other.native()) else {
                         return false;
                     };
-                    if matches!(
-                        kind.clone_method(TypedArrayOps::of(kind)),
-                        CloneMethod::Graph
-                    ) {
+                    if matches!(kind.clone_method(), CloneMethod::Graph) {
                         return false;
                     }
                     kind

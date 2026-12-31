@@ -10,7 +10,7 @@ use pliron::{
 
 macro_rules! value_types {
     (
-        opaque { $($(#[$doc:meta])* $variant:ident $($label:literal)? => $ty:ident($name:literal, [$($home:ident),*]) $(=> $descriptor:ident)?;)* }
+        opaque { $($(#[$doc:meta])* $variant:ident $($label:literal)? => $ty:ident($name:literal, [$($home:ident),*]) $(=> $descriptor:ident)? $([$($ops:tt)*])?;)* }
         internal { $($(#[$internal_doc:meta])* $internal:ident => $internal_name:literal;)* }
         structural { $($family:ident $description:literal => $structure:ident;)* }
     ) => {
@@ -105,5 +105,6 @@ macro_rules! value_types {
 }
 
 mod catalog;
-pub use catalog::{CloneMethod, ValueKind};
+pub(crate) use catalog::catalog as type_catalog;
+pub use catalog::{CloneMethod, ValueKind, ViewKind};
 catalog::catalog!(value_types);

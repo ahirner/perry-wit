@@ -60,7 +60,6 @@ use dense::IdxVec;
 vstd::prelude::verus! { pub(crate) struct Instance { template: TemplateId, capture_owner: CaptureOwner, activation: dense::LocationSpan } }
 use absence::Absence;
 use catalog::ValueKind;
-vstd::prelude::verus! { pub struct TypedArrayOps(u64); }
 use events::Fact;
 use form::{Layout, TyKind};
 use index::{array_index, array_position};

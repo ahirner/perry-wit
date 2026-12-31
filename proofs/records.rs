@@ -1,6 +1,6 @@
 use crate::{adapters::props, form::{Content, admits, alternatives, distinct, held, within}, joins::laws::{stores, stores_all, types}};
 verus! {
-broadcast use { crate::form::laws::lists, laws::pushed };
+broadcast use { crate::form::laws::lists, crate::law::pushed, crate::law::push_keeps };
 pub(crate) use laws::{carries, integer_type};
 use laws::*;
 pub(super) closed spec fn normalized(x: ObjectProp, y: ObjectProp) -> bool {
@@ -11,10 +11,11 @@ pub(super) closed spec fn normalized(x: ObjectProp, y: ObjectProp) -> bool {
 pub(super) closed spec fn normalizes(x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int) -> bool {
     x.len() == y.len() && forall |i: int| 0 <= i < x.len() ==> if i < n { normalized(x[i], #[trigger] y[i]) } else { x[i] == y[i] }
 }
-pub(super) closed spec fn uses(kind: TyKind, name: NameId, at: int) -> bool {
-    match kind {
-        TyKind::Layout(Layout::Dictionary(_)) => at == 0,
-        TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => 0 <= at < props(p).len() && props(p)[at].name == name,
+pub(super) closed spec fn target(t: TypeTable, object: Ty, key: Option<NameId>, i: int) -> bool {
+    match t.look(object) {
+        TyKind::Layout(Layout::Dictionary(_)) => i == 0,
+        TyKind::Layout(Layout::Record(p) | Layout::Instance { fields: p, .. }) => 0 <= i < props(p).len() && (key is None || key == Some(props(p)[i].name)),
+        TyKind::Layout(Layout::Tuple(p)) => key matches Some(name) && 0 <= i < crate::adapters::items(p).len() && i <= u32::MAX && crate::array_position(t.spelling(name), i as u32),
         _ => false,
     }
 }
@@ -51,7 +52,7 @@ mod laws {
     pub(crate) open spec fn covers(x: ObjectProp, y: ObjectProp) -> bool {
         x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && compact(y) && holds(x.ty, y)
     }
-    pub(crate) open spec fn placed(x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && covers(x, #[trigger] y[k]) }
+    pub(crate) open spec fn placed(x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |p: ObjectProp| #[trigger] y.contains(p) && covers(x, p) }
     pub(crate) open spec fn names(f: Seq<ObjectProp>, n: int, name: NameId) -> bool { exists |k: int| 0 <= k < n && (#[trigger] f[k]).name == name }
     pub(crate) open spec fn carries(x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {
         &&& forall |i: int| 0 <= i < x.len() ==> placed(#[trigger] x[i], y)
@@ -61,12 +62,6 @@ mod laws {
         &&& distinct(f) && forall |i: int| 0 <= i < n ==> placed(#[trigger] x[i], f)
         &&& forall |j: int| 0 <= j < y.len() && (j < m || names(x, n, y[j].name)) ==> placed(#[trigger] y[j], f)
         &&& forall |k: int| 0 <= k < f.len() ==> (names(x, n, (#[trigger] f[k]).name) || f[k].optional && names(y, m, f[k].name)) && (f[k].optional || names(y, y.len() as int, f[k].name))
-    }
-    pub(crate) broadcast proof fn pushed(p: ObjectProp, f: Seq<ObjectProp>, q: ObjectProp)
-        ensures #[trigger] placed(p, f.push(q)) == (placed(p, f) || covers(p, q)),
-    {
-        assert(f.push(q)[f.len() as int] == q);
-        assert(forall |k: int| 0 <= k < f.len() ==> #[trigger] f[k] == f.push(q)[k]);
     }
 }
 }

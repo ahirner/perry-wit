@@ -52,19 +52,13 @@ pub(super) struct Queue {
 }
 
 impl Queue {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), !(job is Unreached), ensures old(self).adds(*final(self), job)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures old(self).adds(*final(self), job)))]
     pub(super) fn insert(&mut self, job: Job) {
         if self.queued.insert(job) {
-            self.pending.push_back(job);
-        }
-    }
-
-    /// Give the call at `index` of context `id` a context once nothing else is pending.
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).sound(), ensures old(self).adds(*final(self), Job::Unreached(id, index))))]
-    pub(super) fn wait(&mut self, id: usize, index: usize) {
-        let job = Job::Unreached(id, index);
-        if self.queued.insert(job) {
-            self.waiting.push_back(job);
+            match job {
+                Job::Unreached(..) => self.waiting.push_back(job),
+                _ => self.pending.push_back(job),
+            }
         }
     }
 

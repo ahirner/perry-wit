@@ -717,7 +717,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         use perry_mir::CloneMethod;
         let kind = kind(ctx, value)?;
-        let copy = match kind.clone_method(perry_mir::TypedArrayOps::of(kind)) {
+        let copy = match kind.clone_method() {
             CloneMethod::Retain => value,
             CloneMethod::Array => self
                 .mir
@@ -733,7 +733,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 copy
             }
-            CloneMethod::View(ops) => {
+            CloneMethod::View(element) => {
+                let ops = perry_mir::TypedArrayOps::for_element(element);
                 let view = self.intrinsic(ctx, Intrinsic::TypedArrayBytes, vec![value]);
                 let source = self.intrinsic(ctx, Intrinsic::BytesBuffer, vec![view]);
                 let bytes = self.intrinsic(ctx, Intrinsic::BytesFromBuffer, vec![source]);

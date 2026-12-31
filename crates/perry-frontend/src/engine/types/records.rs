@@ -102,22 +102,32 @@ impl TypeTable {
         Read::Field(read)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |name: NameId| (key is None || key == Some(name)) && #[trigger] uses(self.look(object), name, position as int) ==> out))]
-    pub(in crate::engine) fn writes(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |i: int| out.start <= i < out.end <==> target(*self, object, key, i)))]
+    pub(in crate::engine) fn written_slots(
         &self,
         object: Ty,
         key: Option<NameId>,
-        position: usize,
-    ) -> bool {
-        let props = match self.layout(object) {
-            Some(Layout::Record(props) | Layout::Instance { fields: props, .. }) => props,
-            Some(Layout::Dictionary(_)) => return position == 0,
-            _ => return false,
+    ) -> std::ops::Range<usize> {
+        let slot = match (self.layout(object), key) {
+            (Some(Layout::Record(p) | Layout::Instance { fields: p, .. }), _) => {
+                let fields = self.object_slice(p);
+                let Some(name) = key else {
+                    return 0..fields.len();
+                };
+                field_index(fields, 0, name)
+            }
+            (Some(Layout::Dictionary(_)), _) => Some(0),
+            (Some(Layout::Tuple(items)), Some(name)) => {
+                match perry_mir::array_index(self.bytes(name)) {
+                    Some(i) if (i as usize) < self.ty_slice(items).len() => Some(i as usize),
+                    _ => None,
+                }
+            }
+            _ => None,
         };
-        let fields = self.object_slice(props);
-        match key {
-            Some(name) => position < fields.len() && fields[position].name == name,
-            None => true,
+        match slot {
+            Some(i) => i..i + 1,
+            None => 0..0,
         }
     }
 

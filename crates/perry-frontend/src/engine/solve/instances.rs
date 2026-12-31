@@ -277,8 +277,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         bump_count(&mut self.template_counts, template);
 
-        let activation_slots = self.index.activation_slots(template);
-        let mut local_slots = Vec::with_capacity(activation_slots);
+        let mut local_slots = vec![Ty::BOTTOM; self.index.activation_slots(template)];
         for (p_idx, param) in view.params.iter().enumerate() {
             let local = self.index.param_local(param)?;
             let declared = self.declared_in(&type_bindings, local);
@@ -349,7 +348,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.realize(Ty::BOTTOM, bound_ty)
             };
             self.annotate_lists(declared, bound_ty);
-            local_slots.push(bound_ty);
+            if !self.index.local(local).address.initialize(
+                template,
+                p_idx,
+                &mut local_slots,
+                bound_ty,
+            ) {
+                return Err(perry_wit_diagnostics::internal!(
+                    "invalid slot for parameter {}",
+                    param.name
+                ));
+            }
             if let Some(cloc) = self.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);
             }
@@ -398,7 +407,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
-        let activation = self.facts.activate(local_slots, activation_slots);
+        let activation = self.facts.values.append_locations(local_slots);
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),

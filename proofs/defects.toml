@@ -112,8 +112,8 @@ defective = ''
 
 ["structuredClone keeps the identity of an opaque object"]
 file = "crates/perry-mir/src/types/kinds/catalog.rs"
-correct = '_ => CloneMethod::Graph,'
-defective = '_ => CloneMethod::Retain,'
+correct = 'None => CloneMethod::Graph,'
+defective = 'None => CloneMethod::Retain,'
 
 ["an edit to a resolved object loses its payload"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"

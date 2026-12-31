@@ -1,15 +1,23 @@
-use super::{Fact, Facts, LocId, Ty, TypeTable};
-use crate::engine::types::LocationSpan;
+use super::{Fact, Facts, LocId, TemplateId, Ty, TypeTable};
+use crate::engine::types::{LocalAddress, LocalStorage};
+
+impl LocalAddress {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+        ok == (self.owner == owner && self.storage == LocalStorage::Activation(i as u32) && i <= u32::MAX && i < old(slots).len()),
+        final(slots)@ == if ok { old(slots)@.update(i as int, ty) } else { old(slots)@ }))]
+    pub(super) fn initialize(self, owner: TemplateId, i: usize, slots: &mut [Ty], ty: Ty) -> bool {
+        if self.owner != owner
+            || !matches!(self.storage, LocalStorage::Activation(n) if n as usize == i)
+            || i >= slots.len()
+        {
+            return false;
+        }
+        slots[i] = ty;
+        true
+    }
+}
 
 impl Facts {
-    #[cfg_attr(verus_keep_ghost, verus_spec(span => requires old(self).values@.len() + slots <= u32::MAX,
-        ensures span.fresh(old(self).values@.len(), slots as nat), final(self).values@ =~= old(self).values@ +
-            Seq::new(slots as nat, |i: int| if i < params@.len() { params@[i] } else { Ty::BOTTOM })))]
-    pub(super) fn activate(&mut self, mut params: Vec<Ty>, slots: usize) -> LocationSpan {
-        params.resize(slots, Ty::BOTTOM);
-        self.values.append_locations(params)
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).has(loc), ensures final(self).grows(old(self), loc, value), final(self).tells(old(self), final(types), loc)))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) -> bool {
         let changed = self.join(types, loc, value);

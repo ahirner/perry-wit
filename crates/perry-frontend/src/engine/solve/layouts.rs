@@ -315,9 +315,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn grows_field(&self, object: Ty, name: crate::engine::types::NameId) -> bool {
-        let lacks =
-            |record| (self.types.object_slice(record).iter()).all(|field| field.name != name);
-        self.types.closed_record(object).is_some_and(lacks)
+        let Some(record) = self.types.closed_record(object) else {
+            return false;
+        };
+        self.types.matching_field(record, 0, name).is_none()
             && self.heap.may_add(
                 self.types,
                 self.types.canonical(object),
@@ -334,17 +335,8 @@ impl<'h> Solver<'h, '_> {
         let name = property.map(|name| self.types.intern_name(name));
         let mut stored = None;
         for arm in self.types.alternatives(object).to_vec() {
-            let Some(layout) = self.types.layout(arm) else {
-                continue;
-            };
-            for position in 0..self.types.children(layout).count() {
-                let written = match layout {
-                    Layout::Tuple(_) => {
-                        property.and_then(|name| name.parse().ok()) == Some(position)
-                    }
-                    _ => self.types.writes(arm, name, position),
-                };
-                if written && let Some(slot) = self.write_slot(arm, position, value) {
+            for position in self.types.written_slots(arm, name) {
+                if let Some(slot) = self.write_slot(arm, position, value) {
                     stored = Some(self.types.join(stored.unwrap_or(Ty::BOTTOM), slot));
                 }
             }

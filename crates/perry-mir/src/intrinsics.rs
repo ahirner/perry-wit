@@ -54,7 +54,9 @@ impl TypePattern for Operand {
     fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool {
         match self {
             Operand::Value(kind) => kind.matches(ctx, ty),
-            Operand::TypedArray => crate::ValueKind::of(ctx, ty).is_some_and(is_typed_array),
+            Operand::TypedArray => crate::ValueKind::of(ctx, ty)
+                .and_then(crate::ValueKind::element)
+                .is_some(),
             Operand::Reference => crate::types::is_reference(ctx, ty),
             Operand::Aggregate => {
                 let deref = ty.deref(ctx);
@@ -125,16 +127,20 @@ impl TypedArrayOps {
 }
 
 macro_rules! typed_arrays {
-    ($($kind:ident => $element:ident, $create:ident, $range:ident;)*) => {
-        fn is_typed_array(kind: crate::ValueKind) -> bool {
-            matches!(kind, crate::ValueKind::Bytes $(| crate::ValueKind::$kind)*)
-        }
-
+    (
+        opaque { $($(#[$doc:meta])* $kind:ident $($label:literal)? => $ty:ident $params:tt $(=> $descriptor:ident)? $([$element:ident, $create:ident, $range:ident])?;)* }
+        internal $internal:tt
+        structural $structural:tt
+    ) => {
         impl TypedArrayOps {
             pub fn of(kind: crate::ValueKind) -> Option<&'static Self> {
+                kind.element().map(Self::for_element)
+            }
+
+            pub fn for_element(element: crate::ViewKind) -> &'static Self {
                 use Intrinsic::*;
-                Some(match kind {
-                    crate::ValueKind::Bytes => &Self {
+                match element {
+                    crate::ViewKind::Uint8 => &Self {
                         element: ElementKind::Uint8,
                         get: ValueIntrinsic::BytesGet,
                         set: VoidIntrinsic::BytesSet,
@@ -146,35 +152,23 @@ macro_rules! typed_arrays {
                         set_from: BytesSetFrom,
                         join: BytesJoin,
                     },
-                    $(crate::ValueKind::$kind => &const {
+                    $($(crate::ViewKind::$element => &const {
                         TypedArrayOps::new(ElementKind::$element, ValueIntrinsic::$create, ValueIntrinsic::$range)
-                    },)*
-                    _ => return None,
-                })
+                    },)?)*
+                }
             }
         }
 
         impl Intrinsic {
             pub fn returns_typed_array(self) -> bool {
-                matches!(self.result_kinds(), [Ty::Bytes $(| Ty::$kind)*])
+                matches!(self.result_kinds(), [Ty::Bytes $($( | typed_arrays!(@array $kind, $element))?)*])
             }
         }
     };
+    (@array $kind:ident, $element:ident) => { Ty::$kind };
 }
 
-typed_arrays! {
-    Uint8ClampedArray => Uint8Clamped, Uint8ClampedArrayNew, Uint8ClampedArrayRange;
-    Int8Array => Int8, Int8ArrayNew, Int8ArrayRange;
-    Uint16Array => Uint16, Uint16ArrayNew, Uint16ArrayRange;
-    Int16Array => Int16, Int16ArrayNew, Int16ArrayRange;
-    Uint32Array => Uint32, Uint32ArrayNew, Uint32ArrayRange;
-    Int32Array => Int32, Int32ArrayNew, Int32ArrayRange;
-    Float16Array => Float16, Float16ArrayNew, Float16ArrayRange;
-    Float32Array => Float32, Float32ArrayNew, Float32ArrayRange;
-    Float64Array => Float64, Float64ArrayNew, Float64ArrayRange;
-    BigInt64Array => BigInt64, BigInt64ArrayNew, BigInt64ArrayRange;
-    BigUint64Array => BigUint64, BigUint64ArrayNew, BigUint64ArrayRange;
-}
+crate::types::type_catalog!(typed_arrays);
 
 /// The [Operand] an `intrinsics!` operand name denotes.
 macro_rules! operand {
