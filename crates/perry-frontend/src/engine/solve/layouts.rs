@@ -32,6 +32,13 @@ impl<'h> Solver<'h, '_> {
         realized
     }
 
+    pub(super) fn storage_layout(&mut self, ty: Ty, layout: Layout) -> Layout {
+        match layout {
+            Layout::Sequence(..) => Layout::Array(self.types.element(ty)),
+            other => other,
+        }
+    }
+
     fn realize_within(&mut self, current: Ty, ty: Ty, within: &mut Vec<(Ty, Ty)>) -> Ty {
         let layout = match self.types.form(ty) {
             TyKind::Union(_) => {
@@ -51,9 +58,10 @@ impl<'h> Solver<'h, '_> {
         if let Some(object) = self.declared_object(ty) {
             return object;
         }
+        let layout = self.storage_layout(ty, layout);
         let owns_layout = match layout {
             Layout::Array(item) => !self.holds_integers(item),
-            Layout::Tuple(_) | Layout::Promise(..) => true,
+            Layout::Tuple(_) | Layout::Sequence(..) | Layout::Promise(..) => true,
             Layout::Collection { class, .. } => class.record().is_some(),
             Layout::Record(_)
             | Layout::Dictionary(_)

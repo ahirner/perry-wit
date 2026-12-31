@@ -84,7 +84,7 @@ pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
 pub const ATOM: u32 = 1;
 /// A synchronous generator stores its arm here and keeps all properties out of line.
 pub const RESUME_INDEX: usize = 24;
-/// Private slot on objects, tuple tail offset on arrays.
+/// Private slot on objects.
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;
 pub use crate::layout::record::PACKED_FIELDS;

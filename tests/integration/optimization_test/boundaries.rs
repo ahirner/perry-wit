@@ -405,7 +405,7 @@ fn declared_storage_keeps_native_operands() -> Result<()> {
         ),
         (
             list,
-            "const rows: ([string, number] | null)[] = JSON.parse('[[\"a\", 1], null]');
+            "const rows: ([string, number] | null)[] = JSON.parse(n > 0 ? '[[\"a\", 1], null]' : '[null]');
              const row = pass({ rows }).rows[0]; return row ? row[1] + n : 0;",
             4.0,
         ),

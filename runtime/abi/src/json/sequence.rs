@@ -1,14 +1,9 @@
-/// JSON arrays have a value at every index. Uncertain input or a later deletion
-/// needs an array with its own length and presence bits.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (width == Some(arity))))]
-pub fn fixed(arity: usize, width: Option<usize>) -> bool {
-    matches!(width, Some(n) if n == arity)
-}
-
-#[repr(C)]
-pub struct Position {
-    pub schema: u32,
+/// The required count includes any suffix after the rest element.
+/// A rest index equal to the number of fields closes the tuple.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Bounds {
     pub required: u32,
+    pub rest: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -18,24 +13,43 @@ pub enum Event {
     End,
 }
 
-/// A position consumes either its declared schema or the tail schema. End
-/// checks just those declarations the input did not reach.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == step(prefix@, tail, index as int, event)))]
-pub fn next(prefix: &[Position], tail: u32, index: usize, event: Event) -> Option<u32> {
-    if index >= prefix.len() {
-        return Some(tail);
-    }
-    if let Event::End = event {
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |k:int| index <= k < index + it.index@ ==> #[trigger] prefix@[k].required == 0))]
-        for i in index..prefix.len() {
-            if prefix[i].required != 0 {
-                return None;
-            }
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bounds {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.required == width && out.rest == width))]
+    pub fn fixed(width: u32) -> Self {
+        Self {
+            required: width,
+            rest: width,
         }
     }
-    let here = &prefix[index];
-    if matches!(event, Event::Hole) && here.required != 0 {
-        return None;
+
+    /// The cursor needs a length only for a rest with a fixed suffix.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (self.rest + 1 >= width)))]
+    pub fn streaming(self, width: usize) -> bool {
+        self.rest as usize >= width.saturating_sub(1)
     }
-    Some(here.schema)
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == step(fields@, self, index as int, length as int, event)))]
+    pub fn next(self, fields: &[u32], index: usize, length: usize, event: Event) -> u32 {
+        let start = self.rest as usize;
+        let width = fields.len();
+        if let Event::End = event {
+            return if index >= self.required as usize && (start < width || index <= width) {
+                1
+            } else {
+                0
+            };
+        }
+        let slot = if index < start {
+            index
+        } else if index >= length {
+            start
+        } else {
+            start.max(width.saturating_sub(length - index))
+        };
+        if slot >= width || matches!(event, Event::Hole) && index < self.required as usize {
+            return 0;
+        }
+        fields[slot]
+    }
 }

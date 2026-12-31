@@ -52,7 +52,6 @@ crates/perry-frontend/src/engine/types/records.rs: replace != with == in field_i
 crates/perry-frontend/src/engine/types/records.rs: replace TypeTable::closed_record -> Option<PropertiesId> with None #1
 crates/perry-frontend/src/engine/types/records.rs: replace TypeTable::writes -> bool with true #1
 crates/perry-frontend/src/engine/types/storage.rs: replace match guard !scalar with false in TypeTable::shared_storage #1
-crates/perry-frontend/src/engine/types/unions.rs: delete match arm TyKind::Layout(Layout::Tuple(span)) in TypeTable::element #1
 crates/perry-frontend/src/engine/types/unions.rs: replace && with || in TypeTable::reduce #1
 crates/perry-frontend/src/engine/types/unions.rs: replace += with *= in TypeTable::reduce #1
 crates/perry-frontend/src/engine/types/unions.rs: replace TypeTable::reduce with () #1

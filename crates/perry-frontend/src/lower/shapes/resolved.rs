@@ -161,14 +161,17 @@ impl Shapes<'_, Preparing<'_>> {
                 ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }
             TyKind::Layout(Layout::Promise(inner, _)) => promise(self, inner, visiting)?,
-            TyKind::Layout(Layout::Tuple(span)) => {
+            TyKind::Layout(layout @ (Layout::Tuple(span) | Layout::Sequence(span, _))) => {
+                let kind = match layout {
+                    Layout::Sequence(_, length) => RecordKind::Sequence(length),
+                    _ => RecordKind::Tuple,
+                };
                 let elements = self.types.source.ty_slice(span).to_vec();
                 let fields = elements
                     .into_iter()
                     .map(|elem| Ok(self.project_type(ctx, elem, visiting)?.expected_type(ctx)))
                     .collect::<Result<Vec<_>>>()?;
-                self.positional_record(ctx, RecordKind::Tuple, fields)?
-                    .into()
+                self.positional_record(ctx, kind, fields)?.into()
             }
             TyKind::Layout(Layout::Record(props)) => {
                 let props = self.types.source.carrier(ty).unwrap_or(props);

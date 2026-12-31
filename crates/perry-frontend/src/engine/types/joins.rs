@@ -59,11 +59,14 @@ impl TypeTable {
             {
                 Layout::Tuple(self.join_each(a, b))
             }
-            (Layout::Array(items), Layout::Tuple(slots))
-            | (Layout::Tuple(slots), Layout::Array(items)) => {
+            (Layout::Array(items), Layout::Tuple(slots) | Layout::Sequence(slots, _))
+            | (Layout::Tuple(slots) | Layout::Sequence(slots, _), Layout::Array(items)) => {
                 Layout::Array(self.join_items(slots, items))
             }
-            (Layout::Tuple(a), Layout::Tuple(b)) => {
+            (
+                Layout::Tuple(a) | Layout::Sequence(a, _),
+                Layout::Tuple(b) | Layout::Sequence(b, _),
+            ) => {
                 let items = self.join_items(a, Ty::NEVER);
                 Layout::Array(self.join_items(b, items))
             }

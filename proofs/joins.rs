@@ -5,7 +5,7 @@ pub(crate) use laws::{stores, stores_all, types};
 use laws::boxed;
 spec fn frame(l: Layout) -> Layout {
     match l {
-        Layout::Array(_) | Layout::Tuple(_) => Layout::Array(Ty::NEVER),
+        Layout::Array(_) | Layout::Tuple(_) | Layout::Sequence(..) => Layout::Array(Ty::NEVER),
         Layout::Record(_) | Layout::Dictionary(_) => Layout::Dictionary(Ty::NEVER),
         Layout::Collection { class, .. } => Layout::Collection { class, slots: TypeListId(0) },
         Layout::Instance { class, .. } => Layout::Instance { class, fields: PropertiesId(0) },
@@ -16,7 +16,7 @@ spec fn frame(l: Layout) -> Layout {
 spec fn slots(l: Layout) -> Seq<Ty> {
     match l {
         Layout::Array(ty) | Layout::Dictionary(ty) | Layout::Promise(ty, _) => seq![ty],
-        Layout::Tuple(list) | Layout::Collection { slots: list, .. } => items(list),
+        Layout::Tuple(list) | Layout::Sequence(list, _) | Layout::Collection { slots: list, .. } => items(list),
         Layout::Record(list) | Layout::Instance { fields: list, .. } => types(list),
         _ => seq![],
     }

@@ -37,7 +37,9 @@ impl Layout {
                 (&[], &types.properties[params], Some(result))
             }
             Self::Function(_) => (&[], &[], None),
-            Self::Tuple(id) | Self::Collection { slots: id, .. } => (&types.lists[id], &[], None),
+            Self::Tuple(id) | Self::Sequence(id, _) | Self::Collection { slots: id, .. } => {
+                (&types.lists[id], &[], None)
+            }
         }
     }
 
@@ -255,7 +257,9 @@ impl TypeTable {
             | Layout::Promise(slot, _)
             | Layout::Function(Callee::Declared { result: slot, .. })
             | Layout::Dictionary(slot) => *slot = map(ctx, Slot::Terminal, *slot)?,
-            Layout::Tuple(span) | Layout::Collection { slots: span, .. } => {
+            Layout::Tuple(span)
+            | Layout::Sequence(span, _)
+            | Layout::Collection { slots: span, .. } => {
                 if let Some(items) = Self::rewrite_list(
                     ctx,
                     |m| &m.lists[*span],

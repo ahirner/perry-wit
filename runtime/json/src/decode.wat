@@ -18,7 +18,7 @@
   (import "__perry_helper" "perry_boxed_word" (func $member (param i32 i64) (result i64)))
   @input.END_PARSED@
   @input.PROJECT@
-  (import "__perry_helper" "perry_json_position" (func $position-schema (param i32 i32 i32) (result i32)))
+  (import "__perry_helper" "perry_json_position" (func $position-schema (param i32 i32 i32 i32) (result i32)))
   (import "__perry_helper" "std_json_box" (func $box (param i64 i32) (result i32)))
   @input.END_PROJECT@
   (import "__perry_helper" "perry_array_new_typed" (func $array-new (param i32 i32) (result i32)))
@@ -56,7 +56,6 @@
   (import "__perry_helper" "json_cursor_graph" (func $cursor-graph (param i32) (result i32)))
   (import "__perry_helper" "json_cursor_extra" (func $cursor-extra (param i32)))
   (import "__perry_helper" "json_cursor_record" (func $cursor-record (param i32 i32)))
-  (import "__perry_helper" "json_cursor_tail" (func $cursor-tail (param i32 i32 i32) (result i32)))
   (import "__perry_helper" "json_cursor_seek" (func $cursor-seek (param i32 i32) (result i32)))
   (import "__perry_helper" "json_cursor_key" (func $cursor-key (param i32 i32 i32 i32) (result i32)))
 
@@ -90,9 +89,14 @@
     (result i64 i32)
     (local $count i32) (local $metadata i32) (local $table i32) (local $object i32) (local $errors i32)
     (local $index i32) (local $field i32) (local $child i32) (local $slot i32) (local $plan i32)
-    (local $bits i64) (local $failed i32) (local $remaining i32) (local $residue i32)
+    (local $bits i64) (local $failed i32) (local $remaining i32)
     (local $input i32) (local $entry i32) (local $source-schema i32) (local $present i32)
     (local.set $count (i32.load offset=4 (local.get $schema)))
+    @input.GRAPH@
+    (if (local.get $tuple)
+      (then (if (i32.ne (call $graph-length (local.get $source)) (local.get $count))
+        (then (return (i64.const 0) (i32.const 1))))))
+    @input.END_GRAPH@
     (local.set $metadata (call $metadata (local.get $schema)))
     (local.set $table (i32.load offset=8 (local.get $metadata)))
     (local.set $object (call $record-new (local.get $schema) (i32.eqz (local.get $tuple))))
@@ -153,7 +157,7 @@
           @input.END_NATIVE@
           @input.CURSOR@
           (if (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93))
-            (then (call $missing (local.get $child) (i32.const 0)) (br $decoded)))
+            (then (local.set $remaining (i32.const 1)) (br $fields-done)))
           (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 2))
           (if (i32.eq (call $cursor-byte (local.get $source)) (i32.const 44))
             (then (call $cursor-consume (local.get $source) (i32.const 44))))
@@ -184,11 +188,11 @@
     (block $tail-done
       (br_if $tail-done (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93)))
       (loop $tail
-        (local.set $residue (call $cursor-tail (local.get $source) (local.get $residue) (local.get $count)))
+        (local.set $remaining (i32.const 1))
+        (call $cursor-discard (local.get $source))
         (br_if $tail-done (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93)))
         (call $cursor-consume (local.get $source) (i32.const 44))
         (br $tail)))
-    (i32.store offset=@record.JSON@ (local.get $object) (local.get $residue))
     (call $cursor-consume (local.get $source) (i32.const 93))
     @input.END_CURSOR@
     @input.NATIVE@
@@ -213,9 +217,8 @@
     @input.END_NATIVE@
     @input.PARSED@
     @input.GRAPH@
-    (if (local.get $tuple)
-      (then (i32.store offset=@record.JSON@ (local.get $object) (local.get $source)))
-      (else (call $record-retain (local.get $object) (local.get $source) (local.get $table) (local.get $count))))
+    (if (i32.eqz (local.get $tuple))
+      (then (call $record-retain (local.get $object) (local.get $source) (local.get $table) (local.get $count))))
     @input.END_GRAPH@
     @input.END_PARSED@
     (i64.extend_i32_u (local.get $object)) (local.get $remaining))
@@ -273,7 +276,19 @@
         (loop $item
           @input.PROJECT@
           (local.set $length (i32.load offset=@array.LEN@ (local.get $array)))
-          (local.set $child (call $position-schema (local.get $schema) (local.get $length) (i32.const 0)))
+          (local.set $child (call $position-schema (local.get $schema) (local.get $length) (local.get $count) (i32.const 0)))
+          (if (i32.eqz (local.get $child))
+            (then
+              @input.CURSOR@
+              (call $cursor-discard (local.get $source))
+              (local.set $errors (i32.const 1))
+              (br_if $done (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93)))
+              (call $cursor-consume (local.get $source) (i32.const 44))
+              (br $item)
+              @input.END_CURSOR@
+              @input.GRAPH@
+              (return (i64.const 0) (i32.const 1))
+              @input.END_GRAPH@))
           @input.END_PROJECT@
           (block $read
             @input.NATIVE@
@@ -299,7 +314,7 @@
             (if (i32.eqz (i32.load (local.get $index)))
               (then
                 @input.PROJECT@
-                (if (i32.eqz (call $position-schema (local.get $schema) (local.get $length) (i32.const 1)))
+                (if (i32.eqz (call $position-schema (local.get $schema) (local.get $length) (local.get $count) (i32.const 1)))
                   (then (return (i64.const 0) (i32.const 1))))
                 @input.END_PROJECT@
                 (call $array-hole (local.get $array) (i32.load offset=@array.LEN@ (local.get $array)) (local.get $elements))
@@ -333,7 +348,7 @@
     (call $cursor-consume (local.get $source) (i32.const 93))
     @input.END_CURSOR@
     @input.PROJECT@
-    (if (i32.eqz (call $position-schema (local.get $schema) (i32.load offset=@array.LEN@ (local.get $array)) (i32.const 2)))
+    (if (i32.eqz (call $position-schema (local.get $schema) (i32.load offset=@array.LEN@ (local.get $array)) (local.get $count) (i32.const 2)))
       (then (local.set $errors (i32.const 1))))
     @input.END_PROJECT@
     (i64.extend_i32_u (local.get $array)) (local.get $errors))

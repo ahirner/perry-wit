@@ -18,12 +18,16 @@ impl TypeTable {
         self.finish_union(flat)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Layout(Layout::Array(slot)) => out == slot, TyKind::Layout(Layout::Tuple(slots)) => keeps(items(slots), seq![out]), _ => out == Ty::DYNAMIC }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Layout(Layout::Array(slot)) => out == slot, TyKind::Layout(Layout::Tuple(slots) | Layout::Sequence(slots, _)) => out != Ty::BOTTOM && keeps(items(slots), seq![out]) && (items(slots).len() == 1 && items(slots)[0] != Ty::BOTTOM ==> out == old(self).now(items(slots)[0])), _ => out == Ty::DYNAMIC }))]
     pub(in crate::engine) fn element(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
             TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
             TyKind::Layout(Layout::Array(element)) => element,
-            TyKind::Layout(Layout::Tuple(span)) => {
+            TyKind::Layout(Layout::Tuple(span) | Layout::Sequence(span, _)) => {
+                let slots = self.ty_slice(span);
+                if slots.len() == 1 && slots[0] != Ty::BOTTOM {
+                    return self.canonical(slots[0]);
+                }
                 let mut flat = std::mem::take(&mut self.scratch);
                 self.flatten_union(self.ty_slice(span), &mut flat);
                 self.finish_union(flat)

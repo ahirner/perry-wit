@@ -114,9 +114,14 @@ impl JsonSchema {
                 Some(Self::Dictionary { .. }) => usage != Usage::Cursor,
                 Some(Self::Record(record)) => {
                     let record = record.deref(ctx);
-                    record.fields().is_ok()
-                        && (usage != Usage::Cursor
-                            || matches!(record.kind(), RecordKind::Object | RecordKind::Tuple))
+                    record.fields().is_ok_and(|fields| {
+                        usage != Usage::Cursor
+                            || match record.kind() {
+                                RecordKind::Object | RecordKind::Tuple => true,
+                                RecordKind::Sequence(bounds) => bounds.streaming(fields.len()),
+                                _ => false,
+                            }
+                    })
                 }
                 Some(Self::ValueUnion(_) | Self::Variant(_)) => true,
                 None if usage == Usage::Cursor => false,

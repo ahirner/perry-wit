@@ -259,7 +259,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         RecordKind::Object => return field_slot(ctx, shape, field.into()),
                         RecordKind::Callable => "function",
                         RecordKind::Iterable(IterableRecord::Collection(kind)) => kind.name(),
-                        RecordKind::Tuple | RecordKind::DictionaryEntry => "tuple",
+                        RecordKind::Tuple
+                        | RecordKind::Sequence(_)
+                        | RecordKind::DictionaryEntry => "tuple",
                         RecordKind::Iterable(IterableRecord::Iterator(_)) => "iterator",
                     },
                     None => kind.label(),

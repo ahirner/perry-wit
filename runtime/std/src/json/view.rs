@@ -4,7 +4,7 @@ use crate::bytes::Elements;
 use crate::runtime::{Buffer, bytes};
 use crate::weak::Integrity;
 use core::ptr::{NonNull, null_mut};
-use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
+use perry_rt_sys::json::{ARRAY_PROTOTYPE, NODE_FLAGS, keys};
 use perry_rt_sys::layout::{
     ElementKind, array, descriptor as d, numeric::Integer, range::Range, record, variant,
 };
@@ -327,8 +327,6 @@ impl ArrayValue {
     }
 }
 
-/// Element `index` of an array or tuple view, or `None` where it has none: an array hole, or past
-/// the end of a tuple without extra elements.
 fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8> {
     unsafe {
         if word(schema, 0) == d::ARRAY {
@@ -336,28 +334,7 @@ fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8>
             return array_present(origin, index)
                 .then(|| read_slot(data, index * array::SLOT, pointer(schema, 4)));
         }
-        if index < word(schema, 4) {
-            return Some(field(origin, schema, index));
-        }
-        let graph = pointer(origin, record::JSON as usize);
-        if graph.is_null() {
-            return None;
-        }
-        index
-            .checked_sub(word(graph, METADATA))
-            .and_then(|i| own_array_element(graph, i))
-    }
-}
-
-fn tuple_length(origin: *mut u8, schema: *mut u8) -> u32 {
-    unsafe {
-        let declared = word(schema, 4);
-        let graph = pointer(origin, record::JSON as usize);
-        if graph.is_null() {
-            declared
-        } else {
-            declared.max(word(graph, METADATA) + word(graph, MEMBER_COUNT))
-        }
+        (index < word(schema, 4)).then(|| field(origin, schema, index))
     }
 }
 
@@ -369,7 +346,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
                 let (origin, schema) = (pointer(value, 8), pointer(value, 12));
                 match word(schema, 0) {
                     d::ARRAY => Some(word(origin, array::LEN as usize)),
-                    d::JSON_TUPLE => Some(tuple_length(origin, schema)),
+                    d::JSON_TUPLE => Some(word(schema, 4)),
                     _ => None,
                 }
             }

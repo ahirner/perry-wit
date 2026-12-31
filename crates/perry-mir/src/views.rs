@@ -68,7 +68,10 @@ impl Relation {
                     .is_some_and(|(_, member)| self.accepts(ctx, source, member, seen));
             }
             if let Some(record) = a.downcast_ref::<RecordType>()
-                && record.kind() == crate::RecordKind::Tuple
+                && matches!(
+                    record.kind(),
+                    crate::RecordKind::Tuple | crate::RecordKind::Sequence(_)
+                )
                 && let Some(array) = b.downcast_ref::<ArrayType>()
             {
                 return record.fields().is_ok_and(|fields| {

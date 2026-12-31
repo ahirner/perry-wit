@@ -57,6 +57,7 @@ pub(crate) enum Callee {
 pub(crate) enum Layout {
     Array(Ty),
     Tuple(TypeListId),
+    Sequence(TypeListId, perry_mir::sequence::Bounds),
     Record(PropertiesId),
     Dictionary(Ty),
     Collection {
@@ -74,7 +75,7 @@ pub(crate) enum Layout {
 
 impl Layout {
     pub(in crate::engine) fn lists(self) -> bool {
-        matches!(self, Self::Array(_) | Self::Tuple(_))
+        matches!(self, Self::Array(_) | Self::Tuple(_) | Self::Sequence(..))
     }
 }
 
@@ -116,7 +117,10 @@ impl TyKind {
     }
 
     pub(in crate::engine) fn lists(self) -> bool {
-        matches!(self, Self::Layout(Layout::Array(_) | Layout::Tuple(_)))
+        matches!(
+            self,
+            Self::Layout(Layout::Array(_) | Layout::Tuple(_) | Layout::Sequence(..))
+        )
     }
 
     pub(crate) fn function(self) -> Option<FuncIdentity> {

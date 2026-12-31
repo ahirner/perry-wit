@@ -157,16 +157,32 @@ impl VisitMut for Prepare<'_> {
         }) {
             return;
         }
-        let span = intersection.span;
-        *ty = ast::TsTypeRef {
-            span,
-            type_name: ast::TsEntityName::Ident(ast::Ident::new_no_ctxt(INTERSECTION.into(), span)),
-            type_params: Some(Box::new(ast::TsTypeParamInstantiation {
-                span,
-                params: std::mem::take(&mut intersection.types),
-            })),
-        }
-        .into();
+        *ty = type_reference(
+            INTERSECTION,
+            intersection.span,
+            std::mem::take(&mut intersection.types),
+        );
+    }
+
+    fn visit_mut_ts_tuple_type(&mut self, tuple: &mut ast::TsTupleType) {
+        tuple.visit_mut_children_with(self);
+        // Perry strips element modifiers. An undefined union does not make a slot optional.
+        tuple.elem_types = std::mem::take(&mut tuple.elem_types)
+            .into_iter()
+            .map(|mut elem| {
+                let (marker, inner) = match *elem.ty {
+                    ast::TsType::TsOptionalType(t) => (OPTIONAL, t.type_ann),
+                    ast::TsType::TsRestType(t) => (REST, t.type_ann),
+                    _ => match &elem.label {
+                        Some(ast::Pat::Rest(_)) => (REST, elem.ty),
+                        Some(ast::Pat::Ident(id)) if id.optional => (OPTIONAL, elem.ty),
+                        _ => return elem,
+                    },
+                };
+                elem.ty = Box::new(type_reference(marker, elem.span, [inner]));
+                elem
+            })
+            .collect();
     }
 
     fn visit_mut_ts_type_element(&mut self, member: &mut ast::TsTypeElement) {
@@ -786,6 +802,25 @@ impl VisitMut for LocalTypeNames {
 
 const ASYNC_GENERATOR: &str = "perry:async-generator";
 const SOURCE_ANNOTATION: &str = "perry:annotation";
+
+fn type_reference(
+    name: &str,
+    span: swc_common::Span,
+    params: impl IntoIterator<Item = Box<ast::TsType>>,
+) -> ast::TsType {
+    ast::TsTypeRef {
+        span,
+        type_name: ast::TsEntityName::Ident(ast::Ident::new_no_ctxt(name.into(), span)),
+        type_params: Some(Box::new(ast::TsTypeParamInstantiation {
+            span,
+            params: params.into_iter().collect(),
+        })),
+    }
+    .into()
+}
+
+pub const OPTIONAL: &str = "perry:optional";
+pub const REST: &str = "perry:rest";
 pub const INTERSECTION: &str = "perry:intersection";
 
 /// Carry annotations erased by Perry on their declaration's surviving type-parameter list.

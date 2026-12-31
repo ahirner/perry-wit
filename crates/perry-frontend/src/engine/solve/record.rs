@@ -326,10 +326,8 @@ impl<'h> Solver<'h, '_> {
             self.record_intrinsic(at, op.kind(), args);
         }
         match expr {
-            Expr::JsonParse(text)
-            | Expr::JsonParseTyped { text, .. }
-            | Expr::JsonParseWithReviver(text, _) => {
-                self.note_parsed(ty, text);
+            Expr::JsonParse(_) | Expr::JsonParseTyped { .. } | Expr::JsonParseWithReviver(..) => {
+                self.note_parsed(ty);
             }
             Expr::ObjectAssign { target, sources } => {
                 for source in sources {

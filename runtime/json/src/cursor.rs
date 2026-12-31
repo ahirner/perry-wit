@@ -10,7 +10,7 @@ use arrayvec::ArrayVec;
 use core::mem::offset_of;
 use perry_rt_sys as runtime;
 use perry_rt_sys::json::{
-    METADATA, PACKED_FIELDS, append_field, field_index, field_name, member, object, set_word,
+    PACKED_FIELDS, append_field, field_index, field_name, member, object, set_word,
 };
 
 /// The first-byte class a scalar decoder accepts.
@@ -186,7 +186,16 @@ pub(crate) unsafe extern "C" fn json_cursor_consume(value: u32, byte: u32) {
     if matches!(byte, b'{' | b'[') {
         c.scalar_depth();
     }
-    c.read_token((), |r| r.expect(byte));
+    c.read_token((), |r| {
+        r.expect(byte)?;
+        if byte == b',' {
+            r.whitespace();
+            if matches!(r.peek(), Some(b']' | b'}')) {
+                return Err(Error::Syntax(r.position));
+            }
+        }
+        Ok(())
+    });
     match byte {
         b'{' | b'[' => {
             if c.containers
@@ -362,24 +371,6 @@ pub(crate) unsafe extern "C" fn json_cursor_finish(value: u32, failed: u32) {
             runtime::static_text!(runtime::layout::descriptor::SCHEMA_MISMATCH),
         );
     }
-}
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_cursor_tail(value: u32, graph: *mut u8, start: u32) -> u32 {
-    let c = unsafe { cursor(value) };
-    let item = c.value();
-    if c.error.is_some() {
-        return graph as usize as u32;
-    }
-    let graph = if graph.is_null() {
-        let g = object::with_capacity(0);
-        unsafe { set_word(g, METADATA, start) };
-        g
-    } else {
-        graph
-    };
-    // The cursor owns this unpublished graph and parsed element.
-    unsafe { object::push(graph, item) };
-    graph as usize as u32
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_seek(value: u32, position: u32) -> u32 {

@@ -132,7 +132,12 @@ fn descriptor_for(
         .and_then(|s| perry_mir::typed::<ArrayType>(ctx, s))
         .map(|a| a.deref(ctx).element());
     let sequence = source
-        .filter(|r| r.deref(ctx).kind() == perry_mir::RecordKind::Tuple)
+        .filter(|r| {
+            matches!(
+                r.deref(ctx).kind(),
+                perry_mir::RecordKind::Tuple | perry_mir::RecordKind::Sequence(_)
+            )
+        })
         .and_then(|_| match storage {
             Storage::Boxed => Some(JsonType::get(ctx).into()),
             _ => array_item,
@@ -144,13 +149,13 @@ fn descriptor_for(
         .transpose()?;
     let count = layout.as_ref().map_or(0, |layout| layout.fields.len());
     let bytes = if sequence.is_some() {
-        16 + 8 * count
+        24 + 4 * count
     } else if layout.is_some() {
         24 + 12 * count
     } else if let Some(variant) = variant_schema {
         8 + 12 * (variant.deref(ctx).cases().len() + usize::from(!union))
     } else if definition.is::<ArrayType>() {
-        if storage == Storage::Native { 12 } else { 16 }
+        if storage == Storage::Native { 12 } else { 28 }
     } else {
         8
     };
@@ -162,15 +167,21 @@ fn descriptor_for(
     let words = if let (Some(item), Some(layout)) = (sequence, &layout) {
         let elements = repr(ctx, item)?.elements() as u32;
         let mut words = Vec::with_capacity(bytes / 4);
+        let bounds = match layout.record.deref(ctx).kind() {
+            perry_mir::RecordKind::Sequence(bounds) => bounds,
+            _ => perry_mir::sequence::Bounds::fixed(count as u32),
+        };
+        let element = layout_descriptor(body, ctx, item)?;
         words.extend([
             ARRAY,
-            descriptor_for(body, ctx, item, Storage::Into(item))?,
+            element,
             elements,
             count as u32,
+            bounds.required,
+            bounds.rest,
         ]);
         for slot in layout.fields.values() {
-            let code = descriptor_for(body, ctx, slot.ty, Storage::Into(item))?;
-            words.extend([code, u32::from(required(ctx, slot.ty))]);
+            words.push(descriptor_for(body, ctx, slot.ty, Storage::Into(item))?);
         }
         words
     } else if let Some(layout) = layout {
@@ -268,7 +279,7 @@ fn descriptor_for(
             kind,
         ];
         if storage != Storage::Native {
-            words.push(0);
+            words.extend([1, 0, 0, element]);
         }
         words
     } else {

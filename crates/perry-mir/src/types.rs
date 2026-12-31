@@ -85,22 +85,34 @@ pub enum RecordKind {
     Object,
     Callable,
     Tuple,
+    Sequence(crate::sequence::Bounds),
     DictionaryEntry,
     Iterable(IterableRecord),
 }
 
 impl RecordKind {
-    pub(crate) fn name(self) -> &'static str {
+    fn name(self) -> std::borrow::Cow<'static, str> {
         match self {
+            Self::Sequence(bounds) => {
+                return format!("sequence_{}_{}", bounds.required, bounds.rest).into();
+            }
             Self::Object => "object",
             Self::Callable => "callable",
             Self::Tuple => "tuple",
             Self::DictionaryEntry => "dict_tuple",
             Self::Iterable(record) => record.record_name(),
         }
+        .into()
     }
 
     fn parse(name: &str) -> Option<Self> {
+        if let Some(fields) = name.strip_prefix("sequence_") {
+            let (required, rest) = fields.split_once('_')?;
+            return Some(Self::Sequence(crate::sequence::Bounds {
+                required: required.parse().ok()?,
+                rest: rest.parse().ok()?,
+            }));
+        }
         [
             Self::Object,
             Self::Callable,
@@ -220,7 +232,10 @@ impl RecordType {
         typed::<Self>(ctx, ty).filter(|r| {
             matches!(
                 r.deref(ctx).kind,
-                RecordKind::Object | RecordKind::Tuple | RecordKind::DictionaryEntry
+                RecordKind::Object
+                    | RecordKind::Tuple
+                    | RecordKind::Sequence(_)
+                    | RecordKind::DictionaryEntry
             )
         })
     }

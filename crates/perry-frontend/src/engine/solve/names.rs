@@ -159,10 +159,7 @@ impl<'h> Solver<'h, '_> {
                 let value = self.resolve(scope, value, false);
                 self.types.promise(value)
             }
-            HirType::Tuple(items) => {
-                let items = self.resolve_each(scope, items, false);
-                self.types.tuple(&items)
-            }
+            HirType::Tuple(items) => self.resolve_tuple(scope, items),
             HirType::Union(arms) => {
                 let arms = self.resolve_each(scope, arms, placed);
                 self.types.union(&arms)
@@ -184,6 +181,57 @@ impl<'h> Solver<'h, '_> {
             }
             _ => Ty::OPEN,
         }
+    }
+
+    fn resolve_tuple(&mut self, scope: &Scope<'h>, members: &'h [HirType]) -> Ty {
+        use perry_mir::sequence::Bounds;
+        let mut slots = Vec::with_capacity(members.len());
+        let mut required = 0;
+        let mut rest = None;
+        for member in members {
+            if let HirType::Generic { base, type_args } = member
+                && matches!(base.as_str(), hir_compat::OPTIONAL | hir_compat::REST)
+                && let [value] = type_args.as_slice()
+            {
+                let ty = self.resolve(scope, value, false);
+                if base == hir_compat::OPTIONAL {
+                    slots.push(ty);
+                } else {
+                    let start = slots.len() as u32;
+                    match self.types.layout(ty) {
+                        Some(Layout::Tuple(items)) => {
+                            let fields = self.types.ty_slice(items);
+                            required += fields.len() as u32;
+                            slots.extend_from_slice(fields);
+                        }
+                        Some(Layout::Sequence(items, bounds)) => {
+                            let fields = self.types.ty_slice(items);
+                            required += bounds.required;
+                            if (bounds.rest as usize) < fields.len() {
+                                rest = Some(start + bounds.rest);
+                            }
+                            slots.extend_from_slice(fields);
+                        }
+                        _ => {
+                            rest = Some(start);
+                            slots.push(self.types.element(ty));
+                        }
+                    }
+                }
+            } else {
+                required += 1;
+                slots.push(self.resolve(scope, member, false));
+            }
+        }
+        if required == slots.len() as u32 {
+            return self.types.tuple(&slots);
+        }
+        let bounds = Bounds {
+            required,
+            rest: rest.unwrap_or(slots.len() as u32),
+        };
+        let span = self.types.type_list(&slots);
+        self.types.describe(Layout::Sequence(span, bounds))
     }
 
     fn resolve_each(&mut self, scope: &Scope<'h>, types: &'h [HirType], placed: bool) -> Vec<Ty> {
@@ -495,6 +543,7 @@ impl<'h> Solver<'h, '_> {
                 _ => self.types.declare(declared, object),
             }
         }
+        let layout = self.storage_layout(declared, layout);
         let layout = TypeTable::map_layout(self, layout, |solver, slot| {
             solver.realize(Ty::BOTTOM, slot)
         });
