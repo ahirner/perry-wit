@@ -6,7 +6,7 @@ use perry_mir::{ResourceAction, ResourceOp};
 
 impl<'s> FunctionBuilder<'s, '_> {
     fn resource_carrier(&self, id: ClassInstId) -> Result<TypeHandle> {
-        let class = &self.shapes.specialization.bodies.classes[id];
+        let class = &self.definitions.plan.bodies.classes[id];
         let instance = (class.instance)
             .ok_or_else(|| internal!("missing instance of resource {}", class.name))?;
         Ok(self.shapes.resolved_binding(instance)?.carrier)
@@ -20,7 +20,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         result: TypeHandle,
     ) -> Value {
         let op = ResourceOp::new(ctx, action, value, Some(result));
-        let op = self.emit(op, ctx);
+        let op = self.mir.emit(op, ctx);
         op.get_operation().deref(ctx).get_result(0)
     }
 
@@ -32,10 +32,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             boolean,
             nullish,
-            |b, ctx| Ok(b.boolean(ctx, false)),
+            |b, ctx| Ok(b.mir.boolean(ctx, false)),
             |b, ctx| {
-                let tag = b.string(ctx, perry_mir::RESULT_TAG);
-                let inherited = b.boolean(ctx, false);
+                let tag = b.mir.string(ctx, perry_mir::RESULT_TAG);
+                let inherited = b.mir.boolean(ctx, false);
                 Ok(b.intrinsic(ctx, Intrinsic::JsonHasProperty, vec![value, tag, inherited]))
             },
         )?;
@@ -46,7 +46,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             |_, _| Ok(value),
             |b, ctx| {
                 let result = b.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-                let ok = b.boolean(ctx, true);
+                let ok = b.mir.boolean(ctx, true);
                 b.json_put(ctx, result, perry_mir::RESULT_TAG, ok);
                 b.json_put(ctx, result, perry_mir::RESULT_PAYLOADS[0], value);
                 Ok(result)
@@ -61,7 +61,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         wit_result: bool,
         mut args: Vec<Value>,
     ) -> Result<()> {
-        let resources = &self.shapes.specialization.resources;
+        let resources = &self.definitions.plan.resources;
         let registry = |ctx: &Context, ty| {
             resources.get_key_value(
                 &perry_mir::typed::<perry_mir::ResourceType>(ctx, ty)?
@@ -85,7 +85,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
         }
-        let target = target.try_map(|id| self.signatures.solved.instance(id))?;
+        let target = target.try_map(|id| self.definitions.solved.instance(id))?;
         if let Target::Function(signature) = target {
             for (arg, param) in args.iter_mut().zip(&signature.params) {
                 *arg = self.boundary_fit(ctx, *arg, param.binding.carrier, Side::Guest)?;
@@ -101,7 +101,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let id = class(owner)?;
                 self.call_values(
                     ctx,
-                    self.signature(self.shapes.specialization.bodies.classes[id].factory()?)?,
+                    self.signature(self.definitions.plan.bodies.classes[id].factory()?)?,
                     args.into_iter(),
                 )?
             }
@@ -147,7 +147,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "resource export must return a value"
             ),
         };
-        self.emit(ReturnOp::new(ctx, value.into_iter().collect()), ctx);
+        self.mir
+            .emit(ReturnOp::new(ctx, value.into_iter().collect()), ctx);
         Ok(())
     }
 }

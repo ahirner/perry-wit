@@ -1,13 +1,6 @@
 //! Return frames for inline callbacks and class callables.
 use super::*;
-
-/// The result of an inlined call. The frontend types every inline callable's result, so
-/// lowering never infers one from the returned values.
-#[derive(Clone, Copy)]
-pub(super) enum InlineResult {
-    Void,
-    Declared(TypeHandle),
-}
+use signature::InlineResult;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn inline_body(
@@ -17,16 +10,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         result_type: InlineResult,
     ) -> Result<Option<Value>> {
         let done = match result_type {
-            InlineResult::Declared(ty) => self.result_block(ctx, ty),
-            InlineResult::Void => self.new_block(ctx, "inline_done"),
+            InlineResult::Declared(ty) => self.mir.result_block(ctx, ty),
+            InlineResult::Void => self.mir.new_block(ctx, "inline_done"),
         };
         self.frame.return_to = Some(done);
         self.statements(ctx, body)?;
-        if self.reachable(ctx, self.block) {
+        if self.reachable(ctx, self.mir.block) {
             let value = self.inline_result(ctx, done, None)?;
-            self.emit(BrOp::new(ctx, done, value.into_iter().collect()), ctx);
+            self.mir
+                .emit(BrOp::new(ctx, done, value.into_iter().collect()), ctx);
         }
-        self.switch_to(done);
+        self.mir.switch_to(done);
         Ok(done.deref(ctx).arguments().next())
     }
 
@@ -38,10 +32,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         let value = self.inline_result(ctx, done, expression)?;
         self.run_finallies(ctx, 0)?;
-        if !self.terminated(ctx) {
-            self.emit(BrOp::new(ctx, done, value.into_iter().collect()), ctx);
+        if !self.mir.terminated(ctx) {
+            self.mir
+                .emit(BrOp::new(ctx, done, value.into_iter().collect()), ctx);
         }
-        self.after_terminator(ctx);
+        self.mir.after_terminator(ctx);
         Ok(())
     }
 
@@ -67,5 +62,22 @@ impl<'s> FunctionBuilder<'s, '_> {
             None => self.absent_literal(ctx, Absent::Undefined, Some(ty))?,
         };
         self.fit(ctx, value, ty).map(Some)
+    }
+}
+
+impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn with_inline_scope(
+        &mut self,
+        ctx: &mut Context,
+        owner: FuncId,
+        lower: impl FnOnce(&mut Self, &mut Context) -> Result<Option<Value>>,
+    ) -> Result<Option<Value>> {
+        let callee = frame::Frame::new(BodyOwner::Function(owner), self.frame.this);
+        let caller = std::mem::replace(&mut self.frame, callee);
+        let bindings = self.bindings.scope();
+        let result = lower(self, ctx);
+        self.bindings.restore(bindings);
+        self.frame = caller;
+        result
     }
 }

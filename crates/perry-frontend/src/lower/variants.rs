@@ -13,7 +13,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         field: &str,
     ) -> Result<Value> {
         if field == "tag" {
-            return Ok(self.emit_value(VariantTagOp::new(ctx, value), ctx));
+            return Ok(self.mir.emit_value(VariantTagOp::new(ctx, value), ctx));
         }
         ensure_diag!(
             field == "val",
@@ -37,7 +37,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         };
         drop(variant);
-        Ok(self.emit_value(VariantPayloadOp::new(ctx, value, result), ctx))
+        Ok(self
+            .mir
+            .emit_value(VariantPayloadOp::new(ctx, value, result), ctx))
     }
 
     pub(super) fn variant_literal(
@@ -81,6 +83,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             codes::TYPE_MISMATCH,
             "variant val must match its active case"
         );
-        Ok(self.emit_value(VariantNewOp::new(ctx, ty, tag, value), ctx))
+        Ok(self
+            .mir
+            .emit_value(VariantNewOp::new(ctx, ty, tag, value), ctx))
     }
 }

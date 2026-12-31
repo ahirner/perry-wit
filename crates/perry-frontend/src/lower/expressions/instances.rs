@@ -4,14 +4,14 @@ use crate::engine::decisions::{
     CallTarget, FunctionTarget, HelperId, MemberCall, SiteEntry, SiteResolution, SuperPlan,
 };
 use crate::engine::types::Ty;
-use crate::lower::classes::Heritage;
+use crate::lower::frame::Heritage;
 use crate::source::constructors;
 use perry_input::services::Runtime;
 
 impl<'s> FunctionBuilder<'s, '_> {
     fn regex_text(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<Value> {
         let Some(value) = value else {
-            return Ok(self.string(ctx, ""));
+            return Ok(self.mir.string(ctx, ""));
         };
         if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
             return Ok(value);
@@ -20,16 +20,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.choose_string(
             ctx,
             undefined,
-            |b, ctx| Ok(b.string(ctx, "")),
+            |b, ctx| Ok(b.mir.string(ctx, "")),
             |b, ctx| b.display(ctx, value),
         )
     }
 
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
-        self.shapes
-            .specialization
-            .instances
-            .site(self.frame.owner, expr)
+        self.definitions.plan.instances.site(self.frame.owner, expr)
     }
 
     pub(in crate::lower) fn erased_operand(&self, expr: &Expr) -> Result<bool> {
@@ -41,12 +38,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &Expr,
         apply: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let site = self
-            .shapes
-            .specialization
-            .instances
-            .expressions()
-            .index(expr);
+        let site = self.definitions.plan.instances.expressions().index(expr);
         let previous = std::mem::replace(&mut self.runtime_site, site);
         let value = apply(self);
         self.runtime_site = previous;
@@ -148,12 +140,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (left, right)
             };
             if native {
-                return Ok(Some(self.emit_value(
+                return Ok(Some(self.mir.emit_value(
                     perry_mir::ArrayPresentOp::new(ctx, object, key),
                     ctx,
                 )));
             }
-            let inherited = self.boolean(ctx, inherited);
+            let inherited = self.mir.boolean(ctx, inherited);
             return self
                 .guest_intrinsic(
                     ctx,
@@ -183,14 +175,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(target) = self.runtime_target(Runtime::GlobalBinding)
             && let Some(lookup) = hir_compat::GlobalLookup::of(expr)
         {
-            let name = self.string(ctx, lookup.name);
-            let required = self.boolean(ctx, lookup.required);
+            let name = self.mir.string(ctx, lookup.name);
+            let required = self.mir.boolean(ctx, lookup.required);
             return self.call_instance(ctx, target, &[name, required]);
         }
         if hir_compat::global_receiver(expr) {
             let global =
-                self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
-            return self.load(ctx, global).map(Some);
+                self.mir
+                    .named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
+            return self.mir.load(ctx, global).map(Some);
         }
         if let Expr::IndexGet { object, .. } = expr
             && let Some(pattern) = self.frame.pattern(object)
@@ -201,7 +194,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.dynamic_value(ctx, pattern.input).map(Some);
         }
         if let Some(class) = perry_input::builtin::builtin_prototype(expr) {
-            let name = self.string(ctx, class);
+            let name = self.mir.string(ctx, class);
             return Ok(Some(self.intrinsic(
                 ctx,
                 Intrinsic::JsonBuiltinPrototype,
@@ -218,13 +211,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let object = self.expression(ctx, object)?;
                 self.map_text(ctx, object, Absent::text, |b, ctx, object| {
                     let primitive = b.read_accessor(ctx, object, id)?;
-                    b.display_as(ctx, primitive, coerce::DisplayMode::String)
+                    b.display_as(ctx, primitive, carriers::DisplayMode::String)
                 })?
             }
             // Each evaluation of a class definition creates its class object, as the solver types.
             Expr::ClassIsFirstEvaluation { value, .. } => {
                 self.discard_function_operand(ctx, value)?;
-                self.boolean(ctx, false)
+                self.mir.boolean(ctx, false)
             }
             _ => return self.source_operand(ctx, expr, expected, demand),
         };
@@ -298,12 +291,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let packed = self.pack_arguments(ctx, args)?;
                 let instance =
                     self.dispatch_packed(ctx, base, packed, Invocation::Super(allocation))?;
-                let current = self.load(ctx, slot)?;
+                let current = self.mir.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, current, Absence::Undefined)?;
                 let duplicate = self.not(ctx, missing);
                 let message = "Super constructor may only be called once";
                 self.raise_if(ctx, duplicate, ErrorKind::ReferenceError, message);
-                self.store(ctx, slot, instance);
+                self.mir.store(ctx, slot, instance);
                 self.initialize_class_fields(ctx, instance, class)?;
                 instance
             }
@@ -313,7 +306,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let receiver = self.dynamic_operand(ctx, receiver)?;
                     (self.dynamic_operand(ctx, home)?, receiver)
                 } else if let SuperPlan::Static(id) = home {
-                    let class = &self.shapes.specialization.bodies.classes[id];
+                    let class = &self.definitions.plan.bodies.classes[id];
                     let constructor = self.running_class(ctx, class)?;
                     (constructor, constructor)
                 } else {
@@ -386,8 +379,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.effect(ctx, arg)?;
                 }
                 let global = literal.parsed(ctx)?.global();
-                let template =
-                    self.emit_value(perry_mir::RegexConstOp::from_literal(ctx, literal), ctx);
+                let template = self
+                    .mir
+                    .emit_value(perry_mir::RegexConstOp::from_literal(ctx, literal), ctx);
                 if global {
                     self.intrinsic(ctx, Intrinsic::RegexClone, vec![template])
                 } else {
@@ -396,7 +390,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (ClassValue(id, member), _) if let Some((_, op)) = hir_compat::class_op(expr) => {
                 use hir_compat::ClassOp::*;
-                let source = &self.shapes.specialization.bodies.classes[id];
+                let source = &self.definitions.plan.bodies.classes[id];
                 let own = crate::source::ClassId(source.declaration.id);
                 if let StaticField(key, value) = op {
                     let class = self.class_object(ctx, source)?;
@@ -407,7 +401,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let (Some(arm), Member(key, _, is_static, kind)) = (member, op) {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
-                    let member = crate::lower::classes::ComputedMember {
+                    let member = crate::lower::frame::ComputedMember {
                         key,
                         is_static,
                         kind,
@@ -436,7 +430,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let parent = match (parent, source.parent) {
                         (Some(parent), _) => Some(self.heritage(ctx, parent)?),
                         (None, Some(id)) => {
-                            let parent = &self.shapes.specialization.bodies.classes[id];
+                            let parent = &self.definitions.plan.bodies.classes[id];
                             Some(Heritage::Class(self.class_object(ctx, parent)?))
                         }
                         (None, None) => None,
@@ -502,9 +496,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             | Expr::New { .. }
                     );
                 let ty = match expected {
-                    Some(context)
-                        if spread && collections::iterable_record(ctx, context).is_some() =>
-                    {
+                    Some(context) if spread && shapes::iterable_record(ctx, context).is_some() => {
                         bail_diag!(
                             codes::TYPE_MISMATCH,
                             "a plain object cannot initialize a Map or Set"
@@ -564,7 +556,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     target,
                     None,
                     Some(receiver),
-                    crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
+                    crate::lower::signature::CallArguments::Expressions(Arguments::Plain(args)),
                 );
             }
             (site @ (Call(target) | Forward { target, .. }), expr) => {
@@ -612,11 +604,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ),
                     CollectionStorage::Entries(ty) => {
                         let carrier = self.shapes.resolved_binding(ty)?.carrier;
-                        let layout = collections::CollectionLayout::of(ctx, carrier)
+                        let layout = shapes::CollectionLayout::of(ctx, carrier)
                             .ok_or_else(|| internal!("expected a collection layout"))?;
                         let layout = expected
                             .filter(|_| matches!(init, CollectionInit::Contextual))
-                            .and_then(|ty| collections::CollectionLayout::of(ctx, ty))
+                            .and_then(|ty| shapes::CollectionLayout::of(ctx, ty))
                             .filter(|known| known.fields.entry_kind() == layout.fields.entry_kind())
                             .unwrap_or(layout);
                         self.alloc_collection_box(ctx, layout)
@@ -628,14 +620,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                         CallTarget::Method(FunctionTarget::Direct(target)),
                         None,
                         Some(out),
-                        crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
+                        crate::lower::signature::CallArguments::Expressions(Arguments::Plain(args)),
                     )?;
                 }
                 out
             }
             (TimerStart { helper }, Expr::Call { args, .. }) => self.start_timer(
                 ctx,
-                self.signatures.solved.helper(HelperId::Timer(helper))?,
+                self.definitions.solved.helper(HelperId::Timer(helper))?,
                 args,
             )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
@@ -654,7 +646,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Expr::NewDynamic { callee, .. } = expr {
                     self.effect(ctx, callee)?;
                 }
-                let class = &self.shapes.specialization.bodies.classes[id];
+                let class = &self.definitions.plan.bodies.classes[id];
                 self.class_new(ctx, class, expr)?
             }
             (NullishReceiver | ZeroSizedFieldSet, _)
@@ -696,7 +688,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
             ) => {
                 self.discard_function_operand(ctx, operand)?;
-                self.boolean(ctx, value)
+                self.mir.boolean(ctx, value)
             }
             (
                 NativeSlot,
@@ -710,7 +702,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let record = self.expression(ctx, object)?;
                 let key = perry_hir::private_names::private_value_key(*class_id, field_name);
                 let present = FieldPresentOp::new(ctx, record, key).to_diag(ctx)?;
-                self.emit_value(present, ctx)
+                self.mir.emit_value(present, ctx)
             }
             (NativeSlot, Expr::PrivateGuard { object, .. }) => {
                 self.expression_with(ctx, object, expected)?
@@ -719,16 +711,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 for arg in args {
                     self.discard_function_operand(ctx, arg)?;
                 }
-                self.boolean(ctx, value)
+                self.mir.boolean(ctx, value)
             }
             (FoldBool(value), Expr::Compare { left, right, .. } | Expr::ObjectIs(left, right)) => {
                 self.discard_function_operand(ctx, left)?;
                 self.discard_function_operand(ctx, right)?;
-                self.boolean(ctx, value)
+                self.mir.boolean(ctx, value)
             }
             (FixedTypeOf(tag), Expr::TypeOf(operand)) => {
                 self.discard_function_operand(ctx, operand)?;
-                self.string(ctx, tag.name())
+                self.mir.string(ctx, tag.name())
             }
             (
                 FunctionEquality { ty, shared },

@@ -146,6 +146,12 @@ Reading or writing a function as an object, or storing it in a dynamic value, gi
 
 A built-in’s home identifies the namespace, constructor or prototype that owns it. The ABI registry supplies its global visibility, prototype chain, display tag and native descriptor. Direct calls and calls through a saved function use the same member identity. Borrowed calls keep the supplied receiver.
 
+## MIR construction
+
+Lowering resolves the plan’s types and declares the calling conventions before building function bodies. Each body borrows the same definitions and opens a scope over the module’s bindings. Async imports and promise conversions reserve a wrapper name before emitting its body, so nested conversions reuse that name.
+
+The MIR cursor owns the current block, the exception destination and the insertion point. It places local slots in the entry block and checks writes to objects that can be frozen. Expression lowering evaluates a property reference once and uses the same key for the read and the write.
+
 ### Composite layouts
 
 Dictionaries lower to arrays of key-value entry records, or to a dynamic object if their values are dynamic. The entries allow MIR heap analysis to track dictionary values uniformly with array elements. Dynamic code reads, writes and deletes the same entries. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.

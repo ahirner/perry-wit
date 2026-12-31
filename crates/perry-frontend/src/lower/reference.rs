@@ -2,19 +2,19 @@
 use super::*;
 use crate::engine::decisions::{MemberCall, SiteResolution};
 use crate::engine::types::InstanceId;
-use crate::lower::collections::dict_entry_types;
+use crate::lower::shapes::dict_entry_types;
 use hir_compat::{Access, MemberKey};
 use perry_mir::{PrivateAccess, iteration::IterableRecord};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
-pub(in crate::lower) enum Visibility<'a> {
+pub(super) enum Visibility<'a> {
     Public,
     Hidden,
     Private(hir_compat::PrivateName<'a>),
 }
 
-pub(in crate::lower) enum Member<'a> {
+pub(super) enum Member<'a> {
     Field(Cow<'a, str>, Visibility<'a>, TypeHandle),
     Dictionary(Value, TypeHandle),
     Element(Value, TypeHandle),
@@ -27,10 +27,7 @@ pub(in crate::lower) enum Member<'a> {
 }
 
 impl<'a> Member<'a> {
-    pub(in crate::lower) fn definition(
-        field: &'a perry_hir::ir::ClassField,
-        ty: TypeHandle,
-    ) -> Self {
+    pub(super) fn definition(field: &'a perry_hir::ir::ClassField, ty: TypeHandle) -> Self {
         let visibility = if hir_compat::hidden_field(field) {
             Visibility::Hidden
         } else {
@@ -38,110 +35,119 @@ impl<'a> Member<'a> {
         };
         Self::Field(field.name.as_str().into(), visibility, ty)
     }
+}
 
-    fn assigned(
-        &self,
-        b: &mut FunctionBuilder<'a, '_>,
+impl<'s> FunctionBuilder<'s, '_> {
+    fn assigned_value(
+        &mut self,
+        member: &Member<'_>,
         ctx: &mut Context,
-        expr: &'a Expr,
+        expr: &'s Expr,
     ) -> Result<Value> {
-        match *self {
-            Self::Field(_, _, ty) | Self::Dictionary(_, ty) | Self::Element(_, ty) => {
-                b.expression_with(ctx, expr, Some(ty))
+        match *member {
+            Member::Field(_, _, ty) | Member::Dictionary(_, ty) | Member::Element(_, ty) => {
+                self.expression_with(ctx, expr, Some(ty))
             }
-            _ => b.expression(ctx, expr),
+            _ => self.expression(ctx, expr),
         }
     }
 
-    fn check(
-        &self,
-        b: &mut FunctionBuilder,
+    fn check_member(
+        &mut self,
+        member: &Member<'_>,
         ctx: &mut Context,
         object: Value,
         access: PrivateAccess,
     ) -> Result<()> {
-        match *self {
-            Self::Private(key, name) => {
-                b.private_member(ctx, object, key, name, access);
+        match *member {
+            Member::Private(key, name) => {
+                self.private_member(ctx, object, key, name, access);
             }
-            Self::Field(ref field, Visibility::Private(name), _) => {
+            Member::Field(ref field, Visibility::Private(name), _) => {
                 let test = FieldPresentOp::new(ctx, object, field.to_string()).to_diag(ctx)?;
-                let held = b.emit_value(test, ctx);
-                b.require_private(ctx, held, name, access);
+                let held = self.mir.emit_value(test, ctx);
+                self.require_private(ctx, held, name, access);
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn read(&self, b: &mut FunctionBuilder, ctx: &mut Context, object: Value) -> Result<Value> {
-        self.check(b, ctx, object, PrivateAccess::Read)?;
-        Ok(match *self {
-            Self::Field(ref name, _, ty) => {
+    fn read_reference(
+        &mut self,
+        member: &Member<'_>,
+        ctx: &mut Context,
+        object: Value,
+    ) -> Result<Value> {
+        self.check_member(member, ctx, object, PrivateAccess::Read)?;
+        Ok(match *member {
+            Member::Field(ref name, _, ty) => {
                 let op = FieldGetOp::with_type(ctx, object, name.to_string(), ty).to_diag(ctx)?;
-                b.field_read(ctx, op)?
+                self.field_read(ctx, op)?
             }
-            Self::Accessors { call, .. } => match call.getter() {
-                Some(get) => b.read_accessor(ctx, object, get)?,
-                None => b.absent_literal(ctx, Absent::Undefined, None)?,
+            Member::Accessors { call, .. } => match call.getter() {
+                Some(get) => self.read_accessor(ctx, object, get)?,
+                None => self.absent_literal(ctx, Absent::Undefined, None)?,
             },
-            Self::Dictionary(key, v) => b.kv_get(ctx, object, key, v)?,
-            Self::Element(index, _) => {
+            Member::Dictionary(key, v) => self.kv_get(ctx, object, key, v)?,
+            Member::Element(index, _) => {
                 let op = ArrayGetOp::new(ctx, object, index).to_diag(ctx)?;
-                b.emit_value(op, ctx)
+                self.mir.emit_value(op, ctx)
             }
-            Self::Typed(index, ops) => b.intrinsic(ctx, ops.get, vec![object, index]),
-            Self::Length => b.array_length(ctx, object),
-            Self::LastIndex => b.intrinsic(ctx, Intrinsic::RegexLastIndex, vec![object]),
-            Self::Private(key, _) | Self::Dynamic(key) => {
-                b.dynamic_property(ctx, object, key, None)?
+            Member::Typed(index, ops) => self.intrinsic(ctx, ops.get, vec![object, index]),
+            Member::Length => self.mir.array_length(ctx, object),
+            Member::LastIndex => self.intrinsic(ctx, Intrinsic::RegexLastIndex, vec![object]),
+            Member::Private(key, _) | Member::Dynamic(key) => {
+                self.dynamic_property(ctx, object, key, None)?
             }
         })
     }
 
-    pub(in crate::lower) fn write(
-        self,
-        b: &mut FunctionBuilder,
+    pub(super) fn write_reference(
+        &mut self,
+        member: Member<'_>,
         ctx: &mut Context,
         object: Value,
         value: Value,
     ) -> Result<Value> {
-        self.check(b, ctx, object, PrivateAccess::Write)?;
-        match self {
-            Self::Field(name, visibility, ty) => {
-                let value = b.fit(ctx, value, ty)?;
+        self.check_member(&member, ctx, object, PrivateAccess::Write)?;
+        match member {
+            Member::Field(name, visibility, ty) => {
+                let value = self.fit(ctx, value, ty)?;
                 let set = if !matches!(visibility, Visibility::Public) {
                     FieldSetOp::private
                 } else {
                     FieldSetOp::new
                 };
-                b.emit(set(ctx, object, name.into_owned(), value), ctx);
-                return Ok(b.bigint_view(ctx, value));
+                self.mir
+                    .emit(set(ctx, object, name.into_owned(), value), ctx);
+                return Ok(self.bigint_view(ctx, value));
             }
-            Self::Accessors { call, strict } => {
+            Member::Accessors { call, strict } => {
                 if let Some(set) = call.setter() {
-                    b.call_values(
+                    self.call_values(
                         ctx,
-                        b.signatures.solved.instance(set)?,
+                        self.definitions.solved.instance(set)?,
                         [object, value].into_iter(),
                     )?;
                 } else if strict {
-                    b.raise_error(
+                    self.raise_error(
                         ctx,
                         ErrorKind::TypeError,
                         "Cannot set a property with only a getter",
                     );
                 }
             }
-            Self::Dictionary(key, _) => {
-                b.kv_set(ctx, object, key, value)?;
+            Member::Dictionary(key, _) => {
+                self.kv_set(ctx, object, key, value)?;
             }
-            Self::Element(index, ty) => {
-                let stored = b.fit(ctx, value, ty)?;
-                b.emit(ArraySetOp::new(ctx, object, index, stored), ctx);
+            Member::Element(index, ty) => {
+                let stored = self.fit(ctx, value, ty)?;
+                self.mir
+                    .emit(ArraySetOp::new(ctx, object, index, stored), ctx);
             }
-            Self::Typed(index, ops) => {
-                let primitive = b.primitive_operand(ctx, value, "number")?;
+            Member::Typed(index, ops) => {
+                let primitive = self.primitive_operand(ctx, value, "number")?;
                 let stored = if ops.bigint() {
                     if primitive
                         .get_type(ctx)
@@ -150,28 +156,26 @@ impl<'a> Member<'a> {
                     {
                         primitive
                     } else {
-                        let json = b.box_json(ctx, primitive)?;
-                        b.intrinsic(ctx, Intrinsic::JsonToElementBigInt, vec![json])
+                        let json = self.box_json(ctx, primitive)?;
+                        self.intrinsic(ctx, Intrinsic::JsonToElementBigInt, vec![json])
                     }
                 } else {
-                    b.convert_number(ctx, primitive, Intrinsic::JsonToNumber)?
+                    self.convert_number(ctx, primitive, Intrinsic::JsonToNumber)?
                 };
-                b.intrinsic_void(ctx, ops.set, vec![object, index, stored]);
+                self.intrinsic_void(ctx, ops.set, vec![object, index, stored]);
             }
-            Self::Length => b.set_array_length(ctx, object, value)?,
-            Self::LastIndex => {
-                let stored = b.require_number(ctx, value)?;
-                b.intrinsic_void(ctx, VoidIntrinsic::RegexSetLastIndex, vec![object, stored])
+            Member::Length => self.set_array_length(ctx, object, value)?,
+            Member::LastIndex => {
+                let stored = self.require_number(ctx, value)?;
+                self.intrinsic_void(ctx, VoidIntrinsic::RegexSetLastIndex, vec![object, stored])
             }
-            Self::Private(key, _) | Self::Dynamic(key) => {
-                b.dynamic_property(ctx, object, key, Some(value))?;
+            Member::Private(key, _) | Member::Dynamic(key) => {
+                self.dynamic_property(ctx, object, key, Some(value))?;
             }
         }
         Ok(value)
     }
-}
 
-impl<'s> FunctionBuilder<'s, '_> {
     fn member_slot(
         &mut self,
         ctx: &mut Context,
@@ -194,7 +198,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some((_, v, _)) = dict_entry_types(ctx, ty) {
             let key = match key {
-                MemberKey::Named(name, _) => self.string(ctx, name),
+                MemberKey::Named(name, _) => self.mir.string(ctx, name),
                 MemberKey::Computed(expr, _) => self.expression(ctx, expr)?,
             };
             return Ok(Member::Dictionary(key, v));
@@ -263,7 +267,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         bail_unsupported!("own properties of a statically typed {builtin} are not supported")
     }
 
-    pub(in crate::lower) fn read_accessor(
+    pub(super) fn read_accessor(
         &mut self,
         ctx: &mut Context,
         object: Value,
@@ -271,7 +275,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         match self.call_values(
             ctx,
-            self.signatures.solved.instance(target)?,
+            self.definitions.solved.instance(target)?,
             std::iter::once(object),
         )? {
             Some(value) => Ok(value),
@@ -292,7 +296,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             access,
         } = reference;
         let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember));
-        let locals = &self.shapes.specialization.instances.locals;
+        let locals = &self.definitions.plan.instances.locals;
         if let Some((id, expr)) = locals.checked_class_write(reference) {
             let ty = self.local_binding(ctx, id)?.writes.carrier;
             let ty = if dynamic {
@@ -301,9 +305,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 present_type(ctx, ty)
             };
             let slot = self.member_slot(ctx, site, ty, key)?;
-            let value = slot.assigned(self, ctx, expr)?;
+            let value = self.assigned_value(&slot, ctx, expr)?;
             let object = self.defined_operand(ctx, object)?;
-            return slot.write(self, ctx, object, value).map(Some);
+            return self.write_reference(slot, ctx, object, value).map(Some);
         }
         let receiver = if matches!(object, Expr::ClassRef(_))
             && let Some(field) = self.static_field(object)
@@ -342,7 +346,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Access::Assign(expr) => {
                 if let Some(SiteResolution::Accessor(MemberCall::Set(id))) = resolution {
-                    let signature = self.signatures.solved.instance(id)?;
+                    let signature = self.definitions.solved.instance(id)?;
                     let value = if let Some(param) = signature.params.get(1) {
                         Some(self.expression_with(ctx, expr, Some(param.binding.carrier))?)
                     } else {
@@ -370,14 +374,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                     None
                 };
                 let slot = self.member_slot(ctx, site, payload.unwrap_or(ty), key)?;
-                let value = slot.assigned(self, ctx, expr)?;
+                let value = self.assigned_value(&slot, ctx, expr)?;
                 // PutValue checks the base and private brand after evaluating the RHS.
                 let mut object = self.defined(ctx, receiver)?;
                 if let Some(payload) = payload {
                     object = self
+                        .mir
                         .emit_value(perry_mir::VariantPayloadOp::new(ctx, object, payload), ctx);
                 }
-                slot.write(self, ctx, object, value)?
+                self.write_reference(slot, ctx, object, value)?
             }
             Access::Update { op, prefix, strict } => {
                 let slot = if let Some(SiteResolution::Accessor(call)) = resolution {
@@ -386,9 +391,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.member_slot(ctx, site, ty, key)?
                 };
                 let object = self.defined(ctx, receiver)?;
-                let previous = slot.read(self, ctx, object)?;
+                let previous = self.read_reference(&slot, ctx, object)?;
                 let (old, next) = self.numeric_update(ctx, previous, op)?;
-                slot.write(self, ctx, object, next)?;
+                self.write_reference(slot, ctx, object, next)?;
                 if prefix { next } else { old }
             }
             Access::Delete => self.delete_operator(ctx, receiver, key)?,
@@ -396,26 +401,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(value))
     }
 
-    pub(crate) fn string_length(&mut self, ctx: &mut Context, string: Value) -> Value {
-        let length = self.emit_value(StringLenOp::new(ctx, string), ctx);
-        self.emit_value(
+    pub(super) fn string_length(&mut self, ctx: &mut Context, string: Value) -> Value {
+        let length = self.mir.emit_value(StringLenOp::new(ctx, string), ctx);
+        self.mir.emit_value(
             NumericCastOp::new(ctx, length, FP64Type::get(ctx).into()),
             ctx,
         )
     }
 
-    pub(in crate::lower) fn member_key(
+    pub(super) fn member_key(
         &mut self,
         ctx: &mut Context,
         key: hir_compat::MemberKey<'s>,
     ) -> Result<Value> {
         match key {
-            hir_compat::MemberKey::Named(name, _) => Ok(self.string(ctx, name)),
+            hir_compat::MemberKey::Named(name, _) => Ok(self.mir.string(ctx, name)),
             hir_compat::MemberKey::Computed(expr, _) => self.dynamic_operand(ctx, expr),
         }
     }
 
-    pub(in crate::lower) fn read_member(
+    pub(super) fn read_member(
         &mut self,
         ctx: &mut Context,
         site: &'s Expr,
@@ -433,7 +438,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let object = self.defined(ctx, value)?;
                 self.call_values(
                     ctx,
-                    self.signatures.solved.instance(getter)?,
+                    self.definitions.solved.instance(getter)?,
                     std::iter::once(object),
                 )
             }
@@ -441,7 +446,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let slot = self.member_slot(ctx, site, JsonType::get(ctx).into(), key)?;
                 let object = self.receiver(ctx, site, value, key.offset())?;
                 receiver = self.box_json(ctx, object)?;
-                slot.read(self, ctx, receiver).map(Some)
+                self.read_reference(&slot, ctx, receiver).map(Some)
             }
             _ => match key {
                 MemberKey::Named(name, offset) => {
@@ -456,7 +461,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     } else {
                         let member = self.member_slot(ctx, site, ty, key)?;
                         let object = self.defined(ctx, value)?;
-                        member.read(self, ctx, object)
+                        self.read_reference(&member, ctx, object)
                     }
                 }
             }
@@ -467,7 +472,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .map_err(|e| self.shapes.annotate_member(e, key.offset()))
     }
 
-    pub(in crate::lower) fn dynamic_property(
+    pub(super) fn dynamic_property(
         &mut self,
         ctx: &mut Context,
         object: Value,
@@ -476,7 +481,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let object = self.box_json(ctx, object)?;
         if key.get_type(ctx).deref(ctx).is::<JsonType>() {
-            let write = self.boolean(ctx, assigned.is_some());
+            let write = self.mir.boolean(ctx, assigned.is_some());
             self.intrinsic_void(
                 ctx,
                 VoidIntrinsic::JsonCheckKeyBase,
@@ -497,7 +502,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(value) = self.runtime_call(ctx, op, &[object, key, argument])? {
             return Ok(value);
         }
-        let resolve = self.boolean(ctx, false);
+        let resolve = self.mir.boolean(ctx, false);
         Ok(match assigned {
             Some(value) => self.intrinsic(
                 ctx,
@@ -508,17 +513,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    pub(in crate::lower) fn named_property(
+    pub(super) fn named_property(
         &mut self,
         ctx: &mut Context,
         value: Value,
         name: &str,
     ) -> Result<Value> {
-        let key = self.string(ctx, name);
+        let key = self.mir.string(ctx, name);
         self.dynamic_property(ctx, value, key, None)
     }
 
-    pub(in crate::lower) fn property_of_value(
+    pub(super) fn property_of_value(
         &mut self,
         ctx: &mut Context,
         site: &'s Expr,
@@ -538,21 +543,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Kind::String, "length") => self.string_length(ctx, value),
             (Kind::Array, field) if let Some((_, v_ty, _)) = dict_entry_types(ctx, ty) => {
-                let key = self.string(ctx, field);
+                let key = self.mir.string(ctx, field);
                 self.kv_get(ctx, value, key, v_ty)?
             }
-            (Kind::Array, "length") => self.array_length(ctx, value),
+            (Kind::Array, "length") => self.mir.array_length(ctx, value),
             (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,
             (Kind::Record, "length")
                 if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)
                     && record.deref(ctx).kind() == RecordKind::Tuple =>
             {
                 let len = record.deref(ctx).fields().to_diag(ctx)?.len();
-                self.number(ctx, len as f64)
+                self.mir.number(ctx, len as f64)
             }
-            (Kind::Record | Kind::Regex, field) => self
-                .member_slot(ctx, site, ty, MemberKey::Named(field, byte_offset))?
-                .read(self, ctx, value)?,
+            (Kind::Record | Kind::Regex, field) => {
+                let member =
+                    self.member_slot(ctx, site, ty, MemberKey::Named(field, byte_offset))?;
+                self.read_reference(&member, ctx, value)?
+            }
             (receiver_kind, property) => bail_unsupported!(
                 "property {property} is not supported on {} yet",
                 receiver_kind.label()
@@ -561,15 +568,15 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// The value of a record field read: `undefined` normalized, 64-bit integers as bigint.
-    pub(crate) fn field_read(&mut self, ctx: &mut Context, op: FieldGetOp) -> Result<Value> {
-        let loaded = self.emit_value(op, ctx);
+    pub(super) fn field_read(&mut self, ctx: &mut Context, op: FieldGetOp) -> Result<Value> {
+        let loaded = self.mir.emit_value(op, ctx);
         let ty = loaded.get_type(ctx);
         let loaded = if admits_undefined(ctx, ty) {
-            let is_undef = self.emit_value(
+            let is_undef = self.mir.emit_value(
                 IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, loaded),
                 ctx,
             );
-            let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
+            let undef = self.mir.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
             self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(loaded))?
         } else {
             loaded
@@ -593,9 +600,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let one = if bigint {
                 b.bigint_constant(ctx, 1)
             } else {
-                b.number(ctx, 1.0)
+                b.mir.number(ctx, 1.0)
             };
-            Ok([old, b.binary(ctx, op, old, one)])
+            Ok([old, b.mir.binary(ctx, op, old, one)])
         })?;
         Ok((old, next))
     }

@@ -1,9 +1,7 @@
 //! Map frontend declarations and record identities to MIR representations.
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
-use crate::lower::{
-    CellLayout, Diagnostic, Result, codes, diag, missing_type_annotation, unsupported,
-};
+use crate::lower::{Diagnostic, Result, codes, diag, missing_type_annotation, unsupported};
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
     VariantType,
@@ -21,10 +19,17 @@ use crate::engine::program::InstanceClass;
 use crate::engine::types::{Callee, Layout, ObjectProp, PropertiesId, Ty, WitView};
 use crate::shapes::Declarations;
 use crate::wit::WitResult;
+pub(super) use collection_types::{CollectionLayout, dict_entry_types, iterable_record};
 
 mod representation;
 mod resolved;
 mod unions;
+
+#[derive(Clone, Copy)]
+pub(super) struct CellLayout {
+    pub(super) record: TypedHandle<RecordType>,
+    pub(super) guard: Option<crate::engine::types::NameId>,
+}
 
 /// The runtime carrier type of a binding, paired with its declared WIT integer domain when
 /// annotated with a width-specific integer type.
@@ -84,18 +89,13 @@ pub(super) struct Preparing<'h> {
 }
 
 pub(super) struct Shapes<'h, T = Prepared<'h>> {
-    pub(super) specialization: &'h crate::engine::Specialization<'h>,
+    specialization: &'h crate::engine::Specialization<'h>,
     records: perry_mir::RecordLayouts,
     pub(super) types: T,
-    pub(super) module: pliron::builtin::ops::ModuleOp,
-    pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
-    pub(super) promise_coercions:
-        HashMap<(TypeHandle, TypeHandle, crate::engine::statics::Adoption), Identifier>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, &'h InstanceClass<'h>>,
     pub(super) locations: &'h crate::hir_compat::Locations<'h>,
-    pub(super) bindings: super::bindings::Bindings<'h>,
 }
 
 pub(super) fn identifier(name: &str) -> Result<Identifier> {
@@ -105,7 +105,6 @@ pub(super) fn identifier(name: &str) -> Result<Identifier> {
 
 impl<'h> Shapes<'h, Preparing<'h>> {
     pub(super) fn new(
-        module: pliron::builtin::ops::ModuleOp,
         decls: &'h Declarations<'h>,
         locations: &'h crate::hir_compat::Locations<'h>,
         specialization: &'h crate::engine::Specialization<'h>,
@@ -123,14 +122,10 @@ impl<'h> Shapes<'h, Preparing<'h>> {
                 timer: None,
                 projections: HashMap::new(),
             },
-            module,
-            foreign_wrappers: HashMap::new(),
-            promise_coercions: HashMap::new(),
             decls,
             callables: Default::default(),
             class_records: HashMap::default(),
             locations,
-            bindings: super::bindings::Bindings::new(&specialization.instances.locals),
         }
     }
 
@@ -148,14 +143,10 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             },
             records: self.records,
             specialization: self.specialization,
-            module: self.module,
-            foreign_wrappers: self.foreign_wrappers,
-            promise_coercions: self.promise_coercions,
             decls: self.decls,
             callables: self.callables,
             class_records: self.class_records,
             locations: self.locations,
-            bindings: self.bindings,
         }
     }
 }
@@ -219,14 +210,6 @@ impl<'h, T> Shapes<'h, T> {
 
     pub(super) fn annotate_member(&self, error: Diagnostic, byte_offset: u32) -> Diagnostic {
         self.annotate_site(error, self.locations.member_span(byte_offset))
-    }
-
-    pub(super) fn has_function(&self, name: &str) -> bool {
-        self.specialization
-            .bodies
-            .functions
-            .values()
-            .any(|f| f.name == name)
     }
 }
 
@@ -313,7 +296,7 @@ impl<'h> Shapes<'h> {
         let binding = self.resolved_binding(ty)?;
         let local = self.specialization.instances.local(id)?;
         let value = if local.starts_undefined() {
-            crate::lower::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
+            crate::lower::carriers::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.expected_type(ctx)
         };

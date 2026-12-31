@@ -8,45 +8,22 @@ use perry_mir::{
     property_flags::{PRIVATE, READ_ONLY},
 };
 
-/// What a class inherits from: a class that the program declares or a built-in constructor, or
-/// the value of its `extends` clause with the prototype that [FunctionBuilder::heritage] gives.
-#[derive(Clone, Copy)]
-pub(super) enum Heritage {
-    Class(Value),
-    Value { parent: Value, prototype: Value },
-}
-
-pub(super) enum StaticField<'s> {
-    Class(
-        &'s crate::engine::program::InstanceClass<'s>,
-        Option<&'s perry_hir::ir::ClassField>,
-    ),
-    Local(LocalId),
-}
-
-pub(super) struct ComputedMember {
-    pub(super) key: Value,
-    pub(super) is_static: bool,
-    pub(super) kind: crate::source::MemberKind,
-    pub(super) arm: crate::engine::types::BoxedId,
-}
-
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn function_environment(&mut self, ctx: &mut Context, class: Value) -> Value {
-        self.emit_value(
+        self.mir.emit_value(
             perry_mir::CallableEnvironmentOp::new(ctx, class, JsonType::get(ctx).into()),
             ctx,
         )
     }
 
     pub(super) fn json_get(&mut self, ctx: &mut Context, object: Value, name: &str) -> Value {
-        let key = self.string(ctx, name);
-        let resolve = self.boolean(ctx, false);
+        let key = self.mir.string(ctx, name);
+        let resolve = self.mir.boolean(ctx, false);
         self.intrinsic(ctx, Intrinsic::JsonPropertyRead, vec![object, key, resolve])
     }
 
     pub(super) fn json_put(&mut self, ctx: &mut Context, object: Value, name: &str, value: Value) {
-        let key = self.string(ctx, name);
+        let key = self.mir.string(ctx, name);
         self.intrinsic_void(ctx, VoidIntrinsic::JsonSet, vec![object, key, value]);
     }
 
@@ -84,13 +61,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(());
         };
         let null = self.absence_match(ctx, parent, Absence::Null)?;
-        let link = self.new_block(ctx, "link");
-        let linked = self.new_block(ctx, "linked");
-        self.branch(ctx, null, linked, link);
-        self.switch_to(link);
+        let link = self.mir.new_block(ctx, "link");
+        let linked = self.mir.new_block(ctx, "linked");
+        self.mir.branch(ctx, null, linked, link);
+        self.mir.switch_to(link);
         self.intrinsic_void(ctx, VoidIntrinsic::JsonLinkPrototype, vec![class, parent]);
-        self.jump(ctx, linked);
-        self.switch_to(linked);
+        self.mir.jump(ctx, linked);
+        self.mir.switch_to(linked);
         Ok(())
     }
 
@@ -103,19 +80,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             let env = b.shared_class_environment(ctx, class.declaration.id)?;
             let parent = class
                 .parent
-                .map(|id| b.class_object(ctx, &b.shapes.specialization.bodies.classes[id]))
+                .map(|id| b.class_object(ctx, &b.definitions.plan.bodies.classes[id]))
                 .transpose()?;
             b.new_class(ctx, class, env, parent.map(Heritage::Class))
         })
     }
 
     pub(super) fn static_field(&self, expr: &Expr) -> Option<StaticField<'s>> {
-        let plans = &self.shapes.specialization.instances;
+        let plans = &self.definitions.plan.instances;
         let (local, definition) = plans.expressions().static_field(expr)?;
         Some(match self.shapes.symbol(expr).and_then(|s| s.reflective) {
-            Some(id) => {
-                StaticField::Class(&self.shapes.specialization.bodies.classes[id], definition)
-            }
+            Some(id) => StaticField::Class(&self.definitions.plan.bodies.classes[id], definition),
             None => StaticField::Local(plans.locals[local].id),
         })
     }
@@ -125,7 +100,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         target: crate::engine::decisions::CallTarget,
         call: crate::source::SourceCall<'s>,
-        args: crate::lower::calls::CallArguments<'s, '_>,
+        args: crate::lower::signature::CallArguments<'s, '_>,
     ) -> Result<Option<Value>> {
         if matches!(
             target.callee(),
@@ -133,13 +108,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         ) && let Some(id) = self.shapes.symbol(call.site).and_then(|s| s.reflective)
             && let crate::source::Callee::Static { method, .. } = call.callee
         {
-            let class = &self.shapes.specialization.bodies.classes[id];
+            let class = &self.definitions.plan.bodies.classes[id];
             let constructor = self.class_object(ctx, class)?;
             let callable = if hir_compat::is_static_block(method) {
                 let env = self.shared_class_environment(ctx, class.declaration.id)?;
                 self.static_block(ctx, class, method, env)?
             } else {
-                let key = self.string(ctx, method);
+                let key = self.mir.string(ctx, method);
                 self.dynamic_property(ctx, constructor, key, None)?
             };
             return self.invoke(ctx, target, Some(callable), Some(constructor), args);
@@ -172,7 +147,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         // A direct call supplies live captures after the source arguments, before
         // the optional class environment. Dynamic dispatch reads them from the callee.
         for param in &signature.params {
-            if let program::Parameter::Capture(_, index) = param.origin {
+            if let signature::Parameter::Capture(_, index) = param.origin {
                 let capture = captures
                     .get(index as usize)
                     .ok_or_else(|| internal!("missing constructor capture {index}"))?;
@@ -218,11 +193,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.coerced_operand(ctx, assigned, ty)?
             } else {
-                self.emit_value(OmittedOp::with_type(ctx, ty), ctx)
+                self.mir.emit_value(OmittedOp::with_type(ctx, ty), ctx)
             };
             operands.push(value);
         }
-        let instance = self.emit_value(AllocOp::ordered(ctx, rec, operands, order), ctx);
+        let instance = self
+            .mir
+            .emit_value(AllocOp::ordered(ctx, rec, operands, order), ctx);
         if !class.direct_constructor {
             self.frame.this = This::Bound(instance);
         }
@@ -247,8 +224,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn private_key(&mut self, ctx: &mut Context, env: Value, name: &str) -> Value {
-        let name = self.string(ctx, name);
-        let registered = self.boolean(ctx, false);
+        let name = self.mir.string(ctx, name);
+        let registered = self.mir.boolean(ctx, false);
         self.intrinsic(ctx, Intrinsic::SymbolIntern, vec![env, name, registered])
     }
 
@@ -260,8 +237,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         name: hir_compat::PrivateName<'_>,
         access: PrivateAccess,
     ) -> Value {
-        let text = self.string(ctx, name.text);
-        let mode = self.i32(ctx, access as u64);
+        let text = self.mir.string(ctx, name.text);
+        let mode = self.mir.i32(ctx, access as u64);
         let held = self.intrinsic(ctx, Intrinsic::JsonHasPrivate, vec![value, key, text, mode]);
         self.require_private(ctx, held, name, access);
         held
@@ -324,11 +301,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => {
                 let class = self.dynamic_operand(ctx, class_value)?;
                 let present = self.truthy(ctx, class)?;
-                let done = self.enter_case(ctx, present);
+                let done = self.mir.enter_case(ctx, present);
                 let env = self.function_environment(ctx, class);
                 self.refresh_class_captures(ctx, env, captures)?;
-                self.jump(ctx, done);
-                self.switch_to(done);
+                self.mir.jump(ctx, done);
+                self.mir.switch_to(done);
                 return Ok(None);
             }
             Expr::ClassCaptureValue {
@@ -358,7 +335,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Expr::LocalGet(id) = expr else {
             return Ok(None);
         };
-        let locals = &self.shapes.specialization.instances.locals;
+        let locals = &self.definitions.plan.instances.locals;
         if locals.checked_class_capture(*id).is_some() {
             if matches!(
                 locals.binding(*id),
@@ -367,7 +344,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.load_binding(ctx, *id).map(Some);
             }
             let slot = self.local(ctx, *id)?;
-            return self.load(ctx, slot).map(Some);
+            return self.mir.load(ctx, slot).map(Some);
         }
         Ok(None)
     }
@@ -401,7 +378,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
             if let Expr::LocalGet(id) = value
-                && self.shapes.bindings.get(*id).is_none()
+                && self.bindings.get(*id).is_none()
             {
                 continue;
             }
@@ -495,7 +472,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             (self.private_key(ctx, env, member.name), flags)
         } else {
-            (self.string(ctx, member.name), 0)
+            (self.mir.string(ctx, member.name), 0)
         };
         self.install_member(ctx, home, key, member.kind, func, flags);
     }
@@ -510,7 +487,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         use hir_compat::FieldKey::*;
         let key = match field {
-            Public(name) | Capture(name) => self.string(ctx, name),
+            Public(name) | Capture(name) => self.mir.string(ctx, name),
             Computed(slot) => {
                 let env = self.environment_of(ctx, class.declaration.id)?;
                 self.json_get(ctx, env, slot)
@@ -582,8 +559,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let func = self.new_function(ctx, member.arm, env, 0, None)?;
         if self
-            .shapes
-            .specialization
+            .definitions
+            .plan
             .flags
             .observes(Observation::FunctionName)
         {
@@ -592,7 +569,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 MemberKind::Getter => 1,
                 MemberKind::Setter => 2,
             };
-            let prefix = self.i32(ctx, prefix);
+            let prefix = self.mir.i32(ctx, prefix);
             self.intrinsic_void(
                 ctx,
                 VoidIntrinsic::JsonSetFunctionName,
@@ -670,9 +647,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             })?;
             let assigned = match &field.init {
                 Some(expr) => self.expression_with(ctx, expr, Some(ty))?,
-                None => self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
+                None => self.mir.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
             };
-            expressions::Member::definition(field, ty).write(self, ctx, instance, assigned)?;
+            self.write_reference(
+                reference::Member::definition(field, ty),
+                ctx,
+                instance,
+                assigned,
+            )?;
         }
         self.frame.owner = previous;
         Ok(())
@@ -682,7 +664,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         match self.frame.this {
             This::Bound(value) => Ok(value),
             This::Derived { slot, .. } => {
-                let value = self.load(ctx, slot)?;
+                let value = self.mir.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, value, Absence::Undefined)?;
                 let message = hir_compat::THIS_BEFORE_SUPER;
                 self.raise_if(ctx, missing, ErrorKind::ReferenceError, message);

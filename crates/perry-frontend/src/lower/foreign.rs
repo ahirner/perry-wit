@@ -9,7 +9,8 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 fn wrapper<'h>(
     ctx: &mut Context,
-    shapes: &mut Shapes<'h>,
+    wrappers: &mut Wrappers<'h>,
+    functions: &Definitions<'_>,
     binding: &'h str,
     params: Vec<TypeHandle>,
     result: TypeHandle,
@@ -18,24 +19,18 @@ fn wrapper<'h>(
         Some(promise) => (promise.deref(ctx).value(), true),
         None => (result, false),
     };
-    let key = (binding, params.clone());
-    if let Some(name) = shapes.foreign_wrappers.get(&key) {
-        return Ok((name.clone(), returned));
-    }
-    let mut index = shapes.foreign_wrappers.len();
-    let name = loop {
-        let name = format!("perry_host_wrapper_{index}");
-        if !shapes.has_function(&name)
-            && shapes
-                .foreign_wrappers
-                .values()
-                .all(|other| other.as_ref() != name)
-        {
-            break identifier(&name)?;
-        }
-        index += 1;
-    };
     let ty = FunctionType::get(ctx, params, vec![returned]);
+    let name = match wrappers.reserve(
+        functions,
+        Wrapper::Host {
+            binding,
+            signature: ty,
+            result,
+        },
+    )? {
+        Definition::Reuse(name) => return Ok((name, returned)),
+        Definition::Emit(name) => name,
+    };
     let function = FuncOp::new(ctx, name.clone(), ty);
     set_async(ctx, &function);
     let block = function.get_entry_block(ctx);
@@ -64,10 +59,7 @@ fn wrapper<'h>(
     }
     let ret = ReturnOp::new(ctx, vec![value]);
     inserter.append_op(ctx, &ret);
-    shapes
-        .module
-        .append_operation(ctx, function.get_operation(), 0);
-    shapes.foreign_wrappers.insert(key, name.clone());
+    wrappers.define(ctx, function);
     Ok((name, returned))
 }
 
@@ -127,7 +119,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     perry_mir::integer_type(ctx, integer),
                     APInt::from_u64(n as u64, bw(64)),
                 );
-                let constant = self.emit_value(ConstantOp::new(ctx, Box::new(literal)), ctx);
+                let constant = self
+                    .mir
+                    .emit_value(ConstantOp::new(ctx, Box::new(literal)), ctx);
                 self.bigint_view(ctx, constant)
             } else if resource_method
                 && matches!(arg, Expr::Undefined)
@@ -150,7 +144,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && perry_mir::accepts_import_input(ctx, actual, inner)
             {
                 let wrapped = perry_mir::OptionalType::get_with(ctx, actual, states).into();
-                self.emit_value(WrapOp::with_type(ctx, value, wrapped), ctx)
+                self.mir
+                    .emit_value(WrapOp::with_type(ctx, value, wrapped), ctx)
             } else {
                 self.boundary_fit(ctx, value, host, Side::Host)?
             };
@@ -169,9 +164,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .transpose()?
                     .unwrap_or_else(|| void_type(ctx));
                 let params = values.iter().map(|v| v.get_type(ctx)).collect();
-                let (wrapper, payload) = wrapper(ctx, self.shapes, binding, params, finished)?;
+                let (wrapper, payload) = wrapper(
+                    ctx,
+                    self.wrappers,
+                    self.definitions,
+                    binding,
+                    params,
+                    finished,
+                )?;
                 let op = AsyncCallOp::new(ctx, wrapper, values, payload);
-                let promise = self.emit_value(op, ctx);
+                let promise = self.mir.emit_value(op, ctx);
                 return self.received(ctx, Some(promise), guest);
             }
             ImportResult::Throws(result) => Some(self.shapes.resource_result_type(ctx, result)?),
@@ -180,7 +182,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     bail_internal!("resource operation requires a single argument")
                 };
                 let result = value.map(boundary).transpose()?;
-                let op = self.emit(ResourceOp::new(ctx, action, *input, result), ctx);
+                let op = self
+                    .mir
+                    .emit(ResourceOp::new(ctx, action, *input, result), ctx);
                 let raw = op.get_operation().deref(ctx).results().next();
                 return self.received(ctx, raw, guest);
             }
@@ -193,7 +197,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             values,
             result.into_iter().collect(),
         );
-        let op = self.emit(op, ctx);
+        let op = self.mir.emit(op, ctx);
         let raw = op.get_operation().deref(ctx).results().next();
         match (outcome, raw) {
             (ImportResult::Throws(result), Some(value)) => {
@@ -223,20 +227,25 @@ impl<'s> FunctionBuilder<'s, '_> {
         result: WitResult<'_>,
         guest: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
-        let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, raw), ctx);
-        let err_tag = self.string(ctx, "err");
-        let failed = self.compare(ctx, CompareKind::Eq, tag, err_tag);
-        let success = self.enter_case(ctx, failed);
+        let tag = self
+            .mir
+            .emit_value(perry_mir::VariantTagOp::new(ctx, raw), ctx);
+        let err_tag = self.mir.string(ctx, "err");
+        let failed = self.mir.compare(ctx, CompareKind::Eq, tag, err_tag);
+        let success = self.mir.enter_case(ctx, failed);
         let payload = |b: &mut Self, ctx: &mut Context, wit| -> Result<Value> {
             let carrier = b.shapes.wit_carrier(wit, WitView::Boundary)?;
-            Ok(b.emit_value(perry_mir::VariantPayloadOp::new(ctx, raw, carrier), ctx))
+            Ok(b.mir
+                .emit_value(perry_mir::VariantPayloadOp::new(ctx, raw, carrier), ctx))
         };
         if let Some(wit) = result.err {
             let error = payload(self, ctx, wit)?;
             let error = if let Some(wit_parser::TypeDefKind::Variant(variant)) =
                 perry_contract::type_kind(wit.resolve, wit.ty)
             {
-                let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, error), ctx);
+                let tag = self
+                    .mir
+                    .emit_value(perry_mir::VariantTagOp::new(ctx, error), ctx);
                 for case in &variant.cases {
                     let Some(owner) = case
                         .ty
@@ -244,20 +253,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                     else {
                         continue;
                     };
-                    let expected = self.string(ctx, &case.name);
-                    let matches = self.compare(ctx, CompareKind::Eq, tag, expected);
-                    let next = self.enter_case(ctx, matches);
+                    let expected = self.mir.string(ctx, &case.name);
+                    let matches = self.mir.compare(ctx, CompareKind::Eq, tag, expected);
+                    let next = self.mir.enter_case(ctx, matches);
                     let resource = perry_mir::ResourceType::get(ctx, owner.index() as u32).into();
                     let handle = self
+                        .mir
                         .emit_value(perry_mir::VariantPayloadOp::new(ctx, error, resource), ctx);
-                    self.emit(
+                    self.mir.emit(
                         ResourceOp::new(ctx, ResourceAction::Drop, handle, None),
                         ctx,
                     );
-                    self.jump(ctx, next);
-                    self.switch_to(next);
+                    self.mir.jump(ctx, next);
+                    self.mir.switch_to(next);
                 }
-                self.emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, tag), ctx)
+                self.mir
+                    .emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, tag), ctx)
             } else {
                 error
             };
@@ -266,7 +277,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.raise_error(ctx, ErrorKind::Any, "");
         }
-        self.switch_to(success);
+        self.mir.switch_to(success);
         let value = result.ok.map(|ty| payload(self, ctx, ty)).transpose()?;
         self.received(ctx, value, guest)
     }

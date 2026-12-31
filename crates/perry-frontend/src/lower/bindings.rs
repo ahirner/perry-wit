@@ -2,6 +2,37 @@ use super::*;
 use crate::engine::types::{IdxVec, LocalIdx};
 
 #[derive(Clone, Copy)]
+pub(super) struct LocalBinding<S = Value> {
+    pub(super) slot: S,
+    pub(super) writes: BindingType,
+    pub(super) cell: Option<CellLayout>,
+}
+
+impl<S> LocalBinding<S> {
+    pub(super) fn slot(slot: S, writes: BindingType) -> Self {
+        Self {
+            slot,
+            writes,
+            cell: None,
+        }
+    }
+    pub(super) fn at(self, slot: Value) -> LocalBinding {
+        LocalBinding {
+            slot,
+            writes: self.writes,
+            cell: self.cell,
+        }
+    }
+    pub(super) fn captured(self, (layout, payload): (CellLayout, TypeHandle)) -> Self {
+        Self {
+            writes: BindingType::plain(payload),
+            cell: Some(layout),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Binding {
     Module(LocalBinding<TypeHandle>),
     Local(LocalBinding),

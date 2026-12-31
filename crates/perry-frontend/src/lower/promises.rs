@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::decisions::{CallTarget, FunctionTarget, FunctionValue, Settler};
 use crate::engine::statics::Settlement;
-use crate::lower::calls::CallArguments::Values;
+use crate::lower::signature::CallArguments::Values;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn assimilate(
@@ -29,21 +29,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(());
         }
         let same = self.test_present(ctx, value, |b, ctx, v| {
-            Ok(b.compare(ctx, CompareKind::Eq, target, v))
+            Ok(b.mir.compare(ctx, CompareKind::Eq, target, v))
         })?;
-        let next = self.enter_case(ctx, same);
-        let message = self.string(ctx, "Promise cannot resolve to itself");
-        let reason = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
+        let next = self.mir.enter_case(ctx, same);
+        let message = self.mir.string(ctx, "Promise cannot resolve to itself");
+        let reason = self
+            .mir
+            .emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
         if self.is_async {
             self.raise_reason(ctx, reason);
         } else {
-            self.emit(
+            self.mir.emit(
                 PromiseSettleOp::new(ctx, perry_mir::SettleKind::Reject, target, reason),
                 ctx,
             );
-            self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
+            self.mir.emit(ReturnOp::new(ctx, Vec::new()), ctx);
         }
-        self.switch_to(next);
+        self.mir.switch_to(next);
         Ok(())
     }
 
@@ -79,12 +81,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             Settler::Resolve(plan) => {
                 self.check_resolution(ctx, promise, value)?;
                 let claimed = self.intrinsic(ctx, Intrinsic::PromiseClaim, vec![promise]);
-                let resolve = self.new_block(ctx, "resolve");
-                let done = self.new_block(ctx, "already_resolved");
-                self.branch(ctx, claimed, resolve, done);
-                self.switch_to(done);
-                self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
-                self.switch_to(resolve);
+                let resolve = self.mir.new_block(ctx, "resolve");
+                let done = self.mir.new_block(ctx, "already_resolved");
+                self.mir.branch(ctx, claimed, resolve, done);
+                self.mir.switch_to(done);
+                self.mir.emit(ReturnOp::new(ctx, Vec::new()), ctx);
+                self.mir.switch_to(resolve);
                 let input = if let Settlement::Thenable(target) = plan {
                     let source = self.assimilate(ctx, target, value, Some(promise))?;
                     self.coerce_promise(ctx, source, settled, Adoption::Observe)?
@@ -94,8 +96,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (SettleKind::Fulfill, input)
             }
         };
-        self.emit(PromiseSettleOp::new(ctx, kind, promise, value), ctx);
-        self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
+        self.mir
+            .emit(PromiseSettleOp::new(ctx, kind, promise, value), ctx);
+        self.mir.emit(ReturnOp::new(ctx, Vec::new()), ctx);
         Ok(())
     }
 
@@ -125,8 +128,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let callable = if boxed {
                 let tag = self.type_of(ctx, value)?;
-                let function = self.string(ctx, "function");
-                self.compare(ctx, CompareKind::Eq, tag, function)
+                let function = self.mir.string(ctx, "function");
+                self.mir.compare(ctx, CompareKind::Eq, tag, function)
             } else {
                 self.truthy(ctx, value)?
             };
@@ -139,18 +142,22 @@ impl<'s> FunctionBuilder<'s, '_> {
             .ok_or_else(|| internal!("expected a promise type"))?
             .deref(ctx)
             .value();
-        let promise = self.emit_value(PromisePendingOp::new(ctx, settled), ctx);
+        let promise = self
+            .mir
+            .emit_value(PromisePendingOp::new(ctx, settled), ctx);
         let mut inputs = Vec::new();
         for handle in handles.into_iter().flatten() {
             let identity = match handle {
                 FunctionValue::Typed(identity) => identity,
                 FunctionValue::Boxed(arm) => {
-                    let (_, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
+                    let (_, dispatch) = self.definitions.plan.instances.boxed_arm(arm)?;
                     dispatch.identity
                 }
             };
             let record = self.shapes.environment(identity)?.record;
-            let capture = self.emit_value(AllocOp::new(ctx, record, vec![promise]), ctx);
+            let capture = self
+                .mir
+                .emit_value(AllocOp::new(ctx, record, vec![promise]), ctx);
             inputs.push(match handle {
                 FunctionValue::Typed(_) => {
                     self.function_value(ctx, identity, Some(capture), None)?
@@ -162,15 +169,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
             b.invoke(ctx, executor, value, None, Values(&inputs))
         })?;
-        let done = self.new_block(ctx, "executor_done");
-        self.jump(ctx, done);
+        let done = self.mir.new_block(ctx, "executor_done");
+        self.mir.jump(ctx, done);
         let reason = self.catch_exception(ctx, handler);
-        self.emit(
+        self.mir.emit(
             PromiseSettleOp::new(ctx, perry_mir::SettleKind::Reject, promise, reason),
             ctx,
         );
-        self.jump(ctx, done);
-        self.switch_to(done);
+        self.mir.jump(ctx, done);
+        self.mir.switch_to(done);
         Ok(promise)
     }
 
@@ -189,54 +196,52 @@ impl<'s> FunctionBuilder<'s, '_> {
         if source == desired && action != Adoption::Resolve {
             return Ok(promise);
         }
-        let key = (source, target, action);
-        let name = if let Some(name) = self.shapes.promise_coercions.get(&key) {
-            name.clone()
-        } else {
-            let mut index = self.shapes.promise_coercions.len();
-            let name = loop {
-                let candidate = format!("perry_promise_coerce_{index}");
-                if !self.shapes.has_function(&candidate)
-                    && self
-                        .shapes
-                        .promise_coercions
-                        .values()
-                        .all(|other| other.as_ref() != candidate)
+        let name = match self.wrappers.reserve(
+            self.definitions,
+            Wrapper::Promise {
+                source,
+                target,
+                action,
+            },
+        )? {
+            Definition::Reuse(name) => name,
+            Definition::Emit(name) => {
+                let fn_ty = FunctionType::get(ctx, vec![source], vec![target]);
+                let func = FuncOp::new(ctx, name.clone(), fn_ty);
+                set_async(ctx, &func);
                 {
-                    break identifier(&candidate)?;
+                    let mut b = FunctionBuilder::new(
+                        ctx,
+                        &func,
+                        None,
+                        self.definitions,
+                        self.shapes,
+                        self.wrappers,
+                        self.bindings,
+                    );
+                    let arg = func.get_entry_block(ctx).deref(ctx).get_argument(0);
+                    if action == Adoption::Resolve {
+                        b.defer_observation(ctx)?;
+                    }
+                    let awaited = b.mir.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
+                    let fitted = match action {
+                        Adoption::Import => b.boundary_fit(ctx, awaited, target, Side::Guest)?,
+                        _ => b.fit(ctx, awaited, target)?,
+                    };
+                    b.mir.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
                 }
-                index += 1;
-            };
-            let fn_ty = FunctionType::get(ctx, vec![source], vec![target]);
-            let func = FuncOp::new(ctx, name.clone(), fn_ty);
-            set_async(ctx, &func);
-            {
-                let mut b = FunctionBuilder::new(ctx, &func, None, self.signatures, self.shapes);
-                let arg = func.get_entry_block(ctx).deref(ctx).get_argument(0);
-                if action == Adoption::Resolve {
-                    b.defer_observation(ctx)?;
-                }
-                let awaited = b.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
-                let fitted = match action {
-                    Adoption::Import => b.boundary_fit(ctx, awaited, target, Side::Guest)?,
-                    _ => b.fit(ctx, awaited, target)?,
-                };
-                b.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
+                self.wrappers.define(ctx, func);
+                name
             }
-            self.shapes
-                .module
-                .append_operation(ctx, func.get_operation(), 0);
-            self.shapes.promise_coercions.insert(key, name.clone());
-            name
         };
         let op = AsyncCallOp::new(ctx, name, vec![promise], target);
-        Ok(self.emit_value(op, ctx))
+        Ok(self.mir.emit_value(op, ctx))
     }
 
     /// The thenable job registers a reaction even when the thenable is a native promise.
     pub(super) fn defer_observation(&mut self, ctx: &mut Context) -> Result<()> {
-        let zero = self.boolean(ctx, false);
-        let ready = self.emit_value(PromiseResolvedOp::new(ctx, zero), ctx);
+        let zero = self.mir.boolean(ctx, false);
+        let ready = self.mir.emit_value(PromiseResolvedOp::new(ctx, zero), ctx);
         self.adopt(ctx, ready)?;
         Ok(())
     }
@@ -244,12 +249,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn as_promise_value(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = value.get_type(ctx);
         let Some(promise) = perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty)) else {
-            return Ok(self.emit_value(PromiseResolvedOp::new(ctx, value), ctx));
+            return Ok(self.mir.emit_value(PromiseResolvedOp::new(ctx, value), ctx));
         };
         let Some(states) = absence(ctx, ty) else {
             return Ok(value);
         };
-        let settled = super::coerce::admitting(ctx, promise.deref(ctx).value(), states);
+        let settled = super::carriers::admitting(ctx, promise.deref(ctx).value(), states);
         let target = PromiseType::get(ctx, settled).into();
         self.map_present(
             ctx,
@@ -257,7 +262,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             target,
             |b, ctx, state| {
                 let item = b.absent_literal(ctx, state, Some(settled))?;
-                Ok(b.emit_value(PromiseResolvedOp::new(ctx, item), ctx))
+                Ok(b.mir.emit_value(PromiseResolvedOp::new(ctx, item), ctx))
             },
             |b, ctx, promise| b.fit(ctx, promise, target),
         )
@@ -271,7 +276,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let value = self.as_promise_value(ctx, value)?;
             let op = AwaitOp::new(ctx, value).to_diag(ctx)?;
-            Ok(self.emit_value(op, ctx))
+            Ok(self.mir.emit_value(op, ctx))
         } else {
             Ok(value)
         }

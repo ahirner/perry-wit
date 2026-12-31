@@ -53,7 +53,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         arm: BoxedId,
         env: Option<FuncIdentity>,
     ) -> Result<Value> {
-        let spec = self.shapes.specialization;
+        let spec = self.definitions.plan;
         let (_, dispatch) = spec.instances.boxed_arm(arm)?;
         let template = &spec.templates[dispatch.identity.template];
         if matches!(template.kind, TemplateKind::Builtin(_)) {
@@ -84,10 +84,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let BodyOwner::Function(id) = self.frame.owner else {
             return Ok(None);
         };
-        let Some(function) = self.signatures.named.get(&id).and_then(Signature::source) else {
+        let Some(function) = self.definitions.named.get(&id).and_then(Signature::source) else {
             return Ok(None);
         };
-        let spec = self.shapes.specialization;
+        let spec = self.definitions.plan;
         let name = &spec.templates[function.template].name;
         let call = match (perry_input::names::runtime_member(name), args) {
             (Some("openWithMethod" | "getIterator"), []) => IteratorCall::Open,
@@ -131,8 +131,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             },
             |b, ctx| {
-                let packed =
-                    b.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), args), ctx);
+                let packed = b
+                    .mir
+                    .emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), args), ctx);
                 b.dispatch_packed(ctx, callee, packed, Invocation::Call(Some(receiver)))
             },
         )
@@ -140,7 +141,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn builtin_slot(&mut self, ctx: &mut Context, arm: BoxedId) -> Result<Value> {
-        self.named_global_slot(
+        self.mir.named_global_slot(
             ctx,
             format!("builtin_{}", arm.index()),
             JsonType::get(ctx).into(),
@@ -153,7 +154,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         id: BoxedId,
         builtin: &Builtin,
     ) -> Result<Value> {
-        let spec = self.shapes.specialization;
+        let spec = self.definitions.plan;
         let kind = if builtin.home == Home::Global {
             let (_, arm) = spec.instances.boxed_arm(id)?;
             let call = match arm.link {
@@ -175,13 +176,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             || IteratorCall::builtin(builtin).is_some()
         {
             let slot = self.builtin_slot(ctx, id)?;
-            self.store(ctx, slot, value);
+            self.mir.store(ctx, slot, value);
         }
         Ok(value)
     }
 
     pub(super) fn initialize_function_meta(&mut self, ctx: &mut Context) {
-        let spec = self.shapes.specialization;
+        let spec = self.definitions.plan;
         if !spec.installs_function_meta() {
             return;
         }
@@ -204,12 +205,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             entry(length, &view.js_name)
         });
         let meta = perry_mir::CallableMeta(std::iter::once(entry(0, "")).chain(arms).collect());
-        self.emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
+        self.mir
+            .emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
     }
 
     pub(super) fn load_initialized(&mut self, ctx: &mut Context, slot: Value) -> Result<Value> {
         let load = perry_mir::GlobalLoadOp::initialized(ctx, slot).to_diag(ctx)?;
-        Ok(self.emit_value(load, ctx))
+        Ok(self.mir.emit_value(load, ctx))
     }
 
     pub(super) fn cached_json(
@@ -219,8 +221,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         create: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
     ) -> Result<Value> {
         let ty = JsonType::get(ctx).into();
-        let slot = self.named_global_slot(ctx, name, ty)?;
-        let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
+        let slot = self.mir.named_global_slot(ctx, name, ty)?;
+        let ready = self
+            .mir
+            .emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
         self.choose(
             ctx,
             ty,
@@ -228,31 +232,33 @@ impl<'s> FunctionBuilder<'s, '_> {
             |b, ctx| b.load_initialized(ctx, slot),
             |b, ctx| {
                 let value = create(b, ctx)?;
-                b.store(ctx, slot, value);
+                b.mir.store(ctx, slot, value);
                 Ok(value)
             },
         )
     }
 
     pub(super) fn initialize_builtins(&mut self, ctx: &mut Context) -> Result<()> {
-        if !self.shapes.specialization.initializes_builtins() {
+        if !self.definitions.plan.initializes_builtins() {
             return Ok(());
         }
-        let slot = self.named_global_slot(
+        let slot = self.mir.named_global_slot(
             ctx,
             "intrinsic_prototypes".into(),
             JsonType::get(ctx).into(),
         )?;
-        let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
-        let install = self.new_block(ctx, "install_builtins");
-        let done = self.new_block(ctx, "builtins_ready");
-        self.branch(ctx, ready, done, install);
-        self.switch_to(install);
+        let ready = self
+            .mir
+            .emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
+        let install = self.mir.new_block(ctx, "install_builtins");
+        let done = self.mir.new_block(ctx, "builtins_ready");
+        self.mir.branch(ctx, ready, done, install);
+        self.mir.switch_to(install);
         let registry = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         self.install_builtins(ctx, registry)?;
-        self.store(ctx, slot, registry);
-        self.jump(ctx, done);
-        self.switch_to(done);
+        self.mir.store(ctx, slot, registry);
+        self.mir.jump(ctx, done);
+        self.mir.switch_to(done);
         Ok(())
     }
 
@@ -266,15 +272,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         if home == Home::Global || home.is_static() {
             return statics.get(home.name()).copied();
         }
-        let name = self.string(ctx, home.name());
+        let name = self.mir.string(ctx, home.name());
         Some(self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]))
     }
 
     fn install_builtins(&mut self, ctx: &mut Context, registry: Value) -> Result<()> {
-        let spec = self.shapes.specialization;
+        let spec = self.definitions.plan;
         let global = self.intrinsic(ctx, Intrinsic::JsonInstallPrototypes, vec![registry]);
-        let slot = self.named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
-        self.store(ctx, slot, global);
+        let slot = self
+            .mir
+            .named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
+        self.mir.store(ctx, slot, global);
         let mut install_to_string_tags = spec.flags.observes(Observation::ToStringTag);
         let mut typed_array_tag_getter = None;
         let mut statics = std::collections::HashMap::from([(Home::Global.name(), global)]);
@@ -287,7 +295,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 continue;
             }
-            let key = self.string(ctx, home.name());
+            let key = self.mir.string(ctx, home.name());
             let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
             self.define_member(ctx, global, key, object, None, 0);
             statics.insert(home.name(), object);
@@ -312,7 +320,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 value
             } else if let Some(number) = builtin.data().and_then(Constant::number) {
-                self.number(ctx, number)
+                self.mir.number(ctx, number)
             } else {
                 absent
             };
@@ -328,11 +336,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             for (home, key) in builtin.properties() {
                 let object = if key == BuiltinKey::Name("constructor") {
-                    let name = self.string(ctx, builtin.key.name());
+                    let name = self.mir.string(ctx, builtin.key.name());
                     let prototype =
                         self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
                     if arm.is_some() {
-                        let key = self.string(ctx, "prototype");
+                        let key = self.mir.string(ctx, "prototype");
                         self.define_member(
                             ctx,
                             value,
@@ -352,7 +360,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     BuiltinKey::Symbol(symbol) | BuiltinKey::SymbolGetter(symbol) => {
                         self.well_known_symbol(ctx, symbol)?
                     }
-                    key => self.string(ctx, key.name()),
+                    key => self.mir.string(ctx, key.name()),
                 };
                 let accessor = perry_mir::property_flags::ACCESSOR;
                 let (value, setter, flags) = match (key, builtin.data()) {
@@ -386,7 +394,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let Some(proto) = self.builtin_object(ctx, home, &statics) else {
                     continue;
                 };
-                let tag = self.string(ctx, home.name().trim_matches('%'));
+                let tag = self.mir.string(ctx, home.name().trim_matches('%'));
                 self.define_member(
                     ctx,
                     proto,
@@ -401,15 +409,18 @@ impl<'s> FunctionBuilder<'s, '_> {
             .runtime_target(Runtime::InstallObjectAccessors)
             .is_some()
         {
-            let name = self.string(ctx, Home::ObjectPrototype.name());
+            let name = self.mir.string(ctx, Home::ObjectPrototype.name());
             let holder = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
             self.runtime_call(ctx, Runtime::InstallObjectAccessors, &[holder])?;
         }
         // A global slot keeps the pair alive; the runtime holds the same pointer.
         if let Some(pair) = self.runtime_call(ctx, Runtime::StackAccessors, &[])? {
-            let slot =
-                self.named_global_slot(ctx, "error_stack_accessors".into(), pair.get_type(ctx))?;
-            self.store(ctx, slot, pair);
+            let slot = self.mir.named_global_slot(
+                ctx,
+                "error_stack_accessors".into(),
+                pair.get_type(ctx),
+            )?;
+            self.mir.store(ctx, slot, pair);
             self.intrinsic_void(ctx, VoidIntrinsic::JsonInstallStackAccessors, vec![pair]);
         }
         // Programs run as under `node --frozen-intrinsics`, so compiled code may assume every
@@ -442,16 +453,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         packed: Value,
         index: usize,
     ) -> Result<Value> {
-        let index = self.i32(ctx, index as u64);
+        let index = self.mir.i32(ctx, index as u64);
         let read = ArrayGetOp::new(ctx, packed, index).to_diag(ctx)?;
-        let item = self.emit_value(read, ctx);
+        let item = self.mir.emit_value(read, ctx);
         self.box_json(ctx, item)
     }
 
     fn write_resume_cell(&mut self, ctx: &mut Context, cell: Value, value: Value) -> Result<()> {
         let ty = self.record_field(ctx, cell, "v")?.get_type(ctx);
         let value = self.fit(ctx, value, ty)?;
-        self.emit(FieldSetOp::private(ctx, cell, "v".into(), value), ctx);
+        self.mir
+            .emit(FieldSetOp::private(ctx, cell, "v".into(), value), ctx);
         Ok(())
     }
 
@@ -465,40 +477,40 @@ impl<'s> FunctionBuilder<'s, '_> {
         let [state, done, sent, executing] = cells;
         let running = self.record_field(ctx, executing, "v")?;
         let running = self.truthy(ctx, running)?;
-        let ready = self.new_block(ctx, "ready");
-        self.branch(ctx, running, request.reentry, ready);
-        self.switch_to(ready);
+        let ready = self.mir.new_block(ctx, "ready");
+        self.mir.branch(ctx, running, request.reentry, ready);
+        self.mir.switch_to(ready);
         let next = request.next;
-        let completed = self.new_block(ctx, "completed");
-        let resume = self.new_block(ctx, "resume");
-        let check = self.new_block(ctx, "check_resume");
+        let completed = self.mir.new_block(ctx, "completed");
+        let resume = self.mir.new_block(ctx, "resume");
+        let check = self.mir.new_block(ctx, "check_resume");
         let ended = self.record_field(ctx, done, "v")?;
         let ended = self.truthy(ctx, ended)?;
-        self.branch(ctx, ended, completed, check);
-        self.switch_to(check);
+        self.mir.branch(ctx, ended, completed, check);
+        self.mir.switch_to(check);
         if next_only {
-            self.branch(ctx, next, resume, completed);
+            self.mir.branch(ctx, next, resume, completed);
         } else {
-            let abrupt = self.new_block(ctx, "abrupt");
-            self.branch(ctx, next, resume, abrupt);
-            self.switch_to(abrupt);
+            let abrupt = self.mir.new_block(ctx, "abrupt");
+            self.mir.branch(ctx, next, resume, abrupt);
+            self.mir.switch_to(abrupt);
             let state = self.record_field(ctx, state, "v")?;
             let state = self.require_number(ctx, state)?;
-            let zero = self.number(ctx, 0.0);
-            let initial = self.compare(ctx, CompareKind::Eq, state, zero);
-            self.branch(ctx, initial, completed, resume);
+            let zero = self.mir.number(ctx, 0.0);
+            let initial = self.mir.compare(ctx, CompareKind::Eq, state, zero);
+            self.mir.branch(ctx, initial, completed, resume);
         }
-        self.switch_to(completed);
-        let yes = self.boolean(ctx, true);
+        self.mir.switch_to(completed);
+        let yes = self.mir.boolean(ctx, true);
         self.write_resume_cell(ctx, done, yes)?;
-        self.jump(ctx, request.complete);
-        self.switch_to(resume);
-        let yes = self.boolean(ctx, true);
+        self.mir.jump(ctx, request.complete);
+        self.mir.switch_to(resume);
+        let yes = self.mir.boolean(ctx, true);
         self.write_resume_cell(ctx, executing, yes)?;
-        let body = self.enter_case(ctx, next);
+        let body = self.mir.enter_case(ctx, next);
         self.write_resume_cell(ctx, sent, request.argument)?;
-        self.jump(ctx, body);
-        self.switch_to(body);
+        self.mir.jump(ctx, body);
+        self.mir.switch_to(body);
         Ok(())
     }
 
@@ -523,17 +535,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         let &[callee, index, mode, arg] = args else {
             bail_internal!("invalid generator resume signature");
         };
-        let spec = self.shapes.specialization;
-        let next = self.number(ctx, f64::from(GeneratorRequest::Next as i32));
-        let next = self.compare(ctx, CompareKind::Eq, mode, next);
-        let entry = self.block;
+        let spec = self.definitions.plan;
+        let next = self
+            .mir
+            .number(ctx, f64::from(GeneratorRequest::Next as i32));
+        let next = self.mir.compare(ctx, CompareKind::Eq, mode, next);
+        let entry = self.mir.block;
         let request = Resume {
             next,
             argument: arg,
-            reentry: self.new_block(ctx, "reentry"),
-            complete: self.new_block(ctx, "complete"),
+            reentry: self.mir.new_block(ctx, "reentry"),
+            complete: self.mir.new_block(ctx, "complete"),
         };
-        let invalid = self.new_block(ctx, "invalid_generator");
+        let invalid = self.mir.new_block(ctx, "invalid_generator");
         let mut targets = vec![invalid];
         for arm in spec.instances.boxed.values() {
             let view = &spec.templates[arm.identity.template];
@@ -541,12 +555,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 targets.push(invalid);
                 continue;
             };
-            let block = self.new_block(ctx, "resume_generator");
+            let block = self.mir.new_block(ctx, "resume_generator");
             targets.push(block);
-            self.switch_to(block);
+            self.mir.switch_to(block);
             self.runtime_arm = Some(arm.target);
             let layout = self.shapes.environment(arm.identity)?;
-            let env = self.emit_value(
+            let env = self.mir.emit_value(
                 perry_mir::CallableEnvironmentOp::new(ctx, callee, layout.record.into()),
                 ctx,
             );
@@ -559,35 +573,38 @@ impl<'s> FunctionBuilder<'s, '_> {
                 *slot = self.capture_field(ctx, env, position)?;
             }
             self.enter_generator(ctx, cells, request, view.next_only())?;
-            let signature = self.signatures.solved.instance(arm.target)?;
+            let signature = self.definitions.solved.instance(arm.target)?;
             let inputs = std::iter::once(env)
                 .chain((!view.next_only()).then_some(mode))
                 .chain([arg]);
             let result = self.call_values(ctx, signature, inputs)?;
-            if !self.terminated(ctx) {
+            if !self.mir.terminated(ctx) {
                 let result = match result {
                     Some(result) => self.box_json(ctx, result)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                let no = self.boolean(ctx, false);
+                let no = self.mir.boolean(ctx, false);
                 self.write_resume_cell(ctx, cells[3], no)?;
-                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+                self.mir.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
         self.runtime_arm = None;
-        self.switch_to(entry);
-        self.emit(perry_mir::BrTableOp::new(ctx, index, targets, invalid), ctx);
-        self.switch_to(invalid);
+        self.mir.switch_to(entry);
+        self.mir
+            .emit(perry_mir::BrTableOp::new(ctx, index, targets, invalid), ctx);
+        self.mir.switch_to(invalid);
         self.raise_non_callable(ctx);
-        self.switch_to(request.reentry);
+        self.mir.switch_to(request.reentry);
         self.raise_error(ctx, ErrorKind::TypeError, "Generator is already executing");
-        self.switch_to(request.complete);
-        let throw = self.number(ctx, f64::from(GeneratorRequest::Throw as i32));
-        let throws = self.compare(ctx, CompareKind::Eq, mode, throw);
-        let returns = self.enter_case(ctx, throws);
+        self.mir.switch_to(request.complete);
+        let throw = self
+            .mir
+            .number(ctx, f64::from(GeneratorRequest::Throw as i32));
+        let throws = self.mir.compare(ctx, CompareKind::Eq, mode, throw);
+        let returns = self.mir.enter_case(ctx, throws);
         let reason = self.rejection_reason(ctx, arg, None)?;
         self.raise_reason(ctx, reason);
-        self.switch_to(returns);
+        self.mir.switch_to(returns);
         let value = self.choose(
             ctx,
             arg.get_type(ctx),
@@ -595,9 +612,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             |_, _| Ok(arg),
         )?;
-        let yes = self.boolean(ctx, true);
+        let yes = self.mir.boolean(ctx, true);
         let result = self.intrinsic(ctx, Intrinsic::JsonIteratorResult, vec![value, yes]);
-        self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+        self.mir.emit(ReturnOp::new(ctx, vec![result]), ctx);
         Ok(())
     }
 
@@ -607,43 +624,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         receiver: Value,
         (home, key): (Home, BuiltinKey),
     ) -> Result<()> {
-        let accepted = self.new_block(ctx, "receiver");
-        let rejected = self.new_block(ctx, "incompatible_receiver");
+        let accepted = self.mir.new_block(ctx, "receiver");
+        let rejected = self.mir.new_block(ctx, "incompatible_receiver");
         if home == Home::TypedArrayPrototype {
             let valid = self.intrinsic(ctx, Intrinsic::JsonIsTypedArray, vec![receiver]);
-            self.branch(ctx, valid, accepted, rejected);
-            self.switch_to(rejected);
+            self.mir.branch(ctx, valid, accepted, rejected);
+            self.mir.switch_to(rejected);
             self.raise_error(ctx, ErrorKind::TypeError, "this is not a typed array.");
         } else {
-            let brand = self.string(ctx, home.name());
+            let brand = self.mir.string(ctx, home.name());
             let valid = self.intrinsic(ctx, Intrinsic::JsonHasBrand, vec![receiver, brand]);
-            self.branch(ctx, valid, accepted, rejected);
-            self.switch_to(rejected);
+            self.mir.branch(ctx, valid, accepted, rejected);
+            self.mir.switch_to(rejected);
             let get = if matches!(key, BuiltinKey::Getter(_)) {
                 "get "
             } else {
                 ""
             };
-            let member = self.string(
+            let member = self.mir.string(
                 ctx,
                 &format!("{get}{}.prototype.{}", home.name(), key.name()),
             );
             self.runtime_call(ctx, Runtime::IncompatibleReceiver, &[receiver, member])?;
         }
-        if !self.terminated(ctx) {
+        if !self.mir.terminated(ctx) {
             let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-            self.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
+            self.mir.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
         }
-        self.switch_to(accepted);
+        self.mir.switch_to(accepted);
         Ok(())
     }
 
     pub(super) fn boxed_dispatch(&mut self, ctx: &mut Context, args: &[Value]) -> Result<()> {
-        let arms = &self.shapes.specialization.instances.boxed;
+        let arms = &self.definitions.plan.instances.boxed;
         let &[callee, this, packed, construct] = args else {
             bail_internal!("invalid boxed dispatcher signature");
         };
-        let (callee, this, packed) = if self.shapes.specialization.builtins.iter().any(|entry| {
+        let (callee, this, packed) = if self.definitions.plan.builtins.iter().any(|entry| {
             entry.arm.is_some()
                 && entry.builtin.action == BoxedBuiltin::Script(perry_input::builtin::FUNCTION_BIND)
         }) {
@@ -659,25 +676,25 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (callee, this, packed)
         };
-        let argc = self.array_length(ctx, packed);
+        let argc = self.mir.array_length(ctx, packed);
         let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, construct]);
-        let entry = self.block;
+        let entry = self.mir.block;
         let mut targets = Vec::with_capacity(arms.len() + 1);
-        let empty = self.new_block(ctx, "function_prototype");
-        self.switch_to(empty);
+        let empty = self.mir.new_block(ctx, "function_prototype");
+        self.mir.switch_to(empty);
         let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        self.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
+        self.mir.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
         targets.push(empty);
         let mut frame = None;
         for &arm in arms.values() {
-            let view = &self.shapes.specialization.templates[arm.identity.template];
+            let view = &self.definitions.plan.templates[arm.identity.template];
             if view.generator_controls.is_some() {
-                targets.push(*frame.get_or_insert_with(|| self.new_block(ctx, "boxed_resume")));
+                targets.push(*frame.get_or_insert_with(|| self.mir.new_block(ctx, "boxed_resume")));
                 continue;
             }
-            let block = self.new_block(ctx, "boxed_arm");
+            let block = self.mir.new_block(ctx, "boxed_arm");
             targets.push(block);
-            self.switch_to(block);
+            self.mir.switch_to(block);
             if let TemplateKind::Builtin(builtin) = view.kind
                 && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
@@ -685,17 +702,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.boxed_builtin(ctx, builtin, this, packed);
                 self.runtime_arm = None;
                 let result = self.box_json(ctx, value?)?;
-                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+                self.mir.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
             self.runtime_arm = Some(arm.target);
             let mut values = Vec::new();
             if let Some(ty) = self.shapes.callable_environment(arm.identity) {
                 values.push(
-                    self.emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
+                    self.mir
+                        .emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
                 );
             }
-            let signature = self.signatures.solved.instance(arm.target)?;
+            let signature = self.definitions.solved.instance(arm.target)?;
             if let TemplateKind::Builtin(builtin) = view.kind
                 && let Some(home) = builtin.receiver()
             {
@@ -713,7 +731,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             let prefix = values.len();
             for param in signature.params.iter().skip(prefix) {
-                if let program::Parameter::Arguments(_, usage) = param.origin {
+                if let signature::Parameter::Arguments(_, usage) = param.origin {
                     values.push(match usage {
                         ArgumentsUse::Count(_) => argc,
                         ArgumentsUse::Object(_) => self.argument_object(ctx, packed)?,
@@ -722,7 +740,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 if param.class_capture() {
                     let env = self.function_environment(ctx, callee);
-                    let value = if let program::Parameter::Capture(_, index) = param.origin {
+                    let value = if let signature::Parameter::Capture(_, index) = param.origin {
                         self.json_get(ctx, env, &index.to_string())
                     } else {
                         env
@@ -735,7 +753,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
-                    let pos = self.number(ctx, index as f64);
+                    let pos = self.mir.number(ctx, index as f64);
                     let items = self.slice_between(ctx, packed, pos, argc, Some(element))?;
                     self.fit(ctx, items, param.binding.carrier)?
                 } else {
@@ -745,35 +763,36 @@ impl<'s> FunctionBuilder<'s, '_> {
                 values.push(value);
             }
             let result = self.emit_signature_call(ctx, signature, values, None)?;
-            if !self.terminated(ctx) {
+            if !self.mir.terminated(ctx) {
                 let result = match result {
                     Some(value) => self.box_json(ctx, value)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+                self.mir.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
         self.runtime_arm = None;
         if let Some(frame) = frame {
-            self.switch_to(frame);
+            self.mir.switch_to(frame);
             let mode = self.packed_argument(ctx, packed, 0)?;
             let number = FP64Type::get(ctx).into();
             let mode = self.decode_json(ctx, mode, number)?;
             // The private resume ABI supplies an i32 operation even through the async queue.
             let request = IntegerType::get(ctx, 32, Signedness::Signed);
-            let mode = self.wrap_integer(ctx, mode, request, number);
+            let mode = self.mir.wrap_integer(ctx, mode, request, number);
             let arg = self.packed_argument(ctx, packed, 1)?;
             let resume = self
-                .signatures
+                .definitions
                 .solved
                 .helper(crate::engine::decisions::HelperId::Resume)?;
             let value = self.call_resume(ctx, resume, callee, index, mode, arg)?;
-            self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+            self.mir.emit(ReturnOp::new(ctx, vec![value]), ctx);
         }
-        let default = self.new_block(ctx, "invalid_callee");
-        self.switch_to(entry);
-        self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);
-        self.switch_to(default);
+        let default = self.mir.new_block(ctx, "invalid_callee");
+        self.mir.switch_to(entry);
+        self.mir
+            .emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);
+        self.mir.switch_to(default);
         self.raise_non_callable(ctx);
         Ok(())
     }
@@ -782,10 +801,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         dispatch: crate::engine::decisions::Dispatcher,
-        parameters: program::CallParameters<'_, '_>,
+        parameters: signature::CallParameters<'_, '_>,
         args: &[Value],
     ) -> Result<()> {
-        let plans = &self.shapes.specialization.instances;
+        let plans = &self.definitions.plan.instances;
         let arms = &plans.dispatch_arms[dispatch.arms];
         let (&callee, args) = args
             .split_first()
@@ -828,9 +847,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         if self.is_optional(ctx, callee) {
             let absent = self.absence_match(ctx, callee, Absence::Both)?;
-            let next = self.enter_case(ctx, absent);
+            let next = self.mir.enter_case(ctx, absent);
             self.raise_non_callable(ctx);
-            self.switch_to(next);
+            self.mir.switch_to(next);
         }
         let callee = self.defined(ctx, callee)?;
         let mut arms = arms.iter().peekable();
@@ -846,7 +865,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .map(|pos| start + pos)
                     .zip(args.iter().copied()),
             );
-            let signature = self.signatures.solved.instance(arm.target)?;
+            let signature = self.definitions.solved.instance(arm.target)?;
             let values = self.bind_arguments(ctx, signature, 0, inputs, [], Some(forwarded))?;
             let value = self.emit_signature_call(ctx, signature, values, None)?;
             let result = value.map(|value| self.adopt(ctx, value)).transpose()?;
@@ -854,9 +873,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (Some(binding), Some(value)) => vec![self.fit_binding(ctx, value, binding)?],
                 _ => self.implicit_results(ctx),
             };
-            self.emit(ReturnOp::new(ctx, values), ctx);
+            self.mir.emit(ReturnOp::new(ctx, values), ctx);
             if let Some(next) = next {
-                self.switch_to(next);
+                self.mir.switch_to(next);
             }
         }
         Ok(())
@@ -867,7 +886,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn never_value(&mut self, ctx: &mut Context) -> Value {
-        self.emit_value(UndefOp::new(ctx, NeverType::get(ctx).into()), ctx)
+        self.mir
+            .emit_value(UndefOp::new(ctx, NeverType::get(ctx).into()), ctx)
     }
 
     pub(super) fn function_value(
@@ -878,10 +898,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         let tag = func_tag(identity);
-        let payload = payload.unwrap_or_else(|| self.boolean(ctx, true));
+        let payload = payload.unwrap_or_else(|| self.mir.boolean(ctx, true));
         let fields = vec![(tag, payload.get_type(ctx))];
         let record = (self.shapes).mir_record(ctx, RecordKind::Callable, fields)?;
-        let value = self.emit_value(AllocOp::new(ctx, record, vec![payload]), ctx);
+        let value = self
+            .mir
+            .emit_value(AllocOp::new(ctx, record, vec![payload]), ctx);
         match expected.filter(|&ty| {
             perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))
                 .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Callable)
@@ -901,8 +923,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let field = func_tag(identity);
         let next = if guarded {
             let present = FieldPresentOp::new(ctx, callee, field.clone()).to_diag(ctx)?;
-            let test = self.emit_value(present, ctx);
-            Some(self.enter_case(ctx, test))
+            let test = self.mir.emit_value(present, ctx);
+            Some(self.mir.enter_case(ctx, test))
         } else {
             None
         };

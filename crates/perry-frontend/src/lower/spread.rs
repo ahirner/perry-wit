@@ -6,7 +6,7 @@ use perry_mir::StringType;
 impl<'s> FunctionBuilder<'s, '_> {
     /// `[...text]` and `Array.from(text)`: one string per Unicode scalar value.
     pub(crate) fn string_characters(&mut self, ctx: &mut Context, text: Value) -> Value {
-        let empty = self.string(ctx, "");
+        let empty = self.mir.string(ctx, "");
         self.intrinsic(ctx, Intrinsic::StringSplit, vec![text, empty])
     }
 
@@ -97,20 +97,20 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         if expected.is_some_and(|ty| present_type(ctx, ty).deref(ctx).is::<JsonType>()) {
             let json: TypeHandle = JsonType::get(ctx).into();
-            let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
+            let empty = self.mir.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
             let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
-            let mut length = self.number(ctx, 0.0);
+            let mut length = self.mir.number(ctx, 0.0);
             for item in items {
                 let arg = match item {
                     perry_hir::ArrayElement::Expr(expr) => (expr, false),
                     perry_hir::ArrayElement::Spread(expr) => (expr, true),
                     perry_hir::ArrayElement::Hole => {
-                        let one = self.number(ctx, 1.0);
-                        length = self.binary(ctx, BinaryKind::Add, length, one);
-                        let key = self.string(ctx, "length");
+                        let one = self.mir.number(ctx, 1.0);
+                        length = self.mir.binary(ctx, BinaryKind::Add, length, one);
+                        let key = self.mir.string(ctx, "length");
                         let key = self.box_json(ctx, key)?;
                         let value = self.box_json(ctx, length)?;
-                        let resolve = self.boolean(ctx, false);
+                        let resolve = self.mir.boolean(ctx, false);
                         self.intrinsic(
                             ctx,
                             Intrinsic::JsonPropertyWrite,
@@ -121,9 +121,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let segment = match self.array_argument(ctx, json, arg)? {
                     ArrayOutput::Items(items) => items,
-                    ArrayOutput::Item(value) => {
-                        self.emit_value(ArrayNewOp::new(ctx, json, vec![value]), ctx)
-                    }
+                    ArrayOutput::Item(value) => self
+                        .mir
+                        .emit_value(ArrayNewOp::new(ctx, json, vec![value]), ctx),
                 };
                 length = self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, segment]);
             }
@@ -145,21 +145,26 @@ impl<'s> FunctionBuilder<'s, '_> {
                 perry_hir::ArrayElement::Spread(expr) => (expr, true),
                 perry_hir::ArrayElement::Hole => {
                     let array = *result.get_or_insert_with(|| {
-                        self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx)
+                        self.mir
+                            .emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx)
                     });
-                    let end = self.array_length(ctx, array);
-                    self.emit(perry_mir::ArrayHoleOp::new(ctx, array, end), ctx);
+                    let end = self.mir.array_length(ctx, array);
+                    self.mir
+                        .emit(perry_mir::ArrayHoleOp::new(ctx, array, end), ctx);
                     continue;
                 }
             };
             let segment = match self.array_argument(ctx, element, arg)? {
                 ArrayOutput::Items(items) => items,
-                ArrayOutput::Item(value) => {
-                    self.emit_value(ArrayNewOp::new(ctx, element, vec![value]), ctx)
-                }
+                ArrayOutput::Item(value) => self
+                    .mir
+                    .emit_value(ArrayNewOp::new(ctx, element, vec![value]), ctx),
             };
             let sources = result.into_iter().chain([segment]).collect();
-            result = Some(self.emit_value(ConcatOp::from_sources(ctx, sources), ctx));
+            result = Some(
+                self.mir
+                    .emit_value(ConcatOp::from_sources(ctx, sources), ctx),
+            );
         }
         result.ok_or_else(|| {
             diag!(
@@ -182,8 +187,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 on_value(self, ctx, value)?;
             } else {
                 let source = self.spread_value(ctx, expression, Some(hint))?;
-                let limit = self.array_length(ctx, source);
-                let zero = self.number(ctx, 0.0);
+                let limit = self.mir.array_length(ctx, source);
+                let zero = self.mir.number(ctx, 0.0);
                 self.index_loop(ctx, "spread", zero, limit, |b, ctx, current, _, _| {
                     let value = b.element_at(ctx, source, current)?;
                     on_value(b, ctx, value)

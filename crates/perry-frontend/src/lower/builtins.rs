@@ -15,7 +15,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         cause: &'s Expr,
     ) -> Result<Value> {
         let message = self.error_message(ctx, message)?;
-        let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
+        let error = self
+            .mir
+            .emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
         let cause = self.expression(ctx, cause)?;
         self.intrinsic_void(ctx, VoidIntrinsic::ExceptionSetCause, vec![error, cause]);
         Ok(error)
@@ -32,7 +34,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let error_class = hir_compat::error_class(error_kind)?;
         let message = self.error_message(ctx, message)?;
         let options = self.dynamic_operand(ctx, options)?;
-        let error = self.emit_value(ErrorNewOp::new(ctx, error_class, message), ctx);
+        let error = self
+            .mir
+            .emit_value(ErrorNewOp::new(ctx, error_class, message), ctx);
         self.intrinsic_void(ctx, VoidIntrinsic::ExceptionCauseFrom, vec![error, options]);
         Ok(error)
     }
@@ -73,7 +77,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let dynamic = value.get_type(ctx).deref(ctx).is::<JsonType>()
             || Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Exception);
         if dynamic && let Some(id) = symbol.and_then(|s| s.reflective) {
-            let class = &self.shapes.specialization.bodies.classes[id];
+            let class = &self.definitions.plan.bodies.classes[id];
             let value = self.box_json(ctx, value)?;
             let class = self.class_object(ctx, class)?;
             let prototype = self.json_get(ctx, class, "prototype");
@@ -85,25 +89,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .class_of_type(ctx, value.get_type(ctx))
                 .and_then(|class| crate::source::ClassId::of(class.declaration))
                 == Some(id);
-            return Ok(self.boolean(ctx, matches));
+            return Ok(self.mir.boolean(ctx, matches));
         }
         let statuses = perry_mir::error_statuses(ty.as_bytes());
         if !perry_mir::BuiltinHome::exposed(ty) && ty != "SharedArrayBuffer" && statuses.is_none() {
             bail_unsupported!("instanceof {ty} is not supported yet");
         }
         if let Some(statuses) = statuses
-            && !self.shapes.specialization.initializes_builtins()
+            && !self.definitions.plan.initializes_builtins()
         {
             let test = match kind(ctx, value)? {
                 Kind::Exception => Intrinsic::ExceptionIs,
                 Kind::Json => Intrinsic::JsonExceptionIs,
-                _ => return Ok(self.boolean(ctx, false)),
+                _ => return Ok(self.mir.boolean(ctx, false)),
             };
-            let bits = self.i32(ctx, statuses.into());
+            let bits = self.mir.i32(ctx, statuses.into());
             return Ok(self.intrinsic(ctx, test, vec![value, bits]));
         }
         let value = self.box_json(ctx, value)?;
-        let name = self.string(ctx, ty);
+        let name = self.mir.string(ctx, ty);
         Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![value, name]))
     }
 
@@ -137,21 +141,21 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let number = FP64Type::get(ctx).into();
         if optional_value(ctx, value.get_type(ctx)) == Some(number) {
-            return Ok(self.emit_value(ToNumberOp::new(ctx, value), ctx));
+            return Ok(self.mir.emit_value(ToNumberOp::new(ctx, value), ctx));
         }
         self.map_present(
             ctx,
             value,
             number,
-            |b, ctx, state| Ok(b.number(ctx, state.number())),
+            |b, ctx, state| Ok(b.mir.number(ctx, state.number())),
             |b, ctx, value| match Kind::of(ctx, value.get_type(ctx)) {
                 Some(Kind::Number) => Ok(value),
                 Some(Kind::Boolean) => b.choose(
                     ctx,
                     number,
                     value,
-                    |b, ctx| Ok(b.number(ctx, 1.0)),
-                    |b, ctx| Ok(b.number(ctx, 0.0)),
+                    |b, ctx| Ok(b.mir.number(ctx, 1.0)),
+                    |b, ctx| Ok(b.mir.number(ctx, 0.0)),
                 ),
                 Some(Kind::String) => Ok(b.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])),
                 Some(Kind::BigInt) if conversion == Intrinsic::JsonNumberCall => {
@@ -166,8 +170,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) -> Value {
-        let message = self.string(ctx, msg);
-        let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
+        let message = self.mir.string(ctx, msg);
+        let error = self
+            .mir
+            .emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
         self.raise_reason(ctx, error);
         self.never_value(ctx)
     }
@@ -186,11 +192,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(self.string_operand(ctx, label)?)
         };
         let fatal = match fatal {
-            Expr::Undefined => self.boolean(ctx, false),
+            Expr::Undefined => self.mir.boolean(ctx, false),
             fatal => self.condition(ctx, fatal)?,
         };
         let ignore_bom = match ignore_bom {
-            Expr::Undefined => self.boolean(ctx, false),
+            Expr::Undefined => self.mir.boolean(ctx, false),
             ignore_bom => self.condition(ctx, ignore_bom)?,
         };
         if let Some(label) = label {
@@ -204,19 +210,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut line: Option<Value> = None;
         for arg in args {
             let value = self.expression(ctx, arg)?;
-            let text = self.display_as(ctx, value, crate::lower::coerce::DisplayMode::Console)?;
+            let text = self.display_as(ctx, value, crate::lower::carriers::DisplayMode::Console)?;
             line = Some(match line {
                 None => text,
                 Some(line) => {
-                    let space = self.string(ctx, " ");
-                    let spaced = self.emit_value(ConcatOp::new(ctx, line, space), ctx);
-                    self.emit_value(ConcatOp::new(ctx, spaced, text), ctx)
+                    let space = self.mir.string(ctx, " ");
+                    let spaced = self.mir.emit_value(ConcatOp::new(ctx, line, space), ctx);
+                    self.mir.emit_value(ConcatOp::new(ctx, spaced, text), ctx)
                 }
             });
         }
         Ok(match line {
             Some(line) => line,
-            None => self.string(ctx, ""),
+            None => self.mir.string(ctx, ""),
         })
     }
 }
@@ -239,7 +245,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
         }
         if op == Intrinsic::ParseInt && args.len() == 1 {
-            args.push(self.number(ctx, 0.0));
+            args.push(self.mir.number(ctx, 0.0));
         }
         Ok(match op {
             Intrinsic::MathMin | Intrinsic::MathMax => {
@@ -249,8 +255,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 })
             }
             Intrinsic::MathHypot => {
-                let array =
-                    self.emit_value(ArrayNewOp::new(ctx, FP64Type::get(ctx).into(), args), ctx);
+                let array = self
+                    .mir
+                    .emit_value(ArrayNewOp::new(ctx, FP64Type::get(ctx).into(), args), ctx);
                 self.intrinsic(ctx, op, vec![array])
             }
             _ => self.intrinsic(ctx, op, args),
@@ -258,7 +265,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn extremum_identity(&mut self, ctx: &mut Context, op: Intrinsic) -> Value {
-        self.number(
+        self.mir.number(
             ctx,
             if op == Intrinsic::MathMax {
                 f64::NEG_INFINITY
@@ -277,19 +284,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         match op {
             Intrinsic::MathMin | Intrinsic::MathMax => {
                 let initial = self.extremum_identity(ctx, op);
-                let slot = self.entry_slot(ctx, initial.get_type(ctx));
-                self.store(ctx, slot, initial);
-                let zero = self.number(ctx, 0.0);
-                let len = self.array_length(ctx, array);
+                let slot = self.mir.entry_slot(ctx, initial.get_type(ctx));
+                self.mir.store(ctx, slot, initial);
+                let zero = self.mir.number(ctx, 0.0);
+                let len = self.mir.array_length(ctx, array);
                 self.index_loop(ctx, "extremum", zero, len, |b, ctx, i, _, _| {
                     let item = b.element_at(ctx, array, i)?;
                     let value = b.convert_number(ctx, item, Intrinsic::JsonToNumber)?;
-                    let previous = b.load(ctx, slot)?;
+                    let previous = b.mir.load(ctx, slot)?;
                     let next = b.intrinsic(ctx, op, vec![previous, value]);
-                    b.store(ctx, slot, next);
+                    b.mir.store(ctx, slot, next);
                     Ok(())
                 })?;
-                self.load(ctx, slot)
+                self.mir.load(ctx, slot)
             }
             Intrinsic::MathHypot => {
                 let input = self.iterable_input(ctx, array, None)?;
@@ -316,9 +323,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         receiver: Value,
         first: Value,
     ) -> Result<Value> {
-        let mode = self.number(ctx, f64::from(mode as i32));
+        let mode = self.mir.number(ctx, f64::from(mode as i32));
         if kind == GeneratorKind::Sync {
-            let Some(signature) = self.signatures.solved.generator_resume() else {
+            let Some(signature) = self.definitions.solved.generator_resume() else {
                 return Ok(self.raise_non_callable(ctx));
             };
             let index = self.intrinsic(ctx, Intrinsic::JsonGeneratorIndex, vec![receiver]);
@@ -326,16 +333,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let frame = self.intrinsic(ctx, Intrinsic::JsonGeneratorFrame, vec![receiver]);
         let missing = self.absence_match(ctx, frame, Absence::Undefined)?;
-        let valid = self.enter_case(ctx, missing);
-        let message = self.string(ctx, "AsyncGenerator method called on incompatible receiver");
-        let error = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
-        let rejected = self.emit_value(
+        let valid = self.mir.enter_case(ctx, missing);
+        let message = self
+            .mir
+            .string(ctx, "AsyncGenerator method called on incompatible receiver");
+        let error = self
+            .mir
+            .emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
+        let rejected = self.mir.emit_value(
             PromiseRejectedOp::new(ctx, error, JsonType::get(ctx).into()),
             ctx,
         );
         let value = self.box_json(ctx, rejected)?;
-        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
-        self.switch_to(valid);
+        self.mir.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        self.mir.switch_to(valid);
         let args = self.packed_values(ctx, &[mode, first])?;
         self.dispatch_packed(ctx, frame, args, Invocation::Call(None))
     }
@@ -359,7 +370,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text)?;
-                let subkind = self.i32(ctx, u64::from(perry_mir::iteration::STRING_ITERATOR));
+                let subkind = self
+                    .mir
+                    .i32(ctx, u64::from(perry_mir::iteration::STRING_ITERATOR));
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
             BoxedBuiltin::Resume(kind, mode) => {

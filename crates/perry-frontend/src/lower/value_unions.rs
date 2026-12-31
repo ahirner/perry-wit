@@ -55,7 +55,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Err(NoConsensus::Mixed) => bail_unsupported!("union property needs one value type"),
         };
         drop(variant);
-        let result = crate::lower::coerce::admitting(ctx, result, perry_mir::Absence::Undefined);
+        let result = crate::lower::carriers::admitting(ctx, result, perry_mir::Absence::Undefined);
         let field = self.named_property(ctx, value, field)?;
         self.fit(ctx, field, result)
     }

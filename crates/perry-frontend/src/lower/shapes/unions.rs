@@ -1,7 +1,6 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
 use crate::engine::types::{Layout, Ty, TyKind, UnionFamily, VariantCase, known};
-use crate::lower::collections::CollectionLayout;
 
 impl Shapes<'_, Preparing<'_>> {
     pub(super) fn solved_union(
@@ -31,7 +30,7 @@ impl Shapes<'_, Preparing<'_>> {
             (members, _) => self.union_layout(ctx, members, family, visiting)?,
         };
         Ok(absence.map_or(inner, |states| {
-            super::super::coerce::admitting(ctx, inner, states)
+            super::super::carriers::admitting(ctx, inner, states)
         }))
     }
 

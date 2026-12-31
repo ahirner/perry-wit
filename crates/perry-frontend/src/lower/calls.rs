@@ -2,18 +2,8 @@
 use super::*;
 use crate::engine::decisions::{CallTarget, FunctionTarget};
 use crate::engine::types::{BoxedId, InstanceId};
-use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
-
-pub(super) enum Invocation {
-    Call(Option<Value>),
-    Construct(Value),
-    Super(Value),
-}
-
-pub(super) enum CallArguments<'s, 'v> {
-    Expressions(Arguments<'s>),
-    Values(&'v [Value]),
-}
+use crate::lower::{hir_compat::RuntimeCall, signature::InlineResult};
+use signature::CallArguments;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn invoke(
@@ -76,7 +66,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: FunctionTarget,
         value: Option<Value>,
     ) -> Result<(&'s Signature<'s>, Option<Value>)> {
-        let signature = self.signatures.solved.callee(target)?;
+        let signature = self.definitions.solved.callee(target)?;
         let operand = match (target, value) {
             (FunctionTarget::Direct(_), _) => None,
             (FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed, Some(value)) => Some(value),
@@ -108,7 +98,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let items = (args.iter())
             .map(|&arg| self.box_json(ctx, arg))
             .collect::<Result<_>>()?;
-        Ok(self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), items), ctx))
+        Ok(self
+            .mir
+            .emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), items), ctx))
     }
 
     pub(super) fn dispatch_packed(
@@ -118,9 +110,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         packed: Value,
         invocation: Invocation,
     ) -> Result<Value> {
-        let signature = self.signatures.solved.callee(FunctionTarget::Boxed)?;
+        let signature = self.definitions.solved.callee(FunctionTarget::Boxed)?;
         let construct = !matches!(invocation, Invocation::Call(_));
-        let mode = self.boolean(ctx, construct);
+        let mode = self.mir.boolean(ctx, construct);
         let receiver = match invocation {
             Invocation::Call(Some(value)) | Invocation::Super(value) => {
                 self.box_json(ctx, value)?
@@ -174,12 +166,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some(args) = args.plain() {
             let values = self.dynamic_arguments(ctx, args)?;
-            return Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx));
+            return Ok(self
+                .mir
+                .emit_value(ArrayNewOp::new(ctx, element, values), ctx));
         }
-        let packed = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
+        let packed = self
+            .mir
+            .emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
         self.for_each_spread_arg(ctx, args, element, |b, ctx, value| {
             let value = b.box_json(ctx, value)?;
-            b.emit(ArrayPushOp::new(ctx, packed, value), ctx);
+            b.mir.emit(ArrayPushOp::new(ctx, packed, value), ctx);
             Ok(())
         })?;
         Ok(packed)
@@ -195,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .collect()
     }
     pub(super) fn signature(&self, id: FuncId) -> Result<&'s Signature<'s>> {
-        self.signatures
+        self.definitions
             .named
             .get(&id)
             .ok_or_else(|| internal!("unknown function {}", id))
@@ -214,31 +210,31 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let slot = self.declare_slot(ctx, id, LocalBinding::slot(binding.carrier, binding))?;
         let value = self.fit(ctx, value, binding.carrier)?;
-        self.store(ctx, slot, value);
+        self.mir.store(ctx, slot, value);
         Ok(())
     }
 
     pub(super) fn bind_argument(
         &mut self,
         ctx: &mut Context,
-        param: &program::ParamSig<'s>,
+        param: &signature::ParamSig<'s>,
         value: Value,
     ) -> Result<()> {
         match param.origin {
-            program::Parameter::Source(source)
-            | program::Parameter::Arguments(source, _)
-            | program::Parameter::Capture(source, _) => {
+            signature::Parameter::Source(source)
+            | signature::Parameter::Arguments(source, _)
+            | signature::Parameter::Capture(source, _) => {
                 self.bind_value(ctx, source.id, param.binding, value)?;
             }
-            program::Parameter::ClassEnvironment(id) => {
+            signature::Parameter::ClassEnvironment(id) => {
                 self.frame.class_environment = Some((id, value))
             }
-            program::Parameter::Receiver => {
+            signature::Parameter::Receiver => {
                 self.frame.this = This::Bound(value);
             }
-            program::Parameter::Environment(identity) => {
+            signature::Parameter::Environment(identity) => {
                 let layout = self.shapes.environment(identity)?;
-                for (slot, field) in self.shapes.specialization.instances.environment_fields
+                for (slot, field) in self.definitions.plan.instances.environment_fields
                     [layout.fields]
                     .iter()
                     .enumerate()
@@ -263,13 +259,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                             if cell {
                                 binding = binding.captured(self.shapes.box_layout(ctx, ty, local)?);
                             }
-                            self.shapes.bindings.insert(local, binding)?;
+                            self.bindings.insert(local, binding)?;
                         }
                         EnvironmentField::Unit | EnvironmentField::Settler(_) => {}
                     }
                 }
             }
-            program::Parameter::Native | program::Parameter::NativeRest => {
+            signature::Parameter::Native | signature::Parameter::NativeRest => {
                 bail_internal!("native argument in source function")
             }
         }
@@ -320,7 +316,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let signed = function == "bigintAsIntN";
                     return Ok(Some(self.low_bits(ctx, value, width, signed)));
                 }
-                let bits = self.number(ctx, width.into());
+                let bits = self.mir.number(ctx, width.into());
                 let args = CallArguments::Values(&[bits, value]);
                 return self.invoke(ctx, target, None, None, args);
             }
@@ -349,7 +345,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 self.read_member(ctx, callee, value, key, resolution)?
             } else {
-                let sites = self.shapes.specialization.instances.expressions();
+                let sites = self.definitions.plan.instances.expressions();
                 if let hir_compat::MemberKey::Computed(index, _) = key
                     && !sites.is_dispose_key(index)
                 {
@@ -370,13 +366,13 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn low_bits(&mut self, ctx: &mut Context, value: Value, width: u32, signed: bool) -> Value {
         let mask = self.bigint_constant(ctx, u64::MAX >> (64 - width));
-        let bits = self.binary(ctx, BinaryKind::And, value, mask);
+        let bits = self.mir.binary(ctx, BinaryKind::And, value, mask);
         if !signed {
             return bits;
         }
         let sign = self.bigint_constant(ctx, 1 << (width - 1));
-        let flipped = self.binary(ctx, BinaryKind::Xor, bits, sign);
-        self.binary(ctx, BinaryKind::Sub, flipped, sign)
+        let flipped = self.mir.binary(ctx, BinaryKind::Xor, bits, sign);
+        self.mir.binary(ctx, BinaryKind::Sub, flipped, sign)
     }
 
     /// Call the built-in `original` through its instance `direct` while `method` still is that
@@ -494,7 +490,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 RuntimeCall::CopyArraySlots(first, rest) => {
                     let first = self.defined_operand(ctx, first)?;
-                    let element = self.array_element(ctx, first)?;
+                    let element = self.mir.array_element(ctx, first)?;
                     let mut sources = Vec::with_capacity(rest.len() + 1);
                     sources.push(first);
                     for source in rest {
@@ -502,7 +498,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         sources.push(self.array_of(ctx, source, element)?);
                     }
                     Ok(Some(
-                        self.emit_value(ConcatOp::from_sources(ctx, sources), ctx),
+                        self.mir
+                            .emit_value(ConcatOp::from_sources(ctx, sources), ctx),
                     ))
                 }
                 RuntimeCall::Literal(op, args) => self.literal_operation(ctx, op, args),
@@ -524,7 +521,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         .collect();
                     for name in names {
                         let value = self.record_field(ctx, source, &name)?;
-                        let name = self.string(ctx, &name);
+                        let name = self.mir.string(ctx, &name);
                         let operands = vec![headers, name, value];
                         self.intrinsic_void(ctx, VoidIntrinsic::HeadersAppend, operands);
                     }
@@ -544,9 +541,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let entries = perry_mir::iteration::Yield::Pair(*key, *value);
                     drop(record);
                     let layout = self.shapes.collection_type(ctx, entries)?;
-                    let len = self.array_length(ctx, rows);
-                    let epoch = self.number(ctx, 0.0);
-                    Ok(Some(self.emit_value(
+                    let len = self.mir.array_length(ctx, rows);
+                    let epoch = self.mir.number(ctx, 0.0);
+                    Ok(Some(self.mir.emit_value(
                         AllocOp::new(ctx, layout.boxed, vec![rows, len, len, epoch]),
                         ctx,
                     )))
@@ -671,7 +668,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 });
                 this.inline_body(
                     ctx,
-                    this.shapes.specialization.templates[function.template].body,
+                    this.definitions.plan.templates[function.template].body,
                     result,
                 )
             });
@@ -682,7 +679,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let result = signature
                 .result
                 .ok_or_else(|| Diagnostic::internal("async function must settle one result"))?;
-            return Ok(Some(self.emit_value(
+            return Ok(Some(self.mir.emit_value(
                 AsyncCallOp::new(ctx, signature.name.clone(), values, result.carrier),
                 ctx,
             )));
@@ -693,13 +690,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             values,
             signature.carrier_results(),
         );
-        let op = self.emit(op, ctx);
+        let op = self.mir.emit(op, ctx);
         let Some(result_ty) = signature.result else {
             return Ok(None);
         };
         let mut value = op.get_operation().deref(ctx).get_result(0);
         if let Some(int_ty) = result_ty.integer {
-            value = self.wrap_integer(ctx, value, int_ty, result_ty.carrier);
+            value = self.mir.wrap_integer(ctx, value, int_ty, result_ty.carrier);
         }
         Ok(Some(value))
     }
@@ -719,7 +716,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         if perry_mir::typed::<ArrayType>(ctx, ty).is_some() {
-            return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx));
+            return Ok(self
+                .mir
+                .emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx));
         }
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
             let copy = self.copy_record(ctx, value, record, Self::fit)?;
@@ -730,7 +729,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let kind = kind(ctx, value)?;
         if let Some(ops) = perry_mir::TypedArrayOps::of(kind) {
-            let start = self.number(ctx, 0.0);
+            let start = self.mir.number(ctx, 0.0);
             let end = self.intrinsic(ctx, ops.length, vec![value]);
             let copied = self.optional(ctx, end);
             return Ok(self.intrinsic(ctx, ops.range, vec![value, start, end, copied]));
@@ -770,7 +769,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Resolve(_), []) => {
                 let undef = self.absent_literal(ctx, Absent::Undefined, expected_settled)?;
-                Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
+                Ok(self.mir.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
             (Resolve(Settlement::Native(_)), [value]) => {
                 let value = self.expression(ctx, value)?;
@@ -786,19 +785,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     _ => value,
                 };
-                Ok(self.emit_value(PromiseResolvedOp::new(ctx, value), ctx))
+                Ok(self.mir.emit_value(PromiseResolvedOp::new(ctx, value), ctx))
             }
             (Reject, [value]) => {
                 let reason = self.throw_operand(ctx, value)?;
                 let settled = expected_settled.unwrap_or_else(|| NeverType::get(ctx).into());
-                Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
+                Ok(self
+                    .mir
+                    .emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
             }
             (Combine(combinator, value), [inputs]) => {
                 let inputs = self.combinator_inputs(ctx, inputs, value)?;
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).map_err(|_| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
-                Ok(self.emit_value(op, ctx))
+                Ok(self.mir.emit_value(op, ctx))
             }
             (Unsupported(id), _) => Err(Diagnostic::unsupported(
                 self.shapes.types.source.name_str(id).to_owned(),
@@ -818,7 +819,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let settled = self.shapes.resolved_binding(plan.element())?.carrier;
         let promise = PromiseType::get(ctx, settled).into();
         if matches!(inputs, Expr::Array(items, _) if items.is_empty()) {
-            return Ok(self.emit_value(ArrayNewOp::new(ctx, promise, Vec::new()), ctx));
+            return Ok(self
+                .mir
+                .emit_value(ArrayNewOp::new(ctx, promise, Vec::new()), ctx));
         }
         let array = self.expression(ctx, inputs)?;
         let input = match perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx)) {
@@ -831,7 +834,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Settlement::Native(_) => b.coerce_promise(ctx, item, settled, Adoption::Observe)?,
                 Settlement::Direct(_) => {
                     let item = b.fit(ctx, item, settled)?;
-                    b.emit_value(PromiseResolvedOp::new(ctx, item), ctx)
+                    b.mir.emit_value(PromiseResolvedOp::new(ctx, item), ctx)
                 }
             };
             Ok(ArrayOutput::Item(value))

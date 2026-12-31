@@ -1,12 +1,9 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
 use crate::engine::decisions::SiteResolution;
-use crate::lower::classes::StaticField;
 use perry_mir::Holder;
 
 mod instances;
-mod members;
-pub(super) use members::Member;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Demand {
@@ -55,11 +52,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             let binding = self.local_binding(ctx, local)?;
             if let Some(guard) = binding.cell.and_then(|cell| cell.guard) {
-                let cell = self.load(ctx, binding.slot)?;
+                let cell = self.mir.load(ctx, binding.slot)?;
                 self.check_initialized(ctx, guard, cell)?;
             } else {
-                let ready =
-                    self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, binding.slot), ctx);
+                let ready = self
+                    .mir
+                    .emit_value(perry_mir::GlobalInitializedOp::new(ctx, binding.slot), ctx);
                 let missing = self.not(ctx, ready);
                 self.raise_if(
                     ctx,
@@ -73,11 +71,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if hir_compat::redundant_brand(expr) {
             return Ok(None);
         }
-        if demand == Demand::Effect && self.shapes.specialization.instances.locals.is_release(expr)
-        {
+        if demand == Demand::Effect && self.definitions.plan.instances.locals.is_release(expr) {
             return Ok(None);
         }
-        let locals = &self.shapes.specialization.instances.locals;
+        let locals = &self.definitions.plan.instances.locals;
         if let Expr::Compare {
             op: CompareOp::Lt,
             right,
@@ -87,13 +84,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 locals.expression(right)
             && let Some(pattern) = self.frame.pattern(source)
         {
-            let position = self.load(ctx, pattern.position)?;
+            let position = self.mir.load(ctx, pattern.position)?;
             let current = self.dynamic_step(ctx, pattern.input, position)?;
-            let one = self.number(ctx, 1.0);
-            let next = self.binary(ctx, BinaryKind::Add, current, one);
-            self.store(ctx, pattern.position, next);
-            let end = self.number(ctx, f64::INFINITY);
-            return Ok(Some(self.compare(ctx, CompareKind::Lt, current, end)));
+            let one = self.mir.number(ctx, 1.0);
+            let next = self.mir.binary(ctx, BinaryKind::Add, current, one);
+            self.mir.store(ctx, pattern.position, next);
+            let end = self.mir.number(ctx, f64::INFINITY);
+            return Ok(Some(self.mir.compare(ctx, CompareKind::Lt, current, end)));
         }
         if let Some(record) = locals.expression(expr) {
             return match record {
@@ -104,12 +101,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let value = self.expression(ctx, expr)?;
                     let ty = value.get_type(ctx);
                     let json = JsonType::get(ctx).into();
-                    let input = if let Some(record) = collections::iterable_record(ctx, ty) {
+                    let input = if let Some(record) = shapes::iterable_record(ctx, ty) {
                         let source = self.defined(ctx, value)?;
-                        let cursor = collections::LiveCursor::open(self, ctx, source, record)?;
-                        Some(control_flow::DynamicInput::Cursor {
+                        let cursor = self.open_cursor(ctx, source, record)?;
+                        Some(frame::DynamicInput::Cursor {
                             cursor,
-                            output: self.entry_slot(ctx, json),
+                            output: self.mir.entry_slot(ctx, json),
                         })
                     } else if matches!(Kind::of(ctx, present_type(ctx, ty)), Some(Kind::Array))
                         || perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))
@@ -122,9 +119,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Some(self.dynamic_input(ctx, source)?)
                     };
                     if let Some(input) = input {
-                        let zero = self.number(ctx, 0.0);
-                        let position = self.entry_slot(ctx, zero.get_type(ctx));
-                        self.store(ctx, position, zero);
+                        let zero = self.mir.number(ctx, 0.0);
+                        let position = self.mir.entry_slot(ctx, zero.get_type(ctx));
+                        self.mir.store(ctx, position, zero);
                         self.frame.patterns.push(frame::PatternIterator {
                             payload,
                             input,
@@ -151,9 +148,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         && record.deref(ctx).kind() == RecordKind::Tuple
                     {
                         let length = record.deref(ctx).fields().to_diag(ctx)?.len();
-                        Ok(self.number(ctx, length as f64))
+                        Ok(self.mir.number(ctx, length as f64))
                     } else {
-                        Ok(self.array_length(ctx, source))
+                        Ok(self.mir.array_length(ctx, source))
                     }
                 }
                 crate::engine::iteration::RecordExpr::Close {
@@ -162,17 +159,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     abrupt,
                 } => {
                     if let Some(pattern) = self.frame.pattern(source)
-                        && let control_flow::DynamicInput::Runtime(iterator) = pattern.input
+                        && let frame::DynamicInput::Runtime(iterator) = pattern.input
                     {
                         let done = self.expression(ctx, done)?;
                         let done = self.truthy(ctx, done)?;
-                        let close = self.new_block(ctx, "pattern_close");
-                        let after = self.new_block(ctx, "pattern_close_done");
-                        self.emit(CondBrOp::new(ctx, done, after, vec![], close, vec![]), ctx);
-                        self.switch_to(close);
-                        iterator.close(self, ctx, abrupt)?;
-                        self.jump(ctx, after);
-                        self.switch_to(after);
+                        let close = self.mir.new_block(ctx, "pattern_close");
+                        let after = self.mir.new_block(ctx, "pattern_close_done");
+                        self.mir
+                            .emit(CondBrOp::new(ctx, done, after, vec![], close, vec![]), ctx);
+                        self.mir.switch_to(close);
+                        self.close_iterator(iterator, ctx, abrupt)?;
+                        self.mir.jump(ctx, after);
+                        self.mir.switch_to(after);
                     }
                     self.absent_literal(ctx, Absent::Undefined, expected)
                 }
@@ -195,11 +193,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectIs(a, b) => {
                 let lhs = self.expression(ctx, a)?;
                 let rhs = self.expression(ctx, b)?;
-                self.same_value(ctx, lhs, rhs, crate::lower::operators::Equality::SameValue)?
+                self.same_value(ctx, lhs, rhs, crate::lower::carriers::Equality::SameValue)?
             }
             Expr::Delete(inner) => {
                 self.discard_function_operand(ctx, inner)?;
-                self.boolean(ctx, true)
+                self.mir.boolean(ctx, true)
             }
             expr if let Some((op, inputs)) =
                 crate::engine::builtins::hir_intrinsic(expr, self.shapes.is_builtin(expr)) =>
@@ -230,7 +228,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let value = self.expression(ctx, expr)?;
                             self.display(ctx, value)
                         }
-                        Literal(text) => Ok(self.string(ctx, text)),
+                        Literal(text) => Ok(self.mir.string(ctx, text)),
                         ErrorMessage(expr) => self.optional_error_message(ctx, expr),
                     })
                     .collect::<Result<_>>()?;
@@ -285,7 +283,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr, Intrinsic::JsonNumberCall)?,
             Expr::StringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
-                self.display_as(ctx, value, coerce::DisplayMode::StringCall)?
+                self.display_as(ctx, value, carriers::DisplayMode::StringCall)?
             }
             Expr::TemplateStringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
@@ -298,7 +296,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
             Expr::SetFunctionPrototype { func, proto, .. } => {
                 let target = self.dynamic_operand(ctx, func)?;
-                let key = self.string(ctx, "prototype");
+                let key = self.mir.string(ctx, "prototype");
                 let value = self.dynamic_operand(ctx, proto)?;
                 self.define_member(ctx, target, key, value, None, 0);
                 value
@@ -314,17 +312,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )?
                 .ok_or_else(|| internal!("missing runtime assign"))?
             }
-            Expr::Number(value) => self.number(ctx, *value),
-            Expr::Integer(value) => self.number(ctx, *value as f64),
-            Expr::Bool(value) => self.boolean(ctx, *value),
-            Expr::String(text) => self.string(ctx, text),
+            Expr::Number(value) => self.mir.number(ctx, *value),
+            Expr::Integer(value) => self.mir.number(ctx, *value as f64),
+            Expr::Bool(value) => self.mir.boolean(ctx, *value),
+            Expr::String(text) => self.mir.string(ctx, text),
             Expr::ScopedTemp { id, value, body } => {
                 let value = self.expression(ctx, value)?;
                 let binding = self.initialized_local(ctx, value);
-                let scope = self.shapes.bindings.scope();
-                self.shapes.bindings.insert(*id, binding)?;
+                let scope = self.bindings.scope();
+                self.bindings.insert(*id, binding)?;
                 let result = self.instance_operand(ctx, body, expected, demand);
-                self.shapes.bindings.restore(scope);
+                self.bindings.restore(scope);
                 return result;
             }
             Expr::Void(operand) => {
@@ -367,11 +365,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let code = self.expression(ctx, code)?;
                         self.checked_number(ctx, code, "process.exit takes a number")?
                     }
-                    None => self.number(ctx, 0.0),
+                    None => self.mir.number(ctx, 0.0),
                 };
-                let status = self.emit_value(ExitOp::new(ctx, code), ctx);
+                let status = self.mir.emit_value(ExitOp::new(ctx, code), ctx);
                 self.propagate(ctx, status);
-                self.after_terminator(ctx);
+                self.mir.after_terminator(ctx);
                 return Ok(None);
             }
             Expr::LocalGet(id) => self
@@ -474,7 +472,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(message) => self.error_message(ctx, message)?,
                     None => self.no_error_message(ctx),
                 };
-                self.emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, message), ctx)
+                self.mir
+                    .emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, message), ctx)
             }
             Expr::TypeErrorNew(message, _)
             | Expr::RangeErrorNew(message, _)
@@ -487,7 +486,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     _ => ErrorKind::SyntaxError,
                 };
                 let message = self.error_message(ctx, message)?;
-                self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx)
+                self.mir
+                    .emit_value(ErrorNewOp::new(ctx, kind, message), ctx)
             }
             // Literal causes keep their authored value through the shared cause conversion.
             Expr::ErrorNewWithCause { message, cause, .. } => {
@@ -530,9 +530,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 bail_unsupported!("{method} is not supported on this receiver");
             }
             Expr::This => self.class_this(ctx)?,
-            Expr::ThisProvenClass(class_name) => {
-                self.boolean(ctx, self.is_proven_this_class(ctx, class_name))
-            }
+            Expr::ThisProvenClass(class_name) => self
+                .mir
+                .boolean(ctx, self.is_proven_this_class(ctx, class_name)),
             Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. } => {
                 match self.static_field(expr) {
                     Some(StaticField::Class(class, definition)) => {
@@ -553,7 +553,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             )?;
                             value
                         } else {
-                            let key = self.string(ctx, field_name);
+                            let key = self.mir.string(ctx, field_name);
                             let read = self.dynamic_property(ctx, constructor, key, assigned)?;
                             assigned.unwrap_or(read)
                         }
@@ -578,7 +578,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::New { byte_offset, .. }
                 if let Some(id) = self.shapes.symbol(expr).and_then(|s| s.instance) =>
             {
-                let class = &self.shapes.specialization.bodies.classes[id];
+                let class = &self.definitions.plan.bodies.classes[id];
                 self.class_new(ctx, class, expr)
                     .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?
             }
@@ -611,7 +611,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// Raises the integrity level of `value` to the one the node flag `level` records.
     pub(super) fn set_integrity(&mut self, ctx: &mut Context, value: Value, level: u32) {
-        let level = self.i32(ctx, u64::from(level));
+        let level = self.mir.i32(ctx, u64::from(level));
         self.intrinsic_void(ctx, VoidIntrinsic::JsonSetIntegrity, vec![value, level]);
     }
 
@@ -624,7 +624,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let registry = self.cached_json(ctx, table.into(), |b, ctx| {
             Ok(b.intrinsic(ctx, Intrinsic::JsonObject, vec![]))
         })?;
-        let registered = self.boolean(ctx, registered);
+        let registered = self.mir.boolean(ctx, registered);
         Ok(self.intrinsic(
             ctx,
             Intrinsic::SymbolIntern,
@@ -633,7 +633,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn well_known_symbol(&mut self, ctx: &mut Context, name: &str) -> Result<Value> {
-        let text = self.string(ctx, &format!("Symbol.{name}"));
+        let text = self.mir.string(ctx, &format!("Symbol.{name}"));
         self.intern_symbol(ctx, text, false)
     }
 
@@ -661,7 +661,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Value {
         let ty = IntegerType::get(ctx, width, Signedness::Unsigned);
         let magnitude = IntegerAttr::new(ty, value);
-        self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx)
+        self.mir
+            .emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx)
     }
 
     /// Without a contextual type, the literal has no present payload.
@@ -678,7 +679,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         match perry_mir::absence_holder(ctx, ty, marker) {
             Some(Holder::Marker) => {
                 let op = perry_mir::new_absent(ctx, marker, ty);
-                self.append_operation(ctx, op);
+                self.mir.append_operation(ctx, op);
                 Ok(op.deref(ctx).get_result(0))
             }
             Some(Holder::Payload) => {
@@ -697,7 +698,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    fn assign_binding(
+    pub(super) fn assign_binding(
         &mut self,
         ctx: &mut Context,
         id: LocalId,
@@ -727,8 +728,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if writes.carrier.deref(ctx).is::<JsonType>()
             && local.cell.is_none()
             && self
-                .shapes
-                .specialization
+                .definitions
+                .plan
                 .instances
                 .local(id)?
                 .infers_assignments()
@@ -751,7 +752,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(value)
             }
             Store::Assign => {
-                let cell = self.load(ctx, local.slot)?;
+                let cell = self.mir.load(ctx, local.slot)?;
                 self.check_initialized(ctx, name, cell)?;
                 self.assign_local(ctx, local, assigned)
             }
@@ -810,7 +811,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             test,
             |b, ctx| b.branch_operand(ctx, then_expr, solved),
             |b, ctx| b.branch_operand(ctx, else_expr, solved),
-            |ctx, values| crate::lower::coerce::result_carrier(ctx, solved, &values),
+            |ctx, values| crate::lower::carriers::result_carrier(ctx, solved, &values),
         )
     }
 

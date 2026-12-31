@@ -3,11 +3,13 @@ use super::*;
 impl<'s> FunctionBuilder<'s, '_> {
     /// Materialize holes as `undefined` when spreading a sparse array.
     pub(crate) fn dense_spread(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
-        if !self.shapes.specialization.flags.sparse_arrays() {
+        if !self.definitions.plan.flags.sparse_arrays() {
             return Ok(array);
         }
-        let element = self.array_element(ctx, array)?;
-        let is_dense = self.emit_value(perry_mir::ArrayIsDenseOp::new(ctx, array), ctx);
+        let element = self.mir.array_element(ctx, array)?;
+        let is_dense = self
+            .mir
+            .emit_value(perry_mir::ArrayIsDenseOp::new(ctx, array), ctx);
         self.choose(
             ctx,
             array.get_type(ctx),
@@ -31,13 +33,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        if !self.shapes.specialization.flags.sparse_arrays()
+        if !self.definitions.plan.flags.sparse_arrays()
             || !expected.is_some_and(|element| perry_mir::admits_undefined(ctx, element))
         {
             return Ok(array);
         }
-        let element = self.array_element(ctx, array)?;
-        let element = crate::lower::coerce::admitting(ctx, element, perry_mir::Absence::Undefined);
+        let element = self.mir.array_element(ctx, array)?;
+        let element =
+            crate::lower::carriers::admitting(ctx, element, perry_mir::Absence::Undefined);
         let target = ArrayType::get(ctx, element).into();
         self.fit(ctx, array, target)
     }
@@ -48,13 +51,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         index: Value,
     ) -> Result<Value> {
-        if !self.shapes.specialization.flags.sparse_arrays()
-            || crate::lower::collections::dict_entry_types(ctx, array.get_type(ctx)).is_some()
+        if !self.definitions.plan.flags.sparse_arrays()
+            || crate::lower::shapes::dict_entry_types(ctx, array.get_type(ctx)).is_some()
         {
             return self.element_at(ctx, array, index);
         }
         let op = ArrayGetOp::new(ctx, array, index).to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
+        Ok(self.mir.emit_value(op, ctx))
     }
 
     /// `array[index]` for an `f64` index the caller proved present and in bounds.
@@ -64,7 +67,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         index: Value,
     ) -> Result<Value> {
-        let at = self.emit_value(
+        let at = self.mir.emit_value(
             NumericCastOp::new(
                 ctx,
                 index,
@@ -73,7 +76,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
         );
         let op = ArrayAtOp::new(ctx, array, at).to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
+        Ok(self.mir.emit_value(op, ctx))
     }
     pub(crate) fn retain_array(
         &mut self,
@@ -81,27 +84,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         keep: impl FnOnce(&mut Self, &mut Context, Value) -> Result<Value>,
     ) -> Result<Value> {
-        let zero = self.number(ctx, 0.0);
-        let one = self.number(ctx, 1.0);
-        let write = self.entry_slot(ctx, zero.get_type(ctx));
-        self.store(ctx, write, zero);
-        let limit = self.array_length(ctx, array);
+        let zero = self.mir.number(ctx, 0.0);
+        let one = self.mir.number(ctx, 1.0);
+        let write = self.mir.entry_slot(ctx, zero.get_type(ctx));
+        self.mir.store(ctx, write, zero);
+        let limit = self.mir.array_length(ctx, array);
         self.index_loop(ctx, "retain", zero, limit, |b, ctx, index, next, _| {
             let item = b.element_at(ctx, array, index)?;
             let keep = keep(b, ctx, item)?;
-            let retained = b.new_block(ctx, "retained");
-            b.branch(ctx, keep, retained, next);
-            b.switch_to(retained);
-            let position = b.load(ctx, write)?;
-            b.emit(ArraySetOp::new(ctx, array, position, item), ctx);
-            let advanced = b.binary(ctx, BinaryKind::Add, position, one);
-            b.store(ctx, write, advanced);
+            let retained = b.mir.new_block(ctx, "retained");
+            b.mir.branch(ctx, keep, retained, next);
+            b.mir.switch_to(retained);
+            let position = b.mir.load(ctx, write)?;
+            b.mir.emit(ArraySetOp::new(ctx, array, position, item), ctx);
+            let advanced = b.mir.binary(ctx, BinaryKind::Add, position, one);
+            b.mir.store(ctx, write, advanced);
             Ok(())
         })?;
-        let retained = self.load(ctx, write)?;
+        let retained = self.mir.load(ctx, write)?;
         let integer = IntegerType::get(ctx, 32, Signedness::Signless).into();
-        let length = self.emit_value(NumericCastOp::new(ctx, retained, integer), ctx);
-        self.emit(ArrayTruncateOp::new(ctx, array, length), ctx);
-        Ok(self.compare(ctx, CompareKind::Lt, retained, limit))
+        let length = self
+            .mir
+            .emit_value(NumericCastOp::new(ctx, retained, integer), ctx);
+        self.mir.emit(ArrayTruncateOp::new(ctx, array, length), ctx);
+        Ok(self.mir.compare(ctx, CompareKind::Lt, retained, limit))
     }
 }

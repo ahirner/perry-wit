@@ -20,13 +20,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Accessor, [obj, key, get, set]) => {
                 if self
-                    .shapes
-                    .specialization
+                    .definitions
+                    .plan
                     .flags
                     .observes(Observation::FunctionName)
                 {
-                    let get_prefix = self.i32(ctx, 1);
-                    let set_prefix = self.i32(ctx, 2);
+                    let get_prefix = self.mir.i32(ctx, 1);
+                    let set_prefix = self.mir.i32(ctx, 2);
                     self.intrinsic_void(
                         ctx,
                         VoidIntrinsic::JsonSetFunctionName,
@@ -46,12 +46,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (InferName, [key, value]) => {
                 if self
-                    .shapes
-                    .specialization
+                    .definitions
+                    .plan
                     .flags
                     .observes(Observation::FunctionName)
                 {
-                    let zero = self.i32(ctx, 0);
+                    let zero = self.mir.i32(ctx, 0);
                     self.intrinsic_void(
                         ctx,
                         VoidIntrinsic::JsonSetFunctionName,
@@ -77,7 +77,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let flags = flags | (u32::from(setter.is_some()) * perry_mir::property_flags::ACCESSOR);
         let setter =
             setter.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
-        let flags = self.i32(ctx, flags.into());
+        let flags = self.mir.i32(ctx, flags.into());
         self.intrinsic_void(
             ctx,
             VoidIntrinsic::JsonDefine,
@@ -127,7 +127,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             for arg in args {
                 values.push(self.dynamic_operand(ctx, arg)?);
             }
-            let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+            let packed = self.mir.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
             return Ok(self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![packed]));
         }
         let [arg] = args else {
@@ -144,11 +144,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         value: Value,
     ) -> Result<Value> {
-        let element = self.array_element(ctx, array)?;
+        let element = self.mir.array_element(ctx, array)?;
         let kind = Kind::of(ctx, present_type(ctx, value.get_type(ctx)));
         let single = |b: &mut Self, ctx: &mut Context| -> Result<()> {
             let item = b.fit(ctx, value, element)?;
-            b.emit(ArrayPushOp::new(ctx, array, item), ctx);
+            b.mir.emit(ArrayPushOp::new(ctx, array, item), ctx);
             Ok(())
         };
         if matches!(kind, Some(Kind::Number | Kind::Json | Kind::ValueUnion))
@@ -156,12 +156,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let length = self.intrinsic(ctx, Intrinsic::ArrayConstructorLength, vec![value]);
             if kind != Some(Kind::Number) || self.is_optional(ctx, value) {
-                let zero = self.number(ctx, 0.0);
-                let scalar = self.compare(ctx, CompareKind::Lt, length, zero);
-                let done = self.enter_case(ctx, scalar);
+                let zero = self.mir.number(ctx, 0.0);
+                let scalar = self.mir.compare(ctx, CompareKind::Lt, length, zero);
+                let done = self.mir.enter_case(ctx, scalar);
                 single(self, ctx)?;
-                self.jump(ctx, done);
-                self.switch_to(done);
+                self.mir.jump(ctx, done);
+                self.mir.switch_to(done);
             }
             self.extend_with_holes(ctx, array, length);
         } else {
@@ -183,12 +183,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 values.push(self.dynamic_operand(ctx, item)?);
             }
             if values.len() == 1 {
-                let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
+                let empty = self.mir.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
                 let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
                 self.append_dynamic(ctx, array, values);
                 return Ok(array);
             }
-            let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+            let packed = self.mir.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
             return Ok(self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![packed]));
         }
         let element = expected
@@ -205,11 +205,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.expression_with(ctx, item, Some(element))?;
             values.push(self.fit(ctx, value, element)?);
         }
-        Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx))
+        Ok(self
+            .mir
+            .emit_value(ArrayNewOp::new(ctx, element, values), ctx))
     }
 
     fn append_dynamic(&mut self, ctx: &mut Context, array: Value, values: Vec<Value>) {
-        let packed = self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), values), ctx);
+        let packed = self
+            .mir
+            .emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), values), ctx);
         self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
     }
 
@@ -224,9 +228,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.append_dynamic(ctx, array, vec![value]);
             return Ok(());
         }
-        let element = self.array_element(ctx, array)?;
+        let element = self.mir.array_element(ctx, array)?;
         let value = self.coerced_operand(ctx, value, element)?;
-        self.emit(ArrayPushOp::new(ctx, array, value), ctx);
+        self.mir.emit(ArrayPushOp::new(ctx, array, value), ctx);
         Ok(())
     }
 
@@ -241,13 +245,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::of(ctx, assigned.get_type(ctx)),
             Some(Kind::Number | Kind::Boolean | Kind::String)
         ) {
-            let key = self.string(ctx, "length");
+            let key = self.mir.string(ctx, "length");
             self.dynamic_property(ctx, array, key, Some(assigned))?;
             return Ok(());
         }
         let number = self.convert_number(ctx, assigned, Intrinsic::JsonToNumber)?;
-        let element = present_type(ctx, self.array_element(ctx, array)?);
-        let references = self.boolean(ctx, perry_mir::is_reference_type(ctx, element));
+        let element = present_type(ctx, self.mir.array_element(ctx, array)?);
+        let references = self
+            .mir
+            .boolean(ctx, perry_mir::is_reference_type(ctx, element));
         let length = self.intrinsic(
             ctx,
             Intrinsic::ArraySetLength,
@@ -258,22 +264,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn extend_with_holes(&mut self, ctx: &mut Context, array: Value, length: Value) {
-        let current = self.array_length(ctx, array);
-        let grows = self.compare(ctx, CompareKind::Gt, length, current);
-        let done = self.enter_case(ctx, grows);
-        let one = self.number(ctx, 1.0);
-        let last = self.binary(ctx, BinaryKind::Sub, length, one);
-        self.emit(perry_mir::ArrayHoleOp::new(ctx, array, last), ctx);
-        self.jump(ctx, done);
-        self.switch_to(done);
-    }
-
-    /// `array.length` as a number.
-    pub(super) fn array_length(&mut self, ctx: &mut Context, array: Value) -> Value {
-        let length = self.emit_value(ArrayLenOp::new(ctx, array), ctx);
-        self.emit_value(
-            NumericCastOp::new(ctx, length, FP64Type::get(ctx).into()),
-            ctx,
-        )
+        let current = self.mir.array_length(ctx, array);
+        let grows = self.mir.compare(ctx, CompareKind::Gt, length, current);
+        let done = self.mir.enter_case(ctx, grows);
+        let one = self.mir.number(ctx, 1.0);
+        let last = self.mir.binary(ctx, BinaryKind::Sub, length, one);
+        self.mir
+            .emit(perry_mir::ArrayHoleOp::new(ctx, array, last), ctx);
+        self.mir.jump(ctx, done);
+        self.mir.switch_to(done);
     }
 }

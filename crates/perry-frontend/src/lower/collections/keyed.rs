@@ -2,7 +2,7 @@
 
 use super::StorageField as Field;
 use super::*;
-use crate::lower::coerce::admitting;
+use crate::lower::carriers::admitting;
 use crate::lower::control_flow::Input;
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -12,7 +12,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             candidate,
             key,
-            crate::lower::operators::Equality::SameValueZero,
+            crate::lower::carriers::Equality::SameValueZero,
         )
     }
 
@@ -78,8 +78,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             coll,
             key,
             |b, ctx| {
-                let entry = b.emit_value(AllocOp::new(ctx, record, vec![key, val]), ctx);
-                b.emit_unchecked(ArrayPushOp::new(ctx, coll, entry), ctx);
+                let entry = b
+                    .mir
+                    .emit_value(AllocOp::new(ctx, record, vec![key, val]), ctx);
+                b.mir
+                    .emit_unchecked(ArrayPushOp::new(ctx, coll, entry), ctx);
                 Ok(coll)
             },
             |b, ctx, entry| {

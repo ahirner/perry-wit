@@ -1,6 +1,7 @@
 //! Value kinds and the ECMAScript conversions between typed MIR values.
 use super::*;
 use crate::engine::Observation;
+use carriers::DisplayMode;
 use perry_input::services::Runtime;
 use perry_mir::join::Monotone;
 
@@ -9,64 +10,13 @@ enum Primitive {
     Builtin(Value),
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum DisplayMode {
-    String,
-    Addition,
-    /// The `String` function, which also converts a symbol.
-    StringCall,
-    Console,
-}
-
-pub(super) fn is_integer64(ctx: &Context, ty: TypeHandle) -> bool {
-    ty.deref(ctx)
-        .downcast_ref::<IntegerType>()
-        .is_some_and(|integer| integer.width() == 64)
-}
-
-/// `ty` widened to also admit `state`: `T | undefined` from `T`, and `T | null | undefined`
-/// from `T | null`.
-pub(super) fn admitting(ctx: &Context, ty: TypeHandle, state: Absence) -> TypeHandle {
-    if ty.deref(ctx).is::<JsonType>() {
-        return ty;
-    }
-    perry_mir::OptionalType::get_with(ctx, ty, state).into()
-}
-
-pub(super) fn result_carrier(
-    ctx: &mut Context,
-    solved: TypeHandle,
-    operands: &[Value],
-) -> TypeHandle {
-    if operands
-        .iter()
-        .any(|v| admits_undefined(ctx, v.get_type(ctx)))
-    {
-        admitting(ctx, solved, Absence::Undefined)
-    } else {
-        solved
-    }
-}
-
-pub(super) use perry_mir::ValueKind as Kind;
-
-pub(super) fn kind(ctx: &Context, value: Value) -> Result<Kind> {
-    Kind::of(ctx, value.get_type(ctx))
-        .ok_or_else(|| Diagnostic::unsupported("unsupported value type in expression"))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Side {
-    Host,
-    Guest,
-}
-
 impl<'s> FunctionBuilder<'s, '_> {
     /// Exact integer fields and assignments expose their values as source BigInts.
     pub(super) fn bigint_view(&mut self, ctx: &mut Context, value: Value) -> Value {
         if is_integer64(ctx, value.get_type(ctx)) {
             let bigint = BigIntType::get(ctx).into();
-            self.emit_value(NumericCastOp::new(ctx, value, bigint), ctx)
+            self.mir
+                .emit_value(NumericCastOp::new(ctx, value, bigint), ctx)
         } else {
             value
         }
@@ -103,7 +53,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn primitive(&mut self, ctx: &mut Context, value: Value, hint: &str) -> Result<Primitive> {
         if let Some(target) = self.runtime_target(perry_input::services::Runtime::ToPrimitive) {
-            let hint = self.string(ctx, hint);
+            let hint = self.mir.string(ctx, hint);
             if let Some(primitive) = self.call_instance(ctx, target, &[value, hint])? {
                 return Ok(Primitive::Guest(primitive));
             }
@@ -125,7 +75,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(value);
         }
         let op = UnwrapOp::new(ctx, value).to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
+        Ok(self.mir.emit_value(op, ctx))
     }
 
     /// [`Self::defined`] for a property receiver; MIR diagnoses a possibly null TypeScript receiver.
@@ -141,7 +91,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let locations = &self.shapes.locations;
         use crate::engine::types::LocalFlags;
-        let plans = &self.shapes.specialization.instances;
+        let plans = &self.definitions.plan.instances;
         let asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
             let info = plans.local(*id)?;
             info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
@@ -158,7 +108,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset))
         }
         .to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
+        Ok(self.mir.emit_value(op, ctx))
     }
 
     /// Convert only reachable values, unwrapping optionals on the present branch.
@@ -183,7 +133,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if inner.deref(ctx).is::<NeverType>() {
                 return absent(b, ctx, state);
             }
-            let test = b.emit_value(
+            let test = b.mir.emit_value(
                 IsAbsentOp::new(ctx, Absence::matching(state, false), value),
                 ctx,
             );
@@ -201,7 +151,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if states != Absence::Both {
             return last(self, ctx);
         }
-        let undefined = self.emit_value(IsAbsentOp::new(ctx, Absence::Undefined, value), ctx);
+        let undefined = self
+            .mir
+            .emit_value(IsAbsentOp::new(ctx, Absence::Undefined, value), ctx);
         self.choose(
             ctx,
             target,
@@ -222,7 +174,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             value,
             boolean,
-            |b, ctx, _| Ok(b.boolean(ctx, false)),
+            |b, ctx, _| Ok(b.mir.boolean(ctx, false)),
             predicate,
         )
     }
@@ -232,7 +184,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self.is_optional(ctx, value) {
             value
         } else {
-            self.emit_value(WrapOp::new(ctx, value), ctx)
+            self.mir.emit_value(WrapOp::new(ctx, value), ctx)
         }
     }
 
@@ -251,9 +203,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         // A value that never materializes takes any type.
         if ty.deref(ctx).is::<NeverType>() {
             return Ok(if admits_undefined(ctx, target) {
-                self.emit_value(UndefinedOp::with_type(ctx, target), ctx)
+                self.mir
+                    .emit_value(UndefinedOp::with_type(ctx, target), ctx)
             } else {
-                self.emit_value(UndefOp::new(ctx, target), ctx)
+                self.mir.emit_value(UndefOp::new(ctx, target), ctx)
             });
         }
         if target.deref(ctx).is::<JsonType>() {
@@ -284,9 +237,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.defined(ctx, value);
             }
             return Ok(if ty == source {
-                self.emit_value(WrapOp::with_type(ctx, value, target), ctx)
+                self.mir
+                    .emit_value(WrapOp::with_type(ctx, value, target), ctx)
             } else {
-                self.emit_value(OptionalCastOp::new(ctx, value, target), ctx)
+                self.mir
+                    .emit_value(OptionalCastOp::new(ctx, value, target), ctx)
             });
         }
         if wanted.deref(ctx).is::<NeverType>() && ty == source {
@@ -329,7 +284,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "record alternatives must preserve their layout and identity"
             );
             let value = self.fit(ctx, value, payload)?;
-            let boxed = self.emit_value(
+            let boxed = self.mir.emit_value(
                 perry_mir::VariantNewOp::new(ctx, wanted, tag, Some(value)),
                 ctx,
             );
@@ -338,8 +293,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if crate::lower::value_unions::is_value_union(ctx, ty)
             && perry_mir::projected_cases(ctx, ty, wanted).is_ok()
         {
-            let payload =
-                self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, wanted), ctx);
+            let payload = self
+                .mir
+                .emit_value(perry_mir::VariantPayloadOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, payload, target);
         }
         if let Some(shared) = crate::lower::value_unions::shared_members(ctx, ty, wanted) {
@@ -362,7 +318,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if (source.deref(ctx).is::<BigIntType>() && is_integer64(ctx, wanted))
             || (is_integer64(ctx, source) && wanted.deref(ctx).is::<BigIntType>())
         {
-            let casted = self.emit_value(NumericCastOp::new(ctx, value, wanted), ctx);
+            let casted = self
+                .mir
+                .emit_value(NumericCastOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
         let actual = describe_type(ctx, ty);
@@ -389,9 +347,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let member = b.fit(ctx, value, member)?;
                 b.fit(ctx, member, view)
             };
-            let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
-            let text = self.string(ctx, perry_mir::ValueClass::String.type_of().name());
-            let is_text = self.compare(ctx, CompareKind::Eq, tag, text);
+            let tag = self
+                .mir
+                .emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
+            let text = self
+                .mir
+                .string(ctx, perry_mir::ValueClass::String.type_of().name());
+            let is_text = self.mir.compare(ctx, CompareKind::Eq, tag, text);
             let chosen = self.choose(
                 ctx,
                 view,
@@ -439,8 +401,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         target: TypeHandle,
     ) -> Option<Value> {
-        perry_mir::can_widen(ctx, value.get_type(ctx), target)
-            .then(|| self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
+        perry_mir::can_widen(ctx, value.get_type(ctx), target).then(|| {
+            self.mir
+                .emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx)
+        })
     }
 
     /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
@@ -486,25 +450,27 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let item = self.record_field(ctx, value, slot)?;
                 items.push(self.boundary_fit(ctx, item, element, side)?);
             }
-            let converted = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
+            let converted = self
+                .mir
+                .emit_value(ArrayNewOp::new(ctx, element, items), ctx);
             return self.fit(ctx, converted, target);
         }
         if elements(ty).is_some()
             && let Some(slots) = slots(wanted)
             && let Some(record) = perry_mir::typed::<RecordType>(ctx, wanted)
         {
-            let length = self.array_length(ctx, value);
-            let expected = self.number(ctx, slots.len() as f64);
-            let differs = self.compare(ctx, CompareKind::Ne, length, expected);
+            let length = self.mir.array_length(ctx, value);
+            let expected = self.mir.number(ctx, slots.len() as f64);
+            let differs = self.mir.compare(ctx, CompareKind::Ne, length, expected);
             let message = "The array does not have the length of its tuple type";
             self.raise_if(ctx, differs, ErrorKind::TypeError, message);
             let mut items = Vec::with_capacity(slots.len());
             for (index, (_, slot)) in slots.into_iter().enumerate() {
-                let index = self.number(ctx, index as f64);
+                let index = self.mir.number(ctx, index as f64);
                 let item = self.array_value(ctx, value, index)?;
                 items.push(self.boundary_fit(ctx, item, slot, side)?);
             }
-            let converted = self.emit_value(AllocOp::new(ctx, record, items), ctx);
+            let converted = self.mir.emit_value(AllocOp::new(ctx, record, items), ctx);
             return self.fit(ctx, converted, target);
         }
         // An absent dynamic value is the dynamic value `undefined`, which converts as one.
@@ -603,7 +569,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .all(|&ty| Kind::of(ctx, ty) == Some(Kind::Variant))
         {
             let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
-            let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
+            let tag = self
+                .mir
+                .emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
             let converted = self.boundary_variant(ctx, value, tag, &cases, wanted, side)?;
             return self.fit(ctx, converted, target);
         }
@@ -645,13 +613,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(None);
         };
         if union == ty {
-            let payload =
-                self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
+            let payload = self
+                .mir
+                .emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
             return self.boundary_fit(ctx, payload, wanted, side).map(Some);
         }
         let payload = self.boundary_fit(ctx, value, payload, side)?;
         let case = perry_mir::VariantNewOp::new(ctx, wanted, tag, Some(payload));
-        Ok(Some(self.emit_value(case, ctx)))
+        Ok(Some(self.mir.emit_value(case, ctx)))
     }
 
     fn boundary_variant(
@@ -673,27 +642,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .flatten();
             let payload = match (*payload, wanted) {
                 (Some(payload), Some(wanted)) => {
-                    let payload =
-                        b.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
+                    let payload = b
+                        .mir
+                        .emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
                     Some(b.boundary_fit(ctx, payload, wanted, side)?)
                 }
                 _ => None,
             };
             let case = perry_mir::VariantNewOp::new(ctx, target, name, payload);
-            Ok(b.emit_value(case, ctx))
+            Ok(b.mir.emit_value(case, ctx))
         };
         if rest.is_empty() {
             return convert(self, ctx);
         }
-        let name = self.string(ctx, name);
-        let matches = self.compare(ctx, CompareKind::Eq, tag, name);
+        let name = self.mir.string(ctx, name);
+        let matches = self.mir.compare(ctx, CompareKind::Eq, tag, name);
         self.choose(ctx, target, matches, convert, |b, ctx| {
             b.boundary_variant(ctx, value, tag, rest, target, side)
         })
     }
 
     fn gained_field(&self, ctx: &Context, ty: TypeHandle, wanted: TypeHandle) -> bool {
-        let gained = &self.shapes.specialization.instances.generated_calls.gained;
+        let gained = &self.definitions.plan.instances.generated_calls.gained;
         let [Some(own), Some(wanted)] =
             [ty, wanted].map(|ty| perry_mir::typed::<RecordType>(ctx, ty))
         else {
@@ -794,7 +764,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The absent message of an Error constructed without one.
     pub(super) fn no_error_message(&mut self, ctx: &mut Context) -> Value {
         let optional = perry_mir::OptionalType::get(ctx, StringType::get(ctx).into()).into();
-        self.emit_value(UndefinedOp::with_type(ctx, optional), ctx)
+        self.mir
+            .emit_value(UndefinedOp::with_type(ctx, optional), ctx)
     }
 
     /// An ECMAScript number used as an array index (out-of-bounds reads yield `undefined`).
@@ -802,7 +773,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Expr::String(name) = index
             && let Some(i) = perry_mir::array_index(name.as_bytes())
         {
-            return Ok(self.number(ctx, f64::from(i)));
+            return Ok(self.mir.number(ctx, f64::from(i)));
         }
         let index = self.expression(ctx, index)?;
         self.checked_number(ctx, index, "array indices must be numbers")
@@ -842,7 +813,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         default: f64,
     ) -> Result<Value> {
         match expr {
-            Some(Expr::Undefined) | None => Ok(self.number(ctx, default)),
+            Some(Expr::Undefined) | None => Ok(self.mir.number(ctx, default)),
             Some(expr) => self.number_operand(ctx, expr),
         }
     }
@@ -900,14 +871,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         if optional_value(ctx, value.get_type(ctx))
             .is_some_and(|ty| ty.deref(ctx).is::<StringType>())
         {
-            return Ok(self.emit_value(ToStringOp::new(ctx, value), ctx));
+            return Ok(self.mir.emit_value(ToStringOp::new(ctx, value), ctx));
         }
         self.map_text(ctx, value, Absent::text, |b, ctx, value| {
             let kind = kind(ctx, value)?;
             if kind == Kind::Exception && !matches!(mode, DisplayMode::Console) {
                 let (cases, symbol) = b
-                    .shapes
-                    .specialization
+                    .definitions
+                    .plan
                     .exception_displays(b.frame.owner, b.runtime_site);
                 return b.display_exception(ctx, value, mode, cases, symbol);
             }
@@ -929,8 +900,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Kind::Boolean => b.choose_string(
                     ctx,
                     value,
-                    |b, ctx| Ok(b.string(ctx, "true")),
-                    |b, ctx| Ok(b.string(ctx, "false")),
+                    |b, ctx| Ok(b.mir.string(ctx, "true")),
+                    |b, ctx| Ok(b.mir.string(ctx, "false")),
                 )?,
                 _ if !matches!(mode, DisplayMode::Console) => {
                     let value = b.box_json(ctx, value)?;
@@ -952,9 +923,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     b.intrinsic(ctx, display, args)
                 }
                 // Node inspects a Temporal value, which has no own properties, by its tag.
-                kind if kind.is_temporal() => {
-                    b.string(ctx, &format!("Object [{}] {{}}", kind.label()))
-                }
+                kind if kind.is_temporal() => b
+                    .mir
+                    .string(ctx, &format!("Object [{}] {{}}", kind.label())),
                 _ => {
                     let value = b.box_json(ctx, value)?;
                     b.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value])
@@ -975,7 +946,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             value,
             text,
-            |b, ctx, state| Ok(b.string(ctx, missing(state))),
+            |b, ctx, state| Ok(b.mir.string(ctx, missing(state))),
             defined,
         )
     }
@@ -990,11 +961,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         use crate::engine::types::Idx;
         let Some((case, rest)) = cases.split_first() else {
-            if !self.signatures.solved.has_boxed_dispatcher()
+            if !self.definitions.solved.has_boxed_dispatcher()
                 && !(symbol
                     && self
-                        .shapes
-                        .specialization
+                        .definitions
+                        .plan
                         .flags
                         .observes(Observation::ThrownSymbol))
             {
@@ -1011,7 +982,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         };
         let ty = self.shapes.resolved_binding(case.receiver)?.carrier;
-        let receiver = self.emit_value(
+        let receiver = self.mir.emit_value(
             perry_mir::ExceptionReceiverOp::new(ctx, value, case.receiver.index() as u32, ty),
             ctx,
         );
@@ -1022,7 +993,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             |b, ctx| b.display_exception(ctx, value, mode, rest, symbol),
             |b, ctx| {
                 let Some(call) = case.method else {
-                    return Ok(b.string(ctx, "[object Object]"));
+                    return Ok(b.mir.string(ctx, "[object Object]"));
                 };
                 let owner = b.defined(ctx, receiver)?;
                 let callee = call
@@ -1034,11 +1005,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     call,
                     callee,
                     Some(owner),
-                    super::calls::CallArguments::Values(&[]),
+                    super::signature::CallArguments::Values(&[]),
                 )?;
                 match primitive {
                     Some(value) => b.display_as(ctx, value, DisplayMode::String),
-                    None => Ok(b.string(ctx, "undefined")),
+                    None => Ok(b.mir.string(ctx, "undefined")),
                 }
             },
         )
@@ -1053,10 +1024,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             |b, ctx, value| {
                 let kind = kind(ctx, value)?;
                 if let Some(class) = kind.class() {
-                    return Ok(b.string(ctx, class.type_of().name()));
+                    return Ok(b.mir.string(ctx, class.type_of().name()));
                 }
                 if kind == Kind::ValueUnion {
-                    return Ok(b.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx));
+                    return Ok(b
+                        .mir
+                        .emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx));
                 }
                 let value = b.box_json(ctx, value)?;
                 Ok(b.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]))
@@ -1066,7 +1039,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 fn names_entries(ctx: &Context, source: TypeHandle, wanted: TypeHandle) -> bool {
-    collections::dict_entry_types(ctx, source).is_some()
+    shapes::dict_entry_types(ctx, source).is_some()
         && perry_mir::typed::<RecordType>(ctx, wanted)
             .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Object)
 }
@@ -1096,14 +1069,14 @@ fn record_projection(
 }
 
 fn describe_type(ctx: &Context, ty: TypeHandle) -> String {
-    if let Some(layout) = collections::CollectionLayout::of(ctx, ty) {
+    if let Some(layout) = shapes::CollectionLayout::of(ctx, ty) {
         match layout.fields {
             perry_mir::iteration::Yield::Pair(k, v) => {
                 format!("Map<{}, {}>", describe_type(ctx, k), describe_type(ctx, v))
             }
             perry_mir::iteration::Yield::Item(_) => "Set".into(),
         }
-    } else if let Some((k, v, _)) = collections::dict_entry_types(ctx, ty) {
+    } else if let Some((k, v, _)) = shapes::dict_entry_types(ctx, ty) {
         format!(
             "Record<{}, {}>",
             describe_type(ctx, k),

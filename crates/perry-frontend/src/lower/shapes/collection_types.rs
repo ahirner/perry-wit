@@ -1,9 +1,59 @@
 //! MIR records of `Map`, `Set`, their live views, dictionaries and pairs.
 use super::*;
 use crate::engine::types::{Collection, Layout, TyKind, TypeListId};
-use crate::lower::collections::CollectionLayout;
+use crate::source::CollectionKind;
 use perry_mir::BuiltinHome::{WeakMapPrototype, WeakRefPrototype, WeakSetPrototype};
 use perry_mir::iteration::{IterableRecord, IteratorView, Yield};
+use perry_mir::present_type;
+
+#[derive(Clone, Copy)]
+pub(in crate::lower) struct CollectionLayout {
+    pub(in crate::lower) boxed: TypedHandle<RecordType>,
+    pub(in crate::lower) entry: TypedHandle<RecordType>,
+    pub(in crate::lower) fields: Yield<TypeHandle>,
+}
+
+impl CollectionLayout {
+    pub(in crate::lower) fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
+        let boxed = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
+        let RecordKind::Iterable(IterableRecord::Collection(kind)) = boxed.deref(ctx).kind() else {
+            return None;
+        };
+        let entries = perry_mir::typed::<ArrayType>(ctx, boxed.deref(ctx).field("_0")?.1)?;
+        let entry = perry_mir::typed::<RecordType>(ctx, entries.deref(ctx).element())?;
+        let key = entry.deref(ctx).field("_0")?.1;
+        let fields = match kind {
+            CollectionKind::Map => Yield::Pair(key, entry.deref(ctx).field("_1")?.1),
+            CollectionKind::Set => Yield::Item(key),
+        };
+        Some(Self {
+            boxed,
+            entry,
+            fields,
+        })
+    }
+}
+
+pub(in crate::lower) fn iterable_record(ctx: &Context, ty: TypeHandle) -> Option<IterableRecord> {
+    let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
+    match record.deref(ctx).kind() {
+        RecordKind::Iterable(role) => Some(role),
+        _ => None,
+    }
+}
+
+pub(in crate::lower) fn dict_entry_types(
+    ctx: &Context,
+    ty: TypeHandle,
+) -> Option<(TypeHandle, TypeHandle, TypedHandle<RecordType>)> {
+    let array = perry_mir::typed::<ArrayType>(ctx, present_type(ctx, ty))?;
+    let entry = perry_mir::typed::<RecordType>(ctx, array.deref(ctx).element())?;
+    let row = entry.deref(ctx);
+    if row.kind() != RecordKind::DictionaryEntry {
+        return None;
+    }
+    Some((row.field("_0")?.1, row.field("_1")?.1, entry))
+}
 
 impl<T> Shapes<'_, T> {
     pub(in crate::lower) fn collection_type(

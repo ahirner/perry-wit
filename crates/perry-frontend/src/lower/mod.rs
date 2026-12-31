@@ -7,11 +7,12 @@ mod builder;
 mod builtins;
 mod callable;
 mod calls;
-use calls::Invocation;
+mod carriers;
 mod classes;
 mod coerce;
 mod collections;
 mod control_flow;
+mod cursor;
 mod expressions;
 mod foreign;
 mod frame;
@@ -21,17 +22,26 @@ pub(crate) mod json;
 mod operators;
 pub(super) mod program;
 mod promises;
-use crate::engine::statics::Adoption;
+mod reference;
 mod resources;
 mod shapes;
-use crate::engine::boundary::ArgumentsUse;
-use crate::hir_compat;
-use crate::source::Arguments;
+mod signature;
 mod spread;
 mod statements;
 mod timers;
 mod value_unions;
 mod variants;
+mod wrappers;
+
+use crate::engine::BodyOwner;
+use crate::engine::boundary::ArgumentsUse;
+use crate::engine::program::InstanceFunction as Function;
+use crate::engine::statics::Adoption;
+use crate::hir_compat;
+use crate::source::Arguments;
+use cursor::Cursor;
+use wrappers::{Definition, Wrapper, Wrappers};
+
 use perry_hir::{
     ir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UnaryOp, UpdateOp},
     types::{FuncId, LocalId, Type as HirType},
@@ -73,18 +83,21 @@ use pliron::{
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
-use shapes::{BindingType, Shapes, identifier};
+use shapes::{BindingType, CellLayout, Shapes, identifier};
 use std::collections::{HashMap, HashSet};
 
 use crate::shapes::Imported;
-use builder::{CellLayout, EXIT_STATUS, LocalBinding};
-use coerce::{Kind, Side, is_integer64, kind};
-use frame::{Control, Handler, Jump, This};
+use bindings::LocalBinding;
+use builder::EXIT_STATUS;
+use carriers::{Kind, Side, is_integer64, kind};
+use frame::{
+    ComputedMember, Control, DynamicInput, Handler, Heritage, Jump, LiveCursor, RuntimeIterator,
+    StaticField, This,
+};
 use perry_mir::void_type;
-use program::{Body, Functions, Signature};
+use signature::{Body, Definitions, Invocation, Signature};
 
-/// The function `wasi:cli/run` binds to: the top-level statements of a module without exported
-/// functions, otherwise an entry point awaiting module initialization.
+/// `wasi:cli/run` runs top-level statements for commands and awaits initialization for exports.
 pub const MAIN: &str = "perry_main";
 
 /// Name the HIR variant that lowering does not support; a variant without fields prints whole.
@@ -105,20 +118,16 @@ fn missing_type_annotation() -> Diagnostic {
 }
 
 struct FunctionBuilder<'s, 'm> {
-    region: Ptr<pliron::region::Region>,
-    /// The region's entry block, where slots are allocated so they dominate every use.
-    entry: Ptr<BasicBlock>,
-    ins: IRInserter<DummyListener>,
-    block: Ptr<BasicBlock>,
+    mir: Cursor,
     frame: frame::Frame<'s>,
-    handler: Option<Handler>,
     unbound: bindings::Scope,
     inline_functions: Vec<FuncId>,
-    signatures: &'s Functions<'s>,
+    definitions: &'s Definitions<'s>,
     shapes: &'m mut Shapes<'s>,
+    wrappers: &'m mut Wrappers<'s>,
+    bindings: &'m mut bindings::Bindings<'s>,
     result: Option<BindingType>,
     is_async: bool,
-    labels: usize,
     /// The built-in or guest arm currently selected by dynamic dispatch.
     runtime_arm: Option<crate::engine::types::InstanceId>,
     runtime_site: Option<crate::engine::types::ExprIdx>,
@@ -142,6 +151,3 @@ pub struct LoweredProgram<'r> {
 
 #[cfg(test)]
 mod tests;
-
-use crate::engine::BodyOwner;
-use crate::engine::program::InstanceFunction as Function;

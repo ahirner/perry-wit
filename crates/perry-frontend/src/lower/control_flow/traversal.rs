@@ -1,5 +1,5 @@
 use super::*;
-use crate::lower::builder::insert_before_terminator;
+use crate::lower::cursor::insert_before_terminator;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Holes {
@@ -27,12 +27,7 @@ pub(crate) enum ArrayOutput {
 }
 
 impl ArrayOutput {
-    pub(crate) fn append_to(
-        self,
-        builder: &mut FunctionBuilder<'_, '_>,
-        ctx: &mut Context,
-        array: Value,
-    ) {
+    pub(crate) fn append_to(self, builder: &mut Cursor, ctx: &mut Context, array: Value) {
         match self {
             Self::Item(value) => {
                 builder.emit(ArrayPushOp::new(ctx, array, value), ctx);
@@ -61,27 +56,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         let (start, bound) = match &input {
             Input::Slice(_, span, _) => (span.start, LoopBound::Fixed(span.limit)),
             Input::Array(array, _) => (
-                self.number(ctx, 0.0),
-                LoopBound::Fixed(self.array_length(ctx, *array)),
+                self.mir.number(ctx, 0.0),
+                LoopBound::Fixed(self.mir.array_length(ctx, *array)),
             ),
             Input::TypedArray(value, ops) => (
-                self.number(ctx, 0.0),
+                self.mir.number(ctx, 0.0),
                 LoopBound::TypedArray(*value, ops.iter_length),
             ),
-            Input::Dynamic(input) => (self.number(ctx, 0.0), LoopBound::Dynamic(*input)),
-            Input::LiveArray(value) => (self.number(ctx, 0.0), LoopBound::Array(*value)),
+            Input::Dynamic(input) => (self.mir.number(ctx, 0.0), LoopBound::Dynamic(*input)),
+            Input::LiveArray(value) => (self.mir.number(ctx, 0.0), LoopBound::Array(*value)),
             Input::String(value) => (
-                self.number(ctx, 0.0),
+                self.mir.number(ctx, 0.0),
                 LoopBound::Fixed(self.string_length(ctx, *value)),
             ),
-            Input::Cursor(cursor, _) => (self.number(ctx, 0.0), LoopBound::Cursor(*cursor)),
+            Input::Cursor(cursor, _) => (self.mir.number(ctx, 0.0), LoopBound::Cursor(*cursor)),
         };
-        let index = self.entry_slot(ctx, start.get_type(ctx));
-        self.store(ctx, index, start);
+        let index = self.mir.entry_slot(ctx, start.get_type(ctx));
+        self.mir.store(ctx, index, start);
         let close = match input {
             Input::Dynamic(super::DynamicInput::Runtime(iterator)) => Some((
                 iterator,
-                self.new_block(ctx, "iter_close"),
+                self.mir.new_block(ctx, "iter_close"),
                 self.catch_handler(ctx),
             )),
             _ => None,
@@ -94,28 +89,28 @@ impl<'s> FunctionBuilder<'s, '_> {
             None,
             |b, ctx, next, done| {
                 loop_done = Some(done);
-                let current = b.load(ctx, index)?;
+                let current = b.mir.load(ctx, index)?;
                 let item = match input {
                     Input::Array(value, holes) | Input::Slice(value, _, holes) => match holes {
                         Holes::Present => b.element_at(ctx, value, current)?,
                         Holes::Dense => b.array_value(ctx, value, current)?,
                         Holes::Skip | Holes::Preserve(_) => {
-                            let present = if b.shapes.specialization.flags.sparse_arrays() {
-                                b.emit_value(
+                            let present = if b.definitions.plan.flags.sparse_arrays() {
+                                b.mir.emit_value(
                                     perry_mir::ArrayPresentOp::new(ctx, value, current),
                                     ctx,
                                 )
                             } else {
-                                let length = b.array_length(ctx, value);
-                                b.compare(ctx, CompareKind::Lt, current, length)
+                                let length = b.mir.array_length(ctx, value);
+                                b.mir.compare(ctx, CompareKind::Lt, current, length)
                             };
-                            let read = b.new_block(ctx, "array_read");
+                            let read = b.mir.new_block(ctx, "array_read");
                             let missing = match holes {
                                 Holes::Preserve(hole) => hole,
                                 _ => next,
                             };
-                            b.branch(ctx, present, read, missing);
-                            b.switch_to(read);
+                            b.mir.branch(ctx, present, read, missing);
+                            b.mir.switch_to(read);
                             b.element_at(ctx, value, current)?
                         }
                     },
@@ -127,34 +122,32 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::String(value) => {
                         b.intrinsic(ctx, Intrinsic::StringIndex, vec![value, current])
                     }
-                    Input::Cursor(cursor, item) => (cursor.advance(b, ctx, current, next)?)
-                        .materialize(Ok, |fields| b.pair(ctx, fields, item))?,
+                    Input::Cursor(cursor, item) => (b
+                        .advance_cursor(cursor, ctx, current, next)?)
+                    .materialize(Ok, |fields| b.pair(ctx, fields, item))?,
                 };
                 if let Some((iterator, break_close, rethrow)) = close {
-                    let outer = b.handler.replace(rethrow);
-                    let depth = b.frame.controls.len();
-                    b.frame.controls.push(Control::IteratorClose {
-                        iterator,
-                        handler: outer,
-                    });
-                    let result = body(b, ctx, item, current, next, break_close);
-                    b.frame.controls.truncate(depth);
-                    b.handler = outer;
-                    result
+                    let handler = b.mir.handler;
+                    b.with_handler(ctx, Some(rethrow), None, |b, ctx| {
+                        b.frame
+                            .controls
+                            .push(Control::IteratorClose { iterator, handler });
+                        body(b, ctx, item, current, next, break_close)
+                    })
                 } else {
                     body(b, ctx, item, current, next, done)
                 }
             },
         )?;
         if let (Some((iterator, break_close, rethrow)), Some(done)) = (close, loop_done) {
-            self.switch_to(break_close);
-            iterator.close(self, ctx, false)?;
-            self.jump(ctx, done);
+            self.mir.switch_to(break_close);
+            self.close_iterator(iterator, ctx, false)?;
+            self.mir.jump(ctx, done);
             let exception = self.catch_exception(ctx, rethrow);
-            iterator.close(self, ctx, true)?;
-            let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
+            self.close_iterator(iterator, ctx, true)?;
+            let again = self.mir.emit_value(RaiseOp::new(ctx, exception), ctx);
             self.propagate(ctx, again);
-            self.switch_to(done);
+            self.mir.switch_to(done);
         }
         Ok(output)
     }
@@ -170,21 +163,21 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let result = self.iterate(ctx, input, |b, ctx, item, index, next, _| {
             let matched = matches(b, ctx, item, index)?;
-            let hit = b.new_block(ctx, "search_hit");
-            b.branch(ctx, matched, hit, next);
-            b.switch_to(hit);
+            let hit = b.mir.new_block(ctx, "search_hit");
+            b.mir.branch(ctx, matched, hit, next);
+            b.mir.switch_to(hit);
             let value = found(b, ctx, item, index)?;
-            let result = b.result_block(ctx, value.get_type(ctx));
-            b.emit(BrOp::new(ctx, result, vec![value]), ctx);
+            let result = b.mir.result_block(ctx, value.get_type(ctx));
+            b.mir.emit(BrOp::new(ctx, result, vec![value]), ctx);
             Ok(result)
         })?;
         let fallback = miss(self, ctx)?;
-        Ok(self.finish_result(ctx, result, fallback))
+        Ok(self.mir.finish_result(ctx, result, fallback))
     }
 
     pub(in crate::lower) fn preserve_holes(&mut self, ctx: &mut Context) -> Holes {
-        if self.shapes.specialization.flags.sparse_arrays() {
-            Holes::Preserve(self.new_block(ctx, "missing_element"))
+        if self.definitions.plan.flags.sparse_arrays() {
+            Holes::Preserve(self.mir.new_block(ctx, "missing_element"))
         } else {
             Holes::Skip
         }
@@ -196,7 +189,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         input: Input,
         item: impl FnOnce(&mut Self, &mut Context, Value, Value, Ptr<BasicBlock>) -> Result<ArrayOutput>,
     ) -> Result<Value> {
-        let prepare = self.block;
+        let prepare = self.mir.block;
         let missing = match input {
             Input::Array(_, Holes::Preserve(hole)) | Input::Slice(_, _, Holes::Preserve(hole)) => {
                 Some(hole)
@@ -207,20 +200,21 @@ impl<'s> FunctionBuilder<'s, '_> {
             let output = item(b, ctx, value, index, next)?;
             let element = match output {
                 ArrayOutput::Item(value) => value.get_type(ctx),
-                ArrayOutput::Items(array) => b.array_element(ctx, array)?,
+                ArrayOutput::Items(array) => b.mir.array_element(ctx, array)?,
             };
             let allocation = ArrayNewOp::new(ctx, element, vec![]);
             insert_before_terminator(ctx, prepare, [allocation.get_operation()])?;
             let result = allocation.get_result(ctx);
             if let Some(hole) = missing {
-                let present = b.block;
-                b.switch_to(hole);
-                let position = b.array_length(ctx, result);
-                b.emit(perry_mir::ArrayHoleOp::new(ctx, result, position), ctx);
-                b.jump(ctx, next);
-                b.switch_to(present);
+                let present = b.mir.block;
+                b.mir.switch_to(hole);
+                let position = b.mir.array_length(ctx, result);
+                b.mir
+                    .emit(perry_mir::ArrayHoleOp::new(ctx, result, position), ctx);
+                b.mir.jump(ctx, next);
+                b.mir.switch_to(present);
             }
-            output.append_to(b, ctx, result);
+            output.append_to(&mut b.mir, ctx, result);
             Ok(result)
         })
     }

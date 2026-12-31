@@ -14,13 +14,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, delay)?;
                 self.checked_number(ctx, value, "setTimeout delay must be a number")?
             }
-            None => self.number(ctx, 1.0),
+            None => self.mir.number(ctx, 1.0),
         };
         let value = match args.get(1) {
             Some(value) => self.defined_operand(ctx, value)?,
             None => {
                 let number = FP64Type::get(ctx).into();
-                self.emit_value(UndefinedOp::new(ctx, number), ctx)
+                self.mir.emit_value(UndefinedOp::new(ctx, number), ctx)
             }
         };
         // `{ signal }`: the only option (`ref` has no meaning in a component).
@@ -29,8 +29,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(options) => {
                 let signal = hir_compat::literal_option(
                     options,
-                    self.shapes
-                        .specialization
+                    self.definitions
+                        .plan
                         .instances
                         .expressions()
                         .literal(options),
@@ -41,15 +41,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(self.coerced_operand(ctx, signal, target)?)
             }
         };
-        Ok(self.emit_value(TimerOp::new(ctx, delay, value, signal), ctx))
+        Ok(self
+            .mir
+            .emit_value(TimerOp::new(ctx, delay, value, signal), ctx))
     }
 
     pub(super) fn object_literal_pairs(
         &self,
         expr: &'s Expr,
     ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>> {
-        self.shapes
-            .specialization
+        self.definitions
+            .plan
             .instances
             .expressions()
             .object_fields(expr)

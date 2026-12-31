@@ -2,13 +2,7 @@
 use super::*;
 use crate::engine::builtins::Binary;
 use crate::engine::types::{InstanceId, ScalarEquality, Ty, comparison, scalar_equality};
-use crate::lower::coerce::result_carrier;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Equality {
-    SameValue,
-    SameValueZero,
-}
+use crate::lower::carriers::{Equality, result_carrier};
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn same_value(
@@ -29,7 +23,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             return self.comparison_values(ctx, &CompareOp::Eq, lhs, rhs);
         };
-        let signed_zero = self.boolean(ctx, equality == Equality::SameValue);
+        let signed_zero = self.mir.boolean(ctx, equality == Equality::SameValue);
         Ok(self.intrinsic(ctx, op, vec![lhs, rhs, signed_zero]))
     }
 
@@ -77,9 +71,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let operation = Binary::from(*op);
         let text = [lhs, rhs].map(|value| Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String));
         if result == Ty::STRING && text.contains(&true) {
-            let lhs = self.display_as(ctx, lhs, coerce::DisplayMode::Addition)?;
-            let rhs = self.display_as(ctx, rhs, coerce::DisplayMode::Addition)?;
-            return Ok(self.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
+            let lhs = self.display_as(ctx, lhs, carriers::DisplayMode::Addition)?;
+            let rhs = self.display_as(ctx, rhs, carriers::DisplayMode::Addition)?;
+            return Ok(self.mir.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
         }
         let json = match operation {
             Binary::Arithmetic(_, boxed) => Some(boxed),
@@ -120,18 +114,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return boxed(self, ctx);
             }
             let tag = self.type_of(ctx, union)?;
-            let number = self.string(ctx, Kind::Number.label());
-            let numeric = self.compare(ctx, CompareKind::Eq, tag, number);
+            let number = self.mir.string(ctx, Kind::Number.label());
+            let numeric = self.mir.compare(ctx, CompareKind::Eq, tag, number);
             return self.choose(
                 ctx,
                 result,
                 numeric,
                 |b, ctx| {
                     let value = b.defined(ctx, union)?;
-                    let number =
-                        b.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, scalar), ctx);
+                    let number = b
+                        .mir
+                        .emit_value(perry_mir::VariantPayloadOp::new(ctx, value, scalar), ctx);
                     let (lhs, rhs) = if left { (number, rhs) } else { (lhs, number) };
-                    let value = b.binary(ctx, operation, lhs, rhs);
+                    let value = b.mir.binary(ctx, operation, lhs, rhs);
                     b.fit(ctx, value, result)
                 },
                 boxed,
@@ -156,7 +151,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Binary::Arithmetic(kind, _),
             )
             | ((Kind::BigInt, Kind::BigInt), Binary::Bitwise(_, Some((kind, _)))) => {
-                return Ok(self.binary(ctx, kind, lhs, rhs));
+                return Ok(self.mir.binary(ctx, kind, lhs, rhs));
             }
             ((Kind::Number, Kind::Number), Binary::Power) => Intrinsic::MathPow,
             ((Kind::BigInt, Kind::BigInt), Binary::Power) => Intrinsic::BigIntPow,
@@ -232,25 +227,25 @@ impl<'s> FunctionBuilder<'s, '_> {
         let several = types.func_members(ty).nth(1).is_some();
         let cases: Vec<_> = types.func_members(shared).collect();
         let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let done = self.result_block(ctx, boolean);
-        let no = self.boolean(ctx, false);
+        let done = self.mir.result_block(ctx, boolean);
+        let no = self.mir.boolean(ctx, false);
         for id in cases {
             let (next, left) = self.callable_arm(ctx, lhs, id, several)?;
             let (differ, right) = self.callable_arm(ctx, rhs, id, several)?;
             let equal = match (left, right) {
-                (Some(a), Some(b)) => self.compare(ctx, CompareKind::Eq, a, b),
-                (None, None) => self.boolean(ctx, true),
+                (Some(a), Some(b)) => self.mir.compare(ctx, CompareKind::Eq, a, b),
+                (None, None) => self.mir.boolean(ctx, true),
                 _ => bail_internal!("inconsistent environments for the same function"),
             };
             let (Some(next), Some(differ)) = (next, differ) else {
-                return Ok(self.finish_result(ctx, done, equal));
+                return Ok(self.mir.finish_result(ctx, done, equal));
             };
-            self.emit(BrOp::new(ctx, done, vec![equal]), ctx);
-            self.switch_to(differ);
-            self.emit(BrOp::new(ctx, done, vec![no]), ctx);
-            self.switch_to(next);
+            self.mir.emit(BrOp::new(ctx, done, vec![equal]), ctx);
+            self.mir.switch_to(differ);
+            self.mir.emit(BrOp::new(ctx, done, vec![no]), ctx);
+            self.mir.switch_to(next);
         }
-        Ok(self.finish_result(ctx, done, no))
+        Ok(self.mir.finish_result(ctx, done, no))
     }
 
     pub(super) fn comparison_values(
@@ -304,12 +299,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.equality_result(ctx, kind, equal));
             }
             if scalar == Some(ScalarEquality::Unequal) {
-                return Ok(self.boolean(ctx, kind == CompareKind::Ne));
+                return Ok(self.mir.boolean(ctx, kind == CompareKind::Ne));
             }
             if let Some(target) = aligned {
                 let lhs = self.fit(ctx, lhs, target)?;
                 let rhs = self.fit(ctx, rhs, target)?;
-                return Ok(self.compare(ctx, kind, lhs, rhs));
+                return Ok(self.mir.compare(ctx, kind, lhs, rhs));
             }
             if scalar != Some(ScalarEquality::Numeric) {
                 let equal = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![lhs, rhs]);
@@ -325,8 +320,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let lhs = self.primitive_operand(ctx, lhs, "number")?;
             let rhs = self.primitive_operand(ctx, rhs, "number")?;
             let order = self.intrinsic(ctx, Intrinsic::JsonOrder, vec![lhs, rhs]);
-            let zero = self.number(ctx, 0.0);
-            return Ok(self.compare(ctx, kind, order, zero));
+            let zero = self.mir.number(ctx, 0.0);
+            return Ok(self.mir.compare(ctx, kind, order, zero));
         }
         let [lhs, rhs] = if matches!(left, Some(Kind::Number | Kind::Boolean)) {
             [
@@ -336,7 +331,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             [lhs, rhs]
         };
-        Ok(self.compare(ctx, kind, lhs, rhs))
+        Ok(self.mir.compare(ctx, kind, lhs, rhs))
     }
 
     pub(super) fn absence_match(
@@ -350,9 +345,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             && !present_type(ctx, ty).deref(ctx).is::<JsonType>()
         {
             return Ok(if self.is_optional(ctx, value) {
-                self.emit_value(IsAbsentOp::new(ctx, states, value), ctx)
+                self.mir
+                    .emit_value(IsAbsentOp::new(ctx, states, value), ctx)
             } else {
-                self.boolean(ctx, false)
+                self.mir.boolean(ctx, false)
             });
         }
         let value = self.json_argument(ctx, value);
@@ -367,7 +363,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             null.get_type(ctx),
             null,
-            |b, ctx| Ok(b.boolean(ctx, true)),
+            |b, ctx| Ok(b.mir.boolean(ctx, true)),
             |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value])),
         )
     }
@@ -383,8 +379,8 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// The negation of a boolean.
     pub(super) fn not(&mut self, ctx: &mut Context, value: Value) -> Value {
-        let no = self.boolean(ctx, false);
-        self.compare(ctx, CompareKind::Eq, value, no)
+        let no = self.mir.boolean(ctx, false);
+        self.mir.compare(ctx, CompareKind::Eq, value, no)
     }
 
     /// `left && right`, `left || right` over truthiness, and `left ?? right` over nullishness.
@@ -457,10 +453,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let [result] = self.map_numeric(ctx, value, |b, ctx, value, bigint| {
             let value = if bigint {
                 let zero = b.bigint_constant(ctx, 0);
-                let negative = b.binary(ctx, BinaryKind::Sub, zero, value);
+                let negative = b.mir.binary(ctx, BinaryKind::Sub, zero, value);
                 if *op == UnaryOp::BitNot {
                     let one = b.bigint_constant(ctx, 1);
-                    b.binary(ctx, BinaryKind::Sub, negative, one)
+                    b.mir.binary(ctx, BinaryKind::Sub, negative, one)
                 } else {
                     negative
                 }
@@ -468,8 +464,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 b.intrinsic(ctx, Intrinsic::BitNot, vec![value])
             } else {
                 // Multiplication preserves the sign of a negated zero.
-                let minus_one = b.number(ctx, -1.0);
-                b.binary(ctx, BinaryKind::Mul, minus_one, value)
+                let minus_one = b.mir.number(ctx, -1.0);
+                b.mir.binary(ctx, BinaryKind::Mul, minus_one, value)
             };
             Ok([value])
         })?;
@@ -511,14 +507,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let value = self.primitive_operand(ctx, value, "number")?;
         let tag = self.type_of(ctx, value)?;
-        let bigint = self.string(ctx, Kind::BigInt.label());
-        let test = self.compare(ctx, CompareKind::Eq, tag, bigint);
-        let yes = self.new_block(ctx, "bigint");
-        let no = self.new_block(ctx, "number");
-        let (join, values) = self.block_with_args(ctx, [target; N]);
-        self.branch(ctx, test, yes, no);
+        let bigint = self.mir.string(ctx, Kind::BigInt.label());
+        let test = self.mir.compare(ctx, CompareKind::Eq, tag, bigint);
+        let yes = self.mir.new_block(ctx, "bigint");
+        let no = self.mir.new_block(ctx, "number");
+        let (join, values) = self.mir.block_with_args(ctx, [target; N]);
+        self.mir.branch(ctx, test, yes, no);
         for (block, bigint) in [(yes, true), (no, false)] {
-            self.switch_to(block);
+            self.mir.switch_to(block);
             let input = if bigint {
                 self.fit(ctx, value, BigIntType::get(ctx).into())?
             } else {
@@ -528,9 +524,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             for item in &mut args {
                 *item = self.fit(ctx, *item, target)?;
             }
-            self.emit(BrOp::new(ctx, join, args.into()), ctx);
+            self.mir.emit(BrOp::new(ctx, join, args.into()), ctx);
         }
-        self.switch_to(join);
+        self.mir.switch_to(join);
         Ok(values)
     }
 
@@ -546,14 +542,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.condition(ctx, operand);
         }
         if self
-            .shapes
-            .specialization
+            .definitions
+            .plan
             .instances
             .reference(self.frame.owner, expr)
             .is_some()
             || matches!(expr, Expr::Closure { .. })
         {
-            return Ok(self.boolean(ctx, true));
+            return Ok(self.mir.boolean(ctx, true));
         }
         if let Expr::Sequence(parts) = expr
             && let Some((last, effects)) = parts.split_last()
@@ -591,18 +587,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.test_present(ctx, value, |b, ctx, value| {
             match kind(ctx, value)?.class() {
                 Some(class) if let Some(truth) = class.constant_truth() => {
-                    Ok(b.boolean(ctx, truth))
+                    Ok(b.mir.boolean(ctx, truth))
                 }
                 Some(T::Boolean) => Ok(value),
                 Some(T::String) => {
-                    let length = b.emit_value(StringLenOp::new(ctx, value), ctx);
-                    let zero = b.i32(ctx, 0);
-                    Ok(b.compare(ctx, CompareKind::Ne, length, zero))
+                    let length = b.mir.emit_value(StringLenOp::new(ctx, value), ctx);
+                    let zero = b.mir.i32(ctx, 0);
+                    Ok(b.mir.compare(ctx, CompareKind::Ne, length, zero))
                 }
                 Some(T::Number) => {
-                    let zero = b.number(ctx, 0.0);
+                    let zero = b.mir.number(ctx, 0.0);
                     let absolute = b.intrinsic(ctx, Intrinsic::MathAbs, vec![value]);
-                    Ok(b.compare(ctx, CompareKind::Gt, absolute, zero))
+                    Ok(b.mir.compare(ctx, CompareKind::Gt, absolute, zero))
                 }
                 _ => Ok(b.intrinsic(ctx, Intrinsic::JsonTruthy, vec![value])),
             }

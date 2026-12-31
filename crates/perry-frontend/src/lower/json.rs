@@ -46,11 +46,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .call_instance(ctx, target, &[value, replacer, space])?
                 .ok_or_else(|| internal!("missing serialization result"));
         }
-        Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
+        Ok(self.mir.emit_value(JsonStringifyOp::new(ctx, value), ctx))
     }
 
     pub(super) fn runtime_target(&self, function: Runtime) -> Option<InstanceId> {
-        self.shapes.specialization.instances.runtime_target(
+        self.definitions.plan.instances.runtime_target(
             self.frame.owner,
             self.runtime_arm,
             self.runtime_site,
@@ -81,7 +81,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let function = match (op, values.as_slice()) {
             // `String` and `Number` as function values.
             (Intrinsic::JsonString, &[value]) => {
-                return self.display_as(ctx, value, super::coerce::DisplayMode::StringCall);
+                return self.display_as(ctx, value, super::carriers::DisplayMode::StringCall);
             }
             (Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall, &[value]) => {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
@@ -113,7 +113,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (op, args)
         {
             let collection = self.defined_operand(ctx, collection)?;
-            if let Some(layout) = collections::CollectionLayout::of(ctx, collection.get_type(ctx)) {
+            if let Some(layout) = shapes::CollectionLayout::of(ctx, collection.get_type(ctx)) {
                 let [key_ty, value_ty] = layout.fields.key_value();
                 let mut fields = vec![self.coerced_operand(ctx, key, key_ty)?];
                 if matches!(layout.fields, perry_mir::iteration::Yield::Pair(..)) {
@@ -121,10 +121,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 } else {
                     self.expression(ctx, value)?;
                 }
-                fields.push(self.boolean(ctx, true));
+                fields.push(self.mir.boolean(ctx, true));
                 fields.push(self.number_operand(ctx, sequence)?);
                 return Ok(Some(
-                    self.emit_value(AllocOp::new(ctx, layout.entry, fields), ctx),
+                    self.mir
+                        .emit_value(AllocOp::new(ctx, layout.entry, fields), ctx),
                 ));
             }
             let collection = self.box_json(ctx, collection)?;
@@ -142,8 +143,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let Some(record) = perry_mir::typed::<RecordType>(ctx, entry.get_type(ctx)) {
                 let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
                 for (name, ty) in fields.into_iter().rev().skip(1) {
-                    let zero = self.emit_value(perry_mir::UndefOp::new(ctx, ty), ctx);
-                    self.emit_unchecked(FieldSetOp::new(ctx, entry, name, zero), ctx);
+                    let zero = self.mir.emit_value(perry_mir::UndefOp::new(ctx, ty), ctx);
+                    self.mir
+                        .emit_unchecked(FieldSetOp::new(ctx, entry, name, zero), ctx);
                 }
             } else {
                 let entry = self.box_json(ctx, entry)?;
@@ -165,11 +167,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .field(&name)
                     .ok_or_else(|| internal!("missing collection slot {slot}"))?;
                 let value = self.coerced_operand(ctx, value, ty)?;
-                self.emit_unchecked(FieldSetOp::new(ctx, receiver, name, value), ctx);
+                self.mir
+                    .emit_unchecked(FieldSetOp::new(ctx, receiver, name, value), ctx);
                 return Ok(None);
             }
             let receiver = self.box_json(ctx, receiver)?;
-            let index = self.number(ctx, slot as f64);
+            let index = self.mir.number(ctx, slot as f64);
             let [value] = written else {
                 return Ok(Some(self.intrinsic(
                     ctx,
@@ -213,15 +216,17 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn stringify_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let mut value = self.expression(ctx, expr)?;
-        if let Some(src) = self.integer64_source(ctx, value) {
+        if let Some(src) = self.mir.integer64_source(ctx, value) {
             value = src;
         } else if let Expr::LocalGet(id) = expr
-            && let Some(super::bindings::Binding::Local(binding)) = self.shapes.bindings.get(*id)
+            && let Some(super::bindings::Binding::Local(binding)) = self.bindings.get(*id)
             && let Some(int_ty) = binding.writes.integer
             && int_ty.deref(ctx).width() == 64
         {
             let int_handle: TypeHandle = int_ty.into();
-            value = self.emit_value(NumericCastOp::new(ctx, value, int_handle), ctx);
+            value = self
+                .mir
+                .emit_value(NumericCastOp::new(ctx, value, int_handle), ctx);
         }
         Ok(value)
     }
@@ -236,7 +241,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             JsonSchema::supports_descriptor(ctx, target),
             "unsupported JSON schema"
         );
-        Ok(self.emit_value(perry_mir::JsonDecodeOp::new(ctx, input, target), ctx))
+        Ok(self
+            .mir
+            .emit_value(perry_mir::JsonDecodeOp::new(ctx, input, target), ctx))
     }
 
     pub(super) fn unbox_json(
@@ -248,7 +255,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if JsonSchema::unboxes(ctx, target) {
             self.decode_json(ctx, input, target)
         } else {
-            Ok(self.emit_value(perry_mir::JsonUnboxOp::new(ctx, input, target), ctx))
+            Ok(self
+                .mir
+                .emit_value(perry_mir::JsonUnboxOp::new(ctx, input, target), ctx))
         }
     }
 
@@ -284,7 +293,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty)))
             .filter(|r| r.deref(ctx).kind() == RecordKind::Object);
         let dictionary =
-            expected.filter(|&ty| crate::lower::collections::dict_entry_types(ctx, ty).is_some());
+            expected.filter(|&ty| crate::lower::shapes::dict_entry_types(ctx, ty).is_some());
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         let json = object.get_type(ctx);
         for (index, part) in parts.iter().enumerate() {
@@ -294,13 +303,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let key = self.property_key(ctx, key)?;
                     let val = self.dynamic_operand(ctx, value)?;
                     if self
-                        .shapes
-                        .specialization
+                        .definitions
+                        .plan
                         .flags
                         .observes(Observation::FunctionName)
                         && matches!(value, Expr::Closure { .. })
                     {
-                        let zero = self.i32(ctx, 0);
+                        let zero = self.mir.i32(ctx, 0);
                         self.intrinsic_void(
                             ctx,
                             VoidIntrinsic::JsonSetFunctionName,
@@ -310,7 +319,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.define_member(ctx, object, key, val, None, ENUMERABLE);
                 }
                 ObjectPart::Define(name, expr) => {
-                    let key = self.string(ctx, name);
+                    let key = self.mir.string(ctx, name);
                     let overwritten = parts[index + 1..].iter().any(|later| match later {
                         ObjectPart::Spread(_) | ObjectPart::Computed { .. } => true,
                         ObjectPart::Define(other, _) => other == name,
@@ -380,7 +389,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if value.get_type(ctx).deref(ctx).is::<JsonType>() {
             value
         } else {
-            self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx)
+            self.mir
+                .emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx)
         }
     }
 }

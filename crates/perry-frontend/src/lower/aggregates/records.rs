@@ -15,8 +15,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         kind: u64,
         prototype: Option<Value>,
     ) -> Result<Value> {
-        let (index, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
-        let view = &self.shapes.specialization.templates[dispatch.identity.template];
+        let (index, dispatch) = self.definitions.plan.instances.boxed_arm(arm)?;
+        let view = &self.definitions.plan.templates[dispatch.identity.template];
         let (kind, shared) = if let Some(generator) = view.generator {
             (
                 3,
@@ -25,14 +25,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (kind, prototype)
         };
-        let index = self.i32(ctx, index);
-        let kind = self.i32(ctx, kind);
+        let index = self.mir.i32(ctx, index);
+        let kind = self.mir.i32(ctx, kind);
         let shared =
             shared.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
         let function = self.intrinsic(ctx, Intrinsic::JsonClosure, vec![index, env, kind, shared]);
         let prototype = view.function_prototype();
-        if prototype != "Function" && self.shapes.specialization.initializes_builtins() {
-            let name = self.string(ctx, prototype);
+        if prototype != "Function" && self.definitions.plan.initializes_builtins() {
+            let name = self.mir.string(ctx, prototype);
             let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
             self.intrinsic_void(
                 ctx,
@@ -54,14 +54,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Value,
         kind: GeneratorKind,
     ) -> Result<Value> {
-        if self.shapes.specialization.templates[identity.template]
+        if self.definitions.plan.templates[identity.template]
             .generator_environment()
             .is_none()
         {
             return self.global_generator_properties(ctx, identity.template, kind);
         }
         let layout = self.shapes.environment(identity)?;
-        let slot = self.shapes.specialization.instances.environment_fields[layout.fields]
+        let slot = self.definitions.plan.instances.environment_fields[layout.fields]
             .iter()
             .position(|field| {
                 matches!(
@@ -94,7 +94,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 bail_internal!("missing generator frame")
             };
             let env = self.with_runtime_site(obj, |b| b.closure_environment(ctx, closure))?;
-            let (index, _) = self.shapes.specialization.instances.boxed_arm(arm)?;
+            let (index, _) = self.definitions.plan.instances.boxed_arm(arm)?;
             (GeneratorKind::Sync, env, index)
         };
         let properties = match self.frame.generator_properties {
@@ -108,7 +108,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.global_generator_properties(ctx, function.template, kind)?
             }
         };
-        let index = self.i32(ctx, arm);
+        let index = self.mir.i32(ctx, arm);
         Ok(self.intrinsic(
             ctx,
             Intrinsic::JsonGenerator,
@@ -137,13 +137,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         template: TemplateId,
         kind: GeneratorKind,
     ) -> Value {
-        let arms = &self.shapes.specialization.instances.boxed;
+        let arms = &self.definitions.plan.instances.boxed;
         let index = arms
             .iter()
             .position(|(_, arm)| arm.identity.template == template)
             .map_or(u64::from(u32::MAX), perry_mir::function::arm);
-        let index = self.i32(ctx, index);
-        let asynchronous = self.boolean(ctx, kind == GeneratorKind::Async);
+        let index = self.mir.i32(ctx, index);
+        let asynchronous = self.mir.boolean(ctx, kind == GeneratorKind::Async);
         self.intrinsic(
             ctx,
             Intrinsic::JsonGeneratorProperties,
@@ -170,7 +170,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         use crate::engine::EnvironmentField;
         let layout = self.shapes.environment(identity)?;
         let record = layout.record;
-        let plans = &self.shapes.specialization.instances;
+        let plans = &self.definitions.plan.instances;
         let fields = &plans.environment_fields[layout.fields];
         let mut values = Vec::with_capacity(fields.len());
         for &field in fields {
@@ -181,7 +181,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match field {
                 EnvironmentField::Receiver(_) => self.class_this(ctx)?,
                 EnvironmentField::ClassEnvironment(_) => self.frame.class_env()?,
-                EnvironmentField::Unit => self.number(ctx, 0.0),
+                EnvironmentField::Unit => self.mir.number(ctx, 0.0),
                 EnvironmentField::GeneratorProperties(kind) => {
                     self.new_generator_properties(ctx, identity.template, kind)
                 }
@@ -192,7 +192,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     local, cell: true, ..
                 } => {
                     let slot = self.local(ctx, local)?;
-                    self.load(ctx, slot)?
+                    self.mir.load(ctx, slot)?
                 }
                 EnvironmentField::Capture { local, .. } => match self.local_storage(local) {
                     Some(crate::engine::Storage::ErasedFunction { identity, .. }) => {
@@ -204,7 +204,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             values.push(self.fit(ctx, value, ty)?);
         }
         let order = (0..values.len() as u32).collect();
-        Ok(self.emit_value(AllocOp::ordered(ctx, record, values, order), ctx))
+        Ok(self
+            .mir
+            .emit_value(AllocOp::ordered(ctx, record, values, order), ctx))
     }
 
     pub(crate) fn record_literal(
@@ -240,8 +242,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.variant_literal(ctx, ty, fields);
             }
             if let Some(ty) = expected
-                && let Some((_, value, tuple)) =
-                    crate::lower::collections::dict_entry_types(ctx, ty)
+                && let Some((_, value, tuple)) = crate::lower::shapes::dict_entry_types(ctx, ty)
             {
                 return self.dict_literal(ctx, fields, value, tuple);
             }
@@ -333,10 +334,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         let slots = slots
             .into_iter()
             .map(|(ty, slot)| {
-                slot.unwrap_or_else(|| self.emit_value(OmittedOp::with_type(ctx, ty), ctx))
+                slot.unwrap_or_else(|| self.mir.emit_value(OmittedOp::with_type(ctx, ty), ctx))
             })
             .collect();
-        Ok(self.emit_value(AllocOp::ordered(ctx, record, slots, order), ctx))
+        Ok(self
+            .mir
+            .emit_value(AllocOp::ordered(ctx, record, slots, order), ctx))
     }
 
     pub(crate) fn object_rest(
@@ -354,7 +357,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let source = self.fit(ctx, source, json)?;
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         let mut keys = Vec::with_capacity(excluded.len() + computed.len());
-        keys.extend(excluded.iter().map(|name| self.string(ctx, name)));
+        keys.extend(excluded.iter().map(|name| self.mir.string(ctx, name)));
         for key in computed {
             keys.push(self.dynamic_operand(ctx, key)?);
         }
@@ -379,26 +382,28 @@ impl<'s> FunctionBuilder<'s, '_> {
             if source_shape.is_some_and(|r| r.deref(ctx).field(&name).is_none()) {
                 values.push(match absence(ctx, ty) {
                     Some(Absence::Null) => self.absent_literal(ctx, Absent::Null, Some(ty))?,
-                    _ => self.emit_value(OmittedOp::with_type(ctx, ty), ctx),
+                    _ => self.mir.emit_value(OmittedOp::with_type(ctx, ty), ctx),
                 });
                 continue;
             }
             let field = self.record_field(ctx, source, &name)?;
             let value = if admits_undefined(ctx, field.get_type(ctx)) && admits_undefined(ctx, ty) {
                 let present = FieldPresentOp::new(ctx, source, name).to_diag(ctx)?;
-                let present = self.emit_value(present, ctx);
+                let present = self.mir.emit_value(present, ctx);
                 self.choose(
                     ctx,
                     ty,
                     present,
                     |b, ctx| copy_field(b, ctx, field, ty),
-                    |b, ctx| Ok(b.emit_value(OmittedOp::with_type(ctx, ty), ctx)),
+                    |b, ctx| Ok(b.mir.emit_value(OmittedOp::with_type(ctx, ty), ctx)),
                 )?
             } else {
                 copy_field(self, ctx, field, ty)?
             };
             values.push(value);
         }
-        Ok(self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx))
+        Ok(self
+            .mir
+            .emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx))
     }
 }
