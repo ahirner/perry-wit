@@ -45,9 +45,9 @@ macro_rules! runtime_functions {
     (
         inline { $($inline:tt)* }
         runtime {
-            $($variant:ident = $name:literal
+            $($variant:ident = $([$($module:ident)?])? $name:ident
                 $(($($param:ident),*))?
-                $([$($intrinsic:ident = $mir_name:literal ($($operand:ident),*) -> ($($output:ident)?),
+                $([$($intrinsic:ident = $mir_name:ident ($($operand:ident),*) -> ($($output:ident)?),
                     $effect:ident, $allocation:ident $(=> $contract:ident)?;)+])?
                 $(-> $result:ident)?;)*
         }
@@ -69,7 +69,7 @@ macro_rules! runtime_functions {
 
             pub(crate) fn name(self) -> &'static str {
                 match self {
-                    $(Self::$variant => $name,)*
+                    $(Self::$variant => runtime_functions!(@symbol $([$($module)?])? $name),)*
                 }
             }
 
@@ -90,6 +90,9 @@ macro_rules! runtime_functions {
     (@params ($($param:ident),*) $($alias:tt)*) => {
         &[$(runtime_functions!(@carrier $param)),*]
     };
+    (@symbol $name:ident) => { concat!("perry_", stringify!($name)) };
+    (@symbol [] $name:ident) => { stringify!($name) };
+    (@symbol [$module:ident] $name:ident) => { concat!(stringify!($module), "_", stringify!($name)) };
     (@handle $variant:ident ($result:ident) $($rest:tt)*) => {
         #[allow(non_upper_case_globals)]
         impl Runtime<W> {

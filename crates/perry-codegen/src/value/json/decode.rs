@@ -53,10 +53,10 @@ pub(crate) fn json_decode(
         let mode = body.cursor.i32_const(ctx, i32::from(text));
         let zero = body.cursor.i32_const(ctx, 0);
         let decoder = match (text, storage.is_some()) {
-            (true, false) => Runtime::JsonDescriptorCursor,
-            (false, false) => Runtime::JsonDescriptorGraph,
-            (true, true) => Runtime::JsonProjectCursor,
-            (false, true) => Runtime::JsonProjectGraph,
+            (true, false) => Runtime::JsonDescriptorDecodeCursor,
+            (false, false) => Runtime::JsonDescriptorDecodeGraph,
+            (true, true) => Runtime::JsonDescriptorProjectCursor,
+            (false, true) => Runtime::JsonDescriptorProjectGraph,
         };
         let inputs = [bits, mode, zero];
         (decoder, inputs, json_result(body, None), cursor)
@@ -88,7 +88,7 @@ pub(crate) fn json_unbox(
     let source = body.operand(ctx, op, 0)?;
     let schema = json::layout_descriptor(body, ctx, ty)?;
     let schema = body.cursor.i32_const(ctx, schema as i32);
-    let bits = body.runtime(ctx, Runtime::JsonUnbox, vec![source, schema]);
+    let bits = body.runtime(ctx, Runtime::StdJsonUnbox, vec![source, schema]);
     let status = body.runtime(ctx, Runtime::Status, vec![]);
     exceptions::throw_status_if(body, ctx, status, status);
     let value = body

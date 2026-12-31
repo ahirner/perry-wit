@@ -139,7 +139,7 @@ pub(super) fn completion_error(
             (name, message)
         } else {
             let name = body.runtime(ctx, Runtime::StdExceptionNamePlain, vec![exception]);
-            let message = body.runtime(ctx, Runtime::ExceptionMessageOf, vec![exception]);
+            let message = body.runtime(ctx, Runtime::ExceptionMessage, vec![exception]);
             (name, message)
         };
         let layout = body.state.record_layouts.get(ctx, record)?;

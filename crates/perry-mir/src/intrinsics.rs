@@ -253,13 +253,13 @@ macro_rules! intrinsics {
     (
         inline { $($inline:tt)* }
         runtime {
-            $($runtime:ident = $export:literal
+            $($runtime:ident = $([$($module:ident)?])? $export:ident
                 $(($($param:ident),*))? $([$($intrinsic:tt)*])? $(-> $carrier:ident)?;)*
         }
     ) => {
         intrinsics!(@declare $($inline)* $($($($intrinsic)*)?)*);
     };
-    (@declare $($variant:ident = $name:literal ($($operand:ident),*) -> ($($result:ident),*) , $effect:ident, $allocation:ident $(=> $contract:ident)?;)*) => {
+    (@declare $($variant:ident = $name:ident ($($operand:ident),*) -> ($($result:ident),*) , $effect:ident, $allocation:ident $(=> $contract:ident)?;)*) => {
         /// Built-in runtime and host services, each named after the API it implements.
         #[pliron_attr(name = "perry.intrinsic_kind", format, verifier = "succ")]
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -276,18 +276,18 @@ macro_rules! intrinsics {
                 }
             }
 
-            pub const DECLARATIONS: &'static str = concat!($("declare function ", $name, "(...operands: any[]): any;\n"),*);
+            pub const DECLARATIONS: &'static str = concat!($("declare function ", stringify!($name), "(...operands: any[]): any;\n"),*);
 
             pub fn name(self) -> &'static str {
                 match self {
-                    $(Intrinsic::$variant => $name,)*
+                    $(Intrinsic::$variant => stringify!($name),)*
                 }
             }
 
             /// The intrinsic named `name`.
             pub fn named(name: &str) -> Option<Self> {
                 match name {
-                    $($name => Some(Intrinsic::$variant),)*
+                    $(stringify!($name) => Some(Intrinsic::$variant),)*
                     _ => None,
                 }
             }

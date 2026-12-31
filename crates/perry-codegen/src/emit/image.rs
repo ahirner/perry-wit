@@ -224,13 +224,13 @@ impl ModuleState<'_> {
         let user_prototypes = self.runtime.iter().any(|entry| {
             matches!(
                 entry,
-                Helper::JsonSetPrototype
-                    | Helper::JsonReflectSetPrototype
-                    | Helper::JsonCreate
-                    | Helper::JsonCreateWith
-                    | Helper::JsonLinkPrototype
-                    | Helper::JsonConstructResult
-                    | Helper::JsonConstructReceiver
+                Helper::StdJsonSetPrototype
+                    | Helper::StdJsonReflectSetPrototype
+                    | Helper::StdJsonCreate
+                    | Helper::StdJsonCreateWith
+                    | Helper::StdJsonLinkPrototype
+                    | Helper::StdJsonConstructResult
+                    | Helper::StdJsonConstructReceiver
             )
         });
         RuntimeFeatures {
@@ -238,7 +238,7 @@ impl ModuleState<'_> {
             boxed_elements: self.boxed_elements,
             bigints: self.bigint_values || self.boxed_elements == BoxedElements::All,
             user_prototypes,
-            builtin_tags: self.runtime.contains(&Helper::JsonInstallToStringTag),
+            builtin_tags: self.runtime.contains(&Helper::StdJsonInstallToStringTag),
             unpaired_surrogates: self.runtime.contains(&Helper::StringSurrogate),
         }
     }

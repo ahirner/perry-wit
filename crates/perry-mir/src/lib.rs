@@ -44,6 +44,8 @@ mod scalar;
 mod semantics;
 mod signatures;
 mod walk;
+#[doc(hidden)]
+pub use pastey::paste as paste_intrinsics;
 pub use perry_abi::join;
 pub use signatures::Ty as SignatureType;
 mod types;

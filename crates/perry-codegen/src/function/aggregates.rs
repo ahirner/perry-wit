@@ -277,7 +277,7 @@ pub(crate) fn aggregate_op(
         };
         let table = body.state.data.words(words);
         let table = body.cursor.i32_const(ctx, table as i32);
-        body.runtime_void(ctx, Runtime::JsonInstallFunctionMeta, vec![table]);
+        body.runtime_void(ctx, Runtime::StdJsonInstallFunctionMeta, vec![table]);
         return Ok(true);
     }
     if Operation::get_op::<ConcatSegmentsOp>(op, ctx).is_some() {

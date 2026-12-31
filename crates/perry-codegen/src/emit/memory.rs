@@ -655,12 +655,12 @@ pub(crate) fn new_promise(
     let payload = body
         .cursor
         .i32_const(ctx, repr(ctx, payload)?.elements() as i32);
-    Ok(body.runtime(ctx, Runtime::PromiseNew, vec![payload]))
+    Ok(body.runtime(ctx, Runtime::PromiseNewTyped, vec![payload]))
 }
 
 pub(crate) fn rejected_promise(body: &mut Body<'_, '_>, ctx: &mut Context, status: Value) -> Value {
     let scalar = body.cursor.i32_const(ctx, 0);
-    let promise = body.runtime(ctx, Runtime::PromiseNew, vec![scalar]);
+    let promise = body.runtime(ctx, Runtime::PromiseNewTyped, vec![scalar]);
     body.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
     promise
 }

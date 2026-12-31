@@ -469,7 +469,9 @@ macro_rules! builtins {
         accessors { $( $element:ident, $code:ident, $type:ident, $convert:ident; )* }
         math { $( $method:literal => $op:ident $(($($arg:ident),+))?; )* }
         variadic { $( $name:literal => $fold:ident $(, $spread:ident)?; )* }
-        $($rows:tt)*
+        $($home:ident {
+            $($key:ident $(($($args:tt)*))?, $len:literal => $action:tt $(, also $also:ident)? $(, alias $alias:expr)* $(, call $call:literal)?;)*
+        })*
     ) => {
         pub const BUILTINS: &[Builtin] = builtins! {
             $(Math, Name($method), perry_mir::ValueIntrinsic::$op.kind().arity(), BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$op);)*
@@ -480,7 +482,7 @@ macro_rules! builtins {
               $ctor, Name("BYTES_PER_ELEMENT"), 0, number($width), also $proto;)*
             $(DataViewPrototype, Name(concat!("get", stringify!($element))), 1, Script(concat!("viewGet", stringify!($element)));
               DataViewPrototype, Name(concat!("set", stringify!($element))), 2, Script(concat!("viewSet", stringify!($element)));)*
-            $($rows)*
+            $($($home, $key $(($($args)*))?, $len, builtins!(@action $action) $(, also $also)? $(, alias $alias)* $(, call $call)?;)*)*
         };
 
         pub fn typed_array_constructor(kind: u8) -> Option<&'static str> {
@@ -544,16 +546,21 @@ macro_rules! builtins {
     (@args) => { Arguments::Plain(&[]) };
     (@args $x:ident) => { Arguments::Plain(std::slice::from_ref($x)) };
     (@args $x:ident, $y:ident) => { Arguments::Pair($x, $y) };
+    (@action $name:ident) => { Script(stringify!($name)) };
+    (@action ($expr:expr)) => { $expr };
     (@call) => { None };
     (@call $name:literal) => { Some($name) };
     (@bindings Global, Class($proto:ident)) => { builtins!(@bindings Global, Class($proto, $proto.name())) };
     (@bindings Global, Class($proto:ident, $name:expr)) => { (Global, Name($name), &[($proto, Name("constructor"))]) };
+    (@bindings $home:ident, $name:ident $(, also $also:expr)? $(, alias $alias:expr)*) => {
+        builtins!(@bindings $home, Name(stringify!($name)) $(, also $also)? $(, alias $alias)*)
+    };
     (@bindings $home:ident, $key:expr $(, also $also:expr)? $(, alias $alias:expr)*) => {
         ($home, $key, &[$(($also,$key),)? $(($home,$alias),)*])
     };
-    ($( $home:ident, $key:ident $args:tt, $length:expr, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
+    ($( $home:ident, $key:ident $(($($args:tt)*))?, $length:expr, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
         &[$({
-            let (home, key, aliases) = builtins!(@bindings $home, $key $args $(, also $also)? $(, alias $alias)*);
+            let (home, key, aliases) = builtins!(@bindings $home, $key $(($($args)*))? $(, also $also)? $(, alias $alias)*);
             Builtin { home, key, aliases, length: $length, action: $action, call: builtins!(@call $($call)?) }
         }),*]
     };
@@ -625,489 +632,663 @@ builtins! {
         "max" => MathMax, MathMaxSpread;
         "hypot" => MathHypot;
     }
-    StatsPrototype, Field("size"), 0, Script("statsSize");
-    StatsPrototype, Name("isFile"), 0, Script("statsIsFile");
-    StatsPrototype, Name("isDirectory"), 0, Script("statsIsDirectory");
-    TextEncoderPrototype, Getter("encoding"), 0, Script("codecEncoding"), also TextDecoderPrototype;
-    TextEncoderPrototype, Name("encode"), 0, Script("encoderEncode");
-    TextDecoderPrototype, Getter("fatal"), 0, Script("decoderFatal");
-    TextDecoderPrototype, Getter("ignoreBOM"), 0, Script("decoderIgnoreBom");
-    TextDecoderPrototype, Name("decode"), 0, Script("decoderDecode");
-    URLPrototype, Name("toString"), 0, Script("urlHref"), alias Name("toJSON");
-    URLPrototype, Getter("href"), 0, Script("urlHref");
-    URLPrototype, Getter("protocol"), 0, Script("urlProtocol");
-    URLPrototype, Getter("pathname"), 0, Script("urlPathname");
-    URLPrototype, Setter("pathname"), 1, Script("urlSetPathname");
-    URLPrototype, Getter("username"), 0, Script("urlUsername");
-    URLPrototype, Getter("password"), 0, Script("urlPassword");
-    URLPrototype, Getter("hash"), 0, Script("urlHash");
-    URLPrototype, Getter("search"), 0, Script("urlSearch");
-    URLPrototype, Getter("host"), 0, Script("urlHost");
-    URLPrototype, Getter("hostname"), 0, Script("urlHostname");
-    URLPrototype, Getter("port"), 0, Script("urlPort");
-    URLPrototype, Getter("origin"), 0, Script("urlOrigin");
-    URLPrototype, Getter("searchParams"), 0, Script("urlSearchParams");
-    URLSearchParamsPrototype, Name("get"), 1, Script("searchParamsGet");
-    URLSearchParamsPrototype, Name("getAll"), 1, Script("searchParamsGetAll");
-    URLSearchParamsPrototype, Name("append"), 2, Script("searchParamsAppend");
-    AbortControllerPrototype, Getter("signal"), 0, Script("abortSignal");
-    AbortSignalPrototype, Getter("aborted"), 0, Script("abortAborted");
-    AbortControllerPrototype, Name("abort"), 0, Script("abortAbort");
-    ErrorPrototype, Field("error"), 0, Script("suppressedError");
-    ErrorPrototype, Field("suppressed"), 0, Script("suppressedPrior");
-    ErrorPrototype, Field("cause"), 0, Script("exceptionCause");
-    ErrorPrototype, Field("name"), 0, Script("exceptionName");
-    ErrorPrototype, Field("message"), 0, Script("exceptionMessage");
-    ErrorPrototype, Field("stack"), 0, Script("exceptionStack");
-    HeadersPrototype, Name("append"), 2, Script("headersAppend");
-    HeadersPrototype, Name("set"), 2, Script("headersSet");
-    HeadersPrototype, Name("delete"), 1, Script("headersDelete");
-    HeadersPrototype, Name("get"), 1, Script("headersGet");
-    HeadersPrototype, Name("entries"), 0, Script("headersEntries"), alias Symbol("iterator");
-    HeadersPrototype, Name("keys"), 0, Script("headersKeys");
-    HeadersPrototype, Name("values"), 0, Script("headersValues");
-    HeadersPrototype, Name("forEach"), 1, Script("headersForEach");
-    HeadersPrototype, Name("has"), 1, Script("headersHas");
-    HeadersPrototype, Name("getSetCookie"), 0, Script("headersGetSetCookie");
-    ResponsePrototype, Getter("status"), 0, Script("responseStatus");
-    ResponsePrototype, Getter("statusText"), 0, Script("responseStatusText");
-    ResponsePrototype, Getter("ok"), 0, Script("responseOk");
-    ResponsePrototype, Getter("headers"), 0, Script("responseHeaders");
-    ResponsePrototype, Getter("body"), 0, Script("responseBody");
-    ResponsePrototype, Getter("bodyUsed"), 0, Script("responseBodyUsed");
-    ResponsePrototype, Name("bytes"), 0, Script("responseBytes");
-    ResponsePrototype, Name("arrayBuffer"), 0, Script("responseArrayBuffer");
-    ResponsePrototype, Name("text"), 0, Script("responseText");
-    ResponsePrototype, Name("json"), 0, Script("responseJson");
-    RequestPrototype, Getter("method"), 0, Script("requestVerb");
-    RequestPrototype, Getter("url"), 0, Script("requestUrl");
-    RequestPrototype, Getter("headers"), 0, Script("requestHeaders");
-    RequestPrototype, Getter("body"), 0, Script("requestBody");
-    RequestPrototype, Getter("bodyUsed"), 0, Script("requestBodyUsed");
-    RequestPrototype, Name("bytes"), 0, Script("requestBytes");
-    RequestPrototype, Name("arrayBuffer"), 0, Script("requestArrayBuffer");
-    RequestPrototype, Name("text"), 0, Script("requestText");
-    RequestPrototype, Name("json"), 0, Script("requestJson");
-    WritableStreamPrototype, Getter("locked"), 0, Script("writableLocked");
-    WritableStreamPrototype, Name("getWriter"), 0, Script("writableGetWriter");
-    WritableStreamDefaultWriterPrototype, Name("write"), 1, Script("writerWrite");
-    WritableStreamDefaultWriterPrototype, Name("close"), 0, Script("writerClose");
-    WritableStreamDefaultWriterPrototype, Name("releaseLock"), 0, Script("writerReleaseLock");
-    ReadableStreamPrototype, Symbol("asyncIterator"), 0, Script("readableValues");
-    ReadableStreamPrototype, Getter("locked"), 0, Script("readableLocked");
-    ReadableStreamPrototype, Name("getReader"), 0, Script("readableGetReader");
-    ReadableStreamPrototype, Name("cancel"), 0, Script("readableCancel");
-    ReadableStreamDefaultReaderPrototype, Name("read"), 0, Script("readerRead");
-    ReadableStreamBYOBReaderPrototype, Name("read"), 1, Script("readerReadByob");
-    ReadableStreamDefaultReaderPrototype, Name("cancel"), 0, Script("readerCancel"), also ReadableStreamBYOBReaderPrototype;
-    ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
-    ReadableStreamReadResultPrototype, Field("done"), 0, Script("readDone");
-    ReadableStreamReadResultPrototype, Field("value"), 0, Script("readValue");
-    Global, Class(FunctionPrototype), 1, Script("functionNew");
-    Global, Class(AsyncFunctionPrototype), 1, Script("asyncFunctionNew");
-    Global, Class(GeneratorFunctionPrototype), 1, Script("generatorFunctionNew");
-    Global, Class(AsyncGeneratorFunctionPrototype), 1, Script("asyncGeneratorFunctionNew");
-    Global, Class(NumberPrototype), 1, Script("numberCall");
-    Global, Class(StringPrototype), 1, Script("stringNew"), call "stringCall";
-    Global, Class(BooleanPrototype), 1, Script("booleanCall");
-    Global, Class(ErrorPrototype), 1, Script("errorCall");
-    Global, Class(ErrorPrototype, "TypeError"), 1, Script("typeErrorCall");
-    Global, Class(ErrorPrototype, "RangeError"), 1, Script("rangeErrorCall");
-    Global, Class(ErrorPrototype, "ReferenceError"), 1, Script("referenceErrorCall");
-    Global, Class(ErrorPrototype, "SyntaxError"), 1, Script("syntaxErrorCall");
-    ErrorPrototype, Name("toString"), 0, Script("errorPrototypeToString");
-    Global, Class(ObjectPrototype), 1, Script("objectCall");
-    Global, Class(Uint8ArrayPrototype), 3, Script("uint8ArrayNew"), call "uint8ArrayCall";
-    Global, Class(ArrayBufferPrototype), 1, Script("bufferNew"), call "bufferCall";
-    ArrayBufferConstructor, Name("isView"), 1, Script("bufferIsView");
-    Global, Class(DataViewPrototype), 1, Script("dataViewNew"), call "dataViewCall";
-    Global, Class(WeakRefPrototype), 1, Script("weakRefNew"), call "weakRefCall";
-    Global, Class(URLPrototype), 1, Script("urlNew"), call "urlCall";
-    Global, Name("eval"), 1, Script("indirectEval");
-    Global, Name("atob"), 1, Script("decodeBase64");
-    Global, Name("fetch"), 1, Script("fetchRequest");
-    Global, Name("btoa"), 1, Script("encodeBase64");
-    Global, Name("encodeURIComponent"), 1, Script("encodeUriComponent");
-    Global, Class(DatePrototype), 7, Script("dateNew"), call "dateCall";
+    StatsPrototype {
+        Field("size"), 0 => statsSize;
+        isFile, 0 => statsIsFile;
+        isDirectory, 0 => statsIsDirectory;
+    }
+    TextEncoderPrototype {
+        Getter("encoding"), 0 => codecEncoding, also TextDecoderPrototype;
+        encode, 0 => encoderEncode;
+    }
+    TextDecoderPrototype {
+        Getter("fatal"), 0 => decoderFatal;
+        Getter("ignoreBOM"), 0 => decoderIgnoreBom;
+        decode, 0 => decoderDecode;
+    }
+    URLPrototype {
+        toString, 0 => urlHref, alias Name("toJSON");
+        Getter("href"), 0 => urlHref;
+        Getter("protocol"), 0 => urlProtocol;
+        Getter("pathname"), 0 => urlPathname;
+        Setter("pathname"), 1 => urlSetPathname;
+        Getter("username"), 0 => urlUsername;
+        Getter("password"), 0 => urlPassword;
+        Getter("hash"), 0 => urlHash;
+        Getter("search"), 0 => urlSearch;
+        Getter("host"), 0 => urlHost;
+        Getter("hostname"), 0 => urlHostname;
+        Getter("port"), 0 => urlPort;
+        Getter("origin"), 0 => urlOrigin;
+        Getter("searchParams"), 0 => urlSearchParams;
+    }
+    URLSearchParamsPrototype {
+        get, 1 => searchParamsGet;
+        getAll, 1 => searchParamsGetAll;
+        append, 2 => searchParamsAppend;
+    }
+    AbortControllerPrototype {
+        Getter("signal"), 0 => abortSignal;
+    }
+    AbortSignalPrototype {
+        Getter("aborted"), 0 => abortAborted;
+    }
+    AbortControllerPrototype {
+        abort, 0 => abortAbort;
+    }
+    ErrorPrototype {
+        Field("error"), 0 => suppressedError;
+        Field("suppressed"), 0 => suppressedPrior;
+        Field("cause"), 0 => exceptionCause;
+        Field("name"), 0 => exceptionName;
+        Field("message"), 0 => exceptionMessage;
+        Field("stack"), 0 => exceptionStack;
+    }
+    HeadersPrototype {
+        append, 2 => headersAppend;
+        set, 2 => headersSet;
+        delete, 1 => headersDelete;
+        get, 1 => headersGet;
+        entries, 0 => headersEntries, alias Symbol("iterator");
+        keys, 0 => headersKeys;
+        values, 0 => headersValues;
+        forEach, 1 => headersForEach;
+        has, 1 => headersHas;
+        getSetCookie, 0 => headersGetSetCookie;
+    }
+    ResponsePrototype {
+        Getter("status"), 0 => responseStatus;
+        Getter("statusText"), 0 => responseStatusText;
+        Getter("ok"), 0 => responseOk;
+        Getter("headers"), 0 => responseHeaders;
+        Getter("body"), 0 => responseBody;
+        Getter("bodyUsed"), 0 => responseBodyUsed;
+        bytes, 0 => responseBytes;
+        arrayBuffer, 0 => responseArrayBuffer;
+        text, 0 => responseText;
+        json, 0 => responseJson;
+    }
+    RequestPrototype {
+        Getter("method"), 0 => requestVerb;
+        Getter("url"), 0 => requestUrl;
+        Getter("headers"), 0 => requestHeaders;
+        Getter("body"), 0 => requestBody;
+        Getter("bodyUsed"), 0 => requestBodyUsed;
+        bytes, 0 => requestBytes;
+        arrayBuffer, 0 => requestArrayBuffer;
+        text, 0 => requestText;
+        json, 0 => requestJson;
+    }
+    WritableStreamPrototype {
+        Getter("locked"), 0 => writableLocked;
+        getWriter, 0 => writableGetWriter;
+    }
+    WritableStreamDefaultWriterPrototype {
+        write, 1 => writerWrite;
+        close, 0 => writerClose;
+        releaseLock, 0 => writerReleaseLock;
+    }
+    ReadableStreamPrototype {
+        Symbol("asyncIterator"), 0 => readableValues;
+        Getter("locked"), 0 => readableLocked;
+        getReader, 0 => readableGetReader;
+        cancel, 0 => readableCancel;
+    }
+    ReadableStreamDefaultReaderPrototype {
+        read, 0 => readerRead;
+    }
+    ReadableStreamBYOBReaderPrototype {
+        read, 1 => readerReadByob;
+    }
+    ReadableStreamDefaultReaderPrototype {
+        cancel, 0 => readerCancel, also ReadableStreamBYOBReaderPrototype;
+        releaseLock, 0 => readerReleaseLock, also ReadableStreamBYOBReaderPrototype;
+    }
+    ReadableStreamReadResultPrototype {
+        Field("done"), 0 => readDone;
+        Field("value"), 0 => readValue;
+    }
+    Global {
+        Class(FunctionPrototype), 1 => functionNew;
+        Class(AsyncFunctionPrototype), 1 => asyncFunctionNew;
+        Class(GeneratorFunctionPrototype), 1 => generatorFunctionNew;
+        Class(AsyncGeneratorFunctionPrototype), 1 => asyncGeneratorFunctionNew;
+        Class(NumberPrototype), 1 => numberCall;
+        Class(StringPrototype), 1 => stringNew, call "stringCall";
+        Class(BooleanPrototype), 1 => booleanCall;
+        Class(ErrorPrototype), 1 => errorCall;
+        Class(ErrorPrototype, "TypeError"), 1 => typeErrorCall;
+        Class(ErrorPrototype, "RangeError"), 1 => rangeErrorCall;
+        Class(ErrorPrototype, "ReferenceError"), 1 => referenceErrorCall;
+        Class(ErrorPrototype, "SyntaxError"), 1 => syntaxErrorCall;
+    }
+    ErrorPrototype {
+        toString, 0 => errorPrototypeToString;
+    }
+    Global {
+        Class(ObjectPrototype), 1 => objectCall;
+        Class(Uint8ArrayPrototype), 3 => uint8ArrayNew, call "uint8ArrayCall";
+        Class(ArrayBufferPrototype), 1 => bufferNew, call "bufferCall";
+    }
+    ArrayBufferConstructor {
+        isView, 1 => bufferIsView;
+    }
+    Global {
+        Class(DataViewPrototype), 1 => dataViewNew, call "dataViewCall";
+        Class(WeakRefPrototype), 1 => weakRefNew, call "weakRefCall";
+        Class(URLPrototype), 1 => urlNew, call "urlCall";
+        eval, 1 => indirectEval;
+        atob, 1 => decodeBase64;
+        fetch, 1 => fetchRequest;
+        btoa, 1 => encodeBase64;
+        encodeURIComponent, 1 => encodeUriComponent;
+        Class(DatePrototype), 7 => dateNew, call "dateCall";
+    }
     // The statics of each constructor, in Node's order.
-    NumberConstructor, Name("isFinite"), 1, Script("numberIsFinite");
-    NumberConstructor, Name("isInteger"), 1, Script("numberIsInteger");
-    NumberConstructor, Name("isNaN"), 1, Script("numberIsNaN");
-    NumberConstructor, Name("isSafeInteger"), 1, Script("numberIsSafeInteger");
-    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseFloat), also Global;
-    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseInt), also Global;
-    NumberConstructor, Name("MAX_VALUE"), 0, number(f64::MAX);
-    NumberConstructor, Name("MIN_VALUE"), 0, number(f64::from_bits(1));
-    NumberConstructor, Name("NaN"), 0, number(f64::NAN);
-    NumberConstructor, Name("NEGATIVE_INFINITY"), 0, number(f64::NEG_INFINITY);
-    NumberConstructor, Name("POSITIVE_INFINITY"), 0, number(f64::INFINITY);
-    NumberConstructor, Name("MAX_SAFE_INTEGER"), 0, number(9_007_199_254_740_991.0);
-    NumberConstructor, Name("MIN_SAFE_INTEGER"), 0, number(-9_007_199_254_740_991.0);
-    NumberConstructor, Name("EPSILON"), 0, number(f64::EPSILON);
-    ErrorConstructor, Name("captureStackTrace"), 2, Script("captureStackTrace");
-    ErrorConstructor, Name("prepareStackTrace"), 0, Data(Constant::Undefined);
-    ErrorConstructor, Name("isError"), 1, Script("errorIsError");
-    ErrorConstructor, Name("stackTraceLimit"), 0, Data(Constant::StackTraceLimit);
-    StringConstructor, Name("fromCharCode"), 1, Script("fromCharCode");
-    StringConstructor, Name("fromCodePoint"), 1, Script("fromCodePoint");
-    StringConstructor, Name("raw"), 1, Throws("String.raw is not supported");
-    Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, number(1.0), also Uint8ArrayPrototype;
-    Uint8ArrayConstructor, Name("fromBase64"), 1, Script("bytesFromBase64");
-    Uint8ArrayConstructor, Name("fromHex"), 1, Throws("Uint8Array.fromHex is not supported");
-    TypedArrayConstructor, Name("of"), 0, Script("typedArrayOfCall");
-    TypedArrayConstructor, Name("from"), 1, Script("typedArrayFromCall");
-    TypedArrayConstructor, SymbolGetter("species"), 0, Script("receiverOf");
-    DateConstructor, Name("now"), 0, Script("dateNow");
-    DateConstructor, Name("parse"), 1, Script("dateParse");
-    DateConstructor, Name("UTC"), 7, Script("dateUTC");
-    TemporalNow, Name("instant"), 0, Script("temporalNowInstant");
-    TemporalNow, Name("timeZoneId"), 0, Script("temporalNowTimeZoneId");
-    TemporalNow, Name("plainDateISO"), 0, Script("temporalNowPlainDateISO");
-    TemporalNow, Name("plainDateTimeISO"), 0, Script("temporalNowPlainDateTimeISO");
-    InstantConstructor, Name("from"), 1, Script("instantFrom");
-    InstantConstructor, Name("fromEpochMilliseconds"), 1, Script("instantFromEpochMilliseconds");
-    PlainDateConstructor, Name("from"), 1, Script("plainDateFrom");
-    PlainDateConstructor, Name("compare"), 2, Script("plainDateCompare");
-    PlainDateTimeConstructor, Name("from"), 1, Script("plainDateTimeFrom");
-    InstantPrototype, Getter("epochMilliseconds"), 0, Script("instantEpochMilliseconds");
-    InstantPrototype, Name("toString"), 0, Script("instantToString");
-    InstantPrototype, Name("toJSON"), 0, Script("instantToString");
-    InstantPrototype, Name("valueOf"), 0, Script("instantValueOf");
-    PlainDatePrototype, Getter("calendarId"), 0, Script("plainDateCalendarId");
-    PlainDatePrototype, Getter("year"), 0, Script("plainDateYear");
-    PlainDatePrototype, Getter("month"), 0, Script("plainDateMonth");
-    PlainDatePrototype, Getter("day"), 0, Script("plainDateDay");
-    PlainDatePrototype, Getter("dayOfWeek"), 0, Script("plainDateDayOfWeek");
-    PlainDatePrototype, Name("toString"), 0, Script("plainDateToString");
-    PlainDatePrototype, Name("toJSON"), 0, Script("plainDateToString");
-    PlainDatePrototype, Name("valueOf"), 0, Script("plainDateValueOf");
-    PlainDatePrototype, Name("equals"), 1, Script("plainDateEquals");
-    PlainDatePrototype, Name("until"), 1, Script("plainDateUntil");
-    PlainDatePrototype, Name("since"), 1, Script("plainDateSince");
-    PlainDatePrototype, Name("add"), 1, Script("plainDateAdd");
-    PlainDatePrototype, Name("subtract"), 1, Script("plainDateSubtract");
-    PlainDateTimePrototype, Getter("calendarId"), 0, Script("plainDateTimeCalendarId");
-    PlainDateTimePrototype, Getter("year"), 0, Script("plainDateTimeYear");
-    PlainDateTimePrototype, Getter("month"), 0, Script("plainDateTimeMonth");
-    PlainDateTimePrototype, Getter("day"), 0, Script("plainDateTimeDay");
-    PlainDateTimePrototype, Getter("dayOfWeek"), 0, Script("plainDateTimeDayOfWeek");
-    PlainDateTimePrototype, Getter("hour"), 0, Script("plainDateTimeHour");
-    PlainDateTimePrototype, Getter("minute"), 0, Script("plainDateTimeMinute");
-    PlainDateTimePrototype, Getter("second"), 0, Script("plainDateTimeSecond");
-    PlainDateTimePrototype, Getter("millisecond"), 0, Script("plainDateTimeMillisecond");
-    PlainDateTimePrototype, Getter("microsecond"), 0, Script("plainDateTimeMicrosecond");
-    PlainDateTimePrototype, Getter("nanosecond"), 0, Script("plainDateTimeNanosecond");
-    PlainDateTimePrototype, Name("toString"), 0, Script("plainDateTimeToString");
-    PlainDateTimePrototype, Name("toJSON"), 0, Script("plainDateTimeToString");
-    PlainDateTimePrototype, Name("valueOf"), 0, Script("plainDateTimeValueOf");
-    PlainDateTimePrototype, Name("add"), 1, Script("plainDateTimeAdd");
-    PlainDateTimePrototype, Name("subtract"), 1, Script("plainDateTimeSubtract");
-    Uint8ArrayPrototype, Name("toBase64"), 0, Script("bytesToBase64");
-    Uint8ArrayPrototype, Name("setFromBase64"), 1, Script("bytesSetFromBase64");
-    TypedArrayPrototype, Getter("buffer"), 0, Script("bytesBuffer");
-    TypedArrayPrototype, Getter("byteOffset"), 0, Script("bytesByteOffset");
-    TypedArrayPrototype, Getter("byteLength"), 0, Script("bytesByteLength");
-    TypedArrayPrototype, Getter("length"), 0, Script("bytesLength");
-    TypedArrayPrototype, Name("at"), 1, Script("typedAt");
-    TypedArrayPrototype, Name("slice"), 2, Script("bytesSlice");
-    TypedArrayPrototype, Name("fill"), 1, Script("bytesFill");
-    TypedArrayPrototype, Name("subarray"), 2, Script("bytesSubarray");
-    TypedArrayPrototype, Name("set"), 1, Script("bytesSet");
-    TypedArrayPrototype, Name("forEach"), 1, Script("typedForEach");
-    TypedArrayPrototype, Name("every"), 1, Script("bytesEvery");
-    TypedArrayPrototype, Name("find"), 1, Script("arrayFind");
-    TypedArrayPrototype, Name("findIndex"), 1, Script("arrayFindIndex");
-    TypedArrayPrototype, Name("findLast"), 1, Script("arrayFindLast");
-    TypedArrayPrototype, Name("findLastIndex"), 1, Script("arrayFindLastIndex");
-    TypedArrayPrototype, Name("includes"), 1, Script("arrayIncludes");
-    TypedArrayPrototype, Name("indexOf"), 1, Script("arrayIndexOf");
-    TypedArrayPrototype, Name("lastIndexOf"), 1, Script("arrayLastIndexOf");
-    TypedArrayPrototype, Name("reduce"), 1, Script("arrayReduce");
-    TypedArrayPrototype, Name("reduceRight"), 1, Script("arrayReduceRight");
-    TypedArrayPrototype, Name("some"), 1, Script("arraySome");
-    TypedArrayPrototype, Name("reverse"), 0, Script("arrayReverse");
-    TypedArrayPrototype, Name("join"), 1, Script("bytesJoin");
-    TypedArrayPrototype, Name("values"), 0, Script("bytesValues"), alias Symbol("iterator");
-    TypedArrayPrototype, Name("keys"), 0, Script("bytesKeys");
-    TypedArrayPrototype, Name("entries"), 0, Script("bytesEntries");
-    TypedArrayPrototype, SymbolGetter("toStringTag"), 0, Script("bytesToStringTag");
-    ArrayBufferPrototype, Getter("byteLength"), 0, Script("bufferByteLength");
-    ArrayBufferPrototype, Name("slice"), 2, Script("bufferSlice");
-    ArrayBufferPrototype, Getter("maxByteLength"), 0, Script("bufferByteLength");
-    ArrayBufferPrototype, Getter("resizable"), 0, Script("bufferResizable");
-    ArrayBufferPrototype, Getter("detached"), 0, Script("bufferDetached");
-    ArrayBufferPrototype, Name("transfer"), 0, Script("bufferTransfer");
-    ArrayBufferPrototype, Name("transferToFixedLength"), 0, Script("bufferTransfer");
-    DataViewPrototype, Getter("buffer"), 0, Script("viewBuffer");
-    DataViewPrototype, Getter("byteLength"), 0, Script("viewByteLength");
-    DataViewPrototype, Getter("byteOffset"), 0, Script("viewByteOffset");
-    BooleanPrototype, Name("valueOf"), 0, Script("booleanValueOf");
-    BooleanPrototype, Name("toString"), 0, Script("booleanToString");
-    NumberPrototype, Name("valueOf"), 0, Script("numberValueOf");
-    NumberPrototype, Name("toString"), 1, Script("numberToString");
-    NumberPrototype, Name("toFixed"), 1, Script("numberToFixed");
-    SymbolPrototype, Name("valueOf"), 0, Script("symbolValueOf");
-    SymbolPrototype, Symbol("toPrimitive"), 1, Script("symbolToPrimitive");
-    SymbolPrototype, Name("toString"), 0, Script("symbolToString");
-    BigIntPrototype, Name("valueOf"), 0, Script("bigintValueOf");
-    BigIntPrototype, Name("toString"), 0, Script("bigintToString");
-    DatePrototype, Name("toJSON"), 1, Script("dateToJSON");
-    DatePrototype, Name("valueOf"), 0, Script("dateGetTime");
-    DatePrototype, Name("getTime"), 0, Script("dateGetTime");
-    DatePrototype, Name("toISOString"), 0, Script("dateToISOString");
-    DatePrototype, Name("toString"), 0, Script("dateToString");
-    DatePrototype, Name("toDateString"), 0, Script("dateToDateString");
-    DatePrototype, Name("toTimeString"), 0, Script("dateToTimeString");
-    DatePrototype, Name("toUTCString"), 0, Script("dateToUTCString");
-    DatePrototype, Name("getUTCFullYear"), 0, Script("dateGetFullYear");
-    DatePrototype, Name("getFullYear"), 0, Script("dateGetFullYear");
-    DatePrototype, Name("getUTCMonth"), 0, Script("dateGetMonth");
-    DatePrototype, Name("getMonth"), 0, Script("dateGetMonth");
-    DatePrototype, Name("getUTCDate"), 0, Script("dateGetDate");
-    DatePrototype, Name("getDate"), 0, Script("dateGetDate");
-    DatePrototype, Name("getUTCDay"), 0, Script("dateGetDay");
-    DatePrototype, Name("getDay"), 0, Script("dateGetDay");
-    DatePrototype, Name("getUTCHours"), 0, Script("dateGetHours");
-    DatePrototype, Name("getHours"), 0, Script("dateGetHours");
-    DatePrototype, Name("getUTCMinutes"), 0, Script("dateGetMinutes");
-    DatePrototype, Name("getMinutes"), 0, Script("dateGetMinutes");
-    DatePrototype, Name("getUTCSeconds"), 0, Script("dateGetSeconds");
-    DatePrototype, Name("getSeconds"), 0, Script("dateGetSeconds");
-    DatePrototype, Name("getUTCMilliseconds"), 0, Script("dateGetMilliseconds");
-    DatePrototype, Name("getMilliseconds"), 0, Script("dateGetMilliseconds");
-    DatePrototype, Name("getTimezoneOffset"), 0, Script("dateGetTimezoneOffset");
-    DatePrototype, Name("setUTCFullYear"), 3, Script("dateSetFullYear");
-    DatePrototype, Name("setFullYear"), 3, Script("dateSetFullYear");
-    DatePrototype, Name("setUTCMonth"), 2, Script("dateSetMonth");
-    DatePrototype, Name("setMonth"), 2, Script("dateSetMonth");
-    DatePrototype, Name("setUTCDate"), 1, Script("dateSetDate");
-    DatePrototype, Name("setDate"), 1, Script("dateSetDate");
-    DatePrototype, Name("setUTCHours"), 4, Script("dateSetHours");
-    DatePrototype, Name("setHours"), 4, Script("dateSetHours");
-    DatePrototype, Name("setUTCMinutes"), 3, Script("dateSetMinutes");
-    DatePrototype, Name("setMinutes"), 3, Script("dateSetMinutes");
-    DatePrototype, Name("setUTCSeconds"), 2, Script("dateSetSeconds");
-    DatePrototype, Name("setSeconds"), 2, Script("dateSetSeconds");
-    DatePrototype, Name("setUTCMilliseconds"), 1, Script("dateSetMilliseconds");
-    DatePrototype, Name("setMilliseconds"), 1, Script("dateSetMilliseconds");
-    DatePrototype, Name("setTime"), 1, Script("dateSetTime");
-    Global, Name("queueMicrotask"), 1, Script("enqueueMicrotask");
-    Global, Class(PromisePrototype), 1, Script("promiseNew"), call "promiseCall";
-    Global, Class(ArrayPrototype), 1, Script("arrayCall");
-    ArrayConstructor, Name("isArray"), 1, Script("arrayIsArray");
-    ArrayConstructor, Name("from"), 1, Script("arrayFromCall");
-    ArrayConstructor, Name("fromAsync"), 1, Throws("Array.fromAsync is not supported");
-    ArrayConstructor, Name("of"), 0, Script("arrayOfCall");
-    ArrayConstructor, SymbolGetter("species"), 0, Script("receiverOf");
-    ObjectConstructor, Name("assign"), 2, Script("objectAssign");
-    ObjectConstructor, Name("getOwnPropertyDescriptor"), 2, Script("objectGetOwnPropertyDescriptor");
-    ObjectConstructor, Name("getOwnPropertyDescriptors"), 1, Script("objectGetOwnPropertyDescriptors");
-    ObjectConstructor, Name("getOwnPropertyNames"), 1, Script("objectGetOwnPropertyNames");
-    ObjectConstructor, Name("getOwnPropertySymbols"), 1, Script("objectGetOwnPropertySymbols");
-    ObjectConstructor, Name("hasOwn"), 2, Script("objectHasOwn");
-    ObjectConstructor, Name("is"), 2, Script("is");
-    ObjectConstructor, Name("preventExtensions"), 1, BoxedBuiltin::SetIntegrity(integrity::NON_EXTENSIBLE);
-    ObjectConstructor, Name("seal"), 1, BoxedBuiltin::SetIntegrity(integrity::SEALED);
-    ObjectConstructor, Name("create"), 2, Script("objectCreate");
-    ObjectConstructor, Name("defineProperties"), 2, Script("objectDefineProperties");
-    ObjectConstructor, Name("defineProperty"), 3, Script("objectDefineProperty");
-    ObjectConstructor, Name("freeze"), 1, BoxedBuiltin::SetIntegrity(integrity::FROZEN);
-    ObjectConstructor, Name("getPrototypeOf"), 1, Script("objectGetPrototypeOf");
-    ObjectConstructor, Name("setPrototypeOf"), 2, Script("objectSetPrototypeOf");
-    ObjectConstructor, Name("isExtensible"), 1, Script("objectIsExtensible");
-    ObjectConstructor, Name("isFrozen"), 1, Script("objectIsFrozen");
-    ObjectConstructor, Name("isSealed"), 1, Script("objectIsSealed");
-    ObjectConstructor, Name("keys"), 1, Script("keys");
-    ObjectConstructor, Name("entries"), 1, Script("entries");
-    ObjectConstructor, Name("fromEntries"), 1, Script("fromEntries");
-    ObjectConstructor, Name("values"), 1, Script("values");
-    ObjectConstructor, Name("groupBy"), 2, Script("groupBy");
-    ArrayPrototype, Name("concat"), 1, Script("arrayConcat");
-    ArrayPrototype, Name("reduce"), 1, Script("arrayReduce");
-    ArrayPrototype, Name("reduceRight"), 1, Script("arrayReduceRight");
-    ArrayPrototype, Name("flat"), 0, Script("arrayFlat");
-    ArrayPrototype, Name("with"), 2, Script("arrayWith");
-    ArrayPrototype, Name("pop"), 0, Script("arrayPop");
-    ArrayPrototype, Name("shift"), 0, Script("arrayShift");
-    ArrayPrototype, Name("unshift"), 1, Script("arrayUnshift");
-    ArrayPrototype, Name("splice"), 2, Script("arraySplice");
-    ArrayPrototype, Name("map"), 1, Script("arrayMap");
-    ArrayPrototype, Name("filter"), 1, Script("arrayFilter");
-    ArrayPrototype, Name("flatMap"), 1, Script("arrayFlatMap");
-    ArrayPrototype, Name("push"), 1, Script("arrayPush");
-    ArrayPrototype, Name("join"), 1, Script("arrayJoin");
-    ArrayPrototype, Name("slice"), 2, Script("arraySlice");
-    ArrayPrototype, Name("fill"), 1, Script("arrayFill");
-    ArrayPrototype, Name("at"), 1, Script("arrayAt");
-    ArrayPrototype, Name("reverse"), 0, Script("arrayReverse");
-    ArrayPrototype, Name("toReversed"), 0, Script("arrayToReversed");
-    ArrayPrototype, Name("includes"), 1, Script("arrayIncludes");
-    ArrayPrototype, Name("indexOf"), 1, Script("arrayIndexOf");
-    ArrayPrototype, Name("lastIndexOf"), 1, Script("arrayLastIndexOf");
-    ArrayPrototype, Name("find"), 1, Script("arrayFind");
-    ArrayPrototype, Name("findIndex"), 1, Script("arrayFindIndex");
-    ArrayPrototype, Name("findLast"), 1, Script("arrayFindLast");
-    ArrayPrototype, Name("findLastIndex"), 1, Script("arrayFindLastIndex");
-    ArrayPrototype, Name("forEach"), 1, Script("arrayForEach");
-    ArrayPrototype, Name("sort"), 1, Script("arraySort");
-    ArrayPrototype, Name("toSorted"), 1, Script("arrayToSorted");
-    ArrayPrototype, Name("toSpliced"), 2, Script("arrayToSpliced");
-    ArrayPrototype, Name("some"), 1, Script("arraySome");
-    ArrayPrototype, Name("every"), 1, Script("arrayEvery");
-    ArrayPrototype, Name("toString"), 0, Script("arrayToString"), also TypedArrayPrototype;
-    ArrayPrototype, Name("values"), 0, Script("arrayValues"), alias Symbol("iterator");
-    ArrayPrototype, Name("keys"), 0, Script("arrayKeys");
-    ArrayPrototype, Name("entries"), 0, Script("arrayEntries");
-    RegExpPrototype, Name("test"), 1, Script("regexTest");
-    RegExpPrototype, Name("exec"), 1, Script("regexExec");
-    RegExpPrototype, Getter("source"), 0, Script("regexSource");
-    RegExpPrototype, Getter("flags"), 0, Script("regexFlags");
-    RegExpPrototype, Getter("hasIndices"), 0, Script("regexHasIndices");
-    RegExpPrototype, Getter("global"), 0, Script("regexGlobal");
-    RegExpPrototype, Getter("ignoreCase"), 0, Script("regexIgnoreCase");
-    RegExpPrototype, Getter("multiline"), 0, Script("regexMultiline");
-    RegExpPrototype, Getter("dotAll"), 0, Script("regexDotAll");
-    RegExpPrototype, Getter("unicode"), 0, Script("regexUnicode");
-    RegExpPrototype, Getter("unicodeSets"), 0, Script("regexUnicodeSets");
-    RegExpPrototype, Getter("sticky"), 0, Script("regexSticky");
-    RegExpPrototype, Name("toString"), 0, Script("regexToString");
-    StringPrototype, Name("charAt"), 1, Script("charAt");
-    StringPrototype, Name("charCodeAt"), 1, Script("charCodeAt");
-    StringPrototype, Name("codePointAt"), 1, Script("codePointAt");
-    StringPrototype, Name("at"), 1, Script("at");
-    StringPrototype, Name("padStart"), 1, Script("padStart");
-    StringPrototype, Name("padEnd"), 1, Script("padEnd");
-    StringPrototype, Name("slice"), 2, Script("stringSlice");
-    StringPrototype, Name("substring"), 2, Script("substring");
-    StringPrototype, Name("indexOf"), 1, Script("indexOf");
-    StringPrototype, Name("lastIndexOf"), 1, Script("lastIndexOf");
-    StringPrototype, Name("includes"), 1, Script("includes");
-    StringPrototype, Name("startsWith"), 1, Script("startsWith");
-    StringPrototype, Name("endsWith"), 1, Script("endsWith");
-    StringPrototype, Name("trim"), 0, Script("trim");
-    StringPrototype, Name("trimStart"), 0, Script("trimStart"), alias Name("trimLeft");
-    StringPrototype, Name("trimEnd"), 0, Script("trimEnd"), alias Name("trimRight");
-    StringPrototype, Name("toLowerCase"), 0, Script("toLowerCase");
-    StringPrototype, Name("toLocaleLowerCase"), 0, Script("toLowerCase");
-    StringPrototype, Name("toUpperCase"), 0, Script("toUpperCase");
-    StringPrototype, Name("toLocaleUpperCase"), 0, Script("toUpperCase");
-    StringPrototype, Name("repeat"), 1, Script("repeat");
-    StringPrototype, Name("concat"), 1, Script("concat");
-    StringPrototype, Name("localeCompare"), 1, Script("localeCompare");
-    StringPrototype, Name("normalize"), 0, Script("normalize");
-    StringPrototype, Name("isWellFormed"), 0, Script("isWellFormed");
-    StringPrototype, Name("toWellFormed"), 0, Script("toWellFormed");
-    StringPrototype, Name("split"), 2, Script("split");
-    StringPrototype, Name("replace"), 2, Script("replace");
-    StringPrototype, Name("replaceAll"), 2, Script("replaceAll");
-    StringPrototype, Name("match"), 1, Script("stringMatch");
-    StringPrototype, Name("search"), 1, Script("stringSearch");
-    StringPrototype, Name("valueOf"), 0, Script("stringValueOf");
-    StringPrototype, Name("toString"), 0, Script("stringToString");
-    StringPrototype, Symbol("iterator"), 0, BoxedBuiltin::StringIterator;
-    MapConstructor, Name("groupBy"), 2, Script("mapGroupBy");
-    WeakMapPrototype, Name("get"), 1, Script("weakMapGet");
-    WeakMapPrototype, Name("set"), 2, Script("weakMapSet");
-    WeakMapPrototype, Name("delete"), 1, Script("weakMapDelete");
-    WeakMapPrototype, Name("has"), 1, Script("weakMapHas");
-    WeakSetPrototype, Name("add"), 1, Script("weakSetAdd");
-    WeakSetPrototype, Name("delete"), 1, Script("weakSetDelete");
-    WeakSetPrototype, Name("has"), 1, Script("weakSetHas");
-    WeakRefPrototype, Name("deref"), 0, Script("weakRefDeref");
-    MapPrototype, Getter("size"), 0, Script("mapSize");
-    SetPrototype, Getter("size"), 0, Script("setSize");
-    MapPrototype, Name("set"), 2, Script("mapSet");
-    SetPrototype, Name("add"), 1, Script("setAdd");
-    MapPrototype, Name("delete"), 1, Script("mapDelete");
-    SetPrototype, Name("delete"), 1, Script("setDelete");
-    MapPrototype, Name("clear"), 0, Script("mapClear");
-    SetPrototype, Name("clear"), 0, Script("setClear");
-    MapPrototype, Name("get"), 1, Script("mapGet");
-    MapPrototype, Name("has"), 1, Script("mapHas");
-    SetPrototype, Name("difference"), 1, Script("setDifference");
-    SetPrototype, Name("intersection"), 1, Script("setIntersection");
-    SetPrototype, Name("union"), 1, Script("setUnion");
-    SetPrototype, Name("symmetricDifference"), 1, Script("setSymmetricDifference");
-    SetPrototype, Name("isSubsetOf"), 1, Script("setIsSubsetOf");
-    SetPrototype, Name("isSupersetOf"), 1, Script("setIsSupersetOf");
-    SetPrototype, Name("isDisjointFrom"), 1, Script("setIsDisjointFrom");
-    SetPrototype, Name("has"), 1, Script("setHas");
-    MapPrototype, Name("forEach"), 1, Script("mapForEach");
-    SetPrototype, Name("forEach"), 1, Script("setForEach");
-    MapPrototype, Name("entries"), 0, Script("mapEntries"), alias Symbol("iterator");
-    MapPrototype, Name("values"), 0, Script("mapValues");
-    MapPrototype, Name("keys"), 0, Script("mapKeys");
-    SetPrototype, Name("values"), 0, Script("setValues"), alias Symbol("iterator"), alias Name("keys");
-    SetPrototype, Name("entries"), 0, Script("setEntries");
-    Global, Class(IteratorPrototype), 0, Script("iteratorNew"), call "iteratorCall";
-    IteratorConstructor, Name("from"), 1, Script("iteratorFrom");
-    IteratorConstructor, Name("concat"), 0, Script("iteratorConcat");
-    IteratorPrototype, Symbol("iterator"), 0, Script("receiverOf");
-    IteratorPrototype, Name("reduce"), 1, Script("iteratorReduce");
-    IteratorPrototype, Name("toArray"), 0, Script("iteratorToArray");
-    IteratorPrototype, Name("forEach"), 1, Script("iteratorForEach");
-    IteratorPrototype, Name("some"), 1, Script("iteratorSome");
-    IteratorPrototype, Name("every"), 1, Script("iteratorEvery");
-    IteratorPrototype, Name("find"), 1, Script("iteratorFind");
-    IteratorPrototype, Name("map"), 1, Script("iteratorMap");
-    IteratorPrototype, Name("filter"), 1, Script("iteratorFilter");
-    IteratorPrototype, Name("take"), 1, Script("iteratorTake");
-    IteratorPrototype, Name("drop"), 1, Script("iteratorDrop");
-    IteratorPrototype, Name("flatMap"), 1, Script("iteratorFlatMap");
-    ArrayIteratorPrototype, Name("next"), 0, Script("arrayIteratorNext");
-    StringIteratorPrototype, Name("next"), 0, Script("stringIteratorNext");
-    MapIteratorPrototype, Name("next"), 0, Script("mapIteratorNext");
-    SetIteratorPrototype, Name("next"), 0, Script("setIteratorNext");
-    Json, Name("parse"), 2, Script("jsonParse");
-    Json, Name("stringify"), 3, Script("stringify");
-    Math, Name("E"), 0, number(consts::E);
-    Math, Name("LN10"), 0, number(consts::LN_10);
-    Math, Name("LN2"), 0, number(consts::LN_2);
-    Math, Name("LOG10E"), 0, number(consts::LOG10_E);
-    Math, Name("LOG2E"), 0, number(consts::LOG2_E);
-    Math, Name("PI"), 0, number(consts::PI);
-    Math, Name("SQRT1_2"), 0, number(consts::FRAC_1_SQRT_2);
-    Math, Name("SQRT2"), 0, number(consts::SQRT_2);
-    Reflect, Name("apply"), 3, Script("reflectApply");
-    Reflect, Name("construct"), 2, Script("reflectConstruct");
-    Reflect, Name("get"), 2, Script("reflectGet");
-    Reflect, Name("set"), 3, Script("reflectSet");
-    Reflect, Name("has"), 2, Script("reflectHas");
-    Reflect, Name("deleteProperty"), 2, Script("reflectDeleteProperty");
-    Reflect, Name("defineProperty"), 3, Script("reflectDefineProperty");
-    Reflect, Name("getOwnPropertyDescriptor"), 2, Script("reflectGetOwnPropertyDescriptor");
-    Reflect, Name("getPrototypeOf"), 1, Script("reflectGetPrototypeOf");
-    Reflect, Name("setPrototypeOf"), 2, Script("reflectSetPrototypeOf");
-    Reflect, Name("isExtensible"), 1, Script("reflectIsExtensible");
-    Reflect, Name("preventExtensions"), 1, Script("reflectPreventExtensions");
-    Reflect, Name("ownKeys"), 1, Script("reflectOwnKeys");
-    PromiseConstructor, Name("withResolvers"), 0, Script("promiseWithResolversCall");
-    PromiseConstructor, Name("resolve"), 1, Script("promiseResolveCall");
-    PromiseConstructor, Name("reject"), 1, Script("promiseRejectCall");
-    PromiseConstructor, Name("all"), 1, Script("promiseAllCall");
-    PromiseConstructor, Name("race"), 1, Script("promiseRaceCall");
-    PromiseConstructor, Name("allSettled"), 1, Script("promiseAllSettledCall");
-    PromiseConstructor, SymbolGetter("species"), 0, Script("receiverOf");
-    PromisePrototype, Name("then"), 2, Script("promiseThen");
-    PromisePrototype, Name("catch"), 1, Script("promiseCatch");
-    PromisePrototype, Name("finally"), 1, Script("promiseFinally");
-    AsyncIteratorPrototype, Symbol("asyncIterator"), 0, Script("receiverOf");
-    AsyncGeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Next);
-    AsyncGeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Throw);
-    AsyncGeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Return);
-    GeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Next);
-    GeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Return);
-    GeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Throw);
-    FunctionPrototype, Name("bind"), 1, Script(FUNCTION_BIND);
-    FunctionPrototype, Name("call"), 1, Script("functionCall");
-    FunctionPrototype, Name("apply"), 2, Script("functionApply");
-    ObjectPrototype, Name("valueOf"), 0, Script("objectValueOf");
-    ObjectPrototype, Name("toString"), 0, Script("objectToString");
-    ObjectPrototype, Name("isPrototypeOf"), 1, Script("objectIsPrototypeOf");
-    ObjectPrototype, Name("hasOwnProperty"), 1, Script("objectHasOwnProperty");
-    ObjectPrototype, Name("propertyIsEnumerable"), 1, Script("objectPropertyIsEnumerable");
-    ObjectPrototype, Name("__defineGetter__"), 2, Script("objectDefineGetter");
-    ObjectPrototype, Name("__defineSetter__"), 2, Script("objectDefineSetter");
-    ObjectPrototype, Name("__lookupGetter__"), 1, Script("objectLookupGetter");
-    ObjectPrototype, Name("__lookupSetter__"), 1, Script("objectLookupSetter");
+    NumberConstructor {
+        isFinite, 1 => numberIsFinite;
+        isInteger, 1 => numberIsInteger;
+        isNaN, 1 => numberIsNaN;
+        isSafeInteger, 1 => numberIsSafeInteger;
+        parseFloat, 1 => (BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseFloat)), also Global;
+        parseInt, 2 => (BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseInt)), also Global;
+        MAX_VALUE, 0 => (number(f64::MAX));
+        MIN_VALUE, 0 => (number(f64::from_bits(1)));
+        NaN, 0 => (number(f64::NAN));
+        NEGATIVE_INFINITY, 0 => (number(f64::NEG_INFINITY));
+        POSITIVE_INFINITY, 0 => (number(f64::INFINITY));
+        MAX_SAFE_INTEGER, 0 => (number(9_007_199_254_740_991.0));
+        MIN_SAFE_INTEGER, 0 => (number(-9_007_199_254_740_991.0));
+        EPSILON, 0 => (number(f64::EPSILON));
+    }
+    ErrorConstructor {
+        captureStackTrace, 2 => captureStackTrace;
+        prepareStackTrace, 0 => (Data(Constant::Undefined));
+        isError, 1 => errorIsError;
+        stackTraceLimit, 0 => (Data(Constant::StackTraceLimit));
+    }
+    StringConstructor {
+        fromCharCode, 1 => fromCharCode;
+        fromCodePoint, 1 => fromCodePoint;
+        raw, 1 => (Throws("String.raw is not supported"));
+    }
+    Uint8ArrayConstructor {
+        BYTES_PER_ELEMENT, 0 => (number(1.0)), also Uint8ArrayPrototype;
+        fromBase64, 1 => bytesFromBase64;
+        fromHex, 1 => (Throws("Uint8Array.fromHex is not supported"));
+    }
+    TypedArrayConstructor {
+        of, 0 => typedArrayOfCall;
+        from, 1 => typedArrayFromCall;
+        SymbolGetter("species"), 0 => receiverOf;
+    }
+    DateConstructor {
+        now, 0 => dateNow;
+        parse, 1 => dateParse;
+        UTC, 7 => dateUTC;
+    }
+    TemporalNow {
+        instant, 0 => temporalNowInstant;
+        timeZoneId, 0 => temporalNowTimeZoneId;
+        plainDateISO, 0 => temporalNowPlainDateISO;
+        plainDateTimeISO, 0 => temporalNowPlainDateTimeISO;
+    }
+    InstantConstructor {
+        from, 1 => instantFrom;
+        fromEpochMilliseconds, 1 => instantFromEpochMilliseconds;
+    }
+    PlainDateConstructor {
+        from, 1 => plainDateFrom;
+        compare, 2 => plainDateCompare;
+    }
+    PlainDateTimeConstructor {
+        from, 1 => plainDateTimeFrom;
+    }
+    InstantPrototype {
+        Getter("epochMilliseconds"), 0 => instantEpochMilliseconds;
+        toString, 0 => instantToString;
+        toJSON, 0 => instantToString;
+        valueOf, 0 => instantValueOf;
+    }
+    PlainDatePrototype {
+        Getter("calendarId"), 0 => plainDateCalendarId;
+        Getter("year"), 0 => plainDateYear;
+        Getter("month"), 0 => plainDateMonth;
+        Getter("day"), 0 => plainDateDay;
+        Getter("dayOfWeek"), 0 => plainDateDayOfWeek;
+        toString, 0 => plainDateToString;
+        toJSON, 0 => plainDateToString;
+        valueOf, 0 => plainDateValueOf;
+        equals, 1 => plainDateEquals;
+        until, 1 => plainDateUntil;
+        since, 1 => plainDateSince;
+        add, 1 => plainDateAdd;
+        subtract, 1 => plainDateSubtract;
+    }
+    PlainDateTimePrototype {
+        Getter("calendarId"), 0 => plainDateTimeCalendarId;
+        Getter("year"), 0 => plainDateTimeYear;
+        Getter("month"), 0 => plainDateTimeMonth;
+        Getter("day"), 0 => plainDateTimeDay;
+        Getter("dayOfWeek"), 0 => plainDateTimeDayOfWeek;
+        Getter("hour"), 0 => plainDateTimeHour;
+        Getter("minute"), 0 => plainDateTimeMinute;
+        Getter("second"), 0 => plainDateTimeSecond;
+        Getter("millisecond"), 0 => plainDateTimeMillisecond;
+        Getter("microsecond"), 0 => plainDateTimeMicrosecond;
+        Getter("nanosecond"), 0 => plainDateTimeNanosecond;
+        toString, 0 => plainDateTimeToString;
+        toJSON, 0 => plainDateTimeToString;
+        valueOf, 0 => plainDateTimeValueOf;
+        add, 1 => plainDateTimeAdd;
+        subtract, 1 => plainDateTimeSubtract;
+    }
+    Uint8ArrayPrototype {
+        toBase64, 0 => bytesToBase64;
+        setFromBase64, 1 => bytesSetFromBase64;
+    }
+    TypedArrayPrototype {
+        Getter("buffer"), 0 => bytesBuffer;
+        Getter("byteOffset"), 0 => bytesByteOffset;
+        Getter("byteLength"), 0 => bytesByteLength;
+        Getter("length"), 0 => bytesLength;
+        at, 1 => typedAt;
+        slice, 2 => bytesSlice;
+        fill, 1 => bytesFill;
+        subarray, 2 => bytesSubarray;
+        set, 1 => bytesSet;
+        forEach, 1 => typedForEach;
+        every, 1 => bytesEvery;
+        find, 1 => arrayFind;
+        findIndex, 1 => arrayFindIndex;
+        findLast, 1 => arrayFindLast;
+        findLastIndex, 1 => arrayFindLastIndex;
+        includes, 1 => arrayIncludes;
+        indexOf, 1 => arrayIndexOf;
+        lastIndexOf, 1 => arrayLastIndexOf;
+        reduce, 1 => arrayReduce;
+        reduceRight, 1 => arrayReduceRight;
+        some, 1 => arraySome;
+        reverse, 0 => arrayReverse;
+        join, 1 => bytesJoin;
+        values, 0 => bytesValues, alias Symbol("iterator");
+        keys, 0 => bytesKeys;
+        entries, 0 => bytesEntries;
+        SymbolGetter("toStringTag"), 0 => bytesToStringTag;
+    }
+    ArrayBufferPrototype {
+        Getter("byteLength"), 0 => bufferByteLength;
+        slice, 2 => bufferSlice;
+        Getter("maxByteLength"), 0 => bufferByteLength;
+        Getter("resizable"), 0 => bufferResizable;
+        Getter("detached"), 0 => bufferDetached;
+        transfer, 0 => bufferTransfer;
+        transferToFixedLength, 0 => bufferTransfer;
+    }
+    DataViewPrototype {
+        Getter("buffer"), 0 => viewBuffer;
+        Getter("byteLength"), 0 => viewByteLength;
+        Getter("byteOffset"), 0 => viewByteOffset;
+    }
+    BooleanPrototype {
+        valueOf, 0 => booleanValueOf;
+        toString, 0 => booleanToString;
+    }
+    NumberPrototype {
+        valueOf, 0 => numberValueOf;
+        toString, 1 => numberToString;
+        toFixed, 1 => numberToFixed;
+    }
+    SymbolPrototype {
+        valueOf, 0 => symbolValueOf;
+        Symbol("toPrimitive"), 1 => symbolToPrimitive;
+        toString, 0 => symbolToString;
+    }
+    BigIntPrototype {
+        valueOf, 0 => bigintValueOf;
+        toString, 0 => bigintToString;
+    }
+    DatePrototype {
+        toJSON, 1 => dateToJSON;
+        valueOf, 0 => dateGetTime;
+        getTime, 0 => dateGetTime;
+        toISOString, 0 => dateToISOString;
+        toString, 0 => dateToString;
+        toDateString, 0 => dateToDateString;
+        toTimeString, 0 => dateToTimeString;
+        toUTCString, 0 => dateToUTCString;
+        getUTCFullYear, 0 => dateGetFullYear;
+        getFullYear, 0 => dateGetFullYear;
+        getUTCMonth, 0 => dateGetMonth;
+        getMonth, 0 => dateGetMonth;
+        getUTCDate, 0 => dateGetDate;
+        getDate, 0 => dateGetDate;
+        getUTCDay, 0 => dateGetDay;
+        getDay, 0 => dateGetDay;
+        getUTCHours, 0 => dateGetHours;
+        getHours, 0 => dateGetHours;
+        getUTCMinutes, 0 => dateGetMinutes;
+        getMinutes, 0 => dateGetMinutes;
+        getUTCSeconds, 0 => dateGetSeconds;
+        getSeconds, 0 => dateGetSeconds;
+        getUTCMilliseconds, 0 => dateGetMilliseconds;
+        getMilliseconds, 0 => dateGetMilliseconds;
+        getTimezoneOffset, 0 => dateGetTimezoneOffset;
+        setUTCFullYear, 3 => dateSetFullYear;
+        setFullYear, 3 => dateSetFullYear;
+        setUTCMonth, 2 => dateSetMonth;
+        setMonth, 2 => dateSetMonth;
+        setUTCDate, 1 => dateSetDate;
+        setDate, 1 => dateSetDate;
+        setUTCHours, 4 => dateSetHours;
+        setHours, 4 => dateSetHours;
+        setUTCMinutes, 3 => dateSetMinutes;
+        setMinutes, 3 => dateSetMinutes;
+        setUTCSeconds, 2 => dateSetSeconds;
+        setSeconds, 2 => dateSetSeconds;
+        setUTCMilliseconds, 1 => dateSetMilliseconds;
+        setMilliseconds, 1 => dateSetMilliseconds;
+        setTime, 1 => dateSetTime;
+    }
+    Global {
+        queueMicrotask, 1 => enqueueMicrotask;
+        Class(PromisePrototype), 1 => promiseNew, call "promiseCall";
+        Class(ArrayPrototype), 1 => arrayCall;
+    }
+    ArrayConstructor {
+        isArray, 1 => arrayIsArray;
+        from, 1 => arrayFromCall;
+        fromAsync, 1 => (Throws("Array.fromAsync is not supported"));
+        of, 0 => arrayOfCall;
+        SymbolGetter("species"), 0 => receiverOf;
+    }
+    ObjectConstructor {
+        assign, 2 => objectAssign;
+        getOwnPropertyDescriptor, 2 => objectGetOwnPropertyDescriptor;
+        getOwnPropertyDescriptors, 1 => objectGetOwnPropertyDescriptors;
+        getOwnPropertyNames, 1 => objectGetOwnPropertyNames;
+        getOwnPropertySymbols, 1 => objectGetOwnPropertySymbols;
+        hasOwn, 2 => objectHasOwn;
+        is, 2 => is;
+        preventExtensions, 1 => (BoxedBuiltin::SetIntegrity(integrity::NON_EXTENSIBLE));
+        seal, 1 => (BoxedBuiltin::SetIntegrity(integrity::SEALED));
+        create, 2 => objectCreate;
+        defineProperties, 2 => objectDefineProperties;
+        defineProperty, 3 => objectDefineProperty;
+        freeze, 1 => (BoxedBuiltin::SetIntegrity(integrity::FROZEN));
+        getPrototypeOf, 1 => objectGetPrototypeOf;
+        setPrototypeOf, 2 => objectSetPrototypeOf;
+        isExtensible, 1 => objectIsExtensible;
+        isFrozen, 1 => objectIsFrozen;
+        isSealed, 1 => objectIsSealed;
+        keys, 1 => keys;
+        entries, 1 => entries;
+        fromEntries, 1 => fromEntries;
+        values, 1 => values;
+        groupBy, 2 => groupBy;
+    }
+    ArrayPrototype {
+        concat, 1 => arrayConcat;
+        reduce, 1 => arrayReduce;
+        reduceRight, 1 => arrayReduceRight;
+        flat, 0 => arrayFlat;
+        with, 2 => arrayWith;
+        pop, 0 => arrayPop;
+        shift, 0 => arrayShift;
+        unshift, 1 => arrayUnshift;
+        splice, 2 => arraySplice;
+        map, 1 => arrayMap;
+        filter, 1 => arrayFilter;
+        flatMap, 1 => arrayFlatMap;
+        push, 1 => arrayPush;
+        join, 1 => arrayJoin;
+        slice, 2 => arraySlice;
+        fill, 1 => arrayFill;
+        at, 1 => arrayAt;
+        reverse, 0 => arrayReverse;
+        toReversed, 0 => arrayToReversed;
+        includes, 1 => arrayIncludes;
+        indexOf, 1 => arrayIndexOf;
+        lastIndexOf, 1 => arrayLastIndexOf;
+        find, 1 => arrayFind;
+        findIndex, 1 => arrayFindIndex;
+        findLast, 1 => arrayFindLast;
+        findLastIndex, 1 => arrayFindLastIndex;
+        forEach, 1 => arrayForEach;
+        sort, 1 => arraySort;
+        toSorted, 1 => arrayToSorted;
+        toSpliced, 2 => arrayToSpliced;
+        some, 1 => arraySome;
+        every, 1 => arrayEvery;
+        toString, 0 => arrayToString, also TypedArrayPrototype;
+        values, 0 => arrayValues, alias Symbol("iterator");
+        keys, 0 => arrayKeys;
+        entries, 0 => arrayEntries;
+    }
+    RegExpPrototype {
+        test, 1 => regexTest;
+        exec, 1 => regexExec;
+        Getter("source"), 0 => regexSource;
+        Getter("flags"), 0 => regexFlags;
+        Getter("hasIndices"), 0 => regexHasIndices;
+        Getter("global"), 0 => regexGlobal;
+        Getter("ignoreCase"), 0 => regexIgnoreCase;
+        Getter("multiline"), 0 => regexMultiline;
+        Getter("dotAll"), 0 => regexDotAll;
+        Getter("unicode"), 0 => regexUnicode;
+        Getter("unicodeSets"), 0 => regexUnicodeSets;
+        Getter("sticky"), 0 => regexSticky;
+        toString, 0 => regexToString;
+    }
+    StringPrototype {
+        charAt, 1 => charAt;
+        charCodeAt, 1 => charCodeAt;
+        codePointAt, 1 => codePointAt;
+        at, 1 => at;
+        padStart, 1 => padStart;
+        padEnd, 1 => padEnd;
+        slice, 2 => stringSlice;
+        substring, 2 => substring;
+        indexOf, 1 => indexOf;
+        lastIndexOf, 1 => lastIndexOf;
+        includes, 1 => includes;
+        startsWith, 1 => startsWith;
+        endsWith, 1 => endsWith;
+        trim, 0 => trim;
+        trimStart, 0 => trimStart, alias Name("trimLeft");
+        trimEnd, 0 => trimEnd, alias Name("trimRight");
+        toLowerCase, 0 => toLowerCase;
+        toLocaleLowerCase, 0 => toLowerCase;
+        toUpperCase, 0 => toUpperCase;
+        toLocaleUpperCase, 0 => toUpperCase;
+        repeat, 1 => repeat;
+        concat, 1 => concat;
+        localeCompare, 1 => localeCompare;
+        normalize, 0 => normalize;
+        isWellFormed, 0 => isWellFormed;
+        toWellFormed, 0 => toWellFormed;
+        split, 2 => split;
+        replace, 2 => replace;
+        replaceAll, 2 => replaceAll;
+        match, 1 => stringMatch;
+        search, 1 => stringSearch;
+        valueOf, 0 => stringValueOf;
+        toString, 0 => stringToString;
+        Symbol("iterator"), 0 => (BoxedBuiltin::StringIterator);
+    }
+    MapConstructor {
+        groupBy, 2 => mapGroupBy;
+    }
+    WeakMapPrototype {
+        get, 1 => weakMapGet;
+        set, 2 => weakMapSet;
+        delete, 1 => weakMapDelete;
+        has, 1 => weakMapHas;
+    }
+    WeakSetPrototype {
+        add, 1 => weakSetAdd;
+        delete, 1 => weakSetDelete;
+        has, 1 => weakSetHas;
+    }
+    WeakRefPrototype {
+        deref, 0 => weakRefDeref;
+    }
+    MapPrototype {
+        Getter("size"), 0 => mapSize;
+    }
+    SetPrototype {
+        Getter("size"), 0 => setSize;
+    }
+    MapPrototype {
+        set, 2 => mapSet;
+    }
+    SetPrototype {
+        add, 1 => setAdd;
+    }
+    MapPrototype {
+        delete, 1 => mapDelete;
+    }
+    SetPrototype {
+        delete, 1 => setDelete;
+    }
+    MapPrototype {
+        clear, 0 => mapClear;
+    }
+    SetPrototype {
+        clear, 0 => setClear;
+    }
+    MapPrototype {
+        get, 1 => mapGet;
+        has, 1 => mapHas;
+    }
+    SetPrototype {
+        difference, 1 => setDifference;
+        intersection, 1 => setIntersection;
+        union, 1 => setUnion;
+        symmetricDifference, 1 => setSymmetricDifference;
+        isSubsetOf, 1 => setIsSubsetOf;
+        isSupersetOf, 1 => setIsSupersetOf;
+        isDisjointFrom, 1 => setIsDisjointFrom;
+        has, 1 => setHas;
+    }
+    MapPrototype {
+        forEach, 1 => mapForEach;
+    }
+    SetPrototype {
+        forEach, 1 => setForEach;
+    }
+    MapPrototype {
+        entries, 0 => mapEntries, alias Symbol("iterator");
+        values, 0 => mapValues;
+        keys, 0 => mapKeys;
+    }
+    SetPrototype {
+        values, 0 => setValues, alias Symbol("iterator"), alias Name("keys");
+        entries, 0 => setEntries;
+    }
+    Global {
+        Class(IteratorPrototype), 0 => iteratorNew, call "iteratorCall";
+    }
+    IteratorConstructor {
+        from, 1 => iteratorFrom;
+        concat, 0 => iteratorConcat;
+    }
+    IteratorPrototype {
+        Symbol("iterator"), 0 => receiverOf;
+        reduce, 1 => iteratorReduce;
+        toArray, 0 => iteratorToArray;
+        forEach, 1 => iteratorForEach;
+        some, 1 => iteratorSome;
+        every, 1 => iteratorEvery;
+        find, 1 => iteratorFind;
+        map, 1 => iteratorMap;
+        filter, 1 => iteratorFilter;
+        take, 1 => iteratorTake;
+        drop, 1 => iteratorDrop;
+        flatMap, 1 => iteratorFlatMap;
+    }
+    ArrayIteratorPrototype {
+        next, 0 => arrayIteratorNext;
+    }
+    StringIteratorPrototype {
+        next, 0 => stringIteratorNext;
+    }
+    MapIteratorPrototype {
+        next, 0 => mapIteratorNext;
+    }
+    SetIteratorPrototype {
+        next, 0 => setIteratorNext;
+    }
+    Json {
+        parse, 2 => jsonParse;
+        stringify, 3 => stringify;
+    }
+    Math {
+        E, 0 => (number(consts::E));
+        LN10, 0 => (number(consts::LN_10));
+        LN2, 0 => (number(consts::LN_2));
+        LOG10E, 0 => (number(consts::LOG10_E));
+        LOG2E, 0 => (number(consts::LOG2_E));
+        PI, 0 => (number(consts::PI));
+        SQRT1_2, 0 => (number(consts::FRAC_1_SQRT_2));
+        SQRT2, 0 => (number(consts::SQRT_2));
+    }
+    Reflect {
+        apply, 3 => reflectApply;
+        construct, 2 => reflectConstruct;
+        get, 2 => reflectGet;
+        set, 3 => reflectSet;
+        has, 2 => reflectHas;
+        deleteProperty, 2 => reflectDeleteProperty;
+        defineProperty, 3 => reflectDefineProperty;
+        getOwnPropertyDescriptor, 2 => reflectGetOwnPropertyDescriptor;
+        getPrototypeOf, 1 => reflectGetPrototypeOf;
+        setPrototypeOf, 2 => reflectSetPrototypeOf;
+        isExtensible, 1 => reflectIsExtensible;
+        preventExtensions, 1 => reflectPreventExtensions;
+        ownKeys, 1 => reflectOwnKeys;
+    }
+    PromiseConstructor {
+        withResolvers, 0 => promiseWithResolversCall;
+        resolve, 1 => promiseResolveCall;
+        reject, 1 => promiseRejectCall;
+        all, 1 => promiseAllCall;
+        race, 1 => promiseRaceCall;
+        allSettled, 1 => promiseAllSettledCall;
+        SymbolGetter("species"), 0 => receiverOf;
+    }
+    PromisePrototype {
+        then, 2 => promiseThen;
+        catch, 1 => promiseCatch;
+        finally, 1 => promiseFinally;
+    }
+    AsyncIteratorPrototype {
+        Symbol("asyncIterator"), 0 => receiverOf;
+    }
+    AsyncGeneratorPrototype {
+        next, 1 => (BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Next));
+        throw, 1 => (BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Throw));
+        return, 1 => (BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Return));
+    }
+    GeneratorPrototype {
+        next, 1 => (BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Next));
+        return, 1 => (BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Return));
+        throw, 1 => (BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Throw));
+    }
+    FunctionPrototype {
+        bind, 1 => (Script(FUNCTION_BIND));
+        call, 1 => functionCall;
+        apply, 2 => functionApply;
+    }
+    ObjectPrototype {
+        valueOf, 0 => objectValueOf;
+        toString, 0 => objectToString;
+        isPrototypeOf, 1 => objectIsPrototypeOf;
+        hasOwnProperty, 1 => objectHasOwnProperty;
+        propertyIsEnumerable, 1 => objectPropertyIsEnumerable;
+        __defineGetter__, 2 => objectDefineGetter;
+        __defineSetter__, 2 => objectDefineSetter;
+        __lookupGetter__, 1 => objectLookupGetter;
+        __lookupSetter__, 1 => objectLookupSetter;
+    }
 }
