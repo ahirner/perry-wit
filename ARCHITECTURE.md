@@ -165,7 +165,7 @@ Dictionaries lower to arrays of key-value entry records, or to a dynamic object 
 
 ## Optimization
 
-The [operation contracts](crates/perry-mir/src/contracts.rs) distinguish the presence of a failure channel from the possibility that a particular operation throws. Inlining and dead code elimination use the same test. The [edit cursor](crates/perry-mir/src/edits.rs) invalidates the inline summary of each changed function and queues it for cleanup.
+An intrinsic can have a failure channel even when its operands rule out an exception. Inlining and dead code elimination both use `may_throw` to check each operation. `Edits::edit` invalidates the inline summary of each changed function and queues it for cleanup.
 
 `ProgramFacts` records interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and the bits that uses read backward [[3]](#ref-3). A `number` uses an integer register while its range stays within ±2<sup>53</sup>. A `bigint` uses one while the register holds every result or every bit that a mask leaves. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
 Refinements select native `i32`, `i64` or `f64` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
