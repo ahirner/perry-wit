@@ -1,5 +1,5 @@
 verus! {
-use crate::{algebra::named, adapters::Idx, form::{Content, admits, alternatives, refers}, property::{Change, Name}};
+use crate::{algebra::named, adapters::Idx, form::{Content, admits, alternatives, refers}, property::Name};
 broadcast use { crate::law::pushed, crate::form::laws::lists, crate::law::popped, crate::law::push_keeps, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len, vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push };
 impl Actual {
     pub(super) closed spec fn projects(self, types: &TypeTable, ty: Ty, origin: Place, computed: Property) -> bool {

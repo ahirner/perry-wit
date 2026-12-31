@@ -1,4 +1,4 @@
-use super::property::{Edit, Property};
+use super::property::{Change, Edit, Property};
 use super::{IdxVec, InstanceId, LocalId, Ty};
 use crate::engine::types::{TyKind, TypeTable};
 use std::rc::Rc;
@@ -22,6 +22,18 @@ pub(super) enum Stored {
 }
 
 impl Place {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out == Write::Edit(self, edit, stored) || (self matches Place::Object(target)
+            && local matches Some(receivers) && receivers@.contains(target)
+            && edit.0 is Value && out == Write::Edit(self, edit, Stored::Placed))))]
+    pub(super) fn edit(self, edit: Edit, stored: Stored, local: Option<&[Ty]>) -> Write {
+        let payload = match self {
+            Self::Object(_) if local.is_some() && edit.0 == Change::Value => Stored::Placed,
+            _ => stored,
+        };
+        Write::Edit(self, edit, payload)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.supplies(ty)))]
     pub(super) fn stores(self, ty: Ty) -> Stored {
         match self {

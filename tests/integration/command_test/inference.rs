@@ -3,6 +3,21 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
+async fn caught_writes_reach_the_thrown_object() -> Result<()> {
+    let run = execute(
+        r#"
+const a = [1];
+try { throw a; } catch (e: any) { e[0] = undefined; }
+console.log(a[0] === undefined);
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "true\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
     for (store, load) in [
         (r#"rows.push([a, "x"])"#, "rows[0][0]"),

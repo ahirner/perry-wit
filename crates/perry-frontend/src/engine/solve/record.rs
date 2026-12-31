@@ -213,7 +213,8 @@ impl<'h> Solver<'h, '_> {
         value: Option<(&Expr, Ty)>,
     ) {
         let boxed = self.is_boxed(receiver);
-        for arm in self.types.alternatives(receiver).to_vec() {
+        let arms = self.types.alternatives(receiver).to_vec();
+        for &arm in &arms {
             if let Some(named) = self.types.receivers(arm) {
                 let needs = if named == arm && !boxed {
                     Needs::of(edit, self.types)
@@ -231,12 +232,9 @@ impl<'h> Solver<'h, '_> {
             Some((_, ty)) => Stored::Type(ty),
             None => Stored::Type(Ty::VOID),
         };
+        let local = (!boxed).then_some(arms.as_slice());
         for &place in Places::of(self.types, receiver, self.place_of(owner, expr)).all() {
-            let stored = match place {
-                Place::Object(_) if !boxed && edit.0 == Change::Value => Stored::Placed,
-                _ => stored,
-            };
-            self.record_write(at, Write::Edit(place, edit, stored));
+            self.record_write(at, place.edit(edit, stored, local));
         }
     }
 
