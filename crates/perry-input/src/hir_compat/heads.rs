@@ -13,7 +13,6 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 struct Uses {
     head: Vec<ast::Ident>,
     captured: HashSet<ast::Id>,
-    written: bool,
     in_function: bool,
 }
 
@@ -28,10 +27,6 @@ impl Uses {
         self.head.iter().any(|head| head.to_id() == id.to_id())
     }
 
-    fn write(&mut self, id: &ast::Ident) {
-        self.written |= self.declares(id);
-    }
-
     fn of_loop(declaration: &ast::VarDecl, loop_: &ast::ForStmt) -> (Captured, Vec<ast::Ident>) {
         let mut uses = Self::default();
         for declarator in &declaration.decls {
@@ -41,16 +36,15 @@ impl Uses {
         }
         declaration.visit_with(&mut uses);
         loop_.update.visit_with(&mut uses);
-        uses.written = false;
         loop_.test.visit_with(&mut uses);
         let in_head = !uses.captured.is_empty();
         loop_.body.visit_with(&mut uses);
         let captured = if uses.captured.is_empty() {
             Captured::Never
-        } else if in_head || uses.written {
+        } else if in_head {
             Captured::Anywhere
         } else {
-            Captured::ReadInBody
+            Captured::BodyOnly
         };
         let mut variables = uses.head;
         variables.retain(|variable| uses.captured.contains(&variable.to_id()));
@@ -73,17 +67,6 @@ impl Visit for Uses {
     }
     fn visit_setter_prop(&mut self, node: &ast::SetterProp) {
         self.enter(node);
-    }
-    /// Outside of declarations, only the targets of assignments are binding identifiers.
-    fn visit_binding_ident(&mut self, target: &ast::BindingIdent) {
-        self.write(target);
-        target.visit_children_with(self);
-    }
-    fn visit_update_expr(&mut self, update: &ast::UpdateExpr) {
-        if let ast::Expr::Ident(id) = &*update.arg {
-            self.write(id);
-        }
-        update.visit_children_with(self);
     }
     fn visit_ident(&mut self, id: &ast::Ident) {
         if self.in_function && self.declares(id) {
@@ -149,6 +132,12 @@ fn declare(name: ast::Ident, value: ast::Ident) -> ast::Stmt {
         .into()
 }
 
+fn assign(target: ast::Ident, value: ast::Ident) -> ast::Stmt {
+    value
+        .make_assign_to(ast::AssignOp::Assign, target.into())
+        .into_stmt()
+}
+
 impl super::Prepare<'_> {
     /// Gives each iteration its own copy of the variables that a function captures
     /// (CreatePerIterationEnvironment, ECMAScript 14.7.4.4). Returns what runs before the loop.
@@ -167,7 +156,11 @@ impl super::Prepare<'_> {
         let ident =
             |suffix: &str| ast::Ident::new_no_ctxt(format!("{prefix}{suffix}").into(), DUMMY_SP);
         let variables: Vec<_> = (variables.into_iter())
-            .map(|variable| (ident(&variable.sym), variable))
+            .enumerate()
+            .map(|(index, variable)| {
+                let name = ast::Ident::new_no_ctxt(format!("{prefix}{index}").into(), DUMMY_SP);
+                (name, variable)
+            })
             .collect();
         let started = ident("started");
         let mut carried: Vec<_> = (variables.iter())
@@ -220,11 +213,12 @@ impl super::Prepare<'_> {
                     }
                     .into(),
                 ),
-                Step::Keep => stmts.extend(variables.iter().map(|(next, variable)| {
-                    (variable.clone())
-                        .make_assign_to(ast::AssignOp::Assign, next.clone().into())
-                        .into_stmt()
-                })),
+                Step::Keep => stmts.extend(
+                    variables
+                        .iter()
+                        .cloned()
+                        .map(|(next, variable)| assign(next, variable)),
+                ),
             }
         }
         let iteration = block(stmts).into();
@@ -233,6 +227,11 @@ impl super::Prepare<'_> {
             return carried;
         }
         carried.push(iteration);
+        carried.extend(
+            variables
+                .into_iter()
+                .map(|(next, variable)| assign(variable, next)),
+        );
         *loop_.body = block(carried).into();
         Vec::new()
     }

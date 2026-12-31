@@ -1,9 +1,8 @@
-/// What the functions in a `for` loop do with the variables of its head.
+/// Where closures capture the bindings of a `for` loop.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Captured {
     Never,
-    /// Functions in the body read them. Only the update writes them.
-    ReadInBody,
+    BodyOnly,
     Anywhere,
 }
 
@@ -25,7 +24,7 @@ pub(crate) fn iteration(captured: Captured) -> &'static [Step] {
     use Step::*;
     match captured {
         Captured::Never => &[Update, Test, Body],
-        Captured::ReadInBody => &[Update, Test, Copy, Body],
+        Captured::BodyOnly => &[Update, Test, Copy, Body, Keep],
         Captured::Anywhere => &[Copy, Update, Test, Body, Keep],
     }
 }

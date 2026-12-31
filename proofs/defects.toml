@@ -79,6 +79,11 @@ file = "runtime/abi/src/layout/range.rs"
 correct = '(Self::And, false, true) => Interval::up_to(a.upper),'
 defective = ''
 
+["a captured assignment does not reach the next iteration"]
+file = "crates/perry-input/src/hir_compat/iterations.rs"
+correct = '&[Update, Test, Copy, Body, Keep]'
+defective = '&[Update, Test, Copy, Body]'
+
 ["a yield leaves all iterations of a loop one location"]
 file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '&[Copy, Update, Test, Body, Keep]'

@@ -20,7 +20,7 @@ pub(super) closed spec fn conforms(steps: Seq<Step>, captured: Captured) -> bool
     steps.len() <= 5 && forall |first: bool, start: int, leaves: Leaves| {
         let (ours, theirs) = (#[trigger] round(steps, first, start, leaves), round(seq![Copy, Update, Test, Body, Keep], first, start, leaves));
         &&& ours.next == theirs.next && (ours.own is Some ==> ours.own == theirs.own) && ours.seen.len() == theirs.seen.len()
-        &&& forall |i: int| 0 <= i < ours.seen.len() ==> { let (step, value, own) = #[trigger] ours.seen[i]; step == theirs.seen[i].0 && value == theirs.seen[i].1 && own == (captured is Anywhere || captured is ReadInBody && step is Body) }
+        &&& forall |i: int| 0 <= i < ours.seen.len() ==> { let (step, value, own) = #[trigger] ours.seen[i]; step == theirs.seen[i].0 && value == theirs.seen[i].1 && own == (captured is Anywhere || captured is BodyOnly && step is Body) }
     }
 }
 }
