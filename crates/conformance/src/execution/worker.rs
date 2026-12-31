@@ -264,7 +264,6 @@ fn compile_component_cached(
             &path.to_string_lossy(),
             resolve,
             *world,
-            true,
             fact_limits.into(),
         )
         .map_err(|e| Outcome::Compile(format!("{e:#}")))?;

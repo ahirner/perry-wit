@@ -51,7 +51,7 @@ fn raw_core_and_wit_core_have_distinct_boundaries() -> Result<()> {
     .unwrap_err();
     assert_ne!(
         missing_err.primary().kind(),
-        perry_wit::ErrorKind::Internal,
+        perry_wit_diagnostics::ErrorKind::Internal,
         "{missing_err:#}"
     );
     Ok(())
@@ -70,7 +70,7 @@ fn dependency_modules_require_unique_relative_identities_and_utf8() -> Result<()
             .unwrap_or_else(|| panic!("accepted {name:?}"));
         assert_eq!(
             err.primary().kind(),
-            perry_wit::ErrorKind::InvalidInput,
+            perry_wit_diagnostics::ErrorKind::InvalidInput,
             "{name:?}: {err:#}"
         );
     }
@@ -81,7 +81,7 @@ fn dependency_modules_require_unique_relative_identities_and_utf8() -> Result<()
     let utf8_err = api::compile_core(&input).unwrap_err();
     assert_eq!(
         utf8_err.primary().kind(),
-        perry_wit::ErrorKind::InvalidInput
+        perry_wit_diagnostics::ErrorKind::InvalidInput
     );
     assert!(format!("{utf8_err:#}").contains("other.ts is not UTF-8"));
     input.modules = vec![
@@ -157,7 +157,7 @@ fn explicit_modules_and_packages_resolve_without_paths() -> Result<()> {
     let missing_err = api::compile(&input, &missing, &Options::default()).unwrap_err();
     assert_ne!(
         missing_err.primary().kind(),
-        perry_wit::ErrorKind::Internal,
+        perry_wit_diagnostics::ErrorKind::Internal,
         "{missing_err:#}"
     );
     assert!(format!("{missing_err:#}").contains("test:types"));
@@ -173,7 +173,7 @@ fn explicit_modules_and_packages_resolve_without_paths() -> Result<()> {
     let unresolved = api::compile(&input, &contract, &Options::default()).unwrap_err();
     assert_ne!(
         unresolved.primary().kind(),
-        perry_wit::ErrorKind::Internal,
+        perry_wit_diagnostics::ErrorKind::Internal,
         "{unresolved:#}"
     );
     assert!(format!("{unresolved:#}").contains("Cannot resolve"));
@@ -241,7 +241,7 @@ fn content_api_resolves_only_supplied_files_and_packages() -> Result<()> {
         let err = api::compile_core(&program("export { run } from './hidden';")).unwrap_err();
         assert_ne!(
             err.primary().kind(),
-            perry_wit::ErrorKind::Internal,
+            perry_wit_diagnostics::ErrorKind::Internal,
             "{err:#}"
         );
         return Ok(());

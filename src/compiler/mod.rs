@@ -7,7 +7,7 @@ mod imports;
 use crate::{audit, component, link, strip};
 use perry_codegen::Exports;
 use perry_mir::PlironResultExt as _;
-use perry_wit_diagnostics::Result;
+use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, op::Op, pass::AnalysisManager};
 use std::{
     collections::BTreeMap,
@@ -63,7 +63,7 @@ pub fn compile_file(
     options: &CompileOptions,
 ) -> Result<Compiled, crate::CompileError> {
     let source = fs::read_to_string(input_file).map_err(|err| {
-        crate::Diagnostic::io(
+        Diagnostic::io(
             format!("Reading TypeScript source {}", input_file.display()),
             &err,
         )
@@ -144,7 +144,7 @@ pub(crate) fn compile_sources(
         let native_world = native_resolve
             .select_world(&[package], Some("handler"))
             .map_err(|err| {
-                crate::Diagnostic::internal_from("selecting embedded handler world", err.as_ref())
+                Diagnostic::internal_from("selecting embedded handler world", err.as_ref())
             })?;
         let user_path = perry_frontend::source_files::normalize(Path::new(identity));
         let user_identity = user_path.to_string_lossy().into_owned();
@@ -242,16 +242,16 @@ fn compile_resolved(
     })
 }
 
-fn compile_core_with(source: &str, file_name: &str, memory_checks: bool) -> Result<Vec<u8>> {
+fn compile_core_with(source: &str, file_name: &str, exports: &Exports) -> Result<Vec<u8>> {
     let modules = perry_frontend::source_files::load(source, file_name)?;
-    compile_core_sources(source, file_name, &modules, memory_checks)
+    compile_core_sources(source, file_name, &modules, exports)
 }
 
 pub(crate) fn compile_core_sources(
     source: &str,
     identity: &str,
     modules: &BTreeMap<String, String>,
-    memory_checks: bool,
+    exports: &Exports,
 ) -> Result<Vec<u8>> {
     let mut ctx = Context::new();
     let (mir, analyses) = lower(
@@ -262,12 +262,7 @@ pub(crate) fn compile_core_sources(
         &Default::default(),
         Default::default(),
     )?;
-    let exports = if memory_checks {
-        Exports::RawChecked
-    } else {
-        Exports::Raw
-    };
-    let core = perry_codegen::compile(ctx, mir, &exports, analyses, None)?;
+    let core = perry_codegen::compile(ctx, mir, exports, analyses, None)?;
     let (core, _) = finish(
         core,
         None,
@@ -346,23 +341,25 @@ pub fn compile_for_world(
     world: wit_parser::WorldId,
     componentize: bool,
 ) -> Result<Compiled, crate::CompileError> {
-    compile_for_world_with_limits(
+    compile_world(
         source,
         file_name,
         resolve,
         world,
-        componentize,
-        Default::default(),
+        WorldOptions {
+            componentize,
+            ..Default::default()
+        },
     )
+    .map_err(Into::into)
 }
 
-/// Compile a resolved world with explicit alias and specialization budgets.
+/// Compile a component with explicit alias and specialization budgets.
 pub fn compile_for_world_with_limits(
     source: &str,
     file_name: &str,
     resolve: &wit_parser::Resolve,
     world: wit_parser::WorldId,
-    componentize: bool,
     limits: perry_mir::FactLimits,
 ) -> Result<Compiled, crate::CompileError> {
     compile_world(
@@ -371,7 +368,7 @@ pub fn compile_for_world_with_limits(
         resolve,
         world,
         WorldOptions {
-            componentize,
+            componentize: true,
             limits,
             ..Default::default()
         },
@@ -405,7 +402,7 @@ pub fn compile_for_world_with_memory_checks(
 /// signature (numbers as `f64`, references as addresses, plus an `i32` exception status for
 /// functions that may throw). Components use [compile_for_world].
 pub fn compile_core(source: &str, file_name: &str) -> Result<Vec<u8>, crate::CompileError> {
-    compile_core_with(source, file_name, false).map_err(crate::CompileError::from)
+    compile_core_with(source, file_name, &Exports::Raw).map_err(crate::CompileError::from)
 }
 
 /// Compile a raw test module with `__perry_gc_debug(flags)` and
@@ -418,5 +415,5 @@ pub fn compile_core_with_memory_checks(
     source: &str,
     file_name: &str,
 ) -> Result<Vec<u8>, crate::CompileError> {
-    compile_core_with(source, file_name, true).map_err(crate::CompileError::from)
+    compile_core_with(source, file_name, &Exports::RawChecked).map_err(crate::CompileError::from)
 }

@@ -18,6 +18,7 @@
 //! # }
 //! ```
 
+use perry_codegen::Exports;
 use perry_wit_diagnostics::{Result, ensure_diag};
 use std::collections::BTreeMap;
 
@@ -183,7 +184,8 @@ pub fn compile(
 /// Compile raw TypeScript exports with core signatures from supplied in-memory sources.
 pub fn compile_core(input: &Program) -> Result<Vec<u8>, crate::CompileError> {
     let (source, identity, modules) = program(input)?;
-    crate::compiler::compile_core_sources(source, identity, &modules, false).map_err(Into::into)
+    crate::compiler::compile_core_sources(source, identity, &modules, &Exports::Raw)
+        .map_err(Into::into)
 }
 
 /// Generate declaration contents for the selected world.

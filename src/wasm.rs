@@ -69,23 +69,23 @@ impl From<WitInput> for api::Wit {
     }
 }
 
-impl From<perry_wit::ErrorKind> for ErrorKind {
-    fn from(kind: perry_wit::ErrorKind) -> Self {
+impl From<perry_wit_diagnostics::ErrorKind> for ErrorKind {
+    fn from(kind: perry_wit_diagnostics::ErrorKind) -> Self {
         match kind {
-            perry_wit::ErrorKind::InvalidInput => Self::InvalidInput,
-            perry_wit::ErrorKind::Io => Self::Io,
-            perry_wit::ErrorKind::Wit => Self::Wit,
-            perry_wit::ErrorKind::Syntax => Self::Syntax,
-            perry_wit::ErrorKind::Module => Self::Module,
-            perry_wit::ErrorKind::TypeCheck => Self::TypeCheck,
-            perry_wit::ErrorKind::Unsupported => Self::Unsupported,
-            perry_wit::ErrorKind::Contract => Self::Contract,
-            perry_wit::ErrorKind::Internal => Self::Internal,
+            perry_wit_diagnostics::ErrorKind::InvalidInput => Self::InvalidInput,
+            perry_wit_diagnostics::ErrorKind::Io => Self::Io,
+            perry_wit_diagnostics::ErrorKind::Wit => Self::Wit,
+            perry_wit_diagnostics::ErrorKind::Syntax => Self::Syntax,
+            perry_wit_diagnostics::ErrorKind::Module => Self::Module,
+            perry_wit_diagnostics::ErrorKind::TypeCheck => Self::TypeCheck,
+            perry_wit_diagnostics::ErrorKind::Unsupported => Self::Unsupported,
+            perry_wit_diagnostics::ErrorKind::Contract => Self::Contract,
+            perry_wit_diagnostics::ErrorKind::Internal => Self::Internal,
         }
     }
 }
 
-fn to_source_span(span: &perry_wit::SourceSpan) -> SourceSpan {
+fn to_source_span(span: &perry_wit_diagnostics::SourceSpan) -> SourceSpan {
     SourceSpan {
         file: span.file.to_string_lossy().into_owned(),
         start_line: span.start_line,
@@ -97,8 +97,8 @@ fn to_source_span(span: &perry_wit::SourceSpan) -> SourceSpan {
     }
 }
 
-impl From<perry_wit::Diagnostic> for Diagnostic {
-    fn from(diagnostic: perry_wit::Diagnostic) -> Self {
+impl From<perry_wit_diagnostics::Diagnostic> for Diagnostic {
+    fn from(diagnostic: perry_wit_diagnostics::Diagnostic) -> Self {
         Self {
             kind: diagnostic.kind().into(),
             code: diagnostic.code().name().to_owned(),
