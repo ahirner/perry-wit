@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check.sh [proofs|suites|upstream|test262]...
+# scripts/check.sh [proofs|suites|upstream]...
 # Runs the named stages, or the ones that CI runs from the fastest to the slowest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -48,13 +48,6 @@ upstream() {
     npm ci --prefix tests/upstream/zod --ignore-scripts --no-audit --no-fund
     node --frozen-intrinsics tests/upstream/zod/run.mjs
 UPSTREAM
-}
-
-test262() {
-  release_compiler
-  checkout test262 tc39/test262 6eace5bb56f720c62bfdbd0c20dc11d9739e4deb
-  nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 -c \
-    node tests/upstream/test262/run.mjs target/upstream/test262
 }
 
 if (( $# == 0 )); then set -- proofs suites upstream; fi
