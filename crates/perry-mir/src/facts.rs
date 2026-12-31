@@ -7,6 +7,7 @@
 use crate::{
     attrs::{BinaryKind, attribute, set_attribute},
     calls::{FunctionId, Functions},
+    integers::MirInteger,
     rows::Rows,
     semantics::OperationKind,
     types::PromiseType,
@@ -52,7 +53,6 @@ use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width
 mod binding;
 use binding::{Binding, Declared, Family, Key};
 mod transfer;
-pub(crate) use domains::MirInteger;
 use domains::{arithmetic_range, comparison_domain, integral, precision};
 pub(crate) use domains::{literal, number_literal};
 pub(crate) use rewrite::specialize;

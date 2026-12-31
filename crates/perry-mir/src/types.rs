@@ -436,8 +436,8 @@ impl OptionalType {
         value: TypeHandle,
         absence: crate::attrs::Absence,
     ) -> TypedHandle<Self> {
-        let (value, absence) = match crate::optional_parts(ctx, value) {
-            Some((inner, states)) => (inner, states.join(absence)),
+        let (value, absence) = match value.deref(ctx).downcast_ref::<Self>() {
+            Some(inner) => (inner.value, inner.absence.join(absence)),
             None => (value, absence),
         };
         Type::instantiate(Self { value, absence }, ctx)
