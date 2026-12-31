@@ -38,7 +38,6 @@ crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::retain with () #1
 crates/perry-frontend/src/engine/types/algebra.rs: replace && with || in TypeTable::operator_result #3
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::can_be_thrown_as_is -> bool with true #1
-crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::converts_to_text -> bool with false #1
 crates/perry-frontend/src/engine/types/arguments.rs: replace < with <= in parameters #1
 crates/perry-frontend/src/engine/types/fields.rs: replace == with != in Ty::is_nullish_or_never #1
 crates/perry-frontend/src/engine/types/fields.rs: replace Ty::is_nullish_or_never -> bool with false #1

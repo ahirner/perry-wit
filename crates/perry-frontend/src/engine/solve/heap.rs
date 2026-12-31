@@ -22,7 +22,7 @@ impl Property {
             TyKind::Literal(name) => Some(Self::Field(types.intern_symbol(ctx, name))),
             TyKind::Symbol => Some(Self::AnySymbol),
             TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => Some(Self::Element),
-            _ if types.converts_to_text(ty) => Some(Self::Text),
+            _ if types.scalar_or_absent(ty) => Some(Self::Text),
             _ => Some(Self::Any),
         }
     }
@@ -302,24 +302,48 @@ impl<'h> Solver<'h, '_> {
             && (!exposed || self.facts.all_published(reader, test))
     }
 
-    pub(super) fn holds_itself_only(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        let length = Property::Field(self.types.intern_name("length"));
+    pub(super) fn can_clone_layout(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        use perry_mir::{CloneMethod, TypedArrayOps, ValueKind};
+        let mut carrier = None;
         for arm in self.types.alternatives(ty).to_vec() {
-            let parts = match self.types.layout(arm) {
-                Some(Layout::Array(item)) => {
+            let kind = match self.types.kind(arm) {
+                TyKind::Layout(Layout::Array(item)) => {
                     let object = self.types.canonical(arm);
-                    let listed =
-                        |(change, key): Edit| change == Change::Absent || key.is_of_list(length);
-                    self.every_edit(reader, object, listed).then(|| vec![item])
+                    let length = Property::Field(self.types.intern_name("length"));
+                    if !self.types.scalar_or_absent(item)
+                        || !self.every_edit(reader, object, |(change, key)| {
+                            change == Change::Absent || key.is_of_list(length)
+                        })
+                    {
+                        return false;
+                    }
+                    ValueKind::Array
                 }
-                Some(Layout::Record(_)) => self
-                    .copy_shape(reader, arm)
-                    .map(|fields| fields.into_iter().map(|field| field.ty).collect()),
-                Some(_) => None,
-                None if self.is_boxed(arm) => None,
-                None => Some(Vec::new()),
+                TyKind::Layout(Layout::Record(_)) => {
+                    if self.copy_shape(reader, arm).is_none_or(|fields| {
+                        fields
+                            .iter()
+                            .any(|field| !self.types.scalar_or_absent(field.ty))
+                    }) {
+                        return false;
+                    }
+                    ValueKind::Record
+                }
+                TyKind::Void | TyKind::Null | TyKind::Bottom | TyKind::Never => continue,
+                other => {
+                    let Some(kind) = other.scalar().or_else(|| other.native()) else {
+                        return false;
+                    };
+                    if matches!(
+                        kind.clone_method(TypedArrayOps::of(kind)),
+                        CloneMethod::Graph
+                    ) {
+                        return false;
+                    }
+                    kind
+                }
             };
-            if parts.is_none_or(|parts| parts.into_iter().any(|part| self.may_be_object(part))) {
+            if carrier.replace(kind).is_some_and(|held| held != kind) {
                 return false;
             }
         }

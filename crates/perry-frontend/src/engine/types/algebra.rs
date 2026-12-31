@@ -35,8 +35,10 @@ impl TypeTable {
         matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> !(identified(v) || v is Symbol)))]
-    pub(crate) fn converts_to_text(&self, ty: Ty) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out == every(self.now(ty), |kind: TyKind| !kind.refers() && !(kind is Symbol)),
+        out ==> forall |v: Content| #[trigger] admits(ty, v) ==> !(identified(v) || v is Symbol)))]
+    pub(crate) fn scalar_or_absent(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(self.look(*ty).refers() || self.look(*ty) is Symbol)))]
             |ty: &Ty| -> bool {

@@ -81,6 +81,23 @@ pub(crate) extern "C" fn std_json_typed_array_checked_length(value: Json) -> f64
     typed_elements(value).map_or(-1.0, Elements::checked_length)
 }
 
+/// # Safety
+/// Both arguments are live and the buffer is the clone of the original owner.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_typed_array_on(
+    value: Json,
+    buffer: *mut perry_rt_sys::ByteBuffer,
+) -> Json {
+    let Some(elements) = typed_elements(value) else {
+        return null_mut();
+    };
+    let origin = unsafe { elements.on_buffer(buffer) };
+    if origin.is_null() {
+        return null_mut();
+    }
+    native_view(address(origin), unsafe { word(value, 12) })
+}
+
 /// New views and copies keep the original element descriptor.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_typed_array_range(

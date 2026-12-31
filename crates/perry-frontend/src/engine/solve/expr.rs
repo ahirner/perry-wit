@@ -544,7 +544,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             };
             let input = self.eval_expr(s, source)?;
-            if self.holds_itself_only(s.inst, input) {
+            if self.can_clone_layout(s.inst, input) {
                 return Ok(input);
             }
             self.plan_runtime_call(s.inst, Runtime::CloneData, &[(source, input)])?;

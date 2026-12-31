@@ -491,6 +491,7 @@ macro_rules! intrinsic_catalog {
                 JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json, Json) -> (), Effectful, Atomic;];
                 JsonIsTypedArray = "std_json_is_typed_array" [JsonIsTypedArray = "json_is_typed_array" (Json) -> (Bool), Pure, None;];
                 JsonTypedArrayCheckedLength = "std_json_typed_array_checked_length" [JsonTypedArrayCheckedLength = "json_typed_array_checked_length" (Json) -> (Number), Throws, None;];
+                JsonTypedArrayOn = "std_json_typed_array_on" [JsonTypedArrayOn = "json_typed_array_on" (Json, ByteBuffer) -> (Json), Throws, Conservative;];
                 JsonTypedArrayRange = "std_json_typed_array_range" [JsonTypedArrayRange = "json_typed_array_range" (Json, Number, Number, OptNumber) -> (Json), Throws, Conservative;];
                 JsonTypedArrayFill = "std_json_typed_array_fill" [JsonTypedArrayFill = "json_typed_array_fill" (Json, Number, Number, Number) -> (), Throws, None;];
                 JsonTypedArraySetFrom = "std_json_typed_array_set_from" [JsonTypedArraySetFrom = "json_typed_array_set_from" (Json, Json, Number) -> (), Throws, Conservative;];

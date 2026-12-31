@@ -1039,16 +1039,32 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
   if (source === null || typeof source !== "object") return source;
   const cached = copies.get(source);
   if (cached !== undefined) return cached;
-  const elements = json_typed_array_checked_length(source);
-  const target: any = elements >= 0 ? json_typed_array_range(source, 0, elements, elements)
-    : source instanceof Date ? new Date(source.getTime())
+  if (json_has_brand(source, "ArrayBuffer")) {
+    const buffer = bytes_buffer(bytes_copy(bytes_from_buffer(source)));
+    copies.set(source, buffer);
+    return buffer;
+  }
+  if (json_has_brand(source, "DataView")) {
+    const buffer = cloneValue(data_view_buffer(source), copies);
+    const view = data_view_new(buffer, data_view_offset(source), data_view_length(source));
+    copies.set(source, view);
+    return view;
+  }
+  const bytes = json_typed_array_bytes(source);
+  if (bytes !== undefined) {
+    const buffer = cloneValue(bytes_buffer(bytes), copies);
+    const view = json_typed_array_on(source, buffer);
+    copies.set(source, view);
+    return view;
+  }
+  const target: any = source instanceof Date ? new Date(source.getTime())
     : source instanceof RegExp ? regex_clone(source)
     : source instanceof Error ? clonedError(source)
     : source instanceof Map ? new Map<any, any>()
     : source instanceof Set ? new Set<any>()
     : Array.isArray(source) ? new Array(source.length) : {};
   copies.set(source, target);
-  if (elements >= 0 || source instanceof Date || source instanceof RegExp) return target;
+  if (source instanceof Date || source instanceof RegExp) return target;
   if (source instanceof Map) {
     for (const [key, value] of [...source]) target.set(cloneValue(key, copies), cloneValue(value, copies));
     return target;

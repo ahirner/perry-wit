@@ -112,11 +112,11 @@ macro_rules! kinds {
 catalog!(kinds);
 
 /// Only immutable values may keep their identity through structuredClone.
-pub enum CloneMethod<V> {
+pub enum CloneMethod<'a> {
     Retain,
     Array,
     Record,
-    View(V),
+    View(&'a crate::TypedArrayOps),
     Date,
     Regex,
     Graph,
@@ -126,14 +126,15 @@ impl ValueKind {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out is Retain ==> self.scalar() is Some,
         copies_with(self, view, out)))]
-    pub fn clone_method<V>(self, view: Option<V>) -> CloneMethod<V> {
+    pub fn clone_method(self, view: Option<&crate::TypedArrayOps>) -> CloneMethod<'_> {
         match (self, view) {
             (Self::Array, _) => CloneMethod::Array,
-            (Self::Record | Self::Callable, _) => CloneMethod::Record,
+            (Self::Record, _) => CloneMethod::Record,
             (_, Some(ops)) => CloneMethod::View(ops),
             (Self::Date, _) => CloneMethod::Date,
             (Self::Regex, _) => CloneMethod::Regex,
-            _ => CloneMethod::Retain,
+            _ if self.scalar().is_some() => CloneMethod::Retain,
+            _ => CloneMethod::Graph,
         }
     }
 

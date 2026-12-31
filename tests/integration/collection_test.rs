@@ -3,7 +3,7 @@ use crate::node_oracle::assert_numbers;
 use anyhow::Context;
 
 #[test]
-fn cloned_union_members_have_independent_storage() -> anyhow::Result<()> {
+fn structured_clone_shares_storage_only_within_the_copy() -> anyhow::Result<()> {
     assert_numbers(
         r#"
 export function run(flag: number): number {
@@ -13,8 +13,41 @@ export function run(flag: number): number {
     copy.x = 7;
     return source.x;
 }
+
+export function shared(): number {
+    const leaf = {x: 1};
+    const copy = structuredClone({a: leaf, b: leaf});
+    copy.a.x = 7;
+    return leaf.x * 10 + copy.b.x;
+}
+
+export function views(): number {
+    const buffer = new ArrayBuffer(16);
+    const words = new Uint16Array(buffer, 4, 2);
+    const view = new DataView(buffer, 4, 4);
+    words[0] = 23;
+    const direct = structuredClone(words);
+    const copy = structuredClone({buffer, words, view});
+    if (copy.buffer === buffer || copy.buffer !== copy.words.buffer || copy.buffer !== copy.view.buffer) return 1;
+    if (direct.byteOffset !== 4 || direct.buffer.byteLength !== 16 || direct.length !== 2) return 2;
+    if (copy.words.byteOffset !== 4 || copy.view.byteOffset !== 4 || copy.view.byteLength !== 4) return 3;
+    copy.words[0] = 7;
+    return words[0] === 23 && direct[0] === 23 && copy.view.getUint16(0, true) === 7 ? 0 : 4;
+}
+
+export function invalid(): number {
+    try { structuredClone({x: Symbol()}); }
+    catch (e: any) { return e.name === "DataCloneError" ? 1 : 0; }
+    return -1;
+}
 "#,
-        &[("run", &[1.], 1.), ("run", &[0.], 0.)],
+        &[
+            ("run", &[1.], 1.),
+            ("run", &[0.], 0.),
+            ("shared", &[], 17.),
+            ("views", &[], 0.),
+            ("invalid", &[], 1.),
+        ],
     )
 }
 

@@ -734,10 +734,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 copy
             }
             CloneMethod::View(ops) => {
-                let start = self.mir.number(ctx, 0.0);
-                let end = self.intrinsic(ctx, ops.length, vec![value]);
-                let copied = self.optional(ctx, end);
-                self.intrinsic(ctx, ops.range, vec![value, start, end, copied])
+                let view = self.intrinsic(ctx, Intrinsic::TypedArrayBytes, vec![value]);
+                let source = self.intrinsic(ctx, Intrinsic::BytesBuffer, vec![view]);
+                let bytes = self.intrinsic(ctx, Intrinsic::BytesFromBuffer, vec![source]);
+                let copied = self.intrinsic(ctx, Intrinsic::BytesCopy, vec![bytes]);
+                let buffer = self.intrinsic(ctx, Intrinsic::BytesBuffer, vec![copied]);
+                let buffer = self.optional(ctx, buffer);
+                let offset = self.intrinsic(ctx, Intrinsic::BytesOffset, vec![view]);
+                let length = self.intrinsic(ctx, ops.length, vec![value]);
+                let length = self.optional(ctx, length);
+                self.intrinsic(ctx, ops.create, vec![buffer, offset, length])
             }
             CloneMethod::Date => {
                 let time = self.intrinsic(ctx, Intrinsic::DateTime, vec![value]);

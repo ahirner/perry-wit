@@ -99,3 +99,8 @@ contract = "becomes"
 file = "crates/perry-frontend/src/engine/types/algebra.rs"
 correct = '_ if self.refers() => true,'
 defective = ''
+
+["structuredClone keeps the identity of an opaque object"]
+file = "crates/perry-mir/src/types/kinds/catalog.rs"
+correct = '_ => CloneMethod::Graph,'
+defective = '_ => CloneMethod::Retain,'

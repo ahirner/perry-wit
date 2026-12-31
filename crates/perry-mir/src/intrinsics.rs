@@ -73,6 +73,7 @@ pub struct TypedArrayOps {
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
     pub iter_length: ValueIntrinsic,
+    pub create: ValueIntrinsic,
     pub range: ValueIntrinsic,
     fill: Intrinsic,
     set_from: Intrinsic,
@@ -83,7 +84,7 @@ impl TypedArrayOps {
     pub fn bigint(&self) -> bool {
         self.element.bigint()
     }
-    const fn new(element: ElementKind, range: ValueIntrinsic) -> Self {
+    const fn new(element: ElementKind, create: ValueIntrinsic, range: ValueIntrinsic) -> Self {
         Self {
             element,
             get: if element.bigint() {
@@ -98,6 +99,7 @@ impl TypedArrayOps {
             },
             length: ValueIntrinsic::TypedArrayLength,
             iter_length: ValueIntrinsic::TypedArrayCheckedLength,
+            create,
             range,
             fill: Intrinsic::TypedArrayFill,
             set_from: Intrinsic::TypedArraySetFrom,
@@ -123,7 +125,7 @@ impl TypedArrayOps {
 }
 
 macro_rules! typed_arrays {
-    ($($kind:ident => $element:ident, $range:ident;)*) => {
+    ($($kind:ident => $element:ident, $create:ident, $range:ident;)*) => {
         fn is_typed_array(kind: crate::ValueKind) -> bool {
             matches!(kind, crate::ValueKind::Bytes $(| crate::ValueKind::$kind)*)
         }
@@ -138,13 +140,14 @@ macro_rules! typed_arrays {
                         set: VoidIntrinsic::BytesSet,
                         length: ValueIntrinsic::BytesLength,
                         iter_length: ValueIntrinsic::BytesCheckedLength,
+                        create: ValueIntrinsic::Uint8ArrayNew,
                         range: ValueIntrinsic::BytesRange,
                         fill: BytesFill,
                         set_from: BytesSetFrom,
                         join: BytesJoin,
                     },
                     $(crate::ValueKind::$kind => &const {
-                        TypedArrayOps::new(ElementKind::$element, ValueIntrinsic::$range)
+                        TypedArrayOps::new(ElementKind::$element, ValueIntrinsic::$create, ValueIntrinsic::$range)
                     },)*
                     _ => return None,
                 })
@@ -160,17 +163,17 @@ macro_rules! typed_arrays {
 }
 
 typed_arrays! {
-    Uint8ClampedArray => Uint8Clamped, Uint8ClampedArrayRange;
-    Int8Array => Int8, Int8ArrayRange;
-    Uint16Array => Uint16, Uint16ArrayRange;
-    Int16Array => Int16, Int16ArrayRange;
-    Uint32Array => Uint32, Uint32ArrayRange;
-    Int32Array => Int32, Int32ArrayRange;
-    Float16Array => Float16, Float16ArrayRange;
-    Float32Array => Float32, Float32ArrayRange;
-    Float64Array => Float64, Float64ArrayRange;
-    BigInt64Array => BigInt64, BigInt64ArrayRange;
-    BigUint64Array => BigUint64, BigUint64ArrayRange;
+    Uint8ClampedArray => Uint8Clamped, Uint8ClampedArrayNew, Uint8ClampedArrayRange;
+    Int8Array => Int8, Int8ArrayNew, Int8ArrayRange;
+    Uint16Array => Uint16, Uint16ArrayNew, Uint16ArrayRange;
+    Int16Array => Int16, Int16ArrayNew, Int16ArrayRange;
+    Uint32Array => Uint32, Uint32ArrayNew, Uint32ArrayRange;
+    Int32Array => Int32, Int32ArrayNew, Int32ArrayRange;
+    Float16Array => Float16, Float16ArrayNew, Float16ArrayRange;
+    Float32Array => Float32, Float32ArrayNew, Float32ArrayRange;
+    Float64Array => Float64, Float64ArrayNew, Float64ArrayRange;
+    BigInt64Array => BigInt64, BigInt64ArrayNew, BigInt64ArrayRange;
+    BigUint64Array => BigUint64, BigUint64ArrayNew, BigUint64ArrayRange;
 }
 
 /// The [Operand] an `intrinsics!` operand name denotes.
