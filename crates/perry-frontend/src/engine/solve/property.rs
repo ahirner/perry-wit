@@ -278,10 +278,11 @@ impl Property {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Needs {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, Reach::Named)))]
-    pub(super) fn of(edit: Edit, types: &TypeTable) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, reach)))]
+    pub(super) fn of(reach: Reach, edit: Edit, types: &TypeTable) -> Self {
         let (change, key) = edit;
         let length = match change {
+            Change::Value if reach == Reach::Dynamic => u32::MAX,
             Change::Value => key.extent(types),
             Change::Absent if !key.names_item(types) => 0,
             Change::Absent | Change::Descriptor | Change::Accessor | Change::Prototype => u32::MAX,
@@ -293,15 +294,6 @@ impl Needs {
             Change::Descriptor | Change::Accessor | Change::Prototype | Change::Integrity => true,
         };
         Self { length, properties }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, Reach::Dynamic)))]
-    pub(super) fn of_dynamic(edit: Edit, types: &TypeTable) -> Self {
-        let needs = Self::of(edit, types);
-        match edit.0 {
-            Change::Value => needs.join(Self::LIST),
-            _ => needs,
-        }
     }
 }
 

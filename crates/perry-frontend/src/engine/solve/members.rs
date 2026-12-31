@@ -422,7 +422,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
-        let position = crate::engine::iteration::tuple_position(index);
+        let position = self.index.locals.tuple_position(index);
         let property = self.indexed_property(receiver, position, idx_ty);
         if let Some(field) = property
             && field != Ty::DYNAMIC
@@ -554,9 +554,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Assign(_) | Update { .. } => {
                 let position = key
                     .expression()
-                    .and_then(crate::engine::iteration::tuple_position);
+                    .and_then(|index| self.index.locals.tuple_position(index));
                 let key = position.map_or(Property::Text, Property::item);
-                let needs = property::Needs::of((Change::Value, key), self.types);
+                let needs =
+                    property::Needs::of(property::Reach::Named, (Change::Value, key), self.types);
                 self.reshape(receiver, needs)
             }
         };

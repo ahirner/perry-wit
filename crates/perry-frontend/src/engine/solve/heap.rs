@@ -72,8 +72,8 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         match place {
-            Place::Object(object) => {
-                let (ty, needs) = stored.storage(Reach::Named, edit, self.types);
+            Place::Object(object, reach) => {
+                let (ty, needs) = stored.storage(reach, edit, self.types);
                 let object = self.reshape(object, needs);
                 self.note_edit(object, edit);
                 self.constrain_layout(object, edit, ty);
@@ -371,7 +371,7 @@ impl<'h> Solver<'h, '_> {
             Write::Edit(place, edit, _) => {
                 let boxed = self.is_boxed(object);
                 let reaches = match place {
-                    Place::Object(edited) => boxed || self.types.canonical(edited) == object,
+                    Place::Object(edited, _) => boxed || self.types.canonical(edited) == object,
                     Place::Fresh => boxed,
                     Place::Parameter(_) | Place::Receiver | Place::Dynamic => {
                         boxed || self.is_exposed(reader, object)

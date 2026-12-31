@@ -213,8 +213,9 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalGet(id) => Some(*id),
             _ => None,
         };
+        let receiver = self.types.canonical(receiver);
         for &place in Places::of(self.types, receiver, self.place_of(owner, expr)).all() {
-            self.record_write(at, root, place.edit(edit, source));
+            self.record_write(at, root, place.edit(receiver, edit, source));
         }
     }
 
@@ -244,7 +245,7 @@ impl<'h> Solver<'h, '_> {
                     TyKind::Literal(name) => {
                         perry_mir::array_index(name.get(self.ctx).as_bytes()).map(|i| i as usize)
                     }
-                    _ => crate::engine::iteration::tuple_position(expr),
+                    _ => self.index.locals.tuple_position(expr),
                 };
                 match position {
                     Some(position) => position,

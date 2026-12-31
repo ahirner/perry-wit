@@ -6,7 +6,7 @@ use std::rc::Rc;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Place {
-    Object(Ty),
+    Object(Ty, Reach),
     Parameter(u32),
     Receiver,
     Fresh,
@@ -22,15 +22,21 @@ pub(super) enum Stored {
 
 impl Place {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out == Write::Edit(self, edit, match value {
+        out == Write::Edit(match self {
+            Self::Object(t, _) if t == receiver => Self::Object(t, Reach::Named), _ => self,
+        }, edit, match value {
             Some((place, ty)) => place.supplies(ty), None => Stored::Type(Ty::VOID),
         })))]
-    pub(super) fn edit(self, edit: Edit, value: Option<(Place, Ty)>) -> Write {
+    pub(super) fn edit(self, receiver: Ty, edit: Edit, value: Option<(Place, Ty)>) -> Write {
         let stored = match value {
             Some((place, ty)) => place.stores(ty),
             None => Stored::Type(Ty::VOID),
         };
-        Write::Edit(self, edit, stored)
+        let target = match self {
+            Self::Object(ty, _) if ty == receiver => Self::Object(ty, Reach::Named),
+            _ => self,
+        };
+        Write::Edit(target, edit, stored)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.supplies(ty)))]
@@ -46,13 +52,13 @@ impl Stored {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         self matches Stored::Type(ty) ==> out.0 == ty,
         forall |f: Frame, v: Content| #[trigger] f.value(self, v) ==> admits(out.0, v),
-        out.1.supports(types, edit, _reach)))]
-    pub(super) fn storage(self, _reach: Reach, edit: Edit, types: &TypeTable) -> (Ty, Needs) {
+        out.1.supports(types, edit, reach)))]
+    pub(super) fn storage(self, reach: Reach, edit: Edit, types: &TypeTable) -> (Ty, Needs) {
         let ty = match self {
             Self::Type(ty) => ty,
             Self::Parameter(_) => Ty::DYNAMIC,
         };
-        (ty, Needs::of_dynamic(edit, types))
+        (ty, Needs::of(reach, edit, types))
     }
 }
 
@@ -107,7 +113,7 @@ impl Places {
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant records(old(self)@, self@, types, targets@.take(it.index@))))]
         for &target in targets {
             if types.may_reference(target) {
-                self.push(Place::Object(types.canonical(target)));
+                self.push(Place::Object(types.canonical(target), Reach::Dynamic));
             }
         }
     }
@@ -207,7 +213,7 @@ impl Call {
             Place::Fresh => return,
             Place::Parameter(position) => self.actual(position).places.all(),
             Place::Receiver => self.receiver.all(),
-            Place::Object(_) | Place::Dynamic => &single,
+            Place::Object(..) | Place::Dynamic => &single,
         };
         let key = match key {
             Property::Argument(position) => self.actual(position).key,

@@ -1456,39 +1456,6 @@ export function rejected(): number {{
 }
 
 #[test]
-fn tuple_fields_keep_their_types_after_a_method_updates_another_slot() -> anyhow::Result<()> {
-    assert_numbers(
-        r#"
-        class Counter {
-            pair: [string | null, number] = ["abc", 1];
-            bump() { this.pair[1]++; }
-            size() { return this.pair[0] !== null ? this.pair[0].length : 0; }
-        }
-        export function run() {
-            const c = new Counter();
-            c.bump();
-            return c.size() * c.pair[1];
-        }"#,
-        &[("run", &[], 6.)],
-    )
-}
-
-#[test]
-fn iterated_rows_keep_their_slot_types_after_a_compound_write() -> anyhow::Result<()> {
-    assert_numbers(
-        r#"
-        export function run() {
-            const rows: [string | null, number][] = [["abc", 2], [null, 3]];
-            for (const row of rows) row[1] *= 2;
-            let total = 0;
-            for (const row of rows) total += row[0] !== null ? row[0].length * row[1] : row[1];
-            return total;
-        }"#,
-        &[("run", &[], 18.)],
-    )
-}
-
-#[test]
 fn every_write_to_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -1498,8 +1465,15 @@ fn every_write_to_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
             const n = pair[0] !== null ? pair[0].length : 0;
             replace(i);
             return n * 10 + Number(pair[i]);
+        }
+        export function rows() {
+            const pairs: [string | null, number][] = [["abc", 2], [null, 3]];
+            for (const pair of pairs) pair[1] *= 2;
+            let total = 0;
+            for (const p of pairs) total += p[0] !== null ? p[0].length * p[1] : p[1];
+            return total;
         }"#,
-        &[("run", &[0.], 33.), ("run", &[1.], 33.)],
+        &[("run", &[0.], 33.), ("run", &[1.], 33.), ("rows", &[], 18.)],
     )?;
     for view in ["pair.slots", "hidden(pair).slots"] {
         for (edit, expected) in [

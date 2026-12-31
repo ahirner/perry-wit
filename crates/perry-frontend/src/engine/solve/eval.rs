@@ -572,7 +572,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => None,
         };
         Ok(Absence::beyond(
-            crate::engine::iteration::tuple_position(index),
+            self.index.locals.tuple_position(index),
             length,
         ))
     }

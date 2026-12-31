@@ -233,7 +233,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(Member::Typed(self.index(ctx, index)?, ops));
                 }
                 if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
-                    if let Some(position) = crate::engine::iteration::tuple_position(index) {
+                    if let Some(position) =
+                        self.definitions.plan.instances.locals.tuple_position(index)
+                    {
                         let name = if record.deref(ctx).kind() == RecordKind::Tuple {
                             format!("_{position}")
                         } else {

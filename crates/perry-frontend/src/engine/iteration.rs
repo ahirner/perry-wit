@@ -122,14 +122,6 @@ pub(crate) fn is_iterated(key: MemberKey<'_>) -> bool {
     matches!(key, MemberKey::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
 }
 
-pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
-    let position = match runtime(index) {
-        Some(("arrayRecordIndex", [_, position])) => position,
-        _ => index,
-    };
-    perry_input::hir_compat::literal_index(position).map(|i| i as usize)
-}
-
 /// The number that constant arithmetic spells, to choose a layout and never to replace the value.
 pub(crate) fn spelled_number(expr: &Expr) -> Option<f64> {
     use perry_hir::ir::BinaryOp::{Add, Mul, Pow, Sub};
@@ -247,6 +239,20 @@ impl<'h> Locals<'h> {
     pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
         Some(&self.rows[self.index(id)?])
     }
+    pub(crate) fn tuple_position(&self, index: &Expr) -> Option<usize> {
+        let position = match runtime(index) {
+            Some(("arrayRecordIndex", [_, position])) => position,
+            _ => index,
+        };
+        let literal = match position {
+            Expr::LocalGet(id) if self.row(*id)?.flags.contains(LocalFlags::GENERATED) => {
+                self.stable_value(*id)?
+            }
+            _ => position,
+        };
+        perry_input::hir_compat::literal_index(literal).map(|i| i as usize)
+    }
+
     pub(in crate::engine) fn stable_value(&self, id: LocalId) -> Option<&'h Expr> {
         let local = self.row(id)?;
         local.initializer.filter(|_| !local.reassigned())

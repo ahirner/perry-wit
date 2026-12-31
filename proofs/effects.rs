@@ -20,7 +20,7 @@ impl View for Places {
     closed spec fn view(&self) -> Seq<Place> { match self { Self::Empty => seq![], Self::One(a) => a@, Self::Many(rest) => rest@ } }
 }
 spec fn object(t: &TypeTable, s: Seq<Ty>, p: Place) -> bool {
-    exists |ty: Ty| #[trigger] s.contains(ty) && refers(ty) && p == Place::Object(t.now(ty))
+    exists |ty: Ty| #[trigger] s.contains(ty) && refers(ty) && p == Place::Object(t.now(ty), Reach::Dynamic)
 }
 spec fn records(start: Seq<Place>, out: Seq<Place>, t: &TypeTable, s: Seq<Ty>) -> bool {
     forall |p: Place| #[trigger] out.contains(p) == (start.contains(p) || object(t, s, p))
@@ -36,7 +36,7 @@ pub(super) ghost struct Given { places: spec_fn(nat) -> bool, keys: spec_fn(Name
 pub(super) ghost struct Frame { recorded: spec_fn(nat) -> bool, receiver: spec_fn(nat) -> bool, parameter: spec_fn(u32) -> Given }
 impl Frame {
     spec fn place(self, place: Place, r: nat) -> bool {
-        match place { Place::Object(ty) => (self.recorded)(r) && admits(ty, Content::Object(r)), Place::Dynamic => (self.recorded)(r), Place::Fresh => false, Place::Receiver => (self.receiver)(r), Place::Parameter(i) => ((self.parameter)(i).places)(r) }
+        match place { Place::Object(ty, _) => (self.recorded)(r) && admits(ty, Content::Object(r)), Place::Dynamic => (self.recorded)(r), Place::Fresh => false, Place::Receiver => (self.receiver)(r), Place::Parameter(i) => ((self.parameter)(i).places)(r) }
     }
     spec fn key(self, t: &TypeTable, key: Property, k: Name) -> bool { match key { Property::Argument(i) => ((self.parameter)(i).keys)(k), _ => key.names(t, k) } }
     pub(super) closed spec fn value(self, stored: Stored, v: Content) -> bool { match stored { Stored::Parameter(i) => ((self.parameter)(i).values)(v), Stored::Type(ty) => admits(ty, v) } }

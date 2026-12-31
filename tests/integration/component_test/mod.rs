@@ -145,17 +145,25 @@ fn tuple_guards_survive_writes_to_other_indexes() -> Result<()> {
     let mut guest = Instance::compile(
         "package test:rows; world boundary { export run: func() -> f64; }",
         r#"
+        class Row {
+          pair: [string | null, number] = ["ab", 1];
+          bump() { this.pair[1]++; }
+          size() { return this.pair[0] !== null ? this.pair[0].length : 0; }
+        }
         const pair: [string | number | null, number] = ["ok", 1];
         if (false) pair[1] = 3;
         function put(other: typeof pair) { other[1] = 5; }
         export function run(): number {
           if (typeof pair[0] !== "string") return -1;
           put(pair);
-          return pair["0"].length;
+          const length = pair["0"].length;
+          const row = new Row();
+          row.bump();
+          return length + row.size() * row.pair[1];
         }
         "#,
     )?;
-    guest.check("run", (), &2.0f64)
+    guest.check("run", (), &6.0f64)
 }
 
 #[test]

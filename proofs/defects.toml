@@ -112,8 +112,8 @@ defective = '_ => CloneMethod::Retain,'
 
 ["an edit to a resolved object loses its payload"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
-correct = 'Write::Edit(self, edit, stored)'
-defective = 'Write::Edit(self, edit, if matches!(self, Self::Object(_)) { Stored::Type(Ty::BOTTOM) } else { stored })'
+correct = 'Write::Edit(target, edit, stored)'
+defective = 'Write::Edit(target, edit, if matches!(self, Self::Object(..)) { Stored::Type(Ty::BOTTOM) } else { stored })'
 
 ["an assignment to one array index removes unrelated elements"]
 file = "crates/perry-frontend/src/engine/solve/property.rs"
@@ -122,5 +122,10 @@ defective = ''
 
 ["an indirect write assumes fixed tuple storage"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
-correct = '(ty, Needs::of_dynamic(edit, types))'
-defective = '(ty, Needs::of(edit, types))'
+correct = '(ty, Needs::of(reach, edit, types))'
+defective = '(ty, Needs::of(Reach::Named, edit, types))'
+
+["a point write widens an unrelated tuple slot"]
+file = "crates/perry-frontend/src/engine/solve/effects.rs"
+correct = '(ty, Needs::of(reach, edit, types))'
+defective = '(ty, Needs::of(Reach::Dynamic, edit, types))'
