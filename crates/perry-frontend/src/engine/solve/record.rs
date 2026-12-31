@@ -1,4 +1,4 @@
-use super::effects::{Actual, Call, Place, Stored};
+use super::effects::{Actual, Call, Place, Places, Stored};
 use super::property::{Change, Edit, Needs, Probe};
 use super::writes::At;
 use super::*;
@@ -121,48 +121,10 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn places(&self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Vec<Place> {
-        let mut places = Vec::new();
-        for &arm in self.types.alternatives(ty) {
-            if !self.may_be_object(arm) {
-                continue;
-            }
-            match self.types.receivers(arm) {
-                Some(named) => places.extend(
-                    (self.types.alternatives(named).iter())
-                        .filter(|&&object| self.types.may_reference(object))
-                        .map(|&object| Place::Object(self.types.canonical(object))),
-                ),
-                None => places.push(expr.map_or(Place::Dynamic, |expr| self.place_of(owner, expr))),
-            }
-        }
-        places
-    }
-
-    fn supplied_parameter(&self, owner: InstanceId, expr: Option<&Expr>) -> Option<u32> {
-        match self.place_of(owner, expr?) {
-            Place::Parameter(position) => Some(position),
-            _ => None,
-        }
-    }
-
-    fn actuals(&mut self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Vec<Actual> {
-        let parameter = self.supplied_parameter(owner, expr);
-        let key = match (self.types.kind(ty), parameter) {
-            (TyKind::String | TyKind::Dynamic, Some(position)) => Property::Argument(position),
-            _ => Property::computed(self.types, self.ctx, ty).unwrap_or(Property::Any),
-        };
-        let stored = match parameter {
-            Some(position) if ty == Ty::DYNAMIC => Stored::Parameter(position),
-            _ => Stored::Type(ty),
-        };
-        let mut places = self.places(owner, expr, ty);
-        if places.is_empty() {
-            places.push(Place::Fresh);
-        }
-        (places.into_iter())
-            .map(|place| Actual { place, key, stored })
-            .collect()
+    fn actual(&mut self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Actual {
+        let origin = expr.map_or(Place::Dynamic, |expr| self.place_of(owner, expr));
+        let key = Property::computed(self.types, self.ctx, ty).unwrap_or(Property::Any);
+        Actual::project(self.types, ty, origin, key)
     }
 
     pub(super) fn inputs(&mut self, receiver: Option<&'h Expr>, args: Arguments<'h>) -> Inputs<'h> {
@@ -191,11 +153,9 @@ impl<'h> Solver<'h, '_> {
         inputs: &Inputs<'_>,
     ) {
         let view = self.index.view(self.instances[target].template);
+        let (prefix, known) = property::supplied(&inputs.args, inputs.spread);
         if matches!(view.property_call, Some(PropertyCall::Get)) {
-            let key = property::supplied(&inputs.args, inputs.spread)
-                .0
-                .get(1)
-                .map(|&(_, ty)| ty);
+            let key = prefix.get(1).map(|&(_, ty)| ty);
             self.record_typed_key(
                 owner,
                 Homes::ALL,
@@ -203,51 +163,36 @@ impl<'h> Solver<'h, '_> {
                 MemberRead::Exact,
             );
         }
-        let receivers = match inputs.receiver {
-            Some((expr, ty)) => self.places(owner, Some(expr), ty),
-            None => vec![Place::Fresh],
+        let receiver = match inputs.receiver {
+            Some((expr, ty)) => Places::of(self.types, ty, self.place_of(owner, expr)),
+            None => Places::One([Place::Fresh]),
         };
-        let fixed = inputs.spread.unwrap_or(inputs.args.len());
-        let mut arguments = Vec::new();
-        for &(expr, ty) in &inputs.args[..fixed] {
-            arguments.push(self.actuals(owner, expr, ty));
+        let fixed = if known.is_some() {
+            view.source_params().count() + usize::from(view.next_only())
+        } else {
+            prefix.len()
+        };
+        let args = prefix
+            .iter()
+            .map(|&(expr, ty)| self.actual(owner, expr, ty))
+            .collect();
+        let call = Call {
+            caller: owner,
+            when: self.job_of(site),
+            callee: target,
+            receiver,
+            args,
+            fixed,
+        };
+        let calls = &mut self.writes.entry(at).or_default().calls;
+        if calls.iter().any(|known| **known == call) {
+            return;
         }
-        if inputs.spread.is_none() {
-            let missing = Actual {
-                place: Place::Fresh,
-                key: Property::Any,
-                stored: Stored::Type(Ty::VOID),
-            };
-            let count = view.source_params().count() + usize::from(view.next_only());
-            arguments.resize(count.max(fixed), vec![missing]);
-        }
-        let arms = (arguments.iter().map(Vec::len))
-            .chain([receivers.len()])
-            .max()
-            .unwrap_or(1);
-        for arm in 0..arms {
-            let call = Rc::new(Call {
-                caller: owner,
-                site,
-                when: self.job_of(site),
-                callee: target,
-                receiver: receivers
-                    .get(arm)
-                    .or(receivers.last())
-                    .copied()
-                    .unwrap_or(Place::Fresh),
-                args: (arguments.iter())
-                    .filter_map(|arms| arms.get(arm).or(arms.last()).copied())
-                    .collect(),
-            });
-            let calls = &mut self.writes.entry(at).or_default().calls;
-            if !calls.contains(&call) {
-                calls.push(Rc::clone(&call));
-                let added = self.effects.link(call);
-                self.facts.mark(Fact::Writes(owner));
-                self.publish_effects(added);
-            }
-        }
+        let call = Rc::new(call);
+        calls.push(Rc::clone(&call));
+        let added = self.effects.link(call);
+        self.facts.mark(Fact::Writes(owner));
+        self.publish_effects(added);
     }
 
     pub(super) fn link_target(&mut self, at: At, target: CallTarget, inputs: &Inputs<'_>) {
@@ -282,13 +227,11 @@ impl<'h> Solver<'h, '_> {
             }
         }
         let stored = match value {
-            Some((value, ty)) => match self.supplied_parameter(owner, Some(value)) {
-                Some(position) if ty == Ty::DYNAMIC => Stored::Parameter(position),
-                _ => Stored::Type(ty),
-            },
+            Some((value, ty)) if ty == Ty::DYNAMIC => self.place_of(owner, value).stores(ty),
+            Some((_, ty)) => Stored::Type(ty),
             None => Stored::Type(Ty::VOID),
         };
-        for place in self.places(owner, Some(expr), receiver) {
+        for &place in Places::of(self.types, receiver, self.place_of(owner, expr)).all() {
             let stored = match place {
                 Place::Object(_) if !boxed && edit.0 == Change::Value => Stored::Placed,
                 _ => stored,
@@ -350,7 +293,7 @@ impl<'h> Solver<'h, '_> {
         if let hir_compat::MemberKey::Computed(expr, _) = key {
             let ty = self.operand(expr);
             if ty == Ty::STRING
-                && let Some(position) = self.supplied_parameter(owner, Some(expr))
+                && let Place::Parameter(position) = self.place_of(owner, expr)
             {
                 return vec![Property::Argument(position)];
             }

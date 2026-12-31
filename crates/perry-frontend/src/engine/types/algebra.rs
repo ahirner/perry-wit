@@ -51,7 +51,7 @@ impl TypeTable {
         matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(objects) ==> every(self.now(objects), |kind: TyKind| !kind.unnamed()) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == named(*self,ty), out matches Some(objects) ==> every(self.now(objects), |kind: TyKind| !kind.unnamed()) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
     pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {
         let objects = match self.form(ty) {
             TyKind::Caught(thrown) => thrown,

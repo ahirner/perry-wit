@@ -316,6 +316,9 @@ impl Needs {
 }
 
 /// An array spread stands for any number of arguments. Only the prefix has fixed positions.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    out.0@ == args@.take(vstd::math::min(spread.unwrap_or(args.len()) as int, args@.len() as int)),
+    out.1 == if spread is None { Some(args.len()) } else { None }))]
 pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
     match spread {
         Some(i) => (&args[..i.min(args.len())], None),

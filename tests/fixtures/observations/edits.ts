@@ -44,6 +44,27 @@ export function computedKey(named: number): number {
     return typeof row.xy === "number" ? row.xy : row.xy.length;
 }
 
+function write(target: any, key: string, value: any) {
+    target[key] = value;
+}
+
+function forward(put: typeof write, target: any, key: string, value: any, depth: number): any {
+    if (depth) return forward(put, target, key, value, depth - 1);
+    put(target, key, value);
+    return target;
+}
+
+export function throughCallback(first: number): number {
+    const a = { x: { n: 1 }, y: { n: 3 } };
+    const b = { x: { n: 2 }, y: { n: 4 } };
+    const value = { n: 5 };
+    const alias = forward(write, first ? a : b, "x", value, 2);
+    forward(write, b, "y", a.x, 1);
+    value.n = 7;
+    alias.x.n++;
+    return a.x.n * 100 + b.x.n * 10 + b.y.n;
+}
+
 export function untypedCallee(kind: number): number {
     const holder: { values: number[] | null } = { values: [1, 2] };
     const callees: any[] = [null, () => {}, (h: any) => { h.values = null; }, (h: any) => { h.values = "four"; }];

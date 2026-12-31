@@ -79,6 +79,8 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
             ("hole", &[], 3.),
             ("computedKey", &[1.], 4.),
             ("computedKey", &[0.], 1.),
+            ("throughCallback", &[0.], 181.),
+            ("throughCallback", &[1.], 828.),
             ("untypedCallee", &[0.], -1.),
             ("untypedCallee", &[1.], 2.),
             ("untypedCallee", &[2.], -1.),

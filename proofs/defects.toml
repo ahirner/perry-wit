@@ -15,8 +15,9 @@ defective = ''
 
 ["unknown code writes to fresh objects only"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
-correct = 'place: Place::Dynamic,'
-defective = 'place: Place::Fresh,'
+correct = 'places: Places::One([Place::Dynamic]),'
+defective = 'places: Places::One([Place::Fresh]),'
+contract = 'actual'
 
 ["a new edit wakes no reader of its key"]
 file = "crates/perry-frontend/src/engine/solve/property.rs"
