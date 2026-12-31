@@ -5,7 +5,7 @@ use super::{
     scripts::is_strict,
 };
 use perry_parser::swc_ecma_ast as ast;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use swc_atoms::Atom;
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitWith};
@@ -58,22 +58,23 @@ impl EarlyErrors {
         self.first.get_or_insert_with(|| (span, message.into()));
     }
 
+    fn reject_repeated(&mut self, params: &[ast::Ident]) {
+        let mut seen = HashSet::new();
+        if let Some(repeated) = params.iter().find(|param| !seen.insert(&param.sym)) {
+            self.report(
+                repeated.span,
+                "Duplicate parameter name not allowed in this context",
+            );
+        }
+    }
+
     fn activation(
         &mut self,
         params: Vec<ast::Ident>,
-        unique: bool,
         sloppy: bool,
         home: Super,
         node: &impl VisitWith<Self>,
     ) {
-        let repeated =
-            (1..params.len()).find(|&i| params[..i].iter().any(|p| p.sym == params[i].sym));
-        if let Some(index) = repeated.filter(|_| unique) {
-            self.report(
-                params[index].span,
-                "Duplicate parameter name not allowed in this context",
-            );
-        }
         let blocks = std::mem::take(&mut self.blocks);
         let outer = (self.home, self.sloppy);
         (self.home, self.sloppy) = (home, sloppy);
@@ -86,28 +87,32 @@ impl EarlyErrors {
     fn function(&mut self, function: &ast::Function, home: Super) {
         let strict = (function.body.iter()).any(|body| is_strict(&body.stmts));
         let sloppy = self.sloppy && !strict;
-        let simple = function.params.iter().all(|param| param.pat.is_ident());
-        let unique = !sloppy || !simple || home != Super::None;
-        self.activation(names(&function.params), unique, sloppy, home, function);
+        let params = names(&function.params);
+        if !sloppy || home != Super::None || !function.params.iter().all(|p| p.pat.is_ident()) {
+            self.reject_repeated(&params);
+        }
+        self.activation(params, sloppy, home, function);
     }
 
-    /// Only `var` declares in the body of another statement, and in sloppy code a plain function
-    /// does under an `if` or a label (ECMAScript Annex B.3.1 and B.3.3).
-    fn body(&mut self, statement: &ast::Stmt, holds_function: bool) {
+    /// Only `var` declares in the body of another statement.
+    fn body(&mut self, statement: &ast::Stmt) {
         let mut inner = statement;
         while let ast::Stmt::Labeled(labeled) = inner {
             inner = &labeled.body;
         }
-        let allowed = match inner {
-            ast::Stmt::Decl(ast::Decl::Var(var)) => var.kind == ast::VarDeclKind::Var,
-            ast::Stmt::Decl(declaration) => {
-                let direct = std::ptr::eq(inner, statement);
-                self.sloppy && holds_function && direct && plain_function(declaration).is_some()
-            }
-            _ => true,
-        };
-        if !allowed {
+        if let ast::Stmt::Decl(declaration) = inner
+            && !matches!(declaration, ast::Decl::Var(var) if var.kind == ast::VarDeclKind::Var)
+        {
             self.report(inner.span(), "Declaration is not allowed");
+        }
+    }
+
+    /// In sloppy code a plain function also declares under an `if` or a label (ECMAScript
+    /// Annex B.3.1 and B.3.3).
+    fn arm(&mut self, statement: &ast::Stmt) {
+        let function = statement.as_decl().and_then(plain_function);
+        if !self.sloppy || function.is_none() {
+            self.body(statement);
         }
     }
 }
@@ -121,18 +126,18 @@ impl Visit for EarlyErrors {
     fn visit_stmt(&mut self, statement: &ast::Stmt) {
         match statement {
             ast::Stmt::If(choice) => {
-                self.body(&choice.cons, true);
-                choice.alt.iter().for_each(|arm| self.body(arm, true));
+                self.arm(&choice.cons);
+                choice.alt.iter().for_each(|arm| self.arm(arm));
             }
             ast::Stmt::Labeled(labeled) if !labeled.body.is_labeled() => {
-                self.body(&labeled.body, true);
+                self.arm(&labeled.body);
             }
-            ast::Stmt::For(each) => self.body(&each.body, false),
-            ast::Stmt::ForIn(each) => self.body(&each.body, false),
-            ast::Stmt::ForOf(each) => self.body(&each.body, false),
-            ast::Stmt::While(each) => self.body(&each.body, false),
-            ast::Stmt::DoWhile(each) => self.body(&each.body, false),
-            ast::Stmt::With(with) => self.body(&with.body, false),
+            ast::Stmt::For(each) => self.body(&each.body),
+            ast::Stmt::ForIn(each) => self.body(&each.body),
+            ast::Stmt::ForOf(each) => self.body(&each.body),
+            ast::Stmt::While(each) => self.body(&each.body),
+            ast::Stmt::DoWhile(each) => self.body(&each.body),
+            ast::Stmt::With(with) => self.body(&with.body),
             _ => {}
         }
         let outer = self.blocks.block();
@@ -185,7 +190,9 @@ impl Visit for EarlyErrors {
     fn visit_arrow_expr(&mut self, arrow: &ast::ArrowExpr) {
         let strict = (arrow.body.as_function_body()).is_some_and(|body| is_strict(&body.stmts));
         let sloppy = self.sloppy && !strict;
-        self.activation(names(&arrow.params), true, sloppy, self.home, arrow);
+        let params = names(&arrow.params);
+        self.reject_repeated(&params);
+        self.activation(params, sloppy, self.home, arrow);
     }
 
     fn visit_prop(&mut self, prop: &ast::Prop) {
@@ -214,7 +221,9 @@ impl Visit for EarlyErrors {
                 } else {
                     Super::Property
                 };
-                self.activation(names(&constructor.params), true, false, home, constructor);
+                let params = names(&constructor.params);
+                self.reject_repeated(&params);
+                self.activation(params, self.sloppy, home, constructor);
             }
             ast::ClassMember::Method(method) => {
                 method.key.visit_with(self);
@@ -223,7 +232,7 @@ impl Visit for EarlyErrors {
             ast::ClassMember::PrivateMethod(method) => {
                 self.function(&method.function, Super::Property);
             }
-            _ => self.activation(Vec::new(), false, false, Super::Property, member),
+            _ => self.activation(Vec::new(), self.sloppy, Super::Property, member),
         }
     }
 

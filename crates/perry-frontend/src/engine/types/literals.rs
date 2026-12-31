@@ -47,16 +47,16 @@ impl TypeTable {
         self.kind(ty).widened(ty)
     }
 
-    /// The truthiness (or, with `nullish`, the nullishness) of a literal type. Wider types
-    /// stay undecided: an unchecked index or field read may still produce `undefined`.
-    pub(crate) fn truth(&self, ctx: &Context, ty: Ty, nullish: bool) -> Option<bool> {
+    /// The truthiness of a literal type. Wider types stay undecided: an unchecked index or field
+    /// read may still produce `undefined`.
+    pub(crate) fn truth(&self, ctx: &Context, ty: Ty) -> Option<bool> {
         Some(match self.kind(ty) {
-            TyKind::Void | TyKind::Null => nullish,
+            TyKind::Void | TyKind::Null => false,
             TyKind::NumberLiteral(bits) => {
-                !nullish && f64::from_bits(bits) != 0.0 && !f64::from_bits(bits).is_nan()
+                f64::from_bits(bits) != 0.0 && !f64::from_bits(bits).is_nan()
             }
-            TyKind::BooleanLiteral(value) => !nullish && value,
-            TyKind::Literal(text) => !nullish && !text.get(ctx).is_empty(),
+            TyKind::BooleanLiteral(value) => value,
+            TyKind::Literal(text) => !text.get(ctx).is_empty(),
             _ => return None,
         })
     }

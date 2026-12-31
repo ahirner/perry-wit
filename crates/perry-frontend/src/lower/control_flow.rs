@@ -386,19 +386,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        array_like: bool,
     ) -> Result<DynamicInput> {
-        let allow = self.boolean(ctx, array_like);
+        let array_like = self.boolean(ctx, false);
         let plans = &self.shapes.specialization.instances;
         if let Some(owner) = plans.runtime_owner(self.frame.owner, self.runtime_arm)
             && let Some(targets) = plans.generated_calls.iteration(owner, self.runtime_site)
         {
             let state = self
-                .call_instance(ctx, targets.open, &[value, allow])?
+                .call_instance(ctx, targets.open, &[value, array_like])?
                 .ok_or_else(|| internal!("openIterator returned no state"))?;
             return Ok(DynamicInput::Runtime(RuntimeIterator { targets, state }));
         }
-        let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, allow]);
+        let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, array_like]);
         let empty = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let output = self.emit_value(ArrayNewOp::new(ctx, empty.get_type(ctx), vec![empty]), ctx);
         Ok(DynamicInput::Native {
@@ -422,7 +421,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
             kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
-            Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
+            Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value)?),
             Kind::String => Input::String(value),
             Kind::Record
                 if let Some(record) = collections::iterable_record(ctx, value.get_type(ctx)) =>
@@ -435,7 +434,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 || crate::lower::value_unions::is_value_union(ctx, ty) =>
             {
                 let boxed = self.box_json(ctx, value)?;
-                Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
+                Input::Dynamic(self.dynamic_input(ctx, boxed)?)
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"

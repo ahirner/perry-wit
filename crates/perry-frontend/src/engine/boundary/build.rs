@@ -93,12 +93,8 @@ impl<'h> ModuleIndex<'h> {
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
         for f in &bodies.functions {
-            let tid = idx.register_member(
-                &mut scan,
-                TemplateKind::Function,
-                f,
-                locations.has_explicit_return(&f.name),
-            );
+            let tid = idx.register_member(&mut scan, TemplateKind::Function, f);
+            idx.views[tid].explicit_return = locations.has_explicit_return(&f.name);
             if let Some(name) = crate::modules::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
@@ -155,8 +151,7 @@ impl<'h> ModuleIndex<'h> {
                 owner
             });
             let ctor = class.constructor.as_ref().map(|c| {
-                let tid =
-                    idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false);
+                let tid = idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c);
                 idx.views[tid].js_name = class_js_name.into();
                 tid
             });
@@ -171,16 +166,14 @@ impl<'h> ModuleIndex<'h> {
                 };
                 let qualified = format!("{}::{prefix}{name}", class.name);
                 scan.static_home = hir_compat::is_static_block(name).then_some(&class.name);
-                let tid = idx.register_member(
-                    &mut scan,
-                    TemplateKind::ClassMember(cid, kind),
-                    function,
-                    locations.has_explicit_return(&qualified),
-                );
+                let member = NamedMember { name, kind, home };
+                let kind = TemplateKind::ClassMember(cid, kind);
+                let tid = idx.register_member(&mut scan, kind, function);
                 scan.static_home = None;
+                idx.views[tid].explicit_return = locations.has_explicit_return(&qualified);
                 idx.views[tid].name = qualified.into();
                 idx.views[tid].js_name = js_name;
-                members.push((NamedMember { name, kind, home }, tid));
+                members.push((member, tid));
             };
             for (methods, home) in [
                 (&class.methods, Prototype),
@@ -201,12 +194,8 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
             for member in &class.computed_members {
-                idx.register_member(
-                    &mut scan,
-                    TemplateKind::ClassMember(cid, member.kind),
-                    &member.function,
-                    false,
-                );
+                let kind = TemplateKind::ClassMember(cid, member.kind);
+                idx.register_member(&mut scan, kind, &member.function);
             }
             idx.classes.insert(
                 cid,

@@ -438,7 +438,7 @@ mod tests {
         let ctx = Context::new();
         let tags = ["one", "two"].map(|tag| table.literal(&ctx, tag));
         let [one, two, wide] = [tags[0], tags[1], Ty::STRING].map(|tag| {
-            let field = table.property("kind", tag, false);
+            let field = table.property("kind", tag);
             let record = table.object(&[field], None);
             table.layout(record).expect("a record layout")
         });
@@ -510,8 +510,8 @@ mod tests {
         let optional = table.union(&[common, Ty::VOID]);
         assert_eq!(table.union(&[single, Ty::VOID, pattern]), optional);
 
-        let a = table.property("a", Ty::NUMBER, false);
-        let b = table.property("b", Ty::STRING, false);
+        let a = table.property("a", Ty::NUMBER);
+        let b = table.property("b", Ty::STRING);
         let o1 = table.object(&[b, a], None);
         let o2 = table.object(&[a, b], None);
         assert_ne!(o1, o2);

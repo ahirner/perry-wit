@@ -215,8 +215,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let func = FuncOp::new(ctx, name.clone(), fn_ty);
             set_async(ctx, &func);
             {
-                let mut b =
-                    FunctionBuilder::new(ctx, &func, None, true, self.signatures, self.shapes);
+                let mut b = FunctionBuilder::new(ctx, &func, None, self.signatures, self.shapes);
                 let arg = func.get_entry_block(ctx).deref(ctx).get_argument(0);
                 if action == Adoption::Resolve {
                     b.defer_observation(ctx)?;

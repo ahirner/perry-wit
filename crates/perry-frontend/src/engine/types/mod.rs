@@ -319,12 +319,19 @@ impl TypeTable {
     pub(super) fn collection_of(&mut self, class: Collection, slots: TypeListId) -> Ty {
         self.describe(Layout::Collection { class, slots })
     }
-    pub(crate) fn property(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
+    pub(crate) fn property(&mut self, name: &str, ty: Ty) -> ObjectProp {
         ObjectProp {
             name: self.intern_name(name),
             ty,
-            optional,
+            optional: false,
             readonly: false,
+        }
+    }
+
+    pub(crate) fn optional_property(&mut self, name: &str, ty: Ty) -> ObjectProp {
+        ObjectProp {
+            optional: true,
+            ..self.property(name, ty)
         }
     }
 

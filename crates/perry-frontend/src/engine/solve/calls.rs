@@ -156,7 +156,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let ty = self.types.normalize_for_storage(ty);
             // A repeated key keeps its first position and takes the last value.
-            let property = self.types.property(name, ty, false);
+            let property = self.types.property(name, ty);
             match props.iter_mut().find(|p| p.name == property.name) {
                 Some(previous) => *previous = property,
                 None => props.push(property),
@@ -388,7 +388,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let homes = self.constructor_homes(cid);
                         self.read_builtins_at(s.inst, homes, method);
                         self.coerce_arguments(s.inst, &arg_tys, Ty::DYNAMIC);
-                        let target = self.boxed_dispatcher().call(true);
+                        let target = CallTarget::Method(self.boxed_dispatcher());
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
@@ -650,7 +650,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
                         if op == Spread {
-                            self.plan_copy(s.inst, false)?;
+                            self.plan_copy(s.inst)?;
                         }
                         if op == Accessor {
                             self.boxed_dispatcher();
@@ -678,7 +678,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(
                             s.inst,
                             expr,
-                            SiteResolution::Call(FunctionTarget::Direct(target).call(false)),
+                            SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(
+                                target,
+                            ))),
                         );
                         return Ok(Ty::DYNAMIC);
                     }

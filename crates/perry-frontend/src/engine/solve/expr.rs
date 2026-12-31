@@ -69,7 +69,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let fields = self.index.expressions.object_fields(expr)?;
         let written: Vec<_> = fields
-            .map(|(name, _)| self.types.property(name, Ty::NEVER, false))
+            .map(|(name, _)| self.types.property(name, Ty::NEVER))
             .collect();
         let target = self.types.strip_nullish(expected).0;
         match self.literal_arms(expr, &written, target)[..] {
@@ -694,7 +694,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::BOTTOM);
                 }
                 if *op == perry_hir::ir::UnaryOp::Not {
-                    if let Some(truth) = self.types.truth(self.ctx, ty, false) {
+                    if let Some(truth) = self.types.truth(self.ctx, ty) {
                         return Ok(self.types.boolean_literal(!truth));
                     }
                     return Ok(Ty::BOOLEAN);
@@ -750,8 +750,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::Selected(0));
                     return Ok(l);
                 }
-                if let Some(test) = self.types.truth(self.ctx, l, *op == LogicalOp::Coalesce) {
-                    let right_selected = if *op == LogicalOp::Or { !test } else { test };
+                if let Some(truth) = self.types.truth(self.ctx, l) {
+                    let right_selected = match op {
+                        LogicalOp::And => truth,
+                        LogicalOp::Or => !truth,
+                        LogicalOp::Coalesce => matches!(l, Ty::VOID | Ty::NULL),
+                    };
                     self.record_site(
                         s.inst,
                         expr,
@@ -788,7 +792,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             } => {
                 let ty = self.eval_expr(s, condition)?;
-                if let Some(truth) = self.types.truth(self.ctx, ty, false) {
+                if let Some(truth) = self.types.truth(self.ctx, ty) {
                     self.record_site(s.inst, expr, SiteResolution::Selected(usize::from(truth)));
                     return self.eval_expected(
                         s,
@@ -802,7 +806,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let then_arm = self.guards.other_arm(branch);
                 self.guards.condition(condition, false);
                 let mut else_ty = self.eval_expected(s, else_expr, expected)?;
-                self.guards.join(branch, then_arm, true, true);
+                let else_arm = self.guards.other_arm(branch);
+                self.guards.join([then_arm, else_arm]);
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.types.join(then_ty, else_ty);
@@ -867,7 +872,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .iter()
                     .any(|part| matches!(part, perry_hir::ir::ObjectPart::Spread(_)))
                 {
-                    self.plan_copy(s.inst, false)?;
+                    self.plan_copy(s.inst)?;
                 }
                 let ty = self.eval_object_spread(s, expr, parts, expected)?;
                 self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
@@ -879,10 +884,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 computed_keys,
             } => {
                 self.clear_site(s.inst, expr);
-                self.plan_copy(
-                    s.inst,
-                    !exclude_keys.is_empty() || !computed_keys.is_empty(),
-                )?;
+                if exclude_keys.is_empty() && computed_keys.is_empty() {
+                    self.plan_copy(s.inst)?;
+                } else {
+                    self.plan_runtime_call(s.inst, Runtime::CopyProperties, &[])?;
+                }
                 let src = self.eval_expr(s, object)?;
                 for key in computed_keys {
                     self.eval_expr(s, key)?;

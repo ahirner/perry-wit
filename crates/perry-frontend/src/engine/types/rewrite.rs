@@ -269,7 +269,7 @@ fn unmatched_parameters_never_consume_a_result() {
     let mut signature = |params: &[Ty], result| {
         let params = params
             .iter()
-            .map(|&ty| types.property("x", ty, false))
+            .map(|&ty| types.property("x", ty))
             .collect::<Vec<_>>();
         Layout::Function(Callee::Declared {
             params: types.intern_properties(&params),
@@ -292,8 +292,8 @@ fn unmatched_parameters_never_consume_a_result() {
 #[test]
 fn records_join_the_fields_of_one_name() {
     let mut types = TypeTable::new();
-    let id = types.property("id", Ty::NUMBER, false);
-    let label = types.property("label", Ty::STRING, true);
+    let id = types.property("id", Ty::NUMBER);
+    let label = types.optional_property("label", Ty::STRING);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
     assert_eq!(types.join(left, right), types.union(&[left, right]));
@@ -304,8 +304,8 @@ fn records_join_the_fields_of_one_name() {
     let joined = types.join(one, other);
     assert_eq!(types.canonical(other), joined);
     assert_eq!(types.layout(joined), types.layout(left));
-    let missing_label = types.property("label", Ty::NULL, true);
-    let missing_id = types.property("id", Ty::NULL, false);
+    let missing_label = types.optional_property("label", Ty::NULL);
+    let missing_id = types.property("id", Ty::NULL);
     let a = types.object(&[id, missing_label], None);
     let b = types.object(&[label, missing_id], None);
     for (first, second) in [(a, b), (b, a)] {

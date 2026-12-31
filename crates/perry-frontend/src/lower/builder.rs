@@ -62,14 +62,10 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signature.carrier_results(),
         );
         let func = FuncOp::new(ctx, signature.name.clone(), ty);
-        let mut builder = Self::new(
-            ctx,
-            &func,
-            signature.result,
-            signature.is_async,
-            signatures,
-            shapes,
-        );
+        if signature.is_async {
+            set_async(ctx, &func);
+        }
+        let mut builder = Self::new(ctx, &func, signature.result, signatures, shapes);
         builder.lower(ctx, signature)?;
         remove_unreachable(ctx, builder.region);
         Ok(func)
@@ -203,7 +199,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         ctx: &Context,
         func: &FuncOp,
         result: Option<BindingType>,
-        is_async: bool,
         signatures: &'s Functions<'s>,
         shapes: &'m mut Shapes<'s>,
     ) -> Self {
@@ -222,7 +217,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
             result,
-            is_async,
+            is_async: perry_mir::is_async(ctx, func),
             labels: 0,
             runtime_arm: None,
             runtime_site: None,
@@ -766,7 +761,8 @@ impl FunctionBuilder<'_, '_> {
     }
 
     pub(super) fn result_block(&self, ctx: &mut Context, ty: TypeHandle) -> Ptr<BasicBlock> {
-        self.block_with_args(ctx, [ty]).0
+        let (block, _) = self.block_with_args(ctx, [ty]);
+        block
     }
 
     pub(super) fn block_with_args<const N: usize>(

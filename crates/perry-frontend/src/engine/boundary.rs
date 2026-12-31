@@ -265,7 +265,7 @@ impl<'h> TemplateView<'h> {
         }
     }
 
-    fn from_function(kind: TemplateKind, f: &'h Function, explicit_return: bool) -> Self {
+    fn from_function(kind: TemplateKind, f: &'h Function) -> Self {
         let signature = hir_compat::Signature::function(f);
         Self {
             js_name: "".into(),
@@ -278,7 +278,7 @@ impl<'h> TemplateView<'h> {
             is_async: f.is_async,
             is_generator: f.is_generator,
             constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,
-            explicit_return,
+            explicit_return: false,
             ..Self::synthetic(kind, &f.name)
         }
     }
@@ -597,10 +597,9 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         kind: TemplateKind,
         func: &'h Function,
-        explicit_return: bool,
     ) -> TemplateId {
         self.max_func_id = self.max_func_id.max(func.id);
-        let mut view = TemplateView::from_function(kind, func, explicit_return);
+        let mut view = TemplateView::from_function(kind, func);
         // Perry makes a method of an object literal that captures nothing a module function.
         view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         view.embedded = scan.locations.is_embedded(func.byte_offset);

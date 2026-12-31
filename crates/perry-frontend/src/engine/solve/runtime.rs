@@ -177,8 +177,8 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
+    pub(super) fn plan_copy(&mut self, caller: InstanceId) -> Result<()> {
+        if self.facts.has_source(caller, DynamicSource::BoxedCall) {
             self.plan_runtime_call(caller, Runtime::CopyProperties, &[])?;
         }
         Ok(())

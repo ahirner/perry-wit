@@ -1089,7 +1089,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_coercion(s.inst, val_ty, Ty::DYNAMIC);
                 self.share_slot(val_ty);
                 let norm = self.types.normalize_for_storage(val_ty);
-                let field = self.types.property(key, norm, false);
+                let field = self.types.property(key, norm);
                 if let Some(ex) = props.iter_mut().find(|p| p.name == field.name) {
                     ex.ty = norm;
                 } else {

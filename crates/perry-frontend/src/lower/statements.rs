@@ -3,6 +3,7 @@ use super::*;
 use crate::engine::Storage;
 use crate::engine::types::LocalFlags;
 use crate::lower::control_flow::LoopCondition;
+use crate::lower::expressions::Demand;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn statements(&mut self, ctx: &mut Context, statements: &'s [Stmt]) -> Result<()> {
@@ -644,7 +645,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
-        let result = self.instance_operand(ctx, expr, expected, false)?;
+        let result = self.instance_operand(ctx, expr, expected, Demand::Effect)?;
         Ok(result.filter(|value| !value.get_type(ctx).deref(ctx).is::<NeverType>()))
     }
 
@@ -687,7 +688,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.effect(ctx, index).map(drop)
             }
             _ => {
-                self.instance_value(ctx, expr, None, resolution, false)?;
+                self.instance_value(ctx, expr, None, resolution, Demand::Effect)?;
                 Ok(())
             }
         }
@@ -695,7 +696,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// Only an abrupt completion survives discarding the value of an expression.
     pub(super) fn effect(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Option<Value>> {
-        let result = self.instance_operand(ctx, expr, None, false)?;
+        let result = self.instance_operand(ctx, expr, None, Demand::Effect)?;
         Ok(result.filter(|value| value.get_type(ctx).deref(ctx).is::<NeverType>()))
     }
 }

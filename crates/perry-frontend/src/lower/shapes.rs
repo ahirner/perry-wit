@@ -296,7 +296,10 @@ impl<'h> Shapes<'h> {
                 return Err(Diagnostic::internal("erased value has no storage"));
             }
             Storage::Value(ty) => return self.resolved_binding(ty),
-            Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.record.into(),
+            Storage::Boxed { ty, local } => {
+                let (cell, _) = self.box_layout(ctx, ty, local)?;
+                cell.record.into()
+            }
         };
         Ok(BindingType::plain(ty))
     }
@@ -447,8 +450,10 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                         Some(Layout::Function(Callee::Declared { .. }))
                     );
                 let ty = if unknown { Ty::VOID } else { ty };
-                let optional = !class.direct_constructor;
-                self.types.source.property(&field.name, ty, optional)
+                ObjectProp {
+                    optional: !class.direct_constructor,
+                    ..self.types.source.property(&field.name, ty)
+                }
             })
             .collect();
         let record = self.record(ctx, ShapeKey::Class(id), &fields)?;
