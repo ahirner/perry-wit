@@ -102,10 +102,6 @@ runtime/abi/src/json/tags.rs: delete match arm kind::UNDEFINED in Absent::from_j
 runtime/abi/src/json/tags.rs: replace Absent::from_json -> Option<Self> with None #1
 runtime/abi/src/json/tags.rs: replace Absent::text -> &'static str with "" #1
 runtime/abi/src/json/tags.rs: replace Absent::text -> &'static str with "xyzzy" #1
-runtime/abi/src/layout/range.rs: delete match arm (_, Range::Bottom, _) |(_, _, Range::Bottom) in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #1
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #2
-runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #3
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::read_bits #1
 runtime/abi/src/layout/range.rs: replace < with <= in Range::intersect #1
 runtime/abi/src/layout/range.rs: replace < with <= in Range::intersect #2
@@ -115,15 +111,6 @@ runtime/abi/src/layout/range.rs: replace < with <= in Range::widen #1
 runtime/abi/src/layout/range.rs: replace < with <= in product #1
 runtime/abi/src/layout/range.rs: replace < with <= in product #2
 runtime/abi/src/layout/range.rs: replace < with <= in sum #1
-runtime/abi/src/layout/range.rs: replace < with > in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace > with < in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace > with >= in Range::rounded_to_double #1
 runtime/abi/src/layout/range.rs: replace > with >= in Range::rounded_to_double #2
 runtime/abi/src/layout/range.rs: replace > with >= in Range::widen #1
-runtime/abi/src/layout/range.rs: replace Operator::rise -> Option<i128> with None #1
-runtime/abi/src/layout/range.rs: replace match guard added.upper < i128::MAX with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard held.lower >= 0 && (matches!(self, Self::Div | Self::Rem) && by.lower >= 1 || self == Self::Shr && by.lower >= 0) with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard held.lower >= 0 with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard taken.lower > i128::MIN with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard x != y with true in sum #1
-runtime/abi/src/layout/range.rs: replace || with && in Operator::rise #1
