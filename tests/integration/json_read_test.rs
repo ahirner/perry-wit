@@ -253,13 +253,17 @@ export function members() {
  if(JSON.stringify([-0,Infinity,-Infinity,NaN,1e-7,1e21])!=='[0,null,null,null,1e-7,1e+21]')return 7;
  return 0;
 }
+function count(...args:unknown[]) {return args.length;}
+function mark(_first:unknown, next:any, ...tail:unknown[]) {if(next)next.n=1;}
 export function tuples() {
  const tuple:[number,string|undefined]=JSON.parse('[1]');
- if(JSON.stringify(tuple)!=='[1]')return 1;
+ const target={n:0};
+ mark(...tuple,target);
+ if(target.n!==1 || count(...tuple)!==1 || tuple.length!==1 || 1 in tuple || JSON.stringify(tuple)!=='[1]')return 1;
  tuple[1]='added';
- if(JSON.stringify(tuple)!=='[1,"added"]')return 2;
+ if(count(...tuple)!==2 || JSON.stringify(tuple)!=='[1,"added"]')return 2;
  const extra:[number]=JSON.parse('[1,{"2":2,"1":1},-0]');
- if(JSON.stringify(extra)!=='[1,{"1":1,"2":2},0]')return 3;
+ if(count(...extra)!==3 || extra.length!==3 || JSON.stringify(extra)!=='[1,{"1":1,"2":2},0]')return 3;
  const copied = JSON.parse<[number]>(JSON.stringify(extra));
  if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
  const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');

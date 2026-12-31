@@ -78,6 +78,15 @@ pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
     Some(length.max(current.saturating_mul(2).min(limit)))
 }
 
+/// The shortest length covering every present slot and the retained array tail.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall |i: u32| i < width ==> #[trigger] _present.requires((i,)) && !(_present.ensures((i,), true) && _present.ensures((i,), false)),
+    ensures tail <= out, out > tail ==> out <= width && _present.ensures(((out - 1) as u32,), true),
+        forall |i: u32| out <= i < width ==> !#[trigger] _present.ensures((i,), true)))]
+pub fn tuple_length(width: u32, tail: u32, _present: impl Fn(u32) -> bool) -> u32 {
+    width.max(tail)
+}
+
 /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
 #[cfg_attr(verus_keep_ghost, verus_spec(returns if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) }))]
 pub fn length_after_write(end: u32, index: u32) -> Option<u32> {
