@@ -13,11 +13,11 @@ use wit_parser::{
 };
 
 pub(super) struct Layouts<'r> {
-    pub(super) world: WorldAbi<'r>,
+    world: WorldAbi<'r>,
     sizes: SizeAlign,
     types: HashMap<Type, Arc<AbiType>>,
     futures: HashMap<TypeId, CanonicalAnchor>,
-    pub(super) byte_stream: Option<CanonicalAnchor>,
+    byte_stream: Option<CanonicalAnchor>,
 }
 
 impl<'r> Layouts<'r> {
@@ -78,6 +78,15 @@ impl<'r> Layouts<'r> {
             byte_stream: byte_stream.or(stdio_stream),
         })
     }
+
+    pub(super) fn world(&self) -> WorldAbi<'r> {
+        self.world
+    }
+
+    pub(super) fn into_byte_stream(self) -> Option<CanonicalAnchor> {
+        self.byte_stream
+    }
+
     fn fields<'a>(&mut self, types: impl Iterator<Item = &'a Type>) -> Result<Vec<AbiField>> {
         self.sizes
             .field_offsets(types)

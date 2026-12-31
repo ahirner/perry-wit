@@ -206,6 +206,8 @@ fn compile_resolved(
         Some((resolve, world)),
     )?;
     let mut exports = bind::exports(&mut layouts, &mut ctx, targets)?;
+    let abi = layouts.world();
+    let byte_stream = layouts.into_byte_stream();
     let analyses = optimize(&mut ctx, &mir, options.limits)?;
     bind::finalize_exports(&ctx, &mir, &mut exports)?;
     let stdout = uses_stdout(&ctx, &mir);
@@ -221,8 +223,8 @@ fn compile_resolved(
     let core = perry_codegen::compile(ctx, mir, &exports, analyses, Some(&mut allocation_report))?;
     let (core, helpers) = finish(
         core,
-        layouts.byte_stream.as_ref(),
-        &link::canonical::Requirements::for_world(layouts.world),
+        byte_stream.as_ref(),
+        &link::canonical::Requirements::for_world(abi),
         |module, _| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,

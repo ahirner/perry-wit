@@ -125,6 +125,34 @@ fn anonymous_content_matches_the_file_adapter() -> Result<()> {
 }
 
 #[test]
+fn the_sdk_and_compiler_qualify_only_colliding_interface_members() -> Result<()> {
+    let contract = wit("package test:names;
+         interface api { read: func() -> string; write: func(); }
+         world task { export api; export api-read: func() -> bool; }");
+    let sdk = api::generate_sdk(&contract, None)?;
+    let declarations = std::str::from_utf8(&sdk[0].contents)?;
+    let implementation = declarations
+        .split_once("interface ComponentImplementation")
+        .unwrap()
+        .1;
+    let names = implementation.lines().filter_map(|line| {
+        let (name, _) = line.trim().split_once(": ")?;
+        (!name.starts_with("readonly")).then_some(name)
+    });
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        ["apiRead", "testNamesApiRead", "apiWrite"]
+    );
+    let input = program(
+        "export function testNamesApiRead() { return 'entry'; }
+         export function apiWrite() {}
+         export function apiRead() { return true; }",
+    );
+    api::compile(&input, &contract, &Options::default())?;
+    Ok(())
+}
+
+#[test]
 fn explicit_modules_and_packages_resolve_without_paths() -> Result<()> {
     let mut input = program(
         "import { double } from './math.js'; export function run(n: number) { return double(n); }",

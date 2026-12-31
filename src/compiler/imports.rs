@@ -7,7 +7,7 @@ pub(super) fn bindings<'r, 'w: 'r>(
     layouts: &mut Layouts<'w>,
     interfaces: &'r std::collections::HashSet<String>,
 ) -> perry_wit_diagnostics::Result<(WorldTypes<'r>, Vec<Import>)> {
-    let abi = layouts.world;
+    let abi = layouts.world();
     WorldTypes::with_imports(
         abi.resolve,
         abi.id,

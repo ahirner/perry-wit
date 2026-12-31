@@ -304,11 +304,12 @@ pub(super) fn resolve<'a, 'r>(
         }
     }
     module.visit_with(&mut Uses(&scope, &mut roots.namespaces));
-    let mut legacy_names = BTreeMap::new();
-    for entry in perry_contract::world_functions(r, world.exports.iter()) {
+    let functions = perry_contract::export_names::implementations(r, world);
+    let mut claimed = perry_contract::export_names::ClaimedNames::default();
+    for item in &functions {
+        let entry = item.entry;
         let f = entry.function;
-        let name = entry.implementation_name(world);
-        let requirement = entry.core_name();
+        let name = item.name.as_ref();
         let mut target = None;
         let mut annotations = Vec::new();
         if let Some(owner) = f.kind.resource().map(ResourceId::of)
@@ -340,7 +341,8 @@ pub(super) fn resolve<'a, 'r>(
         {
             if let Declaration::GeneratorMethod(span) = decl {
                 let error = Diagnostic::unsupported(format!(
-                    "generator method syntax is unsupported for WIT export {requirement}"
+                    "generator method syntax is unsupported for WIT export {}",
+                    entry.core_name()
                 ))
                 .with_help("Export a reference to a function declaration in the interface object.");
                 return Err(locations.annotate(error, span));
@@ -354,12 +356,15 @@ pub(super) fn resolve<'a, 'r>(
             annotations = decl.annotations();
         }
         if target.is_none()
-            && let Some((_, decl)) = exported(&name)
+            && let Some((_, decl)) = exported(name)
             && let Some(span) = decl.function_span()
         {
-            if let Some(previous) = legacy_names.insert(name.clone(), requirement.clone()) {
-                return Err(locations.annotate(diag!(codes::CONTRACT_MISMATCH,"WIT exports '{previous}' and '{requirement}' both require TypeScript implementation '{name}'"),span));
-            }
+            claimed.claim(item).map_err(|error| {
+                locations.annotate(
+                    Diagnostic::new(codes::CONTRACT_MISMATCH, error.to_string()),
+                    span,
+                )
+            })?;
             target = Some(Target::Function(span));
             annotations = decl.annotations();
         }
@@ -377,7 +382,8 @@ pub(super) fn resolve<'a, 'r>(
                 .unwrap_or_else(|| format!("export function {name}"));
             let err = diag!(
                 codes::MISSING_EXPORT,
-                "WIT export {requirement} needs a source implementation"
+                "WIT export {} needs a source implementation",
+                entry.core_name()
             )
             .with_help(format!("Implement the requirement with `{form}`."));
             if let Some((id, _)) = scope
@@ -408,7 +414,8 @@ pub(super) fn resolve<'a, 'r>(
             let value = WitValue { resolve: r, ty }.canonical();
             if !crate::wit::supported(r, Input::Reference(value.ty)) {
                 return Err(Diagnostic::unsupported(format!(
-                    "WIT export {requirement} uses an unsupported type"
+                    "WIT export {} uses an unsupported type",
+                    entry.core_name()
                 )));
             }
         }
