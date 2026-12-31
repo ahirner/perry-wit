@@ -81,11 +81,11 @@ impl Needs {
                 Property::Field(f) => forall |i: u32| !#[trigger] array_position(t.spelling(f), i),
                 _ => key is Entry || key is Symbol || key is AnySymbol,
             },
-            _ => change is Integrity || change is Undeclared,
+            _ => change is Integrity,
         })
         &&& !self.properties == (change is Absent || change is Undeclared || change is Value && !key.symbolic())
         &&& forall |a: Observed, b: Observed| #[trigger] a.becomes(t, edit, b) ==>
-            (forall |n: nat| self.length <= n < u32::MAX && #[trigger] a.tuple(n) && !(change is Undeclared) ==> b.tuple(n)) && (a.dictionary() && !self.properties ==> b.dictionary() && b.inherited == a.inherited)
+            (forall |n: nat| self.length <= n < u32::MAX && #[trigger] a.tuple(n) ==> b.tuple(n)) && (a.dictionary() && !self.properties ==> b.dictionary() && b.inherited == a.inherited)
     }
     pub(super) closed spec fn met(self, layout: Layout) -> bool {
         match layout { Layout::Tuple(slots) => items(slots).len() >= self.length, Layout::Dictionary(item) => self.properties ==> item == Ty::DYNAMIC, _ => true }

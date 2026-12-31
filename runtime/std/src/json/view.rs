@@ -349,26 +349,15 @@ fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8>
     }
 }
 
-fn tuple_present(origin: *mut u8, schema: *mut u8, index: u32) -> bool {
-    unsafe {
-        let field = field_descriptor(schema, index);
-        let desc = word(field, d::FIELD_SCHEMA as usize);
-        let (_, repr) = d::header(desc);
-        let bits = *slot_address(origin, schema, index).cast::<u64>();
-        repr.absence(repr.normalize(bits), desc) != Some(d::Absent::Omitted)
-    }
-}
-
 fn tuple_length(origin: *mut u8, schema: *mut u8) -> u32 {
     unsafe {
         let declared = word(schema, 4);
         let graph = pointer(origin, record::JSON as usize);
-        let tail = if graph.is_null() {
-            0
+        if graph.is_null() {
+            declared
         } else {
-            word(graph, METADATA) + word(graph, MEMBER_COUNT)
-        };
-        array::tuple_length(declared, tail, |i| tuple_present(origin, schema, i))
+            declared.max(word(graph, METADATA) + word(graph, MEMBER_COUNT))
+        }
     }
 }
 

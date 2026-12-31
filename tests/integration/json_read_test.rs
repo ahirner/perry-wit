@@ -270,6 +270,11 @@ export function tuples() {
  if(JSON.stringify(result)!=='{"tag":"ok","val":7,"extra":true}')return 4;
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
  if(JSON.stringify(empty)!=='{"tag":"empty","val":{"n":2},"extra":7}')return 5;
+ const pair:[number,number|undefined]=[1,2];
+ delete pair[1];
+ if(pair.length!==2 || 1 in pair || count(...pair)!==2 || JSON.stringify(pair)!=='[1,null]')return 11;
+ try { const invalid:[number,string|undefined]=JSON.parse('["x"]'); return 12; }
+ catch(error) { if(!(error instanceof TypeError))return 13; }
  const tupleError=new Error('tuple',{cause:tuple});
  if(!Array.isArray(tupleError.cause) || tupleError.cause[0]!==1 || tupleError.cause[1]!=='added' || tupleError.cause.length!==2)return 6;
  if(JSON.stringify(tupleError.cause)!=='[1,"added"]')return 7;
