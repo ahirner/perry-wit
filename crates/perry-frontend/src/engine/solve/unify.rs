@@ -9,7 +9,7 @@ const MATCHED_PATTERNS: usize = 4096;
 #[derive(Clone, Copy)]
 struct Pattern<'h> {
     ty: &'h HirType,
-    scope: PatternScope,
+    scope: Option<PatternScope>,
 }
 
 impl PartialEq for Pattern<'_> {
@@ -27,7 +27,6 @@ struct Matcher<'h, 'b> {
     parameters: &'h [TypeParam],
     bindings: &'b mut [Ty],
     outer: &'b [(&'h str, Ty)],
-    root: PatternScope,
     scopes: IdxVec<PatternScope, Scope<'h>>,
     pending: VecDeque<(Pattern<'h>, Ty)>,
     seen: Vec<(Pattern<'h>, Ty)>,
@@ -36,10 +35,11 @@ struct Matcher<'h, 'b> {
 impl<'h> Matcher<'h, '_> {
     fn target(&self, mut pattern: Pattern<'h>) -> Pattern<'h> {
         while let HirType::TypeVar(name) | HirType::Named(name) = pattern.ty
+            && let Some(scope) = pattern.scope
             && let Scope {
                 parameters,
                 arguments,
-            } = &self.scopes[pattern.scope]
+            } = &self.scopes[scope]
             && let Some(position) = parameters.iter().position(|p| p.name == *name)
             && let Some(&argument) = arguments.get(position)
         {
@@ -55,16 +55,19 @@ impl<'h> Matcher<'h, '_> {
         };
         let mut bindings = self.parameters.iter().zip(&mut *self.bindings);
         let (_, binding) = bindings.find(|(p, _)| p.name == *name)?;
-        (pattern.scope == self.root).then_some(binding)
+        pattern.scope.is_none().then_some(binding)
     }
 
     fn apply(
         &mut self,
         parameters: &'h [TypeParam],
         written: &'h [HirType],
-        scope: PatternScope,
-    ) -> PatternScope {
-        let next = self.scopes.next_id();
+        scope: Option<PatternScope>,
+    ) -> Option<PatternScope> {
+        if parameters.is_empty() {
+            return None;
+        }
+        let next = Some(self.scopes.next_id());
         let arguments: Vec<_> = (parameters.iter().enumerate())
             .map_while(|(position, parameter)| match written.get(position) {
                 Some(ty) => Some(self.target(Pattern { ty, scope })),
@@ -78,15 +81,16 @@ impl<'h> Matcher<'h, '_> {
             std::ptr::eq(scope.parameters, parameters) && scope.arguments == arguments
         };
         if let Some((scope, _)) = (self.scopes.iter_enumerated()).find(|(_, scope)| known(scope)) {
-            return scope;
+            return Some(scope);
         }
         self.scopes.push(Scope {
             parameters,
             arguments,
-        })
+        });
+        next
     }
 
-    fn push(&mut self, ty: &'h HirType, scope: PatternScope, actual: Ty) {
+    fn push(&mut self, ty: &'h HirType, scope: Option<PatternScope>, actual: Ty) {
         self.pending.push_back((Pattern { ty, scope }, actual));
     }
 }
@@ -99,17 +103,11 @@ impl<'h> Solver<'h, '_> {
         (parameters, outer): (&'h [TypeParam], &[(&'h str, Ty)]),
         bindings: &mut [Ty],
     ) {
-        let mut scopes = IdxVec::default();
-        let root = scopes.push(Scope {
-            parameters: &[],
-            arguments: Vec::new(),
-        });
         let mut matcher = Matcher {
             parameters,
             bindings,
             outer,
-            root,
-            scopes,
+            scopes: IdxVec::default(),
             pending: VecDeque::new(),
             seen: Vec::new(),
         };
@@ -137,7 +135,7 @@ impl<'h> Solver<'h, '_> {
                 if skip_open && undecided {
                     continue;
                 }
-                matcher.push(&param.ty, root, actual);
+                matcher.push(&param.ty, None, actual);
                 self.match_pending(&mut matcher);
             }
         }
@@ -223,7 +221,7 @@ impl<'h> Solver<'h, '_> {
     fn match_fields(
         &mut self,
         matcher: &mut Matcher<'h, '_>,
-        scope: PatternScope,
+        scope: Option<PatternScope>,
         fields: impl Iterator<Item = (&'h str, &'h HirType)>,
         index: Option<&'h HirType>,
         actual: Ty,
@@ -266,7 +264,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         matcher: &mut Matcher<'h, '_>,
         signature: &'h perry_hir::types::FunctionType,
-        scope: PatternScope,
+        scope: Option<PatternScope>,
         actual: Ty,
     ) {
         let inputs = signature.params.iter().map(|(_, ty, _)| ty);
@@ -296,7 +294,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         matcher: &mut Matcher<'h, '_>,
         arms: &'h [HirType],
-        scope: PatternScope,
+        scope: Option<PatternScope>,
         actual: Ty,
     ) {
         let (parameters, others): (Vec<_>, Vec<_>) = (arms.iter())
@@ -330,24 +328,21 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn expected(&mut self, matcher: &Matcher<'h, '_>, pattern: Pattern<'h>) -> Ty {
-        let Scope {
-            parameters,
-            arguments,
-        } = &matcher.scopes[pattern.scope];
-        let mut names: Vec<(&'h str, Ty)> = Vec::new();
-        if pattern.scope == matcher.root {
+        let names: Vec<(&'h str, Ty)> = if let Some(scope) = pattern.scope {
+            let scope = &matcher.scopes[scope];
+            (scope.parameters.iter().zip(&scope.arguments))
+                .map(|(parameter, &argument)| {
+                    let recursive = argument.scope == pattern.scope;
+                    let expected = (!recursive).then(|| self.expected(matcher, argument));
+                    (parameter.name.as_str(), expected.unwrap_or(Ty::OPEN))
+                })
+                .collect()
+        } else {
             let free = matcher.parameters.iter();
-            names.extend(free.map(|p| (p.name.as_str(), Ty::OPEN)));
-            names.extend(matcher.outer);
-        }
-        for (parameter, &argument) in parameters.iter().zip(arguments) {
-            let argument = if argument.scope == pattern.scope {
-                Ty::OPEN
-            } else {
-                self.expected(matcher, argument)
-            };
-            names.push((&parameter.name, argument));
-        }
+            (free.map(|p| (p.name.as_str(), Ty::OPEN)))
+                .chain(matcher.outer.iter().copied())
+                .collect()
+        };
         self.written_in(&names.into(), pattern.ty)
     }
 
@@ -355,7 +350,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         matcher: &mut Matcher<'h, '_>,
         base: &'h str,
-        (written, scope): (&'h [HirType], PatternScope),
+        (written, scope): (&'h [HirType], Option<PatternScope>),
         actual: Ty,
     ) {
         let name = shapes::TypeName::new(self.ctx, base.to_owned());
