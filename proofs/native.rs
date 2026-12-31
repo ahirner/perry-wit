@@ -23,14 +23,35 @@ pub proof fn a_word_identifies_its_member(repr: Repr, optional: bool, quiets: bo
     requires repr.marks_numbers(optional) ==> quiets, repr.stores(optional, quiets, a, word), repr.stores(optional, quiets, b, word),
     ensures
         match (a, b) { (Member::Number(x), Member::Number(y)) if is_nan(x) => is_nan(y), (Member::Reference(_, x), Member::Reference(_, y)) if repr is Ref => x == y, _ => a == b },
-        forall |class: ValueClass| class is Number || class is Boolean || class is String || class is BigInt || class is Object ==> #[trigger] member_head(class) is Some,
-        forall |a: ValueClass, b: ValueClass| #[trigger] member_head(a) == #[trigger] member_head(b) ==> a == b || member_head(a) is None,
         forall |absent: Absent| #[trigger] absent.bits(repr) is None ==> repr is Integer,
         repr == Repr::VALUE_UNION ==> match a {
-            Member::Reference(class, address) => member_head(class) == Some(word_head(word)) && word % 0x1_0000_0000 == address,
-            Member::Boolean(truth) => member_head(ValueClass::Boolean) == Some(word_head(word)) && word % 0x1_0000_0000 == truth as u32,
+            Member::Reference(class, address) => unbox_word(word) == (member_head(class)->0, address as u64),
+            Member::Boolean(truth) => unbox_word(word) == (member_head(ValueClass::Boolean)->0, truth as u64),
+            Member::Number(_) => unbox_word(word) == (NUMBER_HEAD,word),
             _ => true,
-        } && (a is Reference || a is Boolean <==> FIRST_HEAD <= word_head(word) < FIRST_HEAD + HEADS),
+        } && (a is Reference || a is Boolean <==> FIRST_HEAD <= unbox_word(word).0 < FIRST_HEAD + HEADS),
+{}
+pub open spec fn roundtrip(c: ValueClass, p: u64) -> bool {
+    member_head(c) matches Some(h) && (h == NUMBER_HEAD || p <= u32::MAX)
+        && unbox_word(packed(h, p)) == (h, p)
+}
+
+pub open spec fn preserves(out: Option<Member>, expected: Option<Member>) -> bool {
+    &&& out == expected
+    &&& expected matches Some(m) ==> match m {
+        Member::Number(p) => !is_nan(p) || p % 0x8000_0000_0000_0000 >= 0x7ff8_0000_0000_0000 ==> roundtrip(ValueClass::Number,p),
+        Member::Boolean(v) => roundtrip(ValueClass::Boolean,v as u64),
+        Member::Reference(c,p) => c is String || c is Object || c is BigInt ==> roundtrip(c,p as u64),
+        Member::Absent(a) => a.bits(Repr::Boxed) matches Some(w) && a.stored(Repr::Boxed,w.payload()),
+    }
+}
+
+pub proof fn union_readback()
+    ensures
+        forall |class: ValueClass| class is Number || class is Boolean || class is String || class is BigInt || class is Object ==> #[trigger] member_head(class) is Some,
+        forall |a: ValueClass, b: ValueClass| #[trigger] member_head(a) == #[trigger] member_head(b) ==> a == b || member_head(a) is None,
+        forall |a,b| a == b ==> #[trigger] preserves(a,b),
+        forall |w| { let h = (#[trigger] unbox_word(w)).0; h == NUMBER_HEAD || FIRST_HEAD <= h < FIRST_HEAD + HEADS },
 {}
 impl Absent {
     pub open spec fn stored(self, repr: Repr, bits: u64) -> bool {

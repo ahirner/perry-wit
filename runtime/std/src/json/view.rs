@@ -167,10 +167,13 @@ fn union_cases(schema: *mut u8) -> impl Iterator<Item = *mut u8> {
     unsafe { (0..word(schema, 4)).map(move |index| field_descriptor(schema, index)) }
 }
 
-pub(super) fn union_case(schema: *mut u8, union: u64) -> Option<*mut u8> {
+pub(super) fn union_case(schema: *mut u8, union: u64) -> Option<(*mut u8, u64)> {
+    let (head, payload) = d::unbox_word(union);
     // SAFETY: each case holds its name, schema and head.
-    let named = |head| union_cases(schema).find(|&case| unsafe { word(case, 8) } == head);
-    named(d::word_head(union)).or_else(|| named(d::NUMBER_HEAD))
+    unsafe {
+        let case = union_cases(schema).find(|&case| word(case, 8) == head)?;
+        Some((pointer(case, 4), payload))
+    }
 }
 
 fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {

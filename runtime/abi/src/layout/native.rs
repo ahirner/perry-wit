@@ -167,14 +167,19 @@ pub fn member_head(class: crate::json::ValueClass) -> Option<u32> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires head == NUMBER_HEAD || payload <= u32::MAX, ensures out == packed(head, payload), if head == NUMBER_HEAD { out == payload } else { word_head(out) == head && out % 0x1_0000_0000 == payload }))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires head == NUMBER_HEAD || payload <= u32::MAX, ensures out == packed(head, payload), if head == NUMBER_HEAD { out == payload } else { out / 0x1_0000_0000 == head && out % 0x1_0000_0000 == payload }))]
 pub fn boxed_word(head: u32, payload: u64) -> u64 {
     head as u64 * 0x1_0000_0000 + payload
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns word_head(word)))]
-pub fn word_head(word: u64) -> u32 {
-    (word / 0x1_0000_0000) as u32
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns unbox_word(word)))]
+pub fn unbox_word(word: u64) -> (u32, u64) {
+    let head = (word / 0x1_0000_0000) as u32;
+    if head.wrapping_sub(FIRST_HEAD) < HEADS {
+        (head, word % 0x1_0000_0000)
+    } else {
+        (NUMBER_HEAD, word)
+    }
 }
 
 pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;

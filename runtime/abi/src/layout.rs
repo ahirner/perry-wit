@@ -363,7 +363,7 @@ pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 pub mod descriptor {
     pub use super::native::{
         COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD, Repr, Sentinel,
-        UNDEFINED_BITS, UNDEFINED_BOOL, boxed_word, json_float, member_head, word_head,
+        UNDEFINED_BITS, UNDEFINED_BOOL, boxed_word, json_float, member_head, unbox_word,
     };
     use super::{array::Elements, numeric::Integer};
     pub use crate::json::Absent;
