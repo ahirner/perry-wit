@@ -510,6 +510,18 @@ impl<'h> Solver<'h, '_> {
         if let Some(&known) = self.names.schemas.get(&ty) {
             return known;
         }
+        // Joining arms can make a field optional only within this union.
+        if let TyKind::Union(_) = self.types.form(ty) {
+            let schema = TypeTable::map_children(self, ty, |solver, arm| {
+                let schema = solver.json_schema(arm);
+                match solver.types.layout(schema) {
+                    Some(layout @ Layout::Record(_)) => solver.types.allocate(layout, arm),
+                    _ => schema,
+                }
+            });
+            self.names.schemas.insert(ty, schema);
+            return schema;
+        }
         if self.types.object_of(ty).is_none() {
             return TypeTable::map_children(self, ty, Self::json_schema);
         }

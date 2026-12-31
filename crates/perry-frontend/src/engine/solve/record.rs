@@ -48,8 +48,8 @@ impl<'h> Solver<'h, '_> {
             | Expr::ObjectRest { .. }
             | Expr::Array(..)
             | Expr::ArraySpread(_)
-            | Expr::New { .. }
-            | Expr::JsonParse(_) => Place::Fresh,
+            | Expr::New { .. } => Place::Fresh,
+            _ if hir_compat::parses_json(expr) => Place::Fresh,
             Expr::LocalSet(_, value)
             | Expr::ScopedTemp { body: value, .. }
             | Expr::PrivateGuard { object: value, .. }
@@ -326,9 +326,7 @@ impl<'h> Solver<'h, '_> {
             self.record_intrinsic(at, op.kind(), args);
         }
         match expr {
-            Expr::JsonParse(_) | Expr::JsonParseTyped { .. } | Expr::JsonParseWithReviver(..) => {
-                self.note_parsed(ty);
-            }
+            _ if hir_compat::parses_json(expr) => self.note_parsed(ty),
             Expr::ObjectAssign { target, sources } => {
                 for source in sources {
                     self.copy_properties(at, target, source, Change::Value);

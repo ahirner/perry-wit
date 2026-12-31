@@ -26,8 +26,13 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn realize(&mut self, current: Ty, ty: Ty) -> Ty {
+        self.realize_at(current, ty, None)
+    }
+
+    fn realize_at(&mut self, current: Ty, ty: Ty, expr: Option<&Expr>) -> Ty {
         let outer = self.types.enter_write(true);
-        let realized = self.realize_within(current, ty, &mut Vec::new());
+        let parsed = expr.is_some_and(hir_compat::parses_json);
+        let realized = self.realize_within(current, ty, &mut Vec::new(), parsed);
         self.types.enter_write(outer);
         realized
     }
@@ -39,12 +44,18 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn realize_within(&mut self, current: Ty, ty: Ty, within: &mut Vec<(Ty, Ty)>) -> Ty {
+    fn realize_within(
+        &mut self,
+        current: Ty,
+        ty: Ty,
+        within: &mut Vec<(Ty, Ty)>,
+        parsed: bool,
+    ) -> Ty {
         let layout = match self.types.form(ty) {
             TyKind::Union(_) => {
                 let mut arms = self.types.alternatives(ty).to_vec();
                 for arm in &mut arms {
-                    *arm = self.realize_within(current, *arm, within);
+                    *arm = self.realize_within(current, *arm, within, parsed);
                 }
                 if arms == self.types.alternatives(ty) {
                     return self.types.canonical(ty);
@@ -55,21 +66,26 @@ impl<'h> Solver<'h, '_> {
             TyKind::Layout(layout) if !self.types.is_partial(ty) => layout,
             _ => return ty,
         };
-        if let Some(object) = self.declared_object(ty) {
-            return object;
-        }
         let layout = self.storage_layout(ty, layout);
-        let owns_layout = match layout {
-            Layout::Array(item) => !self.holds_integers(item),
-            Layout::Tuple(_) | Layout::Sequence(..) | Layout::Promise(..) => true,
-            Layout::Collection { class, .. } => class.record().is_some(),
-            Layout::Record(_)
-            | Layout::Dictionary(_)
-            | Layout::Function(_)
-            | Layout::Instance { .. } => false,
-        };
-        if !owns_layout {
-            return ty;
+        match layout {
+            Layout::Record(_) if parsed => {}
+            Layout::Record(_) | Layout::Dictionary(_) => {
+                if let Some(object) = self.types.declared(ty) {
+                    return object;
+                }
+                let object = self.types.allocate(None, Ty::OPEN);
+                self.types.share(object);
+                self.declare_layout(object, ty);
+                return self.types.canonical(object);
+            }
+            Layout::Array(item) if self.holds_integers(item) => return ty,
+            Layout::Collection { class, .. } if class.record().is_none() => return ty,
+            Layout::Function(_) | Layout::Instance { .. } => return ty,
+            Layout::Array(_)
+            | Layout::Tuple(_)
+            | Layout::Sequence(..)
+            | Layout::Promise(..)
+            | Layout::Collection { .. } => {}
         }
         if let Some(&(_, object)) = within.iter().find(|(described, _)| *described == ty) {
             return object;
@@ -84,7 +100,7 @@ impl<'h> Solver<'h, '_> {
         within.push((ty, object));
         let held = self.types.layout(object);
         let layout = TypeTable::map_slots(self, layout, held, |solver, slot, held| {
-            solver.realize_within(held.unwrap_or(Ty::BOTTOM), slot, within)
+            solver.realize_within(held.unwrap_or(Ty::BOTTOM), slot, within, parsed)
         });
         within.pop();
         self.types.store(object, layout);
@@ -93,24 +109,6 @@ impl<'h> Solver<'h, '_> {
 
     fn holds_integers(&self, ty: Ty) -> bool {
         (self.types.integer_domain(ty)).is_some()
-    }
-
-    fn declared_object(&mut self, ty: Ty) -> Option<Ty> {
-        if self.types.is_partial(ty)
-            || !matches!(
-                self.types.form(ty),
-                TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_))
-            )
-        {
-            return None;
-        }
-        if let Some(object) = self.types.declared(ty) {
-            return Some(object);
-        }
-        let object = self.types.allocate(None, Ty::OPEN);
-        self.types.share(object);
-        self.declare_layout(object, ty);
-        Some(self.types.canonical(object))
     }
 
     pub(super) fn declared_entry(&mut self, ty: Ty) -> Option<Ty> {
@@ -126,7 +124,7 @@ impl<'h> Solver<'h, '_> {
             return ty;
         };
         let current = (self.inst_sites[inst].get(&site)).and_then(|entry| entry.object);
-        let object = self.realize(current.unwrap_or(Ty::BOTTOM), ty);
+        let object = self.realize_at(current.unwrap_or(Ty::BOTTOM), ty, Some(expr));
         if object != ty {
             self.inst_sites[inst].entry(site).or_default().object = Some(object);
         }

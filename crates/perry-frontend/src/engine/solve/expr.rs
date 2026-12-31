@@ -938,10 +938,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let shape = self.declared_type(declared);
                 let schema = self.json_schema(shape);
                 self.record_site(s.inst, expr, SiteResolution::ResultType(schema));
-                if shape != declared {
-                    self.place_at(s.inst, expr, declared);
-                }
-                Ok(declared)
+                Ok(shape)
             }
             Expr::StaticFieldGet { .. } => match self.index.expressions.static_field(expr) {
                 Some((local, _)) => self.read_binding(s, local, Some(expr)),

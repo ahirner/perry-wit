@@ -3,6 +3,13 @@ use crate::names::has_source_offset;
 use crate::services::Runtime;
 use perry_hir::{ir::Expr, types::LocalId};
 
+pub fn parses_json(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::JsonParse(_) | Expr::JsonParseTyped { .. } | Expr::JsonParseWithReviver(..)
+    )
+}
+
 pub fn stringify_options(expr: &Expr) -> [Option<&Expr>; 2] {
     match expr {
         Expr::JsonStringifyFull(_, replacer, space) => [replacer, space]

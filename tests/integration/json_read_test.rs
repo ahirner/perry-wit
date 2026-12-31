@@ -260,12 +260,15 @@ function nullable(s:string) {
  return typeof result!=="string" && (1 in result.row) && result.row[1]===null;
 }
 function mark(_first:unknown, next:any, ...tail:unknown[]) {if(next)next.n=1;}
-type Entry = {kind:"row"; cells:[number,string?]} | {kind:"end"; offset:number};
+interface Cells {kind:"row"; cells:[number,string?]; next?:Entry}
+type Entry = Cells | {kind:"end"; offset:number};
 export function tuples() {
- const entry:Entry=JSON.parse('{"kind":"row","cells":[1]}');
- if(entry.kind!=="row" || entry.cells.length!==1)return 24;
+ const entry:Entry=JSON.parse('{"kind":"row","cells":[1],"next":{"kind":"end","offset":2}}');
+ if(entry.kind!=="row" || entry.cells.length!==1 || entry.next?.kind!=="end")return 24;
  try { const bad:Entry[]=JSON.parse('[{"kind":"row","cells":["bad"]}]'); return bad.length+25; }
  catch(error) { if(!(error instanceof TypeError))return 25; }
+ try { const missing:Cells=JSON.parse('{"kind":"row"}'); return JSON.stringify(missing).length+26; }
+ catch(error) { if(!(error instanceof TypeError))return 26; }
  try { const short:[number,string|undefined]=JSON.parse('[1]'); return short.length+20; }
  catch(error) { if(!(error instanceof TypeError))return 20; }
  try { const long:[number]=JSON.parse('[1,2]'); return long.length+21; }

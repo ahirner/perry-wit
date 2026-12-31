@@ -24,7 +24,7 @@ pub use crate::expressions::{
     Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
     call_arguments, checked_local, class_receiver, clone_source, collection_slot, declared_source,
     global_name, global_receiver, instance_class, literal_count, literal_index, member,
-    runtime_call, stringify_options,
+    parses_json, runtime_call, stringify_options,
 };
 pub use crate::expressions::{
     is_array_insertion, is_source_extern, is_uint8_array, web_init_fields,
