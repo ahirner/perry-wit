@@ -1107,6 +1107,14 @@ fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
             delete values[1];
             return values.slice().concat([]);
         }
+        export function spliced() {
+            const values = sparse();
+            const copy = values.toSpliced(-1, 1, 4, 5);
+            if (1 in values || values.length !== 3 || values[2] !== 2) return -1;
+            if (!(1 in copy) || copy[1] !== undefined || copy.join() !== "3,,4,5") return 2;
+            if (copy.toSpliced().length !== 4 || copy.toSpliced(1, undefined).length !== 4) return -2;
+            return copy.toSpliced(1).length;
+        }
         export function sorted() {
             const values = sparse();
             if (!new Set(values).has(undefined)) return 1;
@@ -1116,7 +1124,7 @@ fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
             if (copy[0] !== 2 || copy[1] !== 3 || !(2 in copy) || copy[2] !== undefined) return 3;
             return 0;
         }"#,
-        &[("sorted", &[], 0.0)],
+        &[("sorted", &[], 0.0), ("spliced", &[], 1.0)],
     )?;
     assert_numbers(
         r#"
@@ -1294,6 +1302,20 @@ export function references() {
 }
 
 #[test]
+fn a_converted_constant_index_can_exceed_dense_storage() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        const last = Number("4294967294");
+        export function run() {
+            const values = [1];
+            values[last] = 9;
+            return values[last] === 9 && !(1 in values) ? values.length : 0;
+        }"#,
+        &[("run", &[], 4_294_967_295.)],
+    )
+}
+
+#[test]
 fn indexed_deletion_preserves_length_and_write_bounds() {
     let source = r#"
 type Values=number[];
@@ -1399,6 +1421,17 @@ export function rejected(): number {{
 
 #[test]
 fn every_write_to_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function run(i: number) {
+            const pair: [string | null, number] = ["abc", 1];
+            function replace(k: number) { (pair as any)[k] = 3; }
+            const n = pair[0] !== null ? pair[0].length : 0;
+            replace(i);
+            return n * 10 + Number(pair[i]);
+        }"#,
+        &[("run", &[0.], 33.), ("run", &[1.], 33.)],
+    )?;
     for view in ["pair.slots", "hidden(pair).slots"] {
         for (edit, expected) in [
             ("slots.push(5)", 313.0),

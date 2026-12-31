@@ -432,6 +432,16 @@ export function run(k: number): number {
 fn indexed_functions_preserve_truth_and_identity() -> anyhow::Result<()> {
     assert_numbers(
         r#"
+        export function inherited() {
+            const f = (x: number) => x;
+            const key = (name: string): string => JSON.parse(JSON.stringify(name));
+            const value = f as any;
+            return typeof value[key("call")] === "function" && value[key("length")] === 1 ? 1 : -1;
+        }"#,
+        &[("inherited", &[], 1.)],
+    )?;
+    assert_numbers(
+        r#"
 export function run() {
     const values = [() => 7];
     let i = 0;
