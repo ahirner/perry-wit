@@ -3,7 +3,7 @@ use super::*;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `setTimeout(delay?, value?)` from `node:timers/promises`.
-    pub(super) fn timer(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
+    pub(super) fn timer(&mut self, args: &'s [Expr]) -> Result<Value> {
         ensure_diag!(
             args.len() <= 3,
             codes::TYPE_MISMATCH,
@@ -11,16 +11,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         );
         let delay = match args.first() {
             Some(delay) => {
-                let value = self.expression(ctx, delay)?;
-                self.checked_number(ctx, value, "setTimeout delay must be a number")?
+                let value = self.expression(delay)?;
+                self.checked_number(value, "setTimeout delay must be a number")?
             }
-            None => self.mir.number(ctx, 1.0),
+            None => self.mir.number(self.ctx, 1.0),
         };
         let value = match args.get(1) {
-            Some(value) => self.defined_operand(ctx, value)?,
+            Some(value) => self.defined_operand(value)?,
             None => {
-                let number = FP64Type::get(ctx).into();
-                self.mir.emit_value(UndefinedOp::new(ctx, number), ctx)
+                let number = FP64Type::get(self.ctx).into();
+                self.mir
+                    .emit_value(UndefinedOp::new(self.ctx, number), self.ctx)
             }
         };
         // `{ signal }`: the only option (`ref` has no meaning in a component).
@@ -37,13 +38,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     "signal",
                 )
                 .ok_or_else(|| unsupported!("setTimeout options must be a literal {{ signal }}"))?;
-                let target = perry_mir::AbortSignalType::get(ctx).into();
-                Some(self.coerced_operand(ctx, signal, target)?)
+                let target = perry_mir::AbortSignalType::get(self.ctx).into();
+                Some(self.coerced_operand(signal, target)?)
             }
         };
         Ok(self
             .mir
-            .emit_value(TimerOp::new(ctx, delay, value, signal), ctx))
+            .emit_value(TimerOp::new(self.ctx, delay, value, signal), self.ctx))
     }
 
     pub(super) fn object_literal_pairs(
@@ -58,63 +59,57 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// `Writable.toWeb(process.stdout)` or of `process.stderr`.
-    pub(super) fn writable_to_web(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
+    pub(super) fn writable_to_web(&mut self, args: &'s [Expr]) -> Result<Value> {
         let intrinsic = match args {
             [Expr::ProcessStdout] => Intrinsic::WritableStdout,
             [Expr::ProcessStderr] => Intrinsic::WritableStderr,
             _ => bail_unsupported!("Writable.toWeb supports process.stdout and process.stderr"),
         };
-        Ok(self.intrinsic(ctx, intrinsic, vec![]))
+        Ok(self.intrinsic(intrinsic, vec![]))
     }
 
-    pub(super) fn fs_path(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
+    pub(super) fn fs_path(&mut self, args: &'s [Expr]) -> Result<Value> {
         let path = args
             .first()
             .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "a path is required"))?;
-        self.typed_operand(ctx, path, Kind::String, "a path string")
+        self.typed_operand(path, Kind::String, "a path string")
     }
 
-    pub(super) fn read_file(
-        &mut self,
-        ctx: &mut Context,
-        args: &'s [Expr],
-        text: bool,
-    ) -> Result<Value> {
-        let path = self.fs_path(ctx, args)?;
+    pub(super) fn read_file(&mut self, args: &'s [Expr], text: bool) -> Result<Value> {
+        let path = self.fs_path(args)?;
         let intrinsic = if text {
             Intrinsic::FsReadText
         } else {
             Intrinsic::FsReadBytes
         };
-        Ok(self.intrinsic(ctx, intrinsic, vec![path]))
+        Ok(self.intrinsic(intrinsic, vec![path]))
     }
 
-    pub(super) fn write_file(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
-        let path = self.fs_path(ctx, args)?;
+    pub(super) fn write_file(&mut self, args: &'s [Expr]) -> Result<Value> {
+        let path = self.fs_path(args)?;
         let [_, data] = args else {
             bail_unsupported!("writeFile options are not supported yet");
         };
-        let data = self.defined_operand(ctx, data)?;
-        let (intrinsic, data) = match kind(ctx, data)? {
+        let data = self.defined_operand(data)?;
+        let (intrinsic, data) = match kind(self.ctx, data)? {
             Kind::String => (Intrinsic::FsWriteText, data),
             Kind::Bytes => (Intrinsic::FsWriteBytes, data),
-            _ => (Intrinsic::FsWriteBytes, self.text_or_bytes(ctx, data)?),
+            _ => (Intrinsic::FsWriteBytes, self.text_or_bytes(data)?),
         };
-        Ok(self.intrinsic(ctx, intrinsic, vec![path, data]))
+        Ok(self.intrinsic(intrinsic, vec![path, data]))
     }
 
-    fn text_or_bytes(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let value = self.box_json(ctx, value)?;
-        let is_bytes = self.intrinsic(ctx, Intrinsic::JsonIsBytes, vec![value]);
-        let bytes = BytesType::get(ctx).into();
+    fn text_or_bytes(&mut self, value: Value) -> Result<Value> {
+        let value = self.box_json(value)?;
+        let is_bytes = self.intrinsic(Intrinsic::JsonIsBytes, vec![value]);
+        let bytes = BytesType::get(self.ctx).into();
         self.choose(
-            ctx,
             bytes,
             is_bytes,
-            |b, ctx| b.fit(ctx, value, bytes),
-            |b, ctx| {
-                let text = b.fit(ctx, value, StringType::get(ctx).into())?;
-                Ok(b.intrinsic(ctx, Intrinsic::TextEncode, vec![text]))
+            |b| b.fit(value, bytes),
+            |b| {
+                let text = b.fit(value, StringType::get(b.ctx).into())?;
+                Ok(b.intrinsic(Intrinsic::TextEncode, vec![text]))
             },
         )
     }

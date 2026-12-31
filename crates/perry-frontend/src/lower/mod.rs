@@ -118,6 +118,7 @@ fn missing_type_annotation() -> Diagnostic {
 }
 
 struct FunctionBuilder<'s, 'm> {
+    ctx: &'m mut Context,
     mir: Cursor,
     frame: frame::Frame<'s>,
     unbound: bindings::Scope,

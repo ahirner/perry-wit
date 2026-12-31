@@ -29,19 +29,15 @@ pub(super) fn shared_members(
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn value_union_member(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        field: &str,
-    ) -> Result<Value> {
-        let variant = perry_mir::VariantType::of(ctx, value.get_type(ctx)).to_diag(ctx)?;
+    pub(super) fn value_union_member(&mut self, value: Value, field: &str) -> Result<Value> {
+        let variant =
+            perry_mir::VariantType::of(self.ctx, value.get_type(self.ctx)).to_diag(self.ctx)?;
         let mut fields = variant.cases().iter().filter_map(|(_, payload)| {
-            let ty = (*payload)?.deref(ctx);
+            let ty = (*payload)?.deref(self.ctx);
             if let Some(record) = ty.downcast_ref::<RecordType>() {
                 record.field(field).map(|(_, ty)| ty)
             } else if (ty.is::<StringType>() || ty.is::<BytesType>()) && field == "length" {
-                Some(FP64Type::get(ctx).into())
+                Some(FP64Type::get(self.ctx).into())
             } else {
                 None
             }
@@ -54,10 +50,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 codes::TYPE_MISMATCH,
                 "property does not exist on any union member"
             ),
-            Err(NoConsensus::Mixed) => return self.named_property(ctx, value, field),
+            Err(NoConsensus::Mixed) => return self.named_property(value, field),
         };
-        let result = crate::lower::carriers::admitting(ctx, result, perry_mir::Absence::Undefined);
-        let field = self.named_property(ctx, value, field)?;
-        self.fit(ctx, field, result)
+        let result =
+            crate::lower::carriers::admitting(self.ctx, result, perry_mir::Absence::Undefined);
+        let field = self.named_property(value, field)?;
+        self.fit(field, result)
     }
 }

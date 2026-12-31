@@ -51,31 +51,30 @@ impl StorageField {
 
 use perry_mir::iteration::{IterableRecord, IteratorMethod, IteratorView};
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn iterator_method(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        view: IteratorView,
-    ) -> Result<Value> {
-        let ty = receiver.get_type(ctx);
+    pub(super) fn iterator_method(&mut self, receiver: Value, view: IteratorView) -> Result<Value> {
+        let ty = receiver.get_type(self.ctx);
         let fields = match view {
             IteratorView::Collection(view)
-                if iterable_record(ctx, ty) == Some(IterableRecord::Collection(view.source())) =>
+                if iterable_record(self.ctx, ty)
+                    == Some(IterableRecord::Collection(view.source())) =>
             {
-                vec![receiver, self.new_collection_cursor(ctx, receiver)?]
+                vec![receiver, self.new_collection_cursor(receiver)?]
             }
             IteratorView::Array(_)
-                if kind(ctx, receiver)? == Kind::Array && dict_entry_types(ctx, ty).is_none() =>
+                if kind(self.ctx, receiver)? == Kind::Array
+                    && dict_entry_types(self.ctx, ty).is_none() =>
             {
-                vec![self.mir.number(ctx, 0.0), receiver]
+                vec![self.mir.number(self.ctx, 0.0), receiver]
             }
             _ => {
-                let source = self.box_json(ctx, receiver)?;
-                let descriptor = self.mir.i32(ctx, u64::from(view.descriptor()));
-                return Ok(self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![source, descriptor]));
+                let source = self.box_json(receiver)?;
+                let descriptor = self.mir.i32(self.ctx, u64::from(view.descriptor()));
+                return Ok(self.intrinsic(Intrinsic::JsonIterNew, vec![source, descriptor]));
             }
         };
-        let record = self.shapes.iterator_type(ctx, ty, view)?;
-        Ok(self.mir.emit_value(AllocOp::new(ctx, record, fields), ctx))
+        let record = self.shapes.iterator_type(self.ctx, ty, view)?;
+        Ok(self
+            .mir
+            .emit_value(AllocOp::new(self.ctx, record, fields), self.ctx))
     }
 }
