@@ -1,0 +1,9 @@
+{
+  "name": "perry-test262",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@bytecodealliance/jco-transpile": "latest",
+    "@bytecodealliance/preview3-shim": "latest"
+  }
+}
