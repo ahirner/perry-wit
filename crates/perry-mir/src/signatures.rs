@@ -138,7 +138,7 @@ fn integer_width(ctx: &Context, ty: TypeHandle) -> Option<u32> {
 }
 
 fn optional_of(ctx: &Context, ty: TypeHandle, value: Ty) -> bool {
-    crate::optional::optional_value(ctx, ty) == Some(value.get(ctx))
+    crate::types::optional_value(ctx, ty) == Some(value.get(ctx))
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +148,6 @@ impl ResultType for OptionalPayload {
         OptionalType::get(ctx, self.0).into()
     }
     fn matches(self, ctx: &Context, ty: TypeHandle) -> bool {
-        crate::optional::optional_value(ctx, ty) == Some(self.0)
+        crate::types::optional_value(ctx, ty) == Some(self.0)
     }
 }

@@ -577,7 +577,7 @@ mod tests {
             let module = crate::lower_sources(&mut ctx, src, name, &empty_sources, &empty_foreign)
                 .unwrap_or_else(|e| panic!("{name} failed: {e}"));
             assert!(
-                !perry_mir::functions(pliron::op::Op::get_operation(&module), &ctx).is_empty(),
+                !pliron_control::functions(pliron::op::Op::get_operation(&module), &ctx).is_empty(),
                 "{name}: expected emitted functions or classes"
             );
         }

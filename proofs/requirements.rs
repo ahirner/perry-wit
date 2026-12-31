@@ -1,18 +1,6 @@
-use crate::law::{Order, least};
+use crate::law::least;
 verus! {
 broadcast use { vstd::seq_lib::lemma_seq_contains_after_push, crate::law::tail_contains };
-impl Order for Width {
-    open(crate) spec fn le(self, b: Self) -> bool {
-        match (self, b) { (_, Self::Mixed) => true, (Self::Fixed(x), Self::Fixed(y)) => x.limits().le(y.limits()), _ => false }
-    }
-    proof fn ordered(self, b: Self, c: Self) {}
-}
-impl Order for Demand {
-    open(crate) spec fn le(self, b: Self) -> bool {
-        self is None || b is Original || (!(self is Original) && !(b is None) && (self is Observed ==> b is Observed) && self.requirement().le(b.requirement()))
-    }
-    proof fn ordered(self, b: Self, c: Self) {}
-}
 pub(super) open spec fn fixed(domains: Seq<Option<Integer>>, p: usize) -> Option<Integer> { if p < domains.len() { domains[p as int] } else { None } }
 impl Queue {
     pub(super) closed spec fn jobs(self) -> Set<Job> { self.queued@ }

@@ -24,7 +24,7 @@ type Key = (Value, TypeHandle);
 
 pub(crate) fn reuse_unwraps(
     root: Ptr<Operation>,
-    ctx: &mut crate::pipeline::Edits,
+    ctx: &mut crate::edits::Edits,
     analyses: &mut AnalysisManager,
 ) -> Result<()> {
     ctx.preserve_dominance();

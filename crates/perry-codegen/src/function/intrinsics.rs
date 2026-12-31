@@ -384,7 +384,7 @@ pub(crate) fn intrinsic(
                     operation.get_operand(0)
                 };
                 let ops = perry_mir::ValueKind::of(ctx, view.get_type(ctx))
-                    .and_then(perry_mir::ValueKind::typed_array)
+                    .and_then(perry_mir::TypedArrayOps::of)
                     .ok_or_else(|| internal!("missing typed array encoding for {intrinsic:?}"))?;
                 drop(operation);
                 args.push(body.cursor.i32_const(ctx, ops.element as i32));

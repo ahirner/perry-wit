@@ -711,7 +711,7 @@ impl FunctionBuilder<'_, '_> {
             Ok(args) => args,
             Err(raised) => return raised,
         };
-        let (op, value) = intrinsic.build(ctx, args);
+        let (op, value) = perry_mir::IntrinsicOp::value(ctx, intrinsic, args);
         self.emit(op, ctx);
         value
     }

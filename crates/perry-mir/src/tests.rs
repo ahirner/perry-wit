@@ -99,7 +99,7 @@ fn function(ctx: &Context, module: Ptr<Operation>, name: &str) -> FuncOp {
 
 /// The first operation of kind `O` in `function`.
 fn first<O: Op>(ctx: &Context, function: &FuncOp) -> Ptr<Operation> {
-    crate::aggregates::operations(ctx, function)
+    crate::operations(ctx, function)
         .into_iter()
         .find(|&op| Operation::get_op::<O>(op, ctx).is_some())
         .unwrap_or_else(|| panic!("no {}", O::get_opid_static()))
@@ -107,7 +107,7 @@ fn first<O: Op>(ctx: &Context, function: &FuncOp) -> Ptr<Operation> {
 
 /// Freshly computed program facts, bypassing any analysis cache.
 fn facts(ctx: &Context, module: Ptr<Operation>) -> Result<ProgramFacts> {
-    ProgramFacts::compute(module, ctx, &mut AnalysisManager::default())
+    Ok(crate::Summaries::compute(module, ctx, &mut AnalysisManager::default())?.facts)
 }
 
 fn is_count(facts: &ProgramFacts, ctx: &Context, value: Value) -> bool {
@@ -495,7 +495,11 @@ fn json_copy_analysis_retries_a_forward_declaration() -> Result<()> {
     let root = parse(ctx, &text);
     let mut analyses = AnalysisManager::default();
     assert!(verify_operation(root, ctx).is_err());
-    assert!(analyses.get_analysis::<ProgramFacts>(root, ctx).is_err());
+    assert!(
+        analyses
+            .get_analysis::<crate::Summaries>(root, ctx)
+            .is_err()
+    );
 
     let record = crate::RecordType::get(ctx, pliron::ident!("Forward"), None)?.into();
     let pair = (record, record);
@@ -507,7 +511,7 @@ fn json_copy_analysis_retries_a_forward_declaration() -> Result<()> {
         Some(vec![("value".into(), number)]),
     )?;
     verify_operation(root, ctx)?;
-    analyses.compute_analysis::<ProgramFacts>(root, ctx)?;
+    analyses.compute_analysis::<crate::Summaries>(root, ctx)?;
     assert_eq!(
         crate::JsonCopyPlan::with(ctx, pair, |_, plan| plan.slots(pair).unwrap().len())?,
         Some(1)
@@ -784,7 +788,7 @@ fn may_throw_marks_calls_unwraps_and_writes() {
                         "a pure intrinsic still has a status boundary"
                     );
                 }
-                if let Some(exception) = crate::semantics::exception(ctx, op) {
+                if let Some(exception) = crate::contracts::exception(ctx, op) {
                     throwing.push(format!("{} {:?}", Operation::get_opid(op, ctx), exception));
                 }
             }

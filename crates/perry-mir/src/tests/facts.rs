@@ -73,16 +73,17 @@ fn program_facts_share_queries_and_scale_with_call_sites() -> Result<()> {
         let returned = returned(ctx, &run, 0);
         let mut analyses = AnalysisManager::default();
         let identity = {
-            let facts = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
+            let cached = analyses.get_analysis::<crate::Summaries>(root, ctx)?;
+            let facts = &cached.facts;
             let effects = facts.effects(&pliron::ident!("run")).unwrap();
             assert!(effects.effects.writes_record);
             assert!(effects.escapes.is_empty());
-            assert!(is_count(&facts, ctx, returned));
+            assert!(is_count(facts, ctx, returned));
             visits.push(facts.constraint_visits);
-            &*facts as *const ProgramFacts
+            facts as *const ProgramFacts
         };
-        let cached = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
-        assert_eq!(identity, &*cached as *const ProgramFacts);
+        let cached = analyses.get_analysis::<crate::Summaries>(root, ctx)?;
+        assert_eq!(identity, &cached.facts as *const ProgramFacts);
     }
     assert!(visits[1] < 5 * visits[0], "{visits:?}");
     Ok(())
@@ -188,11 +189,15 @@ builtin.module @opaque {{ ^module():
         verify_operation(module, ctx)?;
         set_exported(ctx, &function(ctx, module, "run"));
         let mut analyses = AnalysisManager::default();
-        let Err(error) = analyses.get_analysis::<ProgramFacts>(module, ctx) else {
+        let Err(error) = analyses.get_analysis::<crate::Summaries>(module, ctx) else {
             panic!("accepted unresolved heap schema {ty}");
         };
         assert!(error.to_string().contains("Opaque"), "{error}");
-        assert!(analyses.try_get_analysis::<ProgramFacts>(module).is_none());
+        assert!(
+            analyses
+                .try_get_analysis::<crate::Summaries>(module)
+                .is_none()
+        );
     }
     Ok(())
 }
@@ -266,9 +271,9 @@ builtin.module @lengths { ^module():
         let array = read.deref(ctx).get_operand(0);
         let mut analyses = AnalysisManager::default();
         {
-            let cached = analyses.get_analysis::<ProgramFacts>(module, ctx)?;
+            let cached = analyses.get_analysis::<crate::Summaries>(module, ctx)?;
             let fresh = facts(ctx, module)?;
-            for facts in [&*cached, &fresh] {
+            for facts in [&cached.facts, &fresh] {
                 assert_eq!(
                     facts.array_is_dense(ctx, array),
                     !sparse_write && !mutation.contains("json_native"),
@@ -296,7 +301,7 @@ builtin.module @lengths { ^module():
         canonicalize(module, ctx)?;
         let run = function(ctx, module, "run");
         let (mut checked, mut length) = (false, false);
-        for op in crate::aggregates::operations(ctx, &run) {
+        for op in crate::operations(ctx, &run) {
             checked |= Operation::is_op::<ArrayGetOp>(op, ctx);
             length |= Operation::is_op::<ArrayLenOp>(op, ctx);
         }
@@ -402,14 +407,14 @@ builtin.module @bounds { ^module():
         let numeric = facts(ctx, module)?;
         let mut dominance = DomInfo::default();
         let before = print(ctx, run.get_operation());
-        let mut pending = crate::pipeline::Pending::default();
+        let mut pending = crate::edits::Pending::default();
         crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?
-            .apply(&mut crate::pipeline::Edits::new(ctx, &mut pending))?;
+            .apply(&mut crate::edits::Edits::new(ctx, &mut pending))?;
         assert_eq!(
             pending.local.contains(&run),
             before != print(ctx, run.get_operation())
         );
-        let operations = crate::aggregates::operations(ctx, &run);
+        let operations = crate::operations(ctx, &run);
         for checked_op in [ArrayGetOp::get_opid_static(), ArraySetOp::get_opid_static()] {
             let retained = operations
                 .iter()
@@ -466,9 +471,9 @@ builtin.module @downward { ^module():
         set_exported(ctx, &run);
         let numeric = facts(ctx, module)?;
         crate::ranges::prove_bounds(module, ctx, &numeric, &mut DomInfo::default())?.apply(
-            &mut crate::pipeline::Edits::new(ctx, &mut crate::pipeline::Pending::default()),
+            &mut crate::edits::Edits::new(ctx, &mut crate::edits::Pending::default()),
         )?;
-        let retained = crate::aggregates::operations(ctx, &run)
+        let retained = crate::operations(ctx, &run)
             .iter()
             .any(|&op| Operation::is_op::<ArraySetOp>(op, ctx));
         assert_eq!(retained, checked, "{replacement}");
@@ -548,7 +553,7 @@ builtin.module @paths { ^module():
         let (module, run) = checked_run(ctx, &input)?;
         let site = crate::operations(ctx, &run)
             .into_iter()
-            .find_map(|op| crate::json_copy::ParseStringifySite::at(ctx, op))
+            .find_map(|op| crate::parse_stringify::ParseStringifySite::at(ctx, op))
             .expect("parse of stringify");
         assert_eq!(
             facts(ctx, module)?.may_prevent_json_copy_between(ctx, &run, &site, false),
@@ -637,14 +642,14 @@ builtin.module @outcomes { ^module():
             verify_operation(root, ctx)?;
             let pending = first::<AwaitOp>(ctx, &run).deref(ctx).get_operand(0);
             let mut analyses = AnalysisManager::default();
-            let cached = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
+            let cached = analyses.get_analysis::<crate::Summaries>(root, ctx)?;
             let fresh = facts(ctx, root)?;
             let expected = if rejects {
                 Failure::Rejects { escapes: !handled }
             } else {
                 Failure::None
             };
-            for facts in [&*cached, &fresh] {
+            for facts in [&cached.facts, &fresh] {
                 assert_eq!(facts.may_reject(&run, pending), rejects, "{mutation}");
                 assert_eq!(facts.is_fulfilled(&run, pending), !rejects, "{mutation}");
                 let failure = facts
@@ -1210,7 +1215,7 @@ fn property_edits_reach_the_lists_that_dynamic_code_holds() -> Result<()> {
         verify_operation(module, ctx)?;
         let run = function(ctx, module, "run");
         set_exported(ctx, &run);
-        let lists: Vec<_> = crate::aggregates::operations(ctx, &run)
+        let lists: Vec<_> = crate::operations(ctx, &run)
             .into_iter()
             .filter(|&op| Operation::is_op::<ArrayLenOp>(op, ctx))
             .map(|op| op.deref(ctx).get_operand(0))

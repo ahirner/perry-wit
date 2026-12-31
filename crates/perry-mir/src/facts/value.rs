@@ -2,7 +2,7 @@ use super::{Demand, Fact, Feedback, Integer, Range, Repr};
 use crate::{
     Absence,
     join::Monotone,
-    optional::Carrier,
+    types::carrier_of,
     types::{NeverType, OptionalType, PromiseType},
 };
 use pliron::{context::Context, r#type::TypeHandle};
@@ -74,7 +74,7 @@ impl Presence {
             };
         }
         drop(view);
-        let carrier = Carrier::of(ctx, ty);
+        let carrier = carrier_of(ctx, ty);
         Self {
             present: !carrier.present.deref(ctx).is::<NeverType>(),
             absent: carrier.absent,

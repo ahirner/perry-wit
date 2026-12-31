@@ -2,8 +2,9 @@
 use crate::{
     calls::{CallGraph, FunctionId, Functions, is_async},
     collections::StringConstOp,
+    contracts::{Mutation, OperationKind, PrimitiveSemantics},
+    intrinsics::Allocation,
     rows::Rows,
-    semantics::{OperationKind, PrimitiveSemantics},
 };
 use pliron::{
     builtin::{
@@ -182,39 +183,6 @@ pub struct Summary {
     pub effects: Effects,
     /// Parameters returned, captured by an async call, or stored through an aggregate.
     pub escapes: BTreeSet<usize>,
-}
-
-/// Explicit storage mutations. Operand zero is the destination.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mutation {
-    Field { slot: crate::semantics::Slot },
-    Element { index: Option<usize> },
-    InBoundsElement,
-    Hole,
-    Extend,
-    Truncate,
-    Local,
-}
-
-impl Mutation {
-    pub(crate) fn stored_operand(self) -> Option<usize> {
-        match self {
-            Self::Element { index: Some(_) } | Self::InBoundsElement => Some(2),
-            Self::Truncate | Self::Hole => None,
-            _ => Some(1),
-        }
-    }
-}
-
-/// Whether an operation allocates, and whether its implementation can observe caller roots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Allocation {
-    None,
-    /// Single-step allocation where collection may occur at the compiled safe point preceding
-    /// the operation.
-    Atomic,
-    /// Caller roots must remain published throughout the operation.
-    Conservative,
 }
 
 /// Allocation includes hidden temporaries and exception construction inside helpers.
@@ -472,7 +440,7 @@ pub(crate) fn prepare(
                     });
             if !wait && (!call || async_call) {
                 let throws = match intrinsic {
-                    Some(i) => i.throws_at(ctx, op),
+                    Some(i) => crate::literals::throws_at(i, ctx, op),
                     None => exc.is_some(),
                 };
                 // The raw ABI keeps the unwrap status even when a presence
@@ -506,7 +474,8 @@ pub(crate) fn prepare(
                 });
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| {
-                    i.policy().allocation == Allocation::Conservative && !i.bounded_buffer(ctx, op)
+                    i.policy().allocation == Allocation::Conservative
+                        && !crate::literals::bounded_buffer(i, ctx, op)
                 })
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
             if call && target.is_none() {

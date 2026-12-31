@@ -16,6 +16,11 @@ use pliron::{
     r#type::{Type, TypeHandle, TypedHandle},
 };
 
+mod carrier;
+pub(crate) use carrier::Carrier;
+pub use carrier::Holder;
+mod storage;
+pub use storage::*;
 mod kinds;
 pub use kinds::*;
 mod records;
@@ -110,7 +115,7 @@ impl RecordKind {
 
 /// Check whether a value can retain native storage, treating unknown dialect types conservatively.
 pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
-    if let Some(inner) = crate::optional::optional_value(ctx, ty) {
+    if let Some(inner) = crate::types::optional_value(ctx, ty) {
         return is_reference(ctx, inner);
     }
     let ty = ty.deref(ctx);
@@ -477,7 +482,7 @@ impl Verify for ValueUnionType {
         };
         variants.verify(ctx)?;
         for (tag, payload) in variants.cases() {
-            if payload.and_then(|ty| crate::variants::value_tag(ctx, ty)) != Some(tag.as_str()) {
+            if payload.and_then(|ty| crate::types::value_tag(ctx, ty)) != Some(tag.as_str()) {
                 return input_err_noloc!(RecordErr::InvalidVariant);
             }
         }
@@ -567,7 +572,7 @@ impl VariantType {
             .downcast_ref::<ValueUnionType>()
             .map_or(ty, |union| union.variants());
         std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<Self>())
-            .map_err(|_| pliron::verify_error_noloc!(crate::variants::InvalidVariant))
+            .map_err(|_| pliron::verify_error_noloc!(crate::types::InvalidVariant))
     }
 
     pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
@@ -582,7 +587,7 @@ impl VariantType {
         tags: Option<&std::collections::HashSet<&str>>,
     ) -> std::result::Result<TypeHandle, crate::join::NoConsensus> {
         let cases = self.cases().iter().map(|(name, ty)| (name.as_str(), *ty));
-        crate::variants::select_carrier(ctx, tags, cases)
+        crate::types::select_carrier(ctx, tags, cases)
     }
 
     /// A known tag can have an empty payload.

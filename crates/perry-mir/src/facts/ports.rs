@@ -67,19 +67,17 @@ impl ResultDomain {
     }
 }
 
-impl Argument {
-    pub(super) fn of(ctx: &Context, value: Value) -> Self {
-        let ty = value.get_type(ctx);
-        let ty = ty.deref(ctx);
-        if ty.is::<PromiseType>() {
-            Self::Promise
-        } else if ty.is::<crate::types::OptionalType>() {
-            Self::Optional
-        } else if ty.is::<crate::types::BigIntType>() {
-            Self::BigInt
-        } else {
-            Self::Number
-        }
+pub(super) fn argument_kind(ctx: &Context, value: Value) -> Argument {
+    let ty = value.get_type(ctx);
+    let ty = ty.deref(ctx);
+    if ty.is::<PromiseType>() {
+        Argument::Promise
+    } else if ty.is::<crate::types::OptionalType>() {
+        Argument::Optional
+    } else if ty.is::<crate::types::BigIntType>() {
+        Argument::BigInt
+    } else {
+        Argument::Number
     }
 }
 

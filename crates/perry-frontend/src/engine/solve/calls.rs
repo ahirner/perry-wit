@@ -477,7 +477,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Intrinsic(op, _) = runtime_call {
                             let tested = self.types.builtin_test(ty, |home| {
                                 let ops = perry_mir::ValueKind::of_home(home)
-                                    .and_then(perry_mir::ValueKind::typed_array);
+                                    .and_then(perry_mir::TypedArrayOps::of);
                                 ops.is_some_and(|ops| {
                                     op == perry_mir::Intrinsic::JsonIsTypedArray || ops.bigint()
                                 })

@@ -350,7 +350,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || self.iterable_record(kind).is_some()
             || kind.home().is_some_and(|home| {
                 perry_mir::ValueKind::of_home(home).is_some_and(|kind| {
-                    kind.typed_array().is_some()
+                    perry_mir::TypedArrayOps::of(kind).is_some()
                         || matches!(
                             kind,
                             Date | ByteBuffer | DataView | Url | WeakCollection | WeakRef

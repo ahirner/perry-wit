@@ -123,7 +123,7 @@ pub fn compile(
         verify_after_all: cfg!(debug_assertions),
         ..PMConfig::default()
     });
-    for function in perry_mir::functions(wasm.get_operation(), ctx) {
+    for function in pliron_control::functions(wasm.get_operation(), ctx) {
         let op = function.get_operation();
         while cleanup.run(op, ctx, &mut local).to_diag(ctx)?.ir_changed == IRStatus::Changed {}
         // Resuming an `await` inside a loop enters the loop at a second block.

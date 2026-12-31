@@ -729,7 +729,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(copy);
         }
         let kind = kind(ctx, value)?;
-        if let Some(ops) = kind.typed_array() {
+        if let Some(ops) = perry_mir::TypedArrayOps::of(kind) {
             let start = self.number(ctx, 0.0);
             let end = self.intrinsic(ctx, ops.length, vec![value]);
             let copied = self.optional(ctx, end);

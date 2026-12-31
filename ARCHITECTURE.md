@@ -156,14 +156,16 @@ Dictionaries lower to arrays of key-value entry records, or to a dynamic object 
 
 ## Optimization
 
-`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and the bits that uses read backward [[3]](#ref-3). A `number` uses an integer register while its range stays within ±2<sup>53</sup>. A `bigint` uses one while the register holds every result or every bit that a mask leaves. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
+The [operation contracts](crates/perry-mir/src/contracts.rs) distinguish the presence of a failure channel from the possibility that a particular operation throws. Inlining and dead code elimination use the same test. The [edit cursor](crates/perry-mir/src/edits.rs) invalidates the inline summary of each changed function and queues it for cleanup.
+
+`ProgramFacts` records interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and the bits that uses read backward [[3]](#ref-3). A `number` uses an integer register while its range stays within ±2<sup>53</sup>. A `bigint` uses one while the register holds every result or every bit that a mask leaves. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
 Refinements select native `i32`, `i64` or `f64` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
 The range of an index also classifies an array access. An index that dense storage holds needs no check, and any other array index throws `RangeError`. The solver creates an array as a dynamic one, whose length is independent of its stored elements, when the source spells a length or an index beyond dense storage. A number that is no array index names a property in the property object of the array, whose element layout stays the same. A read compares its index with the dense indices only if the program writes such a property and the array can be its target.
 
 Object references travel forward along value flow through MIR heap cells and the fulfillment slots of promises. Records and arrays keep the field and element types that the solver chose.
 
-MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. Later consumers request generic facts without seeding new specialization roots.
+MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
 
 Inlining and effect analysis visit call graph components in callee order. Functions in a recursive component share transitive effects. A synchronous exception can still stop at a caller’s handler. The caller also decides where to check for collection before an atomic constructor.
 

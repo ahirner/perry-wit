@@ -142,6 +142,6 @@ impl FieldSetOp {
     pub fn updates_order(&self, ctx: &Context) -> bool {
         let ty = self.get_operation().deref(ctx).get_operand(1).get_type(ctx);
         self.get_attr_perry_private_field(ctx).is_none()
-            && crate::optional::field_order_may_change(ctx, ty)
+            && crate::types::field_order_may_change(ctx, ty)
     }
 }

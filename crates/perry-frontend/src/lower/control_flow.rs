@@ -420,7 +420,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
-            kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
+            kind if let Some(ops) = perry_mir::TypedArrayOps::of(kind) => {
+                Input::TypedArray(value, ops)
+            }
             Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value)?),
             Kind::String => Input::String(value),
             Kind::Record

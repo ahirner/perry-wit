@@ -225,7 +225,7 @@ pub(super) fn exports(
 }
 
 fn module_functions(ctx: &Context, mir: &ModuleOp) -> HashMap<String, FuncOp> {
-    perry_mir::functions(mir.get_operation(), ctx)
+    pliron_control::functions(mir.get_operation(), ctx)
         .into_iter()
         .map(|function| (function.get_symbol_name(ctx).into(), function))
         .collect()

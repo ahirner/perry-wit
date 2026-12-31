@@ -248,3 +248,9 @@ pub struct CallableInfo {
 )]
 #[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
 pub struct CallableMeta(pub Vec<CallableInfo>);
+
+pub(crate) fn number_literal(ctx: &Context, op: Ptr<Operation>) -> Option<f64> {
+    let attr = Operation::get_op::<pliron::builtin::ops::ConstantOp>(op, ctx)?
+        .get_attr_builtin_constant_value(ctx)?;
+    Some(f64::from(attr.downcast_ref::<FPDoubleAttr>()?.clone()))
+}

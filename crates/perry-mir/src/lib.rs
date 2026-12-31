@@ -11,9 +11,11 @@ mod calls;
 mod characters;
 mod collections;
 mod constants;
+mod contracts;
 mod control;
 mod counted_loops;
 mod diagnostics;
+mod edits;
 mod effects;
 mod exceptions;
 mod facts;
@@ -27,17 +29,20 @@ mod intrinsics;
 mod json_copy;
 mod json_schema;
 mod lifetimes;
+mod literals;
 mod locals;
+mod normalize_copy;
 mod optional;
 mod outline;
+mod parse_stringify;
 mod pipeline;
 mod ranges;
-mod receivers;
 mod regex;
 mod rows;
 mod scalar;
 mod semantics;
 mod signatures;
+mod walk;
 pub use perry_abi::join;
 pub use signatures::Ty as SignatureType;
 mod types;
@@ -80,7 +85,6 @@ pub fn is_any<S: OpSet>(ctx: &Context, op: Ptr<Operation>) -> bool {
     S::contains(ctx, op)
 }
 
-pub use aggregates::{block_operations, function_values, operations, reachable_functions};
 pub use attrs::{
     Absence, ArrayKeys, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder,
     Tier, integer_literal,
@@ -96,6 +100,7 @@ pub use collections::{
     JsonUnboxOp, NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::{integer_constant, is_constant};
+pub use contracts::may_throw;
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};
 pub use diagnostics::{
     CallerFrame, CallerRelation, PlironResultExt, SourceSpan, attach_caller_notes,
@@ -107,25 +112,25 @@ pub use exceptions::{
     TypedExceptionOp, branch_on_throw, error_views, mark_error_views, set_exit_only,
 };
 pub use facts::{
-    FactLimits, ProgramFacts, constrain_signature, specialized_implementation, wit_signature,
+    FactLimits, ProgramFacts, Summaries, constrain_signature, specialized_implementation,
+    wit_signature,
 };
 pub use foreign::{ForeignOp, Phase, ResourceAction, ResourceOp};
 pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
-pub use integers::{BigIntConstOp, integer_domain, integer_type};
+pub use integers::BigIntConstOp;
 pub use intrinsics::{
     AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
     JsonStringifyOp, MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
     PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps,
-    ValueIntrinsic, VoidIntrinsic, intrinsic_of, may_throw,
+    ValueIntrinsic, VoidIntrinsic, intrinsic_of,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
-    Holder, IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
-    UnwrapOp, WrapOp, absence, absence_holder, admits_undefined, new_absent, optional_parts,
-    optional_value, present_type, stored_absence, void_type,
+    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
+    WrapOp, new_absent, stored_absence,
 };
 pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
@@ -137,19 +142,20 @@ pub use perry_abi::layout::array::{byte_lengths, dense_capacity, dense_indices, 
 pub use perry_abi::layout::exception::error_statuses;
 pub use perry_abi::layout::numeric::{Integer, Interval};
 pub use perry_abi::layout::range::{Operator, Range};
-pub use pliron_control::functions;
+use pliron_control::functions;
+pub use walk::{block_operations, function_values, operations, reachable_functions};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
 pub mod integrity {
     pub use perry_abi::json::{FROZEN, NON_EXTENSIBLE, SEALED};
 }
+pub use edits::optimization_statistics;
 pub use perry_abi::layout::time::{DatePart, DurationPart, Overflow, Unit as CalendarUnit};
-pub use pipeline::{canonicalize, optimization_statistics};
+pub use pipeline::canonicalize;
 pub use regex::{RegexConstOp, RegexLiteral, RegexShape};
 pub use scalar::{BinaryOp, CompareOp, NumericCastOp};
 pub use types::*;
 pub use variants::{
-    VariantNewOp, VariantPayloadOp, VariantTagOp, common_carrier, projected_cases, value_tag,
-    variant_cases,
+    VariantNewOp, VariantPayloadOp, VariantTagOp, common_carrier, projected_cases, variant_cases,
 };
 pub use views::{AggregateViewOp, accepts_import_input, can_widen};

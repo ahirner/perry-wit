@@ -124,7 +124,7 @@ op_schema! {
     prepare(this) {
         let previous = this.get_operation().deref(ctx).get_prev();
         let throws = previous.is_some_and(|previous| {
-            crate::semantics::exception(ctx, previous).is_some()
+            crate::contracts::exception(ctx, previous).is_some()
         });
     }
     result(ctx): Ty = Ty::Status;

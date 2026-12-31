@@ -224,7 +224,8 @@ impl CanonicalizeInterface for CompareOp {
         if self.kind(ctx).is_equality()
             && let Some((input, tag)) = type_test(ctx, lhs, rhs)
         {
-            let (query, value) = crate::ValueIntrinsic::JsonTypeTag.build(ctx, vec![input]);
+            let (query, value) =
+                crate::IntrinsicOp::value(ctx, crate::ValueIntrinsic::JsonTypeTag, vec![input]);
             let constant = crate::integer_constant(ctx, 32, tag as u64);
             rewriter.set_insertion_point_before_operation(op);
             rewriter.insert_operation(ctx, query.get_operation());

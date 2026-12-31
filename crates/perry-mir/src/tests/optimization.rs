@@ -295,7 +295,7 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
     let ir = normalized(&print(ctx, module));
     assert!(ir.contains("perry.binary Add v, checked"), "{ir}");
     assert!(ir.contains("perry.unwrap wrapped"), "{ir}");
-    let predicates: Vec<_> = crate::aggregates::operations(ctx, &function(ctx, module, "f"))
+    let predicates: Vec<_> = crate::operations(ctx, &function(ctx, module, "f"))
         .into_iter()
         .filter_map(|op| Operation::get_op::<ConstantOp>(op, ctx))
         .filter_map(|constant| {
@@ -369,8 +369,8 @@ builtin.module @unwraps {
     );
     verify_operation(module, ctx)?;
     let mut analyses = AnalysisManager::default();
-    let mut pending = crate::pipeline::Pending::default();
-    let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
+    let mut pending = crate::edits::Pending::default();
+    let mut edits = crate::edits::Edits::new(ctx, &mut pending);
     crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
     assert_eq!(edits.into_result().ir_changed, IRStatus::Changed);
     assert!(
@@ -387,7 +387,7 @@ builtin.module @unwraps {
         normalized(&printed).contains("perry.return first"),
         "{printed}"
     );
-    let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
+    let mut edits = crate::edits::Edits::new(ctx, &mut pending);
     crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
     assert_eq!(edits.into_result().ir_changed, IRStatus::Unchanged);
     Ok(())
@@ -609,7 +609,7 @@ fn local_live_intervals_match_pliron_queries_through_loops() -> Result<()> {
         let mut order = pliron::analyses::relative_order::OpOrderAnalysis::default();
         for function in crate::functions(root, ctx) {
             let values = crate::function_values(ctx, &function);
-            for op in crate::aggregates::operations(ctx, &function) {
+            for op in crate::operations(ctx, &function) {
                 for &value in &values {
                     for (set, point) in [
                         (intervals.before(op), OpInsertionPoint::BeforeOperation(op)),
@@ -666,13 +666,10 @@ builtin.module @cascade {
     for removed in ["perry.alloc", "perry.compare", "perry.cond_br"] {
         assert!(!printed.contains(removed), "{removed} survived:\n{printed}");
     }
-    assert!(crate::pipeline::optimization_statistics(root, ctx).cleanup_rounds >= 3);
+    assert!(crate::optimization_statistics(root, ctx).cleanup_rounds >= 3);
     canonicalize(root, ctx)?;
     // Both cleanup phases stop after their first, unchanged round.
-    assert_eq!(
-        crate::pipeline::optimization_statistics(root, ctx).cleanup_rounds,
-        2
-    );
+    assert_eq!(crate::optimization_statistics(root, ctx).cleanup_rounds, 2);
     Ok(())
 }
 
@@ -689,7 +686,7 @@ fn fixpoint_rejects_non_monotonic_pass() {
     }));
     let _ = crate::pipeline::run_to_fixpoint(
         &mut passes,
-        &mut crate::pipeline::Pending::all(root, ctx),
+        &mut crate::edits::Pending::all(root, ctx),
         root,
         ctx,
         &mut AnalysisManager::default(),
@@ -725,7 +722,7 @@ builtin.module @local {
     let mut analyses = AnalysisManager::default();
     let rounds = crate::pipeline::run_to_fixpoint(
         &mut passes,
-        &mut crate::pipeline::Pending::all(root, ctx),
+        &mut crate::edits::Pending::all(root, ctx),
         root,
         ctx,
         &mut analyses,

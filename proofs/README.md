@@ -50,7 +50,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | --- | --- | --- | --- |
 | [Call effects](effects.rs) | R3 | A caller does everything that its callees do, in whatever order calls and writes arrive. A write to a parameter becomes one to the argument. Writes to objects that the callee created stay there. After 64 writes, a function records only unknown code and what its callers supply. | The solver supplies the calls and the writes of each body. Termination is not proved. |
 | [Subscriptions](subscriptions.rs) | R3 | After any history of reads and changes, each reader that is not pending has seen every fact as it is. A fact lists each reader once. | The solver announces each change and forgets what a reader saw before it runs again. |
-| [MIR facts](requirements.rs) | R3 | A changed fact queues the operations that depend on it. Each job waits once in the queue. Demand grows by [least joins](../runtime/abi/src/join.rs). | MIR builds the dependencies. |
+| [MIR facts](requirements.rs) | R3 | A changed fact queues the operations that depend on it. Each job waits once in the queue. [Demand](carriers.rs) grows by [least joins](../runtime/abi/src/join.rs). | MIR builds the dependencies. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries. | The collector clears dead entries. |
 
 ## Outside the proofs

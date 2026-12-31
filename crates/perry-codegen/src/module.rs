@@ -56,13 +56,13 @@ pub(crate) fn lower(
         .collect();
     let root = mir.get_operation();
     analyses
-        .compute_analysis::<perry_mir::ProgramFacts>(root, ctx)
+        .compute_analysis::<perry_mir::Summaries>(root, ctx)
         .to_diag(ctx)?;
     analyses
         .compute_analysis::<pliron_control::liveness::LiveValues>(root, ctx)
         .to_diag(ctx)?;
     let effects = analyses
-        .try_get_analysis::<perry_mir::ProgramFacts>(root)
+        .try_get_analysis::<perry_mir::Summaries>(root)
         .ok_or_else(|| Diagnostic::internal("computed program facts are missing"))?;
     let live = analyses
         .try_get_analysis::<pliron_control::liveness::LiveValues>(root)
@@ -159,9 +159,9 @@ pub(crate) fn lower(
         collectible: !layouts.resources.is_empty()
             || count_roots
             || memory_checks
-            || memory::needs_collector(ctx, &functions, &effects)?,
+            || memory::needs_collector(ctx, &functions, &effects.facts)?,
         memory_checks,
-        program_facts: &effects,
+        program_facts: &effects.facts,
         live: &live,
         count_roots,
         record_layouts: &layouts,
@@ -246,7 +246,7 @@ pub(crate) fn lower(
     boundary::emit_drain(ctx, &mut state);
     let memory = !state.data.bytes.is_empty()
         || !state.runtime.is_empty()
-        || perry_mir::functions(state.wasm.get_operation(), ctx)
+        || pliron_control::functions(state.wasm.get_operation(), ctx)
             .iter()
             .any(|function| {
                 perry_mir::block_operations(ctx, function).any(|(_, op)| {

@@ -40,7 +40,7 @@ checked! {
     "../crates/perry-mir/src/attrs/" [] keys absence;
     "../crates/perry-mir/src/facts/" [] requirements carriers;
     "../crates/perry-mir/src/json_copy/" [] record;
-    "../crates/perry-mir/src/optional/" [] carrier;
+    "../crates/perry-mir/src/types/" [] carrier;
     "../crates/perry-mir/src/ranges/" [] slack;
     "../crates/perry-mir/src/regex/" [] shape;
     "../src/link/" [] implementations;
@@ -65,13 +65,13 @@ use json::{Absent, ValueClass};
 use native::dense_indices;
 use numeric::{Integer, Interval};
 use range::Range;
-use requirements::Demand;
+use carriers::Demand;
 use shape::RegexShape;
 type Facts = adapters::Facts<IdxVec<LocId, Ty>, Fact>;
 type TypeTable = adapters::Table<TyKind>;
 mod heap { pub(crate) type ObjectId = u32; }
 mod value {
-    use crate::requirements::Demand;
+    use crate::carriers::Demand;
     use vstd::prelude::*;
     verus! {
     #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]

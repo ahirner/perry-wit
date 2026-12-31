@@ -287,7 +287,7 @@ impl TyKind {
     }
 
     pub(crate) fn typed_array(self) -> Option<&'static perry_mir::TypedArrayOps> {
-        self.native()?.typed_array()
+        perry_mir::TypedArrayOps::of(self.native()?)
     }
 }
 

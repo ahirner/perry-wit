@@ -281,7 +281,7 @@ impl Solver {
             let args = operation
                 .operands()
                 .enumerate()
-                .map(|(i, v)| contract.input(i, Argument::of(ctx, v), value(v)))
+                .map(|(i, v)| contract.input(i, ports::argument_kind(ctx, v), value(v)))
                 .collect();
             let results = operation
                 .results()

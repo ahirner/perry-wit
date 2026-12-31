@@ -225,7 +225,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let element = array.deref(ctx).element();
                     return Ok(Member::Element(self.index(ctx, index)?, element));
                 }
-                if let Some(ops) = kind.typed_array() {
+                if let Some(ops) = perry_mir::TypedArrayOps::of(kind) {
                     return Ok(Member::Typed(self.index(ctx, index)?, ops));
                 }
                 if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
@@ -533,7 +533,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         Ok(match (kind(ctx, value)?, property) {
             (Kind::Json, field) => self.named_property(ctx, value, field)?,
-            (kind, "length") if let Some(ops) = kind.typed_array() => {
+            (kind, "length") if let Some(ops) = perry_mir::TypedArrayOps::of(kind) => {
                 self.intrinsic(ctx, ops.length, vec![value])
             }
             (Kind::String, "length") => self.string_length(ctx, value),
