@@ -1,4 +1,4 @@
-use super::property::{Edit, Needs, Property};
+use super::property::{Edit, Needs, Property, Reach};
 use super::{IdxVec, InstanceId, LocalId, Ty};
 use crate::engine::types::{TyKind, TypeTable};
 use std::rc::Rc;
@@ -46,8 +46,8 @@ impl Stored {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         self matches Stored::Type(ty) ==> out.0 == ty,
         forall |f: Frame, v: Content| #[trigger] f.value(self, v) ==> admits(out.0, v),
-        out.1.indirect(types, edit)))]
-    pub(super) fn storage(self, edit: Edit, types: &TypeTable) -> (Ty, Needs) {
+        out.1.supports(types, edit, _reach)))]
+    pub(super) fn storage(self, _reach: Reach, edit: Edit, types: &TypeTable) -> (Ty, Needs) {
         let ty = match self {
             Self::Type(ty) => ty,
             Self::Parameter(_) => Ty::DYNAMIC,

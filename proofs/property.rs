@@ -68,8 +68,10 @@ impl Probe {
 }
 
 impl Needs {
-    pub(super) closed spec fn indirect(self, t: &TypeTable, edit: Edit) -> bool {
-        self.suffices(t, edit) && (edit.0 is Value ==> self.length == u32::MAX)
+    pub(super) closed spec fn supports(self, t: &TypeTable, edit: Edit, reach: Reach) -> bool {
+        &&& self.suffices(t, edit)
+        &&& reach is Dynamic && edit.0 is Value ==> self.length == u32::MAX
+        &&& edit matches (Change::Value, Property::Item(i)) ==> reach is Named ==> self.length <= i + 1
     }
     pub(super) closed spec fn suffices(self, t: &TypeTable, edit: Edit) -> bool {
         forall |a: Observed, b: Observed| #[trigger] a.becomes(t, edit, b) ==>

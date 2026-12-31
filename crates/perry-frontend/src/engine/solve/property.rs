@@ -250,7 +250,9 @@ impl Property {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && !(k is Entry) ==> item(k, out as nat) || out == u32::MAX))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        self matches Self::Item(i) ==> out <= i + 1,
+        forall |k: Name| #[trigger] self.names(types, k) && !(k is Entry) ==> item(k, out as nat) || out == u32::MAX))]
     fn extent(self, types: &TypeTable) -> u32 {
         let position = match self {
             Self::Field(name) => perry_mir::array_index(types.bytes(name)),
@@ -276,7 +278,7 @@ impl Property {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Needs {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, Reach::Named)))]
     pub(super) fn of(edit: Edit, types: &TypeTable) -> Self {
         let (change, key) = edit;
         let length = match change {
@@ -293,7 +295,7 @@ impl Needs {
         Self { length, properties }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.indirect(types, edit)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, Reach::Dynamic)))]
     pub(super) fn of_dynamic(edit: Edit, types: &TypeTable) -> Self {
         let needs = Self::of(edit, types);
         match edit.0 {

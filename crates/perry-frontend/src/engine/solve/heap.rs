@@ -73,7 +73,7 @@ impl<'h> Solver<'h, '_> {
         };
         match place {
             Place::Object(object) => {
-                let (ty, needs) = stored.storage(edit, self.types);
+                let (ty, needs) = stored.storage(Reach::Named, edit, self.types);
                 let object = self.reshape(object, needs);
                 self.note_edit(object, edit);
                 self.constrain_layout(object, edit, ty);
@@ -101,7 +101,7 @@ impl<'h> Solver<'h, '_> {
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {
         let edit = property::filed((change, key));
         self.facts.publish(Reach::Dynamic, edit);
-        let (ty, needs) = stored.storage(edit, self.types);
+        let (ty, needs) = stored.storage(Reach::Dynamic, edit, self.types);
         self.reshape_dynamic(needs);
         let store = (edit, ty);
         if self.heap.stores.contains(&store) {
