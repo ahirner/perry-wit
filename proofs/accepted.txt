@@ -3,27 +3,18 @@ crates/perry-frontend/src/engine/function_ids.rs: replace match guard !self.give
 crates/perry-frontend/src/engine/solve/events.rs: replace conversion_key -> bool with false #1
 crates/perry-frontend/src/engine/solve/events.rs: replace conversion_key -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm (Entry(_), _) |(_, Entry(_)) in Property::overlaps #1
-crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Entry(_) in Property::extent #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Field(id) | Self::Symbol(id) in Property::bucket #1
-crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Field(name) in Property::extent #1
-crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Field(name) in Property::names_item #1
-crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Item(position) in Property::extent #1
-crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Symbol(_) | Self::AnySymbol | Self::Entry(_) in Property::names_item #1
 crates/perry-frontend/src/engine/solve/property.rs: replace && with || in touches #1
-crates/perry-frontend/src/engine/solve/property.rs: replace < with <= in Needs::join #1
 crates/perry-frontend/src/engine/solve/property.rs: replace == with != in Edits::all #1
 crates/perry-frontend/src/engine/solve/property.rs: replace == with != in Property::is_of_list #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Edits::all -> bool with false #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Edits::all -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Edits::answer -> bool with true #1
-crates/perry-frontend/src/engine/solve/property.rs: replace Edits::touches -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::bucket -> Option<NameId> with None #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::is_of_list -> bool with false #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::is_of_list -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::names_element -> bool with false #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::names_element -> bool with true #1
-crates/perry-frontend/src/engine/solve/property.rs: replace Property::names_item -> bool with true #1
-crates/perry-frontend/src/engine/solve/property.rs: replace match guard !key.names_item(types) with false in Needs::of #1
 crates/perry-frontend/src/engine/solve/property.rs: replace touches -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace || with && in Property::is_of_list #1
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::count -> usize with 0 #1

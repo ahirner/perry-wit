@@ -5,6 +5,7 @@ broadcast use { crate::adapters::interned, vstd::seq_lib::lemma_seq_contains_aft
 pub(crate) ghost enum Name { Text(Seq<u8>), Symbol(NameId), Entry(u32) }
 pub(crate) open spec fn item(k: Name, n: nat) -> bool { k matches Name::Text(s) && exists |i: u32| i < n && #[trigger] array_position(s, i) }
 impl Property {
+    pub(super) closed spec fn symbolic(self) -> bool { self is Symbol || self is AnySymbol || self is Any || self is Argument }
     pub(crate) open spec fn names(self, t: &TypeTable, k: Name) -> bool {
         match (self, k) {
             (Property::Entry(i), Name::Entry(j)) => i == j,
@@ -68,26 +69,32 @@ impl Probe {
 }
 
 impl Needs {
+    spec fn fits(self, n: nat) -> bool { self.length <= n }
     pub(super) closed spec fn supports(self, t: &TypeTable, edit: Edit, reach: Reach) -> bool {
-        &&& self.suffices(t, edit)
-        &&& reach is Dynamic && edit.0 is Value ==> self.length == u32::MAX
-        &&& edit matches (Change::Value, Property::Item(i)) ==> reach is Named ==> self.length <= i + 1
+        let (change, key) = edit;
+        &&& forall |n: nat| n < u32::MAX ==> (#[trigger] self.fits(n) == match change {
+            Change::Value => reach is Named && match key {
+                Property::Entry(_) => true, Property::Item(i) => i < n,
+                Property::Field(f) => exists |i: u32| i < n && #[trigger] array_position(t.spelling(f), i), _ => false,
+            },
+            Change::Absent => match key {
+                Property::Field(f) => forall |i: u32| !#[trigger] array_position(t.spelling(f), i),
+                _ => key is Entry || key is Symbol || key is AnySymbol,
+            },
+            _ => change is Integrity || change is Undeclared,
+        })
+        &&& !self.properties == (change is Absent || change is Undeclared || change is Value && !key.symbolic())
+        &&& forall |a: Observed, b: Observed| #[trigger] a.becomes(t, edit, b) ==>
+            (forall |n: nat| self.length <= n < u32::MAX && #[trigger] a.tuple(n) && !(change is Undeclared) ==> b.tuple(n)) && (a.dictionary() && !self.properties ==> b.dictionary() && b.inherited == a.inherited)
     }
-    pub(super) closed spec fn suffices(self, t: &TypeTable, edit: Edit) -> bool {
-        forall |a: Observed, b: Observed| #[trigger] a.becomes(t, edit, b) ==>
-            (forall |n: nat| self.length <= n < u32::MAX && #[trigger] a.tuple(n) && !(edit.0 is Undeclared) ==> b.tuple(n)) && (a.dictionary() && !self.properties ==> b.dictionary() && b.inherited == a.inherited)
-    }
-    pub(super) closed spec fn within(self, more: Self) -> bool { self.length <= more.length && (self.properties ==> more.properties) }
     pub(super) closed spec fn met(self, layout: Layout) -> bool {
         match layout { Layout::Tuple(slots) => items(slots).len() >= self.length, Layout::Dictionary(item) => self.properties ==> item == Ty::DYNAMIC, _ => true }
     }
 }
 
-pub(super) ghost struct Subject { own: Set<Edit>, held: bool }
-impl Subject {
-    spec fn asked(self, t: &TypeTable, reach: Reach, probe: Probe) -> bool { reach is Dynamic ==> forall |edit: Edit| self.own.contains(edit) ==> !#[trigger] decides(t, probe, edit) }
+pub(super) closed spec fn hits(t: &TypeTable, scope: Reach, probe: Probe, x: (Reach, Edit)) -> bool {
+    (x.0 is Named ==> scope is Named) && decides(t, probe, x.1)
 }
-pub(super) closed spec fn hits(t: &TypeTable, reach: Reach, probe: Probe, x: (Reach, Edit)) -> bool { decides(t, probe, x.1) && exists |s: Subject| (match x.0 { Reach::Named => s.own.contains(x.1), Reach::Dynamic => s.held }) && #[trigger] s.asked(t, reach, probe) }
 impl Edits {
     spec fn row(self, name: Option<NameId>) -> Seq<(Reach, Edit)> {
         let n = Fact::Property(name).key().1;

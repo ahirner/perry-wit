@@ -4,7 +4,7 @@
 Verifies defective copies of the checked files, or of the given ones: the mutants of cargo-mutants
 and the defects in proofs/defects.toml. Each named defect must break its contract.
 Generated survivors must appear in proofs/accepted.txt. With --accepted, judge the
-listed mutants and drop the ones that now fail a postcondition.
+listed mutants and drop those that disappeared or now fail a postcondition.
 
 One Verus run carries a mutant in every function, because a body can only break its own proof.
 """
@@ -216,7 +216,9 @@ def main():
     judged = verdicts(mutants + defects, options.jobs)
     print(*(f"{count} {verdict}" for verdict, count in sorted(collections.Counter(judged.values()).items())), sep=", ")
     if options.accepted:
-        ACCEPTED.write_text("".join(f"{key}\n" for key in listed if judged.get(key) != "rejected"))
+        checked = set(files)
+        kept = (key for key in listed if key.partition(": ")[0] not in checked or judged.get(key) not in (None, "rejected"))
+        ACCEPTED.write_text("".join(f"{key}\n" for key in kept))
         return 0
     survivors = [m.key for m in mutants if judged[m.key] == "accepted"]
     for defect in defects:

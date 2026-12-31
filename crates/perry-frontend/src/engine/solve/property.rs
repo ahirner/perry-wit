@@ -133,26 +133,29 @@ impl Edits {
         };
         subs.read(reader, Fact::Property(None));
         subs.read(reader, Fact::Property(Some(name)));
-        self.touches(types, reach, probe, None) || self.touches(types, reach, probe, Some(name))
+        touches(self.bucket(None), types, reach, probe)
+            || touches(self.bucket(Some(name)), types, reach, probe)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |i: int| 0 <= i < self.row(name).len() ==> !hits(types, reach, probe, #[trigger] self.row(name)[i])))]
-    fn touches(&self, types: &TypeTable, reach: Reach, probe: Probe, name: Option<NameId>) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.row(name)))]
+    fn bucket(&self, name: Option<NameId>) -> &[(Reach, Edit)] {
         let row = Fact::Property(name).key().1;
-        row < self.0.len() && touches(&self.0[row], types, reach, probe)
+        if row < self.0.len() {
+            &self.0[row]
+        } else {
+            &[]
+        }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |i: int| 0 <= i < row@.len() ==> !hits(types, reach, probe, #[trigger] row@[i])))]
 fn touches(row: &[(Reach, Edit)], types: &TypeTable, reach: Reach, probe: Probe) -> bool {
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !hits(types, reach, probe, #[trigger] row@[i])))]
-    for &(reached, edit) in row {
-        let reachable = matches!(reach, Reach::Named) || matches!(reached, Reach::Dynamic);
-        if reachable && probe.answered_by(edit, types) {
-            return true;
-        }
-    }
-    false
+    row.iter().any(
+        #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures hits(types, reach, probe, *entry) ==> out))]
+        |entry: &(Reach, Edit)| -> bool {
+            (reach == Reach::Named || entry.0 == Reach::Dynamic) && probe.answered_by(entry.1, types)
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -221,6 +224,7 @@ impl Property {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         forall |k: Name| #[trigger] self.names(types, k) && other.names(types, k) ==> out,
         (self, other) matches (Property::Item(i), Property::Item(j)) ==> out == (i == j),
+        other is AnySymbol ==> out == self.symbolic(),
         self == other ==> out))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
@@ -249,52 +253,6 @@ impl Property {
             _ => self == other,
         }
     }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        self matches Self::Item(i) ==> out <= i + 1,
-        forall |k: Name| #[trigger] self.names(types, k) && !(k is Entry) ==> item(k, out as nat) || out == u32::MAX))]
-    fn extent(self, types: &TypeTable) -> u32 {
-        let position = match self {
-            Self::Field(name) => perry_mir::array_index(types.bytes(name)),
-            Self::Item(position) => Some(position),
-            Self::Entry(_) => return 0,
-            _ => None,
-        };
-        match position {
-            Some(position) => position.saturating_add(1),
-            None => u32::MAX,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |k: Name, n: nat| #[trigger] self.names(types, k) ==> !#[trigger] item(k, n)))]
-    fn names_item(self, types: &TypeTable) -> bool {
-        match self {
-            Self::Field(name) => perry_mir::array_index(types.bytes(name)).is_some(),
-            Self::Symbol(_) | Self::AnySymbol | Self::Entry(_) => false,
-            _ => true,
-        }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Needs {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, reach)))]
-    pub(super) fn of(reach: Reach, edit: Edit, types: &TypeTable) -> Self {
-        let (change, key) = edit;
-        let length = match change {
-            Change::Value if reach == Reach::Dynamic => u32::MAX,
-            Change::Value => key.extent(types),
-            Change::Absent if !key.names_item(types) => 0,
-            Change::Absent | Change::Descriptor | Change::Accessor | Change::Prototype => u32::MAX,
-            Change::Integrity | Change::Undeclared => 0,
-        };
-        let properties = match change {
-            Change::Value => key.overlaps(Property::AnySymbol, types),
-            Change::Absent | Change::Undeclared => false,
-            Change::Descriptor | Change::Accessor | Change::Prototype | Change::Integrity => true,
-        };
-        Self { length, properties }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -309,16 +267,38 @@ impl Needs {
         length: u32::MAX,
         properties: false,
     };
+}
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.within(out), other.within(out)))]
-    pub(super) fn join(self, other: Self) -> Self {
-        let length = if self.length < other.length {
-            other.length
-        } else {
-            self.length
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Needs {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.supports(types, edit, reach)))]
+    pub(super) fn of(reach: Reach, edit: Edit, types: &TypeTable) -> Self {
+        use Property::*;
+        let (change, key) = edit;
+        let index = match key {
+            Item(i) => Some(i),
+            Field(name) => perry_mir::array_index(types.bytes(name)),
+            _ => None,
         };
+        let length = match (change, reach, key, index) {
+            (Change::Value, Reach::Named, _, Some(i)) => i.saturating_add(1),
+            (Change::Value, Reach::Named, Entry(_), _)
+            | (Change::Absent, _, Symbol(_) | AnySymbol | Entry(_) | Field(_), None)
+            | (Change::Integrity | Change::Undeclared, _, _, _) => 0,
+            _ => u32::MAX,
+        };
+        let properties = match change {
+            Change::Value => key.overlaps(AnySymbol, types),
+            Change::Absent | Change::Undeclared => false,
+            _ => true,
+        };
+        Self { length, properties }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |l: Layout| #[trigger] out.met(l) == (self.met(l) && other.met(l))))]
+    pub(super) fn join(self, other: Self) -> Self {
         Self {
-            length,
+            length: self.length.max(other.length),
             properties: self.properties || other.properties,
         }
     }
