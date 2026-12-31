@@ -1,6 +1,7 @@
 use super::effects::{Added, Place, Stored};
 use super::property::{Change, Edit, Probe, Reach};
 use super::*;
+use crate::narrowing::Segment;
 
 #[derive(Default)]
 struct History {
@@ -144,14 +145,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
+        if Probe::Holes.answered_by((change, key), self.types) && self.type_may_be_array(object) {
+            self.facts.observe(Observation::SparseArrays);
+        }
         let value = match change {
             Change::Value => value,
-            Change::Absent => {
-                if self.type_may_be_array(object) && key.overlaps(Property::Element, self.types) {
-                    self.facts.observe(Observation::SparseArrays);
-                }
-                Ty::VOID
-            }
+            Change::Absent => Ty::VOID,
             _ => return,
         };
         if self.types.is_open(value) {
@@ -352,14 +351,23 @@ impl<'h> Solver<'h, '_> {
         true
     }
 
-    fn replaces(&mut self, reader: InstanceId, object: Ty, name: &str, write: Write) -> bool {
-        let field = Property::Field(self.types.intern_name(name));
-        let length = name == "length";
+    fn replaces(
+        &mut self,
+        reader: InstanceId,
+        object: Ty,
+        segment: Segment<'_>,
+        write: Write,
+    ) -> bool {
+        let field = match segment {
+            Segment::Field(name) => Property::Field(self.types.intern_name(name)),
+            Segment::Item(n) => Property::Item(n),
+        };
+        let length = matches!(segment, Segment::Field("length"));
         match write {
             Write::Local(_) => false,
             Write::Reentry => {
                 self.changed(reader, object, Probe::Overwritten(field))
-                    || length && self.changed(reader, object, Probe::Overwritten(Property::Item(0)))
+                    || length && self.changed(reader, object, Probe::Overwritten(Property::Element))
             }
             Write::Edit(place, edit, _) => {
                 let boxed = self.is_boxed(object);
@@ -382,7 +390,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         reader: InstanceId,
         root: Option<LocalId>,
-        fields: impl Iterator<Item = &'s str>,
+        fields: impl Iterator<Item = Segment<'s>>,
         write: Write,
     ) -> bool {
         let mut ty = match root {
@@ -398,16 +406,19 @@ impl<'h> Solver<'h, '_> {
                 None => Ty::DYNAMIC,
             },
         };
-        for name in fields {
+        for segment in fields {
             let mut held = Ty::BOTTOM;
             for arm in self.types.alternatives(ty).to_vec() {
                 if !self.may_be_object(arm) {
                     continue;
                 }
-                if self.replaces(reader, arm, name, write) {
+                if self.replaces(reader, arm, segment, write) {
                     return true;
                 }
-                let slot = builtins::property_type(self.types, arm, name);
+                let slot = match segment {
+                    Segment::Field(name) => builtins::property_type(self.types, arm, name),
+                    Segment::Item(n) => builtins::index_type(self.types, arm, Some(n as usize)),
+                };
                 if slot.is_none() && self.types.class_of(arm).is_some() && write == Write::Reentry {
                     return true;
                 }

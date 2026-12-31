@@ -127,13 +127,7 @@ pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
         Some(("arrayRecordIndex", [_, position])) => position,
         _ => index,
     };
-    match position {
-        Expr::String(name) => perry_mir::array_index(name.as_bytes()),
-        Expr::Number(n) => perry_mir::numeric_index(*n),
-        Expr::Integer(n) => perry_mir::numeric_index(*n as f64),
-        _ => None,
-    }
-    .map(|i| i as usize)
+    perry_input::hir_compat::literal_index(position).map(|i| i as usize)
 }
 
 /// The number that constant arithmetic spells, to choose a layout and never to replace the value.

@@ -412,6 +412,13 @@ pub fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option<usize>
     (slot < 4).then_some(slot as usize)
 }
 
+pub fn literal_index(expr: &Expr) -> Option<u32> {
+    match expr {
+        Expr::String(name) => perry_mir::array_index(name.as_bytes()),
+        _ => literal_count(expr).filter(|&n| n < u32::MAX),
+    }
+}
+
 pub fn literal_count(expr: &Expr) -> Option<u32> {
     match expr {
         Expr::Number(n) => perry_mir::numeric_index(*n),

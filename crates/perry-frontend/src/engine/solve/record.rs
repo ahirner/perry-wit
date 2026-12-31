@@ -230,7 +230,6 @@ impl<'h> Solver<'h, '_> {
             kind,
             TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Instance { .. })
         );
-        let sequence = matches!(kind, TyKind::Layout(Layout::Array(_)));
         let position = match key {
             Named(name, _) => match perry_mir::array_index(name.as_bytes()) {
                 Some(i) => i as usize,
@@ -256,7 +255,7 @@ impl<'h> Solver<'h, '_> {
         Some(if named {
             Property::Field(self.types.intern_name(&position.to_string()))
         } else {
-            Property::item(position, sequence)
+            Property::item(position)
         })
     }
 

@@ -21,8 +21,14 @@ pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Segment<'s> {
+    Field(&'s str),
+    Item(u32),
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub(crate) struct Path<'s>(Option<LocalId>, Vec<&'s str>);
+pub(crate) struct Path<'s>(Option<LocalId>, Vec<Segment<'s>>);
 
 impl<'s> Path<'s> {
     /// The path of the local itself.
@@ -31,7 +37,7 @@ impl<'s> Path<'s> {
     }
 
     pub(crate) fn field(mut self, name: &'s str) -> Self {
-        self.1.push(name);
+        self.1.push(Segment::Field(name));
         self
     }
 
@@ -48,6 +54,12 @@ pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
         Expr::PropertyGet {
             object, property, ..
         } => Some(path(object)?.field(property)),
+        Expr::IndexGet { object, index, .. } => {
+            let item = crate::hir_compat::literal_index(index)?;
+            let mut path = path(object)?;
+            path.1.push(Segment::Item(item));
+            Some(path)
+        }
         _ => None,
     }
 }
@@ -431,13 +443,13 @@ impl<'s> Guards<'s> {
 
     pub(crate) fn invalidate_writes(
         &mut self,
-        mut affected: impl FnMut(Option<LocalId>, &[&str], Option<&str>) -> bool,
+        mut affected: impl FnMut(Option<LocalId>, &[Segment<'_>], Option<Segment<'_>>) -> bool,
     ) {
         self.invalidate(|guard| {
             let tag = match guard.fact {
                 Fact::Assigned => return false,
                 Fact::Present(..) => return true,
-                Fact::Tag(Discriminant::Property(name), ..) => Some(name),
+                Fact::Tag(Discriminant::Property(name), ..) => Some(Segment::Field(name)),
                 _ => None,
             };
             affected(guard.path.root(), &guard.path.1, tag)

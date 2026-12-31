@@ -85,6 +85,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .is_some_and(|reference| self.calls_accessor(inst, reference.object))
     }
 
+    fn guard_member(&mut self, inst: InstanceId, site: &'h Expr, ty: Ty) -> Result<Ty> {
+        if !self.guards.is_empty()
+            && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
+            && !self.calls_accessor(inst, site)
+            && let Some(path) = crate::narrowing::path(site)
+        {
+            let narrowed = self.guarded_read(&path, ty);
+            if narrowed != ty && !matches!(narrowed, Ty::BOTTOM | Ty::VOID | Ty::NULL) {
+                self.narrow_read(inst, site, narrowed)?;
+                return Ok(narrowed);
+            }
+        }
+        Ok(ty)
+    }
+
     fn guarded_read(&mut self, path: &crate::narrowing::Path<'h>, mut ty: Ty) -> Ty {
         if let Some(excluded) = self.guards.excluded(path) {
             ty = self.types.exclude_absences(ty, excluded);
@@ -463,13 +478,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             Item::Boxed => Ty::DYNAMIC,
             Item::Builtin | Item::Unknown => Ty::OPEN,
         };
-        Ok(
-            if position.is_some() && matches!(self.types.layout(receiver), Some(Layout::Tuple(_))) {
-                result
-            } else {
-                self.types.with_absences(result, Absence::Undefined)
-            },
-        )
+        let result = if position.is_some()
+            && matches!(self.types.layout(receiver), Some(Layout::Tuple(_)))
+        {
+            result
+        } else {
+            self.types.with_absences(result, Absence::Undefined)
+        };
+        self.guard_member(s.inst, site, result)
     }
 
     pub(super) fn eval_member(
@@ -529,7 +545,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let position = key
                     .expression()
                     .and_then(crate::engine::iteration::tuple_position);
-                let key = position.map_or(Property::Text, |i| Property::item(i, false));
+                let key = position.map_or(Property::Text, Property::item);
                 let needs = property::Needs::of((Change::Value, key), self.types);
                 self.reshape(receiver, needs)
             }
@@ -622,18 +638,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, site, SiteResolution::DynamicMember);
                 return Ok(Ty::DYNAMIC);
             }
-            if !self.guards.is_empty()
-                && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
-                && !self.calls_accessor(s.inst, site)
-                && let Some(path) = crate::narrowing::path(site)
-            {
-                let narrowed = self.guarded_read(&path, ty);
-                if narrowed != ty && narrowed != Ty::BOTTOM && !narrowed.is_nullish_or_never() {
-                    self.narrow_read(s.inst, site, narrowed)?;
-                    return Ok(narrowed);
-                }
-            }
-            return Ok(ty);
+            return self.guard_member(s.inst, site, ty);
         }
         if self.own_error_property(stripped, property) || self.native_properties(stripped) {
             self.box_receiver(s.inst, stripped, property);

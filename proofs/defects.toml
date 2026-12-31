@@ -115,6 +115,11 @@ file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = 'Write::Edit(self, edit, stored)'
 defective = 'Write::Edit(self, edit, if matches!(self, Self::Object(_)) { Stored::Type(Ty::BOTTOM) } else { stored })'
 
+["an assignment to one array index removes unrelated elements"]
+file = "crates/perry-frontend/src/engine/solve/property.rs"
+correct = '(Change::Value, Self::Item(_)) => false,'
+defective = ''
+
 ["an indirect write assumes fixed tuple storage"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = '(ty, Needs::of_dynamic(edit, types))'

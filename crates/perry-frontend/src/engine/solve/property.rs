@@ -74,6 +74,7 @@ impl Probe {
             )
             | (Self::Descriptor(asked), Change::Descriptor | Change::Accessor)
             | (Self::Accessor(asked), Change::Accessor) => key.overlaps(asked, types),
+            (Self::Holes, Change::Value) => matches!(key, Property::Item(n) if n > 0),
             (Self::Holes, Change::Absent) => key.overlaps(Property::Element, types),
             _ => false,
         }
@@ -189,10 +190,8 @@ impl Property {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out == if i < u32::MAX { Property::Item(i as u32) } else { Property::Any }))]
-    pub(super) fn item(i: usize, sequence: bool) -> Self {
-        if sequence {
-            Self::Element
-        } else if i < u32::MAX as usize {
+    pub(super) fn item(i: usize) -> Self {
+        if i < u32::MAX as usize {
             Self::Item(i as u32)
         } else {
             Self::Any
@@ -209,11 +208,14 @@ impl Property {
         change: Change,
         length: NameId,
     ) -> bool {
-        matches!(
-            change,
-            Change::Value | Change::Descriptor | Change::Accessor
-        ) && (self.overlaps(Property::Field(length), types)
-            || self.overlaps(Property::Element, types))
+        match (change, self) {
+            (Change::Value, Self::Item(_)) => false,
+            (Change::Value | Change::Descriptor | Change::Accessor, _) => {
+                self.overlaps(Property::Field(length), types)
+                    || self.overlaps(Property::Element, types)
+            }
+            _ => false,
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
