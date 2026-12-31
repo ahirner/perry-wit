@@ -1563,6 +1563,8 @@ function makeLoopFns() {
 const modLoopFns = [];
 for (let i = 0; i < 3; i++) modLoopFns.push(() => i);
 const writtenHeads = [
+  (fs) => { for (let i = 0, j = 4; i < 4; i++, j--) { fs.push(() => i + j); (i) += 1; } },
+  (fs) => { for (let started = 2; (fs.push(() => started), started < 5); started++) started++; },
   (fs) => { for (let i = 0; i < 6; i++) { fs.push(() => i); [i] = [i + 2]; } },
   (fs) => { for (let i = 0; i++ < 2; ) fs.push(() => i); },
   (fs) => { for (let i = 0; i < 2; i++) fs.push(() => ++i); },
@@ -1628,7 +1630,7 @@ console.log(
   wide.m(),
 );
 "#,
-            "0,1,2 0,1,2 2,5 1,2 1,2 0,0 0,2,3 undefined1undefined1 2 1 -1 1 6 0 TypeError function function function function object 69 1\n",
+            "0,1,2 0,1,2 5,6 3,5,6 2,5 1,2 1,2 0,0 0,2,3 undefined1undefined1 2 1 -1 1 6 0 TypeError function function function function object 69 1\n",
         ),
         (
             "recursive_env_classes_identity_widening_and_class_field_init",

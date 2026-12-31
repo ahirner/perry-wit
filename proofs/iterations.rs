@@ -17,7 +17,7 @@ spec fn round(steps: Seq<Step>, first: bool, start: int, leaves: Leaves) -> Roun
 }
 /// An iteration does what CreatePerIterationEnvironment prescribes (ECMAScript 14.7.4.4), with a new location only for the steps whose functions can tell.
 pub(super) closed spec fn conforms(steps: Seq<Step>, captured: Captured) -> bool {
-    steps.len() <= 5 && forall |first: bool, start: int, leaves: Leaves| (captured is ReadInBody ==> forall |step: Step, v: int| !(step is Update) ==> #[trigger] leaves(step, v) == v) ==> {
+    steps.len() <= 5 && forall |first: bool, start: int, leaves: Leaves| {
         let (ours, theirs) = (#[trigger] round(steps, first, start, leaves), round(seq![Copy, Update, Test, Body, Keep], first, start, leaves));
         &&& ours.next == theirs.next && (ours.own is Some ==> ours.own == theirs.own) && ours.seen.len() == theirs.seen.len()
         &&& forall |i: int| 0 <= i < ours.seen.len() ==> { let (step, value, own) = #[trigger] ours.seen[i]; step == theirs.seen[i].0 && value == theirs.seen[i].1 && own == (captured is Anywhere || captured is ReadInBody && step is Body) }
