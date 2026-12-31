@@ -760,7 +760,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
         let prev_object_count = self.types.object_count();
-        let calls = self.effects.len();
         self.sync();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
@@ -777,9 +776,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Err(Diagnostic::internal(
                 "fixed-point check spawned a new instance",
             ));
-        }
-        if self.effects.len() != calls {
-            return Err(Diagnostic::internal("fixed-point check linked a call"));
         }
         if self.facts.len() != prev_loc_count || self.types.object_count() != prev_object_count {
             return Err(Diagnostic::internal(

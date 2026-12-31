@@ -1,4 +1,4 @@
-use super::effects::{Actual, Added, Call, Place, Stored};
+use super::effects::{Actual, Call, Place, Stored};
 use super::property::{Change, Edit, Needs, Probe};
 use super::writes::At;
 use super::*;
@@ -240,14 +240,13 @@ impl<'h> Solver<'h, '_> {
                     .filter_map(|arms| arms.get(arm).or(arms.last()).copied())
                     .collect(),
             });
-            let mut added = Added::default();
             let calls = &mut self.writes.entry(at).or_default().calls;
             if !calls.contains(&call) {
                 calls.push(Rc::clone(&call));
-                self.effects.link(call, &mut added);
+                let added = self.effects.link(call);
                 self.facts.mark(Fact::Writes(owner));
+                self.publish_effects(added);
             }
-            self.publish_writes(added);
         }
     }
 

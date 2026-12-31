@@ -45,15 +45,8 @@ pub(super) enum When {
     InLaterJob,
 }
 
-impl When {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns later(self, call)))]
-    fn after(self, call: Self) -> Self {
-        match call {
-            Self::BeforeReturn => self,
-            Self::InLaterJob => call,
-        }
-    }
-}
+/// A write that a function performs, itself or through its callees.
+pub(super) type Effect = (InstanceId, (Write, When));
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
@@ -61,15 +54,6 @@ pub(super) struct Actual {
     pub(super) place: Place,
     pub(super) key: Property,
     pub(super) stored: Stored,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns unknown()))]
-fn unknown() -> Actual {
-    Actual {
-        place: Place::Dynamic,
-        key: Property::Any,
-        stored: Stored::Type(Ty::DYNAMIC),
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -85,17 +69,24 @@ pub(super) struct Call {
 impl Call {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns passed(self.args@, position)))]
     fn actual(&self, position: u32) -> Actual {
-        if (position as usize) < self.args.len() {
-            self.args[position as usize]
-        } else {
-            unknown()
+        match self.args.get(position as usize) {
+            Some(actual) => *actual,
+            None => Actual {
+                place: Place::Dynamic,
+                key: Property::Any,
+                stored: Stored::Type(Ty::DYNAMIC),
+            },
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.passes(write), forall |t: &TypeTable, outer: Frame, inner: Frame, hit: Hit| #[trigger] outer.enters(t, *self, inner) && #[trigger] inner.does(t, write, hit) ==> (out matches Some(passed) && outer.does(t, passed, hit))))]
-    pub(super) fn import(&self, write: Write) -> Option<Write> {
-        let Write::Edit(place, (change, key), stored) = write else {
-            return Some(write);
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.carries(effect, out)))]
+    pub(super) fn import(&self, effect: (Write, When)) -> Option<(Write, When)> {
+        let when = match self.when {
+            When::BeforeReturn => effect.1,
+            When::InLaterJob => When::InLaterJob,
+        };
+        let Write::Edit(place, (change, key), stored) = effect.0 else {
+            return Some((effect.0, when));
         };
         let place = match place {
             Place::Fresh => return None,
@@ -111,168 +102,91 @@ impl Call {
             Stored::Parameter(position) => self.actual(position).stored,
             _ => stored,
         };
-        Some(Write::Edit(place, (change, key), stored))
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures adds(old(pending)@, final(pending)@, self.caller), forall |w: Write| #![trigger self.owes(w, when)] writes@.contains(w) ==> self.brings(w, when, final(pending)@)))]
-    fn forward(&self, writes: &[Write], when: When, pending: &mut Vec<(InstanceId, Write, When)>) {
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant adds(old(pending)@, pending@, self.caller), forall |w: Write| #[trigger] writes@.take(it.index@).contains(w) ==> self.brings(w, when, pending@)))]
-        for &write in writes {
-            if let Some(write) = self.import(write) {
-                pending.push((self.caller, write, when.after(self.when)));
-            }
-        }
+        Some((Write::Edit(place, (change, key), stored), when))
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec)]
 const DISTINCT_WRITES: usize = 64;
 
-impl Write {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.supplied()))]
-    fn supplied(self) -> bool {
-        matches!(
-            self,
-            Self::Edit(Place::Parameter(_) | Place::Receiver, _, _)
-        )
+/// Past the limit, unknown code stands for every write to an object that no caller supplies.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(by) => within(effect, by) && (effects.len() < DISTINCT_WRITES ==> effects@.contains(by)), None => bounded(effects@) ==> bounded(effects@.push(effect)) }))]
+fn summary(effects: &[(Write, When)], effect: (Write, When)) -> Option<(Write, When)> {
+    let reentry = (Write::Reentry, effect.1);
+    match effect.0 {
+        Write::Reentry | Write::Edit(Place::Parameter(_) | Place::Receiver, _, _) => None,
+        _ if effects.len() < DISTINCT_WRITES && !effects.contains(&reentry) => None,
+        _ => Some(reentry),
     }
 }
 
-struct Writes(Vec<Write>);
-
-impl Writes {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == covered(self.0@, write), out ==> self.0@.contains(write) || forall |t: &TypeTable, frame: Frame, hit: Hit| #[trigger] frame.does(t, write, hit) ==> frame.does(t, Write::Reentry, hit)))]
-    fn covers(&self, write: Write) -> bool {
-        self.0.contains(&write) || !write.supplied() && self.0.contains(&Write::Reentry)
-    }
-}
-
-struct Summary {
-    before_return: Writes,
-    in_later_jobs: Writes,
-}
-
-impl Summary {
-    #[cfg_attr(verus_keep_ghost, verus_spec(held => ensures held ==> self.covered(write, when)))]
-    fn holds(&self, write: Write, when: When) -> bool {
-        self.before_return.0.contains(&write)
-            || matches!(when, When::InLaterJob) && self.in_later_jobs.0.contains(&write)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.covered(write, when)))]
-    fn covers(&self, write: Write, when: When) -> bool {
-        self.before_return.covers(write)
-            || matches!(when, When::InLaterJob) && self.in_later_jobs.covers(write)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(stored => ensures final(self).extends(*old(self), stored, when), stored == write || stored is Reentry && !write.supplied()))]
-    fn insert(&mut self, write: Write, when: When) -> Write {
-        let writes = match when {
-            When::BeforeReturn => &mut self.before_return.0,
-            When::InLaterJob => &mut self.in_later_jobs.0,
-        };
-        let stored = if writes.len() >= DISTINCT_WRITES && !write.supplied() {
-            Write::Reentry
-        } else {
-            write
-        };
-        writes.push(stored);
-        stored
-    }
-}
-
-#[derive(Default)]
+/// New effects, and those for which a summary stands.
 pub(super) struct Added {
-    pub(super) writes: Vec<(InstanceId, Write)>,
-    pub(super) grown: Vec<InstanceId>,
+    pub(super) kept: Vec<Effect>,
+    pub(super) summarized: Vec<Effect>,
 }
 
 #[derive(Default)]
 pub(super) struct Effects {
-    functions: IdxVec<InstanceId, Summary>,
+    functions: IdxVec<InstanceId, Vec<(Write, When)>>,
     callers: IdxVec<InstanceId, Vec<Rc<Call>>>,
 }
 
 impl Effects {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).closed(), ensures final(self).closed(), final(self).extends(*old(self)), final(self).size() == old(self).size() + 1))]
     pub(super) fn register(&mut self) {
-        self.functions.push(Summary {
-            before_return: Writes(Vec::new()),
-            in_later_jobs: Writes(Vec::new()),
-        });
+        self.functions.push(Vec::new());
         self.callers.push(Vec::new());
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).closed(), function.at() < old(self).size(), ensures final(self).closed(), final(self).covers(function, write.0, write.1), final(self).tells(*old(self), *old(added), *final(added))))]
-    pub(super) fn include(
-        &mut self,
-        function: InstanceId,
-        write: (Write, When),
-        added: &mut Added,
-    ) {
-        self.settle(vec![(function, write.0, write.1)], added);
-    }
-
+    /// Records the effects and those that follow from them.
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).owes(owed@), ensures final(self).closed(), forall |f: InstanceId, w: Write, t: When| owed@.contains((f, w, t)) ==> #[trigger] final(self).covers(f, w, t), final(self).tells(*old(self), *old(added), *final(added))))]
-    fn settle(&mut self, owed: Vec<(InstanceId, Write, When)>, added: &mut Added) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).owes(owed@), ensures final(self).closed(), final(self).tells(*old(self), added), forall |x: Effect| #[trigger] owed@.contains(x) ==> final(self).has(x) || added.summarized@.contains(x)))]
+    pub(super) fn include(&mut self, owed: Vec<Effect>) -> Added {
         let mut pending = owed;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.owes(pending@), forall |x: Owed| #[trigger] owed@.contains(x) ==> self.meets(pending@, x), self.size() == old(self).size(), self.tells(*old(self), *old(added), *added)))]
-        while let Some((function, write, when)) = pending.pop() {
-            let summary = &mut self.functions[function];
-            if summary.holds(write, when) {
+        let mut added = Added {
+            kept: Vec::new(),
+            summarized: Vec::new(),
+        };
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.owes(pending@), self.tells(*old(self), added), forall |x: Effect| #[trigger] owed@.contains(x) ==> self.has(x) || added.summarized@.contains(x) || pending@.contains(x)))]
+        while let Some((function, effect)) = pending.pop() {
+            if self.functions[function].contains(&effect) {
                 continue;
             }
-            added.writes.push((function, write));
-            if summary.covers(write, when) {
+            if let Some(summary) = summary(&self.functions[function], effect) {
+                added.summarized.push((function, effect));
+                pending.push((function, summary));
                 continue;
             }
-            let stored = summary.insert(write, when);
-            if matches!(when, When::BeforeReturn) {
-                added.grown.push(function);
+            added.kept.push((function, effect));
+            let callers = &self.callers[function];
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.owes(pending@.push((function, effect))), forall |i: int| 0 <= i < it.index@ ==> self.serves(pending@.push((function, effect)), *#[trigger] callers@[i], self.effects(function).push(effect)), forall |x: Effect| #[trigger] owed@.contains(x) ==> self.has(x) || added.summarized@.contains(x) || pending@.push((function, effect)).contains(x)))]
+            for call in callers {
+                if let Some(effect) = call.import(effect) {
+                    pending.push((call.caller, effect));
+                }
             }
-            self.tell_callers(function, stored, when, &mut pending);
+            self.functions[function].push(effect);
         }
+        added
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.linked(old(pending)@), function.at() < self.size(), ensures self.linked(final(pending)@), self.told(self.callers(function), write, when, final(pending)@), grows(old(pending)@, final(pending)@)))]
-    fn tell_callers(
-        &self,
-        function: InstanceId,
-        write: Write,
-        when: When,
-        pending: &mut Vec<(InstanceId, Write, When)>,
-    ) {
-        let callers = &self.callers[function];
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.linked(pending@), self.told(callers@.take(it.index@), write, when, pending@), grows(old(pending)@, pending@)))]
-        for call in callers {
-            call.forward(std::slice::from_ref(&write), when, pending);
+    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).closed(), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).closed(), final(self).makes(call), final(self).tells(*old(self), added)))]
+    pub(super) fn link(&mut self, call: Rc<Call>) -> Added {
+        let mut owed = Vec::new();
+        let effects = &self.functions[call.callee];
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.serves(owed@, *call, effects@.take(it.index@)), forall |x: Effect| #[trigger] owed@.contains(x) ==> x.0 == call.caller))]
+        for &effect in effects {
+            if let Some(effect) = call.import(effect) {
+                owed.push((call.caller, effect));
+            }
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).closed(), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).closed(), final(self).makes(call), final(self).tells(*old(self), *old(added), *final(added))))]
-    pub(super) fn link(&mut self, call: Rc<Call>, added: &mut Added) {
-        let mut pending = Vec::new();
-        let callee = &self.functions[call.callee];
-        call.forward(&callee.before_return.0, When::BeforeReturn, &mut pending);
-        call.forward(&callee.in_later_jobs.0, When::InLaterJob, &mut pending);
         self.callers[call.callee].push(call);
-        self.settle(pending, added);
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
-impl Effects {
-    pub(super) fn before_return(&self, function: InstanceId) -> &[Write] {
-        &self.functions[function].before_return.0
+        self.include(owed)
     }
 
-    pub(super) fn all(&self, function: InstanceId) -> impl Iterator<Item = Write> {
-        let summary = &self.functions[function];
-        let writes = summary.before_return.0.iter();
-        writes.chain(&summary.in_later_jobs.0).copied()
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.callers.iter().map(Vec::len).sum()
+    #[cfg_attr(verus_keep_ghost, verus_spec(effects => requires self.closed(), function.at() < self.size(), ensures forall |x: (Write, When)| effects@.contains(x) == #[trigger] self.has((function, x))))]
+    pub(super) fn all(&self, function: InstanceId) -> &[(Write, When)] {
+        &self.functions[function]
     }
 }

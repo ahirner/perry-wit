@@ -5,12 +5,12 @@ defective = ''
 
 ["a callee's delayed write counts as immediate (b9d4779f7)"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
-correct = 'when.after(self.when)'
-defective = 'when'
+correct = 'When::InLaterJob => When::InLaterJob,'
+defective = 'When::InLaterJob => effect.1,'
 
 ["callers miss a grown callee (0a3e496c5)"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
-correct = 'added.grown.push(function);'
+correct = 'added.kept.push((function, effect));'
 defective = ''
 
 ["unknown code writes to fresh objects only"]
