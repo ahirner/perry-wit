@@ -2,7 +2,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use tokio::io::AsyncWrite;
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
@@ -22,7 +22,8 @@ impl MemoryOutput {
     }
 
     pub(crate) fn contents(&self) -> bytes::Bytes {
-        bytes::Bytes::copy_from_slice(&self.bytes.lock().unwrap())
+        let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        bytes::Bytes::copy_from_slice(&bytes)
     }
 }
 

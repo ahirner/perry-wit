@@ -294,7 +294,7 @@ pub(crate) fn contract() -> Contract {
     let mut witnesses: Vec<(&'static str, Case)> = vec![
         (
             "uniform-records-and-aliases",
-            Case::command(include_str!("../cases/inferred_arrays.ts")),
+            Case::command(include_str!("../../cases/inferred_arrays.ts")),
         ),
         (
             "dependent-arrays",
@@ -395,7 +395,7 @@ pub(crate) fn contract() -> Contract {
 pub(crate) fn dictionary_contract() -> Contract {
     let mut witnesses: Vec<(&'static str, Case)> = vec![(
         "computed-keys-and-json-residue",
-        Case::command(include_str!("../cases/inferred_dictionaries.ts")),
+        Case::command(include_str!("../../cases/inferred_dictionaries.ts")),
     )];
     for (partition, source) in [
         (

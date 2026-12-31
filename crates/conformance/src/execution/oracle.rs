@@ -1,5 +1,5 @@
 //! Persistent Node oracle daemon, shared SDK generation, and bounded TypeScript batch checking.
-use super::{Case, FIXTURE, INPUTS, Observation, Outcome, command, number};
+use super::{Case, FIXTURE, Observation, Outcome, Shared, command, locked, shared};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Mutex, OnceLock,
+        LazyLock, Mutex,
         mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread,
@@ -27,10 +27,11 @@ struct SharedSdk {
 }
 
 fn shared_sdk() -> Result<&'static SharedSdk> {
-    static SDK: OnceLock<SharedSdk> = OnceLock::new();
-    if let Some(sdk) = SDK.get() {
-        return Ok(sdk);
-    }
+    static SDK: Shared<SharedSdk> = Shared::new();
+    shared(&SDK, generate_sdk)
+}
+
+fn generate_sdk() -> Result<SharedSdk> {
     let temp = tempfile::tempdir()?;
     let handler_types = temp.path().join("handler-types");
     perry_wit::generate_sdk_files(&perry_wit::SdkOptions {
@@ -48,13 +49,12 @@ fn shared_sdk() -> Result<&'static SharedSdk> {
     )?;
     let oracle_mjs = temp.path().join("oracle.mjs");
     fs::write(&oracle_mjs, include_str!("../oracle.mjs"))?;
-    let _ = SDK.set(SharedSdk {
+    Ok(SharedSdk {
         _temp: temp,
         handler_types,
         capabilities_dts,
         oracle_mjs,
-    });
-    Ok(SDK.get().expect("sdk initialized"))
+    })
 }
 
 pub(super) fn link_handler_types(directory: &Path) -> Result<()> {
@@ -78,16 +78,10 @@ pub(super) fn link_handler_types(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn typechecked_cache() -> &'static Mutex<HashSet<String>> {
-    static CACHE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashSet::new()))
-}
+static TYPECHECKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 pub(super) fn is_typechecked(source: &str) -> bool {
-    typechecked_cache()
-        .lock()
-        .expect("typecheck cache lock")
-        .contains(source)
+    locked(&TYPECHECKED).contains(source)
 }
 
 pub(super) fn run_tsc_batch(files: &[(PathBuf, String)], directory: &Path) -> Result<()> {
@@ -123,10 +117,7 @@ pub(super) fn run_tsc_batch(files: &[(PathBuf, String)], directory: &Path) -> Re
             "source failed TypeScript: {}",
             String::from_utf8_lossy(&checked.stdout)
         );
-        let mut cache = typechecked_cache().lock().expect("typecheck cache lock");
-        for (_, source) in chunk {
-            cache.insert(source.clone());
-        }
+        locked(&TYPECHECKED).extend(chunk.iter().map(|(_, source)| source.clone()));
     }
     Ok(())
 }
@@ -308,7 +299,7 @@ pub(super) fn run_node_oracle(
     test_case: &Case,
     timeout: Duration,
 ) -> Result<Outcome> {
-    static DAEMON: OnceLock<Mutex<Option<NodeDaemon>>> = OnceLock::new();
+    static DAEMON: Mutex<Option<NodeDaemon>> = Mutex::new(None);
     let dir = case_path.parent().context("case directory")?;
     let payload_path = dir.join("payload.bin");
     let stdout_path = dir.join("oracle-stdout.bin");
@@ -362,42 +353,21 @@ pub(super) fn run_node_oracle(
         fixture: FIXTURE,
         test_case: meta,
     };
-    let mutex = DAEMON.get_or_init(|| Mutex::new(None));
-    let mut guard = mutex.lock().expect("node daemon lock");
-    let first_call = {
-        let daemon = match &mut *guard {
+    let mut idle = locked(&DAEMON);
+    let mut retried = false;
+    loop {
+        let mut daemon = match idle.take() {
             Some(daemon) => daemon,
-            None => guard.insert(NodeDaemon::spawn()?),
+            None => NodeDaemon::spawn()?,
         };
-        daemon.call(&req, timeout)
-    };
-    match first_call {
-        DaemonCall::Outcome(outcome) => Ok(outcome),
-        DaemonCall::Timeout => {
-            *guard = None;
-            Ok(Outcome::Timeout)
-        }
-        DaemonCall::Disconnected(_) => {
-            *guard = None;
-            let daemon = guard.insert(NodeDaemon::spawn()?);
-            match daemon.call(&req, timeout) {
-                DaemonCall::Outcome(outcome) => Ok(outcome),
-                DaemonCall::Timeout => {
-                    *guard = None;
-                    Ok(Outcome::Timeout)
-                }
-                DaemonCall::Disconnected(err) => {
-                    *guard = None;
-                    Err(err)
-                }
+        match daemon.call(&req, timeout) {
+            DaemonCall::Outcome(outcome) => {
+                *idle = Some(daemon);
+                return Ok(outcome);
             }
+            DaemonCall::Timeout => return Ok(Outcome::Timeout),
+            DaemonCall::Disconnected(error) if retried => return Err(error),
+            DaemonCall::Disconnected(_) => retried = true,
         }
     }
-}
-
-pub(super) fn encoded_inputs() -> &'static [String] {
-    static ENCODED: OnceLock<Vec<String>> = OnceLock::new();
-    ENCODED
-        .get_or_init(|| INPUTS.map(number).to_vec())
-        .as_slice()
 }

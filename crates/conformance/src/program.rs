@@ -362,7 +362,7 @@ impl Display for Condition {
 impl Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Literal(value) => f.write_str(&literal(value)),
+            Self::Literal(value) => f.write_str(&literal(value.as_str())),
             Self::Concat(a, b) => write!(f, "({a} + {b})"),
             Self::Choose(c, a, b) => write!(f, "({c} ? {a} : {b})"),
             Self::Lower(value) => write!(f, "({value}.toLowerCase())"),
@@ -425,6 +425,6 @@ impl Text {
 }
 
 /// The JSON text of a string or byte list, which is also its TypeScript literal.
-pub(crate) fn literal(value: &(impl Serialize + ?Sized)) -> String {
-    serde_json::to_string(value).expect("strings and byte lists always serialize to JSON")
+pub(crate) fn literal(value: impl Into<serde_json::Value>) -> String {
+    value.into().to_string()
 }

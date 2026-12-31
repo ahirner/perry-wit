@@ -213,7 +213,9 @@ impl AggregateCase {
                         let value = match extra {
                             Extra::Head => "readSlotA(inst0) + 0".to_string(),
                             Extra::Tail => format!("readSlotB(inst{last}) + 0"),
-                            Extra::Maybe if self.instances[0].has_child => {
+                            Extra::Maybe
+                                if self.instances.first().is_some_and(|spec| spec.has_child) =>
+                            {
                                 "readSlotC(inst0) + 0".to_string()
                             }
                             // Written out so the Node oracle sees the field and records -66.

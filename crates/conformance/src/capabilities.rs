@@ -5,23 +5,26 @@ use crate::{
 };
 use proptest::prelude::*;
 
-fn bytes_function(bytes: Vec<u8>, operation: &str, asynchronous: bool) -> Case {
+const RUN: &str = "function run(x:number):{value:number,trace:number[]}";
+const ASYNC_RUN: &str = "async function run(x:number):Promise<{value:number,trace:number[]}>";
+
+fn bytes_function(bytes: Vec<u8>, operation: &str) -> Case {
     Case::Function {
-        asynchronous,
-        source: bytes_source(&bytes, operation, asynchronous),
+        asynchronous: false,
+        source: bytes_source(RUN, &bytes, operation),
+    }
+}
+fn async_bytes_function(bytes: Vec<u8>, operation: &str) -> Case {
+    Case::Function {
+        asynchronous: true,
+        source: bytes_source(ASYNC_RUN, &bytes, operation),
     }
 }
 /// A `run` export applying `operation` to `input`, a `Uint8Array` of `bytes`.
-fn bytes_source(bytes: &[u8], operation: &str, asynchronous: bool) -> String {
-    let prefix = if asynchronous { "async " } else { "" };
-    let result = if asynchronous {
-        "Promise<{value:number,trace:number[]}>"
-    } else {
-        "{value:number,trace:number[]}"
-    };
+fn bytes_source(signature: &str, bytes: &[u8], operation: &str) -> String {
     format!(
         r#"
-export {prefix}function run(x:number):{result} {{
+export {signature} {{
   const input=new Uint8Array({bytes});
   const trace:number[]=[];
   {operation}
@@ -111,20 +114,22 @@ if(!closed)throw 91;
 const errors=Writable.toWeb(process.stderr).getWriter();
 await errors.write(input);await errors.close();errors.releaseLock();
 "#,
-        bytes = literal(&bytes)
+        bytes = literal(bytes)
     ))
 }
 pub(crate) fn contracts() -> Vec<Contract> {
     let mut contracts = Vec::new();
-    for (id, operation, asynchronous) in [
-        ("ecma.uint8array.set", SET, false),
-        ("ecma.uint8array.every", EVERY, false),
-        ("web.response.json", RESPONSE_JSON, true),
-        ("ecma.dataview.uint32", DATA_VIEW, false),
-        ("web.response.bytes", RESPONSE, true),
-        ("web.request.bytes", REQUEST, true),
-    ] {
-        let build = move |bytes| bytes_function(bytes, operation, asynchronous);
+    type Function = fn(Vec<u8>, &str) -> Case;
+    let functions: [(_, _, Function); 6] = [
+        ("ecma.uint8array.set", SET, bytes_function),
+        ("ecma.uint8array.every", EVERY, bytes_function),
+        ("web.response.json", RESPONSE_JSON, async_bytes_function),
+        ("ecma.dataview.uint32", DATA_VIEW, bytes_function),
+        ("web.response.bytes", RESPONSE, async_bytes_function),
+        ("web.request.bytes", REQUEST, async_bytes_function),
+    ];
+    for (id, operation, function) in functions {
+        let build = move |bytes| function(bytes, operation);
         contracts.push(Contract::equivalence(
             id,
             [
@@ -190,8 +195,8 @@ pub(crate) fn contracts() -> Vec<Contract> {
             .prop_map(|chars| error_case(chars.into_iter().collect()))
             .boxed(),
     ));
-    contracts.push(crate::inferred_aggregates::contract());
-    contracts.push(crate::inferred_aggregates::dictionary_contract());
+    contracts.push(crate::aggregates::inferred::contract());
+    contracts.push(crate::aggregates::inferred::dictionary_contract());
     contracts
 }
 
@@ -224,7 +229,7 @@ export async function run(x:number):Promise<{{value:number,trace:number[]}}> {{
     throw 98;
 }}
 "#,
-            message = literal(&message)
+            message = literal(message)
         ),
     }
 }
@@ -266,9 +271,8 @@ headers.set('X-Test',' replaced ');
 if(headers.get('x-test')!=='replaced'||!headers.has('X-Test'))throw 92;
 headers.delete('x-test');if(headers.has('X-Test')||headers.get('X-Test')!==null)throw 93;
 "#,
-            text = literal(&text)
+            text = literal(text)
         ),
-        false,
     )
 }
 fn temporal(epoch: i64) -> Case {
@@ -284,7 +288,6 @@ const encoded=new TextEncoder().encode(instant.toString()+'|'+date.toString()+'|
 for(let i=0;i<encoded.length;i++){{const byte=encoded[i];if(byte===undefined)throw 90;trace.push(byte);}}
 "#
         ),
-        false,
     )
 }
 fn fs_bytes_case(imports: &str, bytes: &[u8], operation: &str) -> Case {
@@ -292,7 +295,7 @@ fn fs_bytes_case(imports: &str, bytes: &[u8], operation: &str) -> Case {
         asynchronous: true,
         source: format!(
             "import {{{imports}}} from 'node:fs/promises';\n{}",
-            bytes_source(bytes, operation, true)
+            bytes_source(ASYNC_RUN, bytes, operation)
         ),
     }
 }
@@ -305,7 +308,7 @@ fn additional_contracts() -> Vec<Contract> {
             DIRECTORY,
         )
     };
-    let decoder = |bytes| bytes_function(bytes, DECODE, false);
+    let decoder = |bytes| bytes_function(bytes, DECODE);
     let exit = |direct| Case::Command {
         source: if direct {
             "console.log('before-exit');process.exit(1);console.log('unreachable');"
@@ -451,7 +454,7 @@ fn fs_contract(
 
 fn fs_read_utf8_case(payload: String) -> Case {
     let fixture = literal(FIXTURE);
-    let payload = literal(&payload);
+    let payload = literal(payload);
     Case::Function {
         asynchronous: true,
         source: format!(
@@ -477,8 +480,8 @@ export async function run(x:number):Promise<{{value:number,trace:number[]}}> {{
 }
 
 fn fs_write_text_case(first: String, second: String) -> Case {
-    let first = literal(&first);
-    let second = literal(&second);
+    let first = literal(first);
+    let second = literal(second);
     Case::Function {
         asynchronous: true,
         source: format!(
@@ -508,8 +511,8 @@ export async function run(x:number):Promise<{{value:number,trace:number[]}}> {{
 }
 
 fn fs_metadata_case(bytes: Vec<u8>, text: String) -> Case {
-    let bytes = literal(&bytes);
-    let text = literal(&text);
+    let bytes = literal(bytes);
+    let text = literal(text);
     Case::Function {
         asynchronous: true,
         source: format!(

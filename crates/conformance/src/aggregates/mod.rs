@@ -9,6 +9,7 @@ use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 
 mod emit;
+pub(crate) mod inferred;
 
 /// Aggregate type topology generated for the test case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,7 +390,7 @@ pub(crate) fn contract() -> Contract {
         (
             "persistent-record-map-aliases",
             Case::Function {
-                source: include_str!("../cases/persistent_aggregates.ts").to_owned(),
+                source: include_str!("../../cases/persistent_aggregates.ts").to_owned(),
                 asynchronous: false,
             },
         ),

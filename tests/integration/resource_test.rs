@@ -469,7 +469,7 @@ async fn async_resource_borrows_release_only_after_acknowledgement() -> Result<(
                 if detached {
                     std::future::pending::<()>().await;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
                 Ok((value.rep(),))
             })
         })?;

@@ -102,23 +102,31 @@ async fn fetch_sends_requests_and_reads_responses() -> Result<()> {
             .find(|(n, _)| n.eq_ignore_ascii_case("x-token"))
             .map_or("", |(_, v)| v.as_str());
         match request.target.as_str() {
-            "/echo?x=1" => http_fixture::Reply::WithHeaders(
-                201,
-                vec![("x-reply".into(), "yes".into())],
-                format!(
+            "/echo?x=1" => http_fixture::Reply {
+                status: 201,
+                headers: vec![("x-reply", "yes")],
+                body: format!(
                     "{} {} {}",
                     request.method,
                     token,
                     String::from_utf8_lossy(&request.body)
-                ),
-            ),
-            "/bytes" => http_fixture::Reply::Bytes(
-                200,
-                (0..70_003u32).map(|i| (i ^ (i >> 11)) as u8).collect(),
-            ),
-            _ => http_fixture::Reply::Body(404, token.into()),
+                )
+                .into(),
+                ..Default::default()
+            },
+            "/bytes" => http_fixture::Reply {
+                status: 200,
+                body: (0..70_003u32).map(|i| (i ^ (i >> 11)) as u8).collect(),
+                ..Default::default()
+            },
+            _ => http_fixture::Reply {
+                status: 404,
+                headers: vec![("Content-Type", "application/json")],
+                body: token.into(),
+                ..Default::default()
+            },
         }
-    });
+    })?;
     let compiled = Standard.compile(WIT, "fetch", "fetch.ts", SOURCE)?;
     let has_json_parser = crate::world::function_names(&compiled.core)?
         .into_iter()
