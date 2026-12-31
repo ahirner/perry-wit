@@ -222,7 +222,7 @@ impl<'h> ModuleIndex<'h> {
             };
             let row = &mut idx.locals[local];
             row.record_access(template, access);
-            if row.owner == template {
+            if row.address.owner == template {
                 continue;
             }
             if forward && !row.flags.intersects(LocalFlags::MODULE_OR_PARAM) {
@@ -230,7 +230,7 @@ impl<'h> ModuleIndex<'h> {
             } else if !row.captured() {
                 row.capture = Capture::AfterDeclaration;
             }
-            let arguments = &mut idx.views[row.owner].arguments;
+            let arguments = &mut idx.views[row.address.owner].arguments;
             if matches!(*arguments, Some(ArgumentsUse::Count(param)) if param == id) {
                 *arguments = Some(ArgumentsUse::Object(id));
             }
@@ -309,7 +309,7 @@ impl<'h> ModuleIndex<'h> {
                 .filter(|f| f.key_expr.is_none());
             class.static_fields = idx
                 .locations
-                .append_locations(std::iter::repeat_n((), fields.clone().count()));
+                .append_locations(vec![(); fields.clone().count()]);
             for (field, loc) in fields.zip(class.static_fields.locations()) {
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
@@ -321,10 +321,12 @@ impl<'h> ModuleIndex<'h> {
                     element: None,
                     span: None,
                     id,
-                    owner: TemplateId::INIT,
+                    address: LocalAddress {
+                        owner: TemplateId::INIT,
+                        storage: LocalStorage::Module(loc),
+                    },
                     written: &field.ty,
                     source: None,
-                    storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });
                 scan.bindings
@@ -361,7 +363,7 @@ impl<'h> ModuleIndex<'h> {
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];
             let mut free = std::mem::take(&mut references[tid]);
-            free.retain(|&local| idx.locals[local].owner != tid);
+            free.retain(|&local| idx.locals[local].address.owner != tid);
             let is_module =
                 |local: &LocalIdx| idx.locals[*local].flags.contains(LocalFlags::MODULE);
             let captures = idx

@@ -39,8 +39,8 @@ use super::boundary::{ArgumentsUse, LocalFlags, ModuleIndex, TemplateKind};
 use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
-    FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx, LocationSpan, ObjectProp,
-    Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeTable, parameters, placed,
+    FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx, ObjectProp, Pool, Read,
+    Rebinding, TemplateId, Ty, TyKind, TypeTable, parameters, placed,
 };
 use crate::{
     Absence, hir_compat,
@@ -276,24 +276,7 @@ struct Solver<'h, 'a> {
     raised: Ty,
 }
 
-use super::types::{LocalInfo, LocalStorage};
-
-pub(in crate::engine) fn location(
-    from: CaptureOwner,
-    instances: &IdxVec<InstanceId, Instance>,
-    local: LocalInfo<'_>,
-    collapsed: Option<LocId>,
-) -> Option<LocId> {
-    let slot = match local.storage {
-        LocalStorage::Module(loc) => return Some(loc),
-        LocalStorage::Activation(slot) => slot,
-    };
-    match variables::declaring_owner(from, local.owner, instances) {
-        CaptureOwner::Instance(id) => instances[id].activation.locations().nth(slot as usize),
-        CaptureOwner::Template(..) => collapsed,
-        CaptureOwner::None => None,
-    }
-}
+pub(in crate::engine) use variables::location;
 
 pub(in crate::engine) fn captured_receiver(
     from: CaptureOwner,

@@ -151,7 +151,7 @@ impl<'h> ModuleIndex<'h> {
                                 .map_or(InitialValue::Supplied, |d| d.initial),
                             Some(_) => InitialValue::Supplied,
                         };
-                        if binding.owner != owner {
+                        if binding.address.owner != owner {
                             binding.capture = Capture::BeforeDeclaration;
                             self.record_local_use(
                                 scan,
@@ -251,7 +251,7 @@ impl<'h> ModuleIndex<'h> {
                         && let Some(local) = self.local_idx(*id)
                     {
                         let local = &mut self.locals[local];
-                        if local.owner == owner && local.flags.contains(LocalFlags::PARAM) {
+                        if local.address.owner == owner && local.flags.contains(LocalFlags::PARAM) {
                             local.flags.insert(LocalFlags::SWITCH_PARAMETER);
                         }
                     }
@@ -660,7 +660,7 @@ impl<'h> ModuleIndex<'h> {
         access: LocalAccess,
     ) {
         if let Some(local) = self.local_idx(id)
-            && self.locals[local].owner == owner
+            && self.locals[local].address.owner == owner
         {
             self.locals[local].record_access(owner, access);
         } else if owner != TemplateId::INIT {

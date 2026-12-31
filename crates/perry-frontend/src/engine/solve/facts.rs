@@ -66,7 +66,7 @@ impl Facts {
         if index.locations.is_empty() {
             facts.alloc(Ty::VOID);
         } else {
-            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
+            facts.values = index.locations.filled(Ty::BOTTOM);
         }
         if sparse_arrays {
             facts.observe(Observation::SparseArrays);
@@ -264,13 +264,6 @@ impl Facts {
 
     pub(super) fn alloc(&mut self, initial: Ty) -> LocId {
         self.values.push(initial)
-    }
-
-    pub(super) fn alloc_locations(
-        &mut self,
-        values: impl ExactSizeIterator<Item = Ty>,
-    ) -> LocationSpan {
-        self.values.append_locations(values)
     }
 
     pub(super) fn read_storage(&mut self, reader: impl Into<Option<InstanceId>>, loc: LocId) {

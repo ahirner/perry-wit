@@ -130,7 +130,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TemplateKind::FieldInitializers(_)
         ) && let Some(Receiver::Class(class)) = s.receiver
             && let Some(ctor) = self.class_insts[class].ctor_inst
-            && local.owner == self.instances[ctor].template
+            && local.address.owner == self.instances[ctor].template
             && let Some(loc) = self.local_location(ctor, lidx)
         {
             return Ok(self.read_slot(s.inst, loc));

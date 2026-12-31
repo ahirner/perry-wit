@@ -1,6 +1,15 @@
 use super::{Fact, Facts, LocId, Ty, TypeTable};
+use crate::engine::types::LocationSpan;
 
 impl Facts {
+    #[cfg_attr(verus_keep_ghost, verus_spec(span => requires old(self).values@.len() + slots <= u32::MAX,
+        ensures span.fresh(old(self).values@.len(), slots as nat), final(self).values@ =~= old(self).values@ +
+            Seq::new(slots as nat, |i: int| if i < params@.len() { params@[i] } else { Ty::BOTTOM })))]
+    pub(super) fn activate(&mut self, mut params: Vec<Ty>, slots: usize) -> LocationSpan {
+        params.resize(slots, Ty::BOTTOM);
+        self.values.append_locations(params)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).has(loc), ensures final(self).grows(old(self), loc, value), final(self).tells(old(self), final(types), loc)))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) -> bool {
         let changed = self.join(types, loc, value);

@@ -354,7 +354,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.write_loc(cloc, bound_ty);
             }
         }
-        local_slots.resize(activation_slots, Ty::BOTTOM);
 
         let explicit_return = if invocation.boxed() && !view.is_async {
             Some(Ty::DYNAMIC)
@@ -399,7 +398,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
-        let activation = self.facts.alloc_locations(local_slots.into_iter());
+        let activation = self.facts.activate(local_slots, activation_slots);
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),

@@ -22,7 +22,7 @@ use crate as solve;
 mod adapters;
 mod law;
 use adapters::*;
-mod types { pub(crate) use crate::{adapters::*, dense::{IdxVec, materialize}, form::{Layout, TyKind, Property}, TypeTable}; }
+mod types { pub(crate) use crate::{adapters::*, bindings::{LocalAddress, LocalStorage}, dense::{IdxVec, LocationSpan, materialize}, form::{Layout, TyKind, Property}, TypeTable}; }
 mod shapes { pub(crate) use crate::adapters::TypeName; }
 mod source { pub(crate) use crate::adapters::ClassId; }
 
@@ -45,6 +45,7 @@ checked! {
     "../crates/perry-mir/src/regex/" [] shape;
     "../src/link/" [] implementations;
 }
+checked!(@ [] bindings "../crates/perry-frontend/src/engine/types/idx/bindings.rs");
 checked!(@ [] events "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(@ [] json "../runtime/abi/src/json/tags.rs");
 checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs");
@@ -56,6 +57,7 @@ mod dense {
 }
 
 use dense::IdxVec;
+vstd::prelude::verus! { pub(crate) struct Instance { template: TemplateId, capture_owner: CaptureOwner, activation: dense::LocationSpan } }
 use absence::Absence;
 use catalog::ValueKind;
 use events::Fact;

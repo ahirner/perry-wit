@@ -1,4 +1,41 @@
-use super::{Idx, sealed};
+use super::{Idx, LocId, sealed};
+
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct LocationSpan {
+    start: u32,
+    end: u32,
+}
+
+impl LocationSpan {
+    pub(in crate::engine) fn locations(self) -> impl ExactSizeIterator<Item = LocId> {
+        (self.start..self.end).map(LocId)
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.address(slot)))]
+    pub(in crate::engine) fn slot(self, slot: u32) -> Option<LocId> {
+        let index = self.start.checked_add(slot)?;
+        if index < self.end {
+            Some(LocId(index))
+        } else {
+            None
+        }
+    }
+}
+
+impl<T> IdxVec<LocId, T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(span => requires old(self)@.len() + values@.len() <= u32::MAX,
+        ensures final(self)@ == old(self)@ + values@, span.fresh(old(self)@.len(), values@.len())))]
+    pub(in crate::engine) fn append_locations(&mut self, mut values: Vec<T>) -> LocationSpan {
+        let start = self.data.len();
+        self.data.append(&mut values);
+        let end = self.data.len();
+        assert!(end <= u32::MAX as usize, "location table overflow");
+        LocationSpan {
+            start: start as u32,
+            end: end as u32,
+        }
+    }
+}
 
 /// A table indexed only by the key minted for its storage.
 #[derive(Clone, PartialEq, Eq)]
@@ -31,12 +68,15 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
         self.data.push(value);
         id
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self@.len()))]
     pub(crate) fn len(&self) -> usize {
         self.data.len()
     }
     pub(crate) fn ids(&self) -> impl DoubleEndedIterator<Item = I> + use<I, T> {
         (0..self.len()).map(I::from_usize)
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@.len() == self@.len(),
+        forall |i: int| 0 <= i < self@.len() ==> vstd::pervasive::cloned(value, #[trigger] out@[i])))]
     pub(crate) fn filled<U: Clone>(&self, value: U) -> IdxVec<I, U> {
         IdxVec {
             data: vec![value; self.len()],
@@ -46,6 +86,7 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.data
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self@.len() == 0))]
     pub(crate) fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -67,10 +108,14 @@ impl<I: Idx, T> IdxVec<I, T> {
             marker: std::marker::PhantomData,
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if id.at() < self@.len() { Some(&self@[id.at() as int]) } else { None }))]
     pub(crate) fn get(&self, id: I) -> Option<&T> {
         self.data.get(id.index())
     }
     /// Materialize a slot for an ID minted by the primary table.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires id.at() < usize::MAX, ensures
+        id.at() < final(self)@.len(), *final(out) == final(self)@[id.at() as int],
+        extended(old(self)@, final(self)@, T::default, id.at() as int), filled(old(self)@, id.at() as int, *out, T::default)))]
     pub(in crate::engine) fn slot(&mut self, id: I) -> &mut T
     where
         T: Default,

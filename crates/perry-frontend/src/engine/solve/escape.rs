@@ -59,12 +59,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             let cloc =
                 *self.collapsed_locals[lidx].get_or_insert_with(|| self.facts.alloc(Ty::BOTTOM));
             for (id, inst) in self.instances.iter_enumerated() {
-                if inst.template == local.owner
+                if inst.template == local.address.owner
                     && !self.inst_superseded.contains(id.index())
                     && let Some(loc) = location(
                         CaptureOwner::Instance(id),
                         &self.instances,
-                        local,
+                        local.address,
                         Some(cloc),
                     )
                 {

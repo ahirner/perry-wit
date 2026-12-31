@@ -33,7 +33,7 @@ pub enum Collection { Native(BuiltinHome), Iterator(IteratorView), Iterable, Unk
 
 #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
 pub enum CaptureOwner { None, Instance(InstanceId), Template(TemplateId, Option<Ty>) }
-pub struct Instance { pub template: TemplateId, pub capture_owner: CaptureOwner }
+
 
 #[allow(non_upper_case_globals)]
 impl BuiltinHome { pub const Uint8ArrayPrototype: Self = Self(0); }

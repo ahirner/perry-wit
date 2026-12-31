@@ -103,7 +103,7 @@ impl<'h> Solver<'h, '_> {
             return Place::Dynamic;
         };
         let row = &self.index.local(local);
-        if row.reassigned() || row.owner != template {
+        if row.reassigned() || row.address.owner != template {
             return Place::Dynamic;
         }
         let view = self.index.view(template);

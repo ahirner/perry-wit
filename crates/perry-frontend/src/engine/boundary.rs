@@ -5,7 +5,8 @@ use super::types::ExprIdx;
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalAccess,
-    LocalIdx, LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
+    LocalAddress, LocalIdx, LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId,
+    TypeTable,
 };
 use super::{
     decisions::{SiteResolution, SiteRows},
@@ -662,10 +663,9 @@ impl<'h> ModuleIndex<'h> {
             element: None,
             span: None,
             id,
-            owner,
+            address: LocalAddress { owner, storage },
             written,
             source: None,
-            storage,
             flags,
         })
     }

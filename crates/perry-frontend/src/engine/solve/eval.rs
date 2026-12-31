@@ -271,7 +271,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         location(
             CaptureOwner::Instance(inst),
             &self.instances,
-            self.index.local(local),
+            self.index.local(local).address,
             self.collapsed_locals[local],
         )
     }

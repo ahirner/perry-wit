@@ -11,10 +11,12 @@ use perry_mir::{
 };
 use pliron::context::Context;
 
+mod bindings;
 mod dense;
+pub(crate) use bindings::{LocalAddress, LocalStorage};
 mod keys;
-pub(crate) use dense::IdxVec;
 pub(in crate::engine) use dense::materialize;
+pub(crate) use dense::{IdxVec, LocationSpan};
 pub(crate) use perry_input::binding::{ClassId, GeneratorKind, InitialValue, LocalFlags};
 mod bitmap;
 use crate::index::sealed;
@@ -118,25 +120,7 @@ span_type!(
     ExceptionSpan,
     EnvFieldSpan,
     CaptureSpan,
-    LocationSpan,
 );
-
-impl<T> IdxVec<LocId, T> {
-    pub(in crate::engine) fn append_locations(
-        &mut self,
-        values: impl ExactSizeIterator<Item = T>,
-    ) -> LocationSpan {
-        let span = sealed::MintSpan::from_range(self.data.len(), values.len());
-        self.data.extend(values);
-        span
-    }
-}
-
-impl LocationSpan {
-    pub(in crate::engine) fn locations(self) -> impl ExactSizeIterator<Item = LocId> {
-        sealed::MintSpan::range(self).map(sealed::MintIdx::from_usize)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Receiver<T = Ty> {
@@ -278,12 +262,6 @@ impl TyKind {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum LocalStorage {
-    Module(LocId),
-    Activation(u32),
-}
-
 /// HIR rewrites illegal const assignments to throws. Property writes never
 /// rebind the root, even when the value is shared with another activation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,10 +312,9 @@ pub(crate) struct LocalInfo<'h> {
     pub(crate) element: Option<usize>,
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,
-    pub(crate) owner: TemplateId,
+    pub(crate) address: LocalAddress,
     pub(crate) written: &'h perry_hir::types::Type,
     pub(in crate::engine) source: Option<&'h perry_hir::ir::Expr>,
-    pub(crate) storage: LocalStorage,
     pub(crate) flags: LocalFlags,
 }
 
@@ -345,7 +322,9 @@ impl LocalInfo<'_> {
     pub(in crate::engine) fn record_access(&mut self, template: TemplateId, access: LocalAccess) {
         match access {
             LocalAccess::Read(flags) => self.flags.insert(flags),
-            LocalAccess::Assign if self.owner != template => self.rebinding = Rebinding::External,
+            LocalAccess::Assign if self.address.owner != template => {
+                self.rebinding = Rebinding::External
+            }
             LocalAccess::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
             LocalAccess::Assign => {}
         }
@@ -358,11 +337,12 @@ impl LocalInfo<'_> {
     }
 
     pub(crate) fn global(&self) -> bool {
-        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Module(_))
+        self.sharing != Sharing::Direct && matches!(self.address.storage, LocalStorage::Module(_))
     }
 
     pub(crate) fn cell(&self) -> bool {
-        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Activation(_))
+        self.sharing != Sharing::Direct
+            && matches!(self.address.storage, LocalStorage::Activation(_))
     }
 
     pub(crate) fn cell_guard(&self) -> Option<NameId> {
@@ -388,7 +368,7 @@ impl LocalInfo<'_> {
     }
 
     pub(in crate::engine) fn can_change_during_reentry(&self, reader: TemplateId) -> bool {
-        self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
+        self.rebinding == Rebinding::External || self.address.owner != reader && self.reassigned()
     }
 
     pub(in crate::engine) fn annotated(&self) -> bool {

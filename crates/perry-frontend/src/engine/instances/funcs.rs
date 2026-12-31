@@ -16,7 +16,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         let loc = super::super::solve::location(
             owner,
             &self.solved.instances,
-            binding,
+            binding.address,
             self.solved.collapsed_locals[local],
         )?;
         // A throw can prevent every assignment after a hoisted declaration.

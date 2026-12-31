@@ -623,7 +623,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     for &local in self.index.template_captures(step) {
                         let info = self.index.local(local);
-                        if info.owner == self.instances[s.inst].template
+                        if info.address.owner == self.instances[s.inst].template
                             && info.untyped()
                             && info.rebinding == Rebinding::External
                         {

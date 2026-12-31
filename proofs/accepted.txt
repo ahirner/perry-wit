@@ -47,12 +47,6 @@ crates/perry-frontend/src/engine/types/fields.rs: replace Ty::is_nullish_or_neve
 crates/perry-frontend/src/engine/types/fields.rs: replace Ty::is_nullish_or_never -> bool with true #1
 crates/perry-frontend/src/engine/types/fields.rs: replace TypeTable::may_be_absent -> bool with true #1
 crates/perry-frontend/src/engine/types/fields.rs: replace || with && in Ty::is_nullish_or_never #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::filled -> IdxVec<I, U> with Default::default() #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::get -> Option<&T> with None #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::is_empty -> bool with false #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::is_empty -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::len -> usize with 0 #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::len -> usize with 1 #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::map -> IdxVec<I, U> with Default::default() #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::slot -> &mut T with Box::leak(Box::new(Default::default())) #1
 crates/perry-frontend/src/engine/types/idx/form.rs: delete match arm Self::Layout(Layout::Function(Callee::Body(_))) in TyKind::direct #1

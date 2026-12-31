@@ -41,7 +41,8 @@ impl Variables {
         (index, local): (LocalIdx, LocalInfo<'_>),
     ) -> Option<super::Storage> {
         let body = body.map_or(CaptureOwner::None, CaptureOwner::Instance);
-        let location = super::solve::location(body, &self.instances, local, self.collapsed[index])?;
+        let location =
+            super::solve::location(body, &self.instances, local.address, self.collapsed[index])?;
         self.storage.get(&location).copied()
     }
 }
