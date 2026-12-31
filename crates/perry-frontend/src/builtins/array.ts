@@ -77,7 +77,7 @@ function concatSpread<R, A>(result: R, array: A, count: number): number {
 }
 function concatItem<R, V>(result: R, value: V, count: number): number {
   if (matchingArrayLayouts(value)) { return concatSpread(result, value, count); }
-  if ((typeof value === "object" && value !== null) || typeof value === "function") {
+  if (value !== null && (typeof value === "object" || typeof value === "function")) {
     const object: unknown = value;
     const spread = object[Symbol.isConcatSpreadable];
     if (spread === undefined ? Array.isArray(value) : spread) {

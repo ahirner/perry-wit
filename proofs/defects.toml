@@ -92,3 +92,8 @@ defective = 'Self::None'
 file = "crates/perry-frontend/src/engine/types/fields.rs"
 correct = 'with_absences(self, held, Some(Absence::Undefined))'
 defective = 'held'
+
+["an object as an operand never becomes a bigint"]
+file = "crates/perry-frontend/src/engine/types/algebra.rs"
+correct = '_ if self.refers() => true,'
+defective = ''

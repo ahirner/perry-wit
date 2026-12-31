@@ -639,8 +639,10 @@ console.log(below(three, { valueOf: () => 4 }), below({ toString: () => "b" }, {
 let text: any = "9"
 text -= 1
 console.log(text, "9" - "1", text + { toString: () => "!" })
+function count(list, item) { return list.concat(item).length }
+console.log(count([], Math.random() < 2 ? 1 : null))
 "#,
-            "-1 0 2\n-3 -4 bigint\ntrue\ntrue false\n8 8 8!\n",
+            "-1 0 2\n-3 -4 bigint\ntrue\ntrue false\n8 8 8!\n1\n",
         ),
         (
             "class_fields_become_visible_in_initializer_order",

@@ -145,15 +145,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn numeric_result(&mut self, ty: Ty) -> Ty {
-        match ty {
-            Ty::BIGINT | Ty::DYNAMIC | Ty::BOTTOM => ty,
-            _ if self.types.alternatives(ty).contains(&Ty::BIGINT) => {
-                let (present, _) = self.types.strip_nullish(ty);
-                self.types.join(present, Ty::NUMBER)
-            }
-            _ if self.types.may_reference(ty) => Ty::DYNAMIC,
-            _ => Ty::NUMBER,
+        if ty == Ty::BOTTOM {
+            return ty;
         }
+        let adds = false;
+        self.types.operator_result(adds, ty, ty)
     }
 
     /// Whether the root of the heritage of `class` extends a built-in class, or a class that an

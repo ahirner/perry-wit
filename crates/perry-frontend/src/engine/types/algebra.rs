@@ -83,14 +83,13 @@ impl TypeTable {
             && self.becomes(right, ValueClass::BigInt, adds);
         let number = self.becomes(left, ValueClass::Number, adds)
             && self.becomes(right, ValueClass::Number, adds);
+        if !(text || bigint || number) {
+            return Ty::NUMBER;
+        }
         self.union(&[
             if text { Ty::STRING } else { Ty::NEVER },
             if bigint { Ty::BIGINT } else { Ty::NEVER },
-            if number || !(text || bigint) {
-                Ty::NUMBER
-            } else {
-                Ty::NEVER
-            },
+            if number { Ty::NUMBER } else { Ty::NEVER },
         ])
     }
 
@@ -107,11 +106,10 @@ impl TyKind {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.may_become(class, adds)))]
     pub(crate) fn may_become(self, class: ValueClass, adds: bool) -> bool {
         match self.known_class() {
+            _ if self.refers() => true,
             None | Some(ValueClass::Symbol) => false,
             Some(ValueClass::BigInt) => matches!(class, ValueClass::BigInt),
             Some(ValueClass::String) if adds => matches!(class, ValueClass::String),
-            Some(ValueClass::Object) if adds => !matches!(class, ValueClass::BigInt),
-            Some(ValueClass::Function) if adds => !matches!(class, ValueClass::BigInt),
             Some(_) => matches!(class, ValueClass::Number),
         }
     }

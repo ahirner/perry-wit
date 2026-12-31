@@ -166,25 +166,6 @@ impl Binary {
         {
             return types.literal(ctx, format!("{a}{b}"));
         }
-        if operands.contains(&Ty::DYNAMIC)
-            || self.concatenates()
-                && operands.iter().any(|&ty| {
-                    matches!(
-                        types.layout(ty),
-                        Some(Layout::Record(_) | Layout::Dictionary(_))
-                    )
-                })
-        {
-            return if !self.concatenates()
-                && operands
-                    .iter()
-                    .any(|&ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
-            {
-                Ty::NUMBER
-            } else {
-                Ty::DYNAMIC
-            };
-        }
         let [left, right] = operands;
         types.operator_result(self.concatenates(), left, right)
     }

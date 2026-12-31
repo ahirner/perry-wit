@@ -37,6 +37,7 @@ crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::count -> usize with 1 #1
 crates/perry-frontend/src/engine/solve/subscriptions.rs: replace Subscriptions::retain with () #1
 crates/perry-frontend/src/engine/types/algebra.rs: delete match arm TyKind::Caught(thrown) in TypeTable::receivers #1
+crates/perry-frontend/src/engine/types/algebra.rs: replace && with || in TypeTable::operator_result #3
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::can_be_thrown_as_is -> bool with true #1
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::converts_to_text -> bool with false #1
 crates/perry-frontend/src/engine/types/algebra.rs: replace TypeTable::receivers -> Option<Ty> with None #1
