@@ -105,5 +105,5 @@ macro_rules! value_types {
 }
 
 mod catalog;
-pub use catalog::ValueKind;
+pub use catalog::{CloneMethod, ValueKind};
 catalog::catalog!(value_types);

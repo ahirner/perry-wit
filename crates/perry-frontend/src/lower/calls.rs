@@ -715,35 +715,42 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
             );
         }
-        if perry_mir::typed::<ArrayType>(ctx, ty).is_some() {
-            return Ok(self
-                .mir
-                .emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx));
-        }
-        if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
-            let copy = self
-                .copy_record(ctx, value, record, Self::fit)?
-                .ok_or_else(|| internal!("record cannot be copied to its own layout"))?;
-            if record.deref(ctx).kind() == RecordKind::Object {
-                self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
-            }
-            return Ok(copy);
-        }
+        use perry_mir::CloneMethod;
         let kind = kind(ctx, value)?;
-        if let Some(ops) = perry_mir::TypedArrayOps::of(kind) {
-            let start = self.mir.number(ctx, 0.0);
-            let end = self.intrinsic(ctx, ops.length, vec![value]);
-            let copied = self.optional(ctx, end);
-            return Ok(self.intrinsic(ctx, ops.range, vec![value, start, end, copied]));
-        }
-        Ok(match kind {
-            Kind::Date => {
+        let copy = match kind.clone_method(perry_mir::TypedArrayOps::of(kind)) {
+            CloneMethod::Retain => value,
+            CloneMethod::Array => self
+                .mir
+                .emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx),
+            CloneMethod::Record => {
+                let record = perry_mir::typed::<RecordType>(ctx, ty)
+                    .ok_or_else(|| internal!("expected record layout for a copy"))?;
+                let copy = self
+                    .copy_record(ctx, value, record, Self::fit)?
+                    .ok_or_else(|| internal!("record cannot be copied to its own layout"))?;
+                if record.deref(ctx).kind() == RecordKind::Object {
+                    self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
+                }
+                copy
+            }
+            CloneMethod::View(ops) => {
+                let start = self.mir.number(ctx, 0.0);
+                let end = self.intrinsic(ctx, ops.length, vec![value]);
+                let copied = self.optional(ctx, end);
+                self.intrinsic(ctx, ops.range, vec![value, start, end, copied])
+            }
+            CloneMethod::Date => {
                 let time = self.intrinsic(ctx, Intrinsic::DateTime, vec![value]);
                 self.intrinsic(ctx, Intrinsic::DateFromTime, vec![time])
             }
-            Kind::Regex => self.intrinsic(ctx, Intrinsic::RegexClone, vec![value]),
-            _ => value,
-        })
+            CloneMethod::Regex => self.intrinsic(ctx, Intrinsic::RegexClone, vec![value]),
+            CloneMethod::Graph => {
+                let value = self.box_json(ctx, value)?;
+                self.runtime_call(ctx, perry_input::services::Runtime::CloneData, &[value])?
+                    .ok_or_else(|| internal!("missing graph copy for a structured clone"))?
+            }
+        };
+        Ok(copy)
     }
 
     pub(super) fn static_call(

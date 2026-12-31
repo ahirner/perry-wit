@@ -48,7 +48,7 @@ checked! {
 checked!(@ [] bindings "../crates/perry-frontend/src/engine/types/idx/bindings.rs");
 checked!(@ [] events "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(@ [] json "../runtime/abi/src/json/tags.rs");
-checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs");
+checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs", "catalog.rs");
 #[verifier::loop_isolation(false)]
 mod dense {
     use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};

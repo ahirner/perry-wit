@@ -3,6 +3,22 @@ use crate::node_oracle::assert_numbers;
 use anyhow::Context;
 
 #[test]
+fn cloned_union_members_have_independent_storage() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(flag: number): number {
+    const source: {x: number} | Date = flag ? {x: 1} : new Date(0);
+    if (source instanceof Date) return 0;
+    const copy = structuredClone(source);
+    copy.x = 7;
+    return source.x;
+}
+"#,
+        &[("run", &[1.], 1.), ("run", &[0.], 0.)],
+    )
+}
+
+#[test]
 fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow::Result<()> {
     assert_numbers(
         include_str!("../fixtures/observations/delegation.ts"),

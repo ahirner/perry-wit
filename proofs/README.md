@@ -44,6 +44,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | [Optional values](carrier.rs) | R2 | A carrier has room for each absence that can occur. Selected cases agree on the present type. | The caller supplies the cases. |
 | [Record projections](record.rs) | R3 | A plan reads the matching name or tuple position from the supplied record, preserving both type handles. For distinct names a refusal requires a width mismatch, an extra JSON source field or a missing required field. Boundary projections allow extra source fields. | MIR supplies the record, field names, handles and a stable absence query. The recursive conversions, field loads and stores remain unchecked. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R2 | Null survives serialization. Undefined is left out of objects and becomes null in arrays. | The codec that runs the plan is outside the proof. |
+| [Structured clone](catalog.rs) | Open | Only scalars may be returned unchanged. An opaque union can still retain the source. | The MIR supplies the carrier and typed-array operations. |
 | [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) and [helpers](implementations.rs) | R2 | An operation converts an operand itself only if the program cannot define how. All calls to a specialized helper link one function. | MIR supplies the kinds, the linker the calls. |
 
 ## Propagation
