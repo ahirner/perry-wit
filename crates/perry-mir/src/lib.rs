@@ -120,7 +120,7 @@ pub use facts::{
 };
 pub use foreign::{ForeignOp, Phase, ResourceAction, ResourceOp};
 pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
-pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
+pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp, record_type};
 pub use integers::BigIntConstOp;
 pub use intrinsics::{
     AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
@@ -146,7 +146,7 @@ pub use perry_abi::layout::exception::error_statuses;
 pub use perry_abi::layout::numeric::{Integer, Interval};
 pub use perry_abi::layout::range::{Operator, Range};
 use pliron_control::functions;
-pub use record::{ProjectedField, Projection};
+pub use record::{ProjectedField, Projection, RecordSlot};
 pub use walk::{block_operations, function_values, operations, reachable_functions};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

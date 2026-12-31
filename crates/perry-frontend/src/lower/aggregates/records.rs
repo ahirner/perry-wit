@@ -3,6 +3,7 @@ use super::*;
 use crate::engine::decisions::SiteResolution;
 use crate::engine::types::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, InstanceId, TemplateId};
+use perry_mir::RecordSlot;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// A function object of `kind` for a boxed arm (`std_json_closure`); a generator function's
@@ -356,54 +357,36 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Some(from) = perry_mir::typed::<RecordType>(self.ctx, source.get_type(self.ctx)) else {
             return Ok(None);
         };
-        let plan = {
-            let (src, dst) = (from.deref(self.ctx), record.deref(self.ctx));
-            let projection = if src.is_tuple() || dst.is_tuple() {
-                if src.kind() != dst.kind() {
-                    return Ok(None);
-                }
-                perry_mir::Projection::Tuple
-            } else {
-                perry_mir::Projection::Boundary
-            };
-            projection.project(
-                src.fields().to_diag(self.ctx)?,
-                dst.fields().to_diag(self.ctx)?,
-                from,
-                |ty| absence(self.ctx, ty),
-            )
-        };
-        let Some(plan) = plan else {
+        let Some(plan) =
+            perry_mir::project_record(self.ctx, from, record, perry_mir::Projection::Boundary)
+                .to_diag(self.ctx)?
+        else {
             return Ok(None);
         };
         let mut values = Vec::with_capacity(plan.len());
         for (i, slot) in plan.into_iter().enumerate() {
-            let Some(slot) = slot else {
-                let ty = record.deref(self.ctx).fields().to_diag(self.ctx)?[i].1;
-                values.push(match absence(self.ctx, ty) {
-                    Some(Absence::Null) => self.absent_literal(Absent::Null, Some(ty))?,
-                    _ => self
-                        .mir
-                        .emit_value(OmittedOp::with_type(self.ctx, ty), self.ctx),
-                });
-                continue;
+            let field = match slot {
+                RecordSlot::Copy(field) => field,
+                RecordSlot::Missing(marker) => {
+                    let ty = record.deref(self.ctx).fields().to_diag(self.ctx)?[i].1;
+                    values.push(self.absent_literal(marker, Some(ty))?);
+                    continue;
+                }
             };
-            let (owner, position) = slot.source;
-            let ty = slot.types.1;
-            let name = owner.deref(self.ctx).fields().to_diag(self.ctx)?[position]
-                .0
-                .clone();
-            let field = self.record_field(source, &name)?;
+            let ty = field.types.1;
+            let load = FieldGetOp::indexed(self.ctx, source, field.source.1).to_diag(self.ctx)?;
+            let field = self.field_read(load)?;
             let value = if admits_undefined(self.ctx, field.get_type(self.ctx))
                 && admits_undefined(self.ctx, ty)
             {
-                let present = FieldPresentOp::new(self.ctx, source, name).to_diag(self.ctx)?;
+                let present = FieldPresentOp::new(self.ctx, source, load.field(self.ctx))
+                    .to_diag(self.ctx)?;
                 let present = self.mir.emit_value(present, self.ctx);
                 self.choose(
                     ty,
                     present,
                     |b| copy_field(b, field, ty),
-                    |b| Ok(b.mir.emit_value(OmittedOp::with_type(b.ctx, ty), b.ctx)),
+                    |b| b.absent_literal(Absent::Omitted, Some(ty)),
                 )?
             } else {
                 copy_field(self, field, ty)?

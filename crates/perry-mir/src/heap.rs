@@ -23,7 +23,7 @@ use pliron::{
 };
 use pliron_control::op_schema;
 
-fn record(ctx: &Context, reference: Value) -> Result<std::cell::Ref<'_, RecordType>> {
+pub fn record_type(ctx: &Context, reference: Value) -> Result<std::cell::Ref<'_, RecordType>> {
     Ok(TypedHandle::<RecordType>::from_handle(reference.get_type(ctx), ctx)?.deref(ctx))
 }
 
@@ -63,7 +63,7 @@ op_schema! {
     attribute(tier: Tier, perry_tier: Tier, get_attr_perry_tier, set_attr_perry_tier) = Tier::Unassigned;
     prepare(this) {
         let result = this.get_result(ctx);
-        let record = record(ctx, result)?;
+        let record = record_type(ctx, result)?;
         let (ty, fields) = (result.get_type(ctx), record.fields()?);
         let order = this.get_attr_perry_field_order(ctx);
     }
@@ -84,7 +84,7 @@ impl AllocOp {
 
 /// The record type of `reference` and the type of its `field`, or a verification error.
 fn field_type(ctx: &Context, reference: Value, field: &str) -> Result<TypeHandle> {
-    let record = record(ctx, reference)?;
+    let record = record_type(ctx, reference)?;
     match record.field(field) {
         Some((_, ty)) => Ok(ty),
         None => verify_err_noloc!("record {} has no field {field}", record.name()),
@@ -103,6 +103,16 @@ op_schema! {
     attribute(field: String, perry_get_field: StringAttr, get_attr_perry_get_field, set_attr_perry_get_field) = StringAttr::new(field);
     prepare(_this) { let field = field.as_str(); }
     result(ctx, reference: Value, field: &str): TypeHandle = field_type(ctx, reference, field);
+}
+
+impl FieldGetOp {
+    pub fn indexed(ctx: &mut Context, reference: Value, slot: usize) -> Result<Self> {
+        let (name, ty) = match record_type(ctx, reference)?.fields()?.get(slot) {
+            Some(field) => field.clone(),
+            None => verify_err_noloc!("missing record slot {slot}")?,
+        };
+        Self::with_type(ctx, reference, name, ty)
+    }
 }
 
 op_schema! {

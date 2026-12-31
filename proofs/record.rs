@@ -1,6 +1,6 @@
 verus! {
 type Fields = Seq<(String, TypeHandle)>;
-type Slots = Seq<Option<ProjectedField>>;
+type Slots = Seq<RecordSlot>;
 spec fn distinct(s: Fields) -> bool {
     forall |i:int, j:int| 0 <= i < j < s.len() ==> #[trigger] s[i].0@ != #[trigger] s[j].0@
 }
@@ -14,35 +14,26 @@ spec fn copied(m: Projection, a: Fields, b: Fields, r: TypedHandle<RecordType>, 
     &&& v.len() == b.len()
     &&& forall |i:int| #![trigger a[i]] 0 <= i < n && (m is Json || m is Tuple || found(m,b,a,i,b.len() as int)) ==>
         exists |j:int| #![trigger b[j]] 0 <= j < b.len() && maps(m,a,b,i,j)
-            && v[j] == Some(ProjectedField { types:(a[i].1,b[j].1), source:(r,i as usize) })
-    &&& forall |j:int| 0 <= j < b.len() && (#[trigger] v[j]).is_some() ==>
+            && v[j] == RecordSlot::Copy(ProjectedField { types:(a[i].1,b[j].1), source:(r,i as usize) })
+    &&& forall |j:int| 0 <= j < b.len() && (#[trigger] v[j]) is Copy ==>
         exists |i:int| #![trigger a[i]] 0 <= i < n && maps(m,a,b,i,j)
-            && v[j] == Some(ProjectedField { types:(a[i].1,b[j].1), source:(r,i as usize) })
+            && v[j] == RecordSlot::Copy(ProjectedField { types:(a[i].1,b[j].1), source:(r,i as usize) })
 }
-#[verifier::prophetic]
-pub closed spec fn stable<F: Fn(TypeHandle) -> Option<Absence>>(f: F, b: Fields) -> bool {
-    forall |i:int| 0 <= i < b.len() ==> {
-        let t = (#[trigger] b[i]).1;
-        f.requires((t,)) && forall |x, y| #[trigger] f.ensures((t,), x) && #[trigger] f.ensures((t,), y) ==> x == y
-    }
+spec fn missing(m: Projection, s: Option<Absence>) -> Option<RecordSlot> {
+    if crate::absence::holds(s, Absent::Omitted) { Some(RecordSlot::Missing(Absent::Omitted)) }
+    else if m is Boundary && crate::absence::holds(s, Absent::Null) { Some(RecordSlot::Missing(Absent::Null)) }
+    else { None }
 }
-#[verifier::prophetic]
-spec fn accepts<F: Fn(TypeHandle) -> Option<Absence>>(m: Projection, f: F, t: TypeHandle, ok: bool) -> bool {
-    &&& exists |s| #[trigger] f.ensures((t,), s)
-    &&& forall |s| #[trigger] f.ensures((t,), s) ==> ok == (s is Some && (m is Boundary || crate::absence::holds(s, Absent::Undefined)))
+spec fn optional(m: Projection, v: Slots, n: int, states: Seq<Option<Absence>>) -> bool {
+    forall |j:int| 0 <= j < n && !(#[trigger] v[j] is Copy) ==> missing(m,states[j]) == Some(v[j])
 }
-#[verifier::prophetic]
-spec fn optional<F: Fn(TypeHandle) -> Option<Absence>>(m: Projection, v: Slots, b: Fields, n: int, f: F) -> bool {
-    forall |j:int| 0 <= j < n && (#[trigger] v[j]).is_none() ==> accepts(m,f,b[j].1,true)
-}
-#[verifier::prophetic]
-pub closed spec fn matches_fields<F: Fn(TypeHandle) -> Option<Absence>>(m: Projection, a: Fields, b: Fields, r: TypedHandle<RecordType>, absence: F, out: Option<Vec<Option<ProjectedField>>>) -> bool {
+pub closed spec fn matches_fields(m: Projection, a: Fields, b: Fields, r: TypedHandle<RecordType>, states: Seq<Option<Absence>>, out: Option<Vec<RecordSlot>>) -> bool {
     let n = a.len() as int;
     let width = m is Tuple && n != b.len();
     match out {
-        Some(v) => !width && copied(m,a,b,r,v@,n) && optional(m,v@,b,b.len() as int,absence),
+        Some(v) => !width && copied(m,a,b,r,v@,n) && optional(m,v@,b.len() as int,states),
         None => !distinct(a) || !distinct(b) || width || m is Json && (exists |i:int| #![trigger a[i]] 0 <= i < n && !found(m,b,a,i,b.len() as int))
-            || exists |j:int| #![trigger b[j]] 0 <= j < b.len() && !found(m,a,b,j,n) && accepts(m,absence,b[j].1,false),
+            || exists |j:int| #![trigger states[j]] 0 <= j < b.len() && !found(m,a,b,j,n) && missing(m,states[j]) is None,
     }
 }
 }

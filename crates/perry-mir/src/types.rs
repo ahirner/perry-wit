@@ -167,6 +167,28 @@ enum RecordErr {
     InvalidVariant,
 }
 
+pub fn project_record(
+    ctx: &Context,
+    from: TypedHandle<RecordType>,
+    to: TypedHandle<RecordType>,
+    mut policy: crate::Projection,
+) -> Result<Option<Vec<crate::RecordSlot>>> {
+    let (src, dst) = (from.deref(ctx), to.deref(ctx));
+    if src.is_tuple() || dst.is_tuple() {
+        policy = crate::Projection::Tuple;
+    }
+    if policy != crate::Projection::Boundary && src.kind() != dst.kind() {
+        return Ok(None);
+    }
+    let fields = dst.fields()?;
+    Ok(policy.project(
+        src.fields()?,
+        fields,
+        from,
+        fields.iter().map(|f| absence(ctx, f.1)),
+    ))
+}
+
 impl RecordType {
     /// Get or create the record `name`. Supplying `fields` defines an opaque record, and
     /// supplying different fields for an existing definition returns an error.

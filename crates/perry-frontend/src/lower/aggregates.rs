@@ -77,17 +77,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn capture_field(&mut self, value: Value, slot: usize) -> Result<Value> {
-        let record = perry_mir::typed::<RecordType>(self.ctx, value.get_type(self.ctx))
-            .ok_or_else(|| internal!("expected a capture record"))?;
-        let name = record
-            .deref(self.ctx)
-            .fields()
-            .to_diag(self.ctx)?
-            .get(slot)
-            .ok_or_else(|| internal!("missing capture slot {slot}"))?
-            .0
-            .clone();
-        let op = FieldGetOp::new(self.ctx, value, name).to_diag(self.ctx)?;
+        let op = FieldGetOp::indexed(self.ctx, value, slot).to_diag(self.ctx)?;
         self.field_read(op)
     }
 

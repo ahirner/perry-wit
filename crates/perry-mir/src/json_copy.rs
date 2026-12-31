@@ -124,22 +124,17 @@ impl JsonCopyPlan {
         let mut depth = 1;
         match (source, target) {
             (Record(from), Record(to)) => {
-                let (src, dst) = (from.deref(ctx), to.deref(ctx));
-                let (source_fields, target_fields) = (src.fields().ok()?, dst.fields().ok()?);
-                if src.kind() != dst.kind() {
-                    return None;
-                }
                 self.has_records = true;
-                let projection = if src.is_tuple() {
+                if from.deref(ctx).is_tuple() {
                     position = COPY_ELEMENT;
-                    Projection::Tuple
-                } else {
-                    Projection::Json
-                };
-                slots = projection
-                    .project(source_fields, target_fields, from, |ty| absence(ctx, ty))?
+                }
+                slots = crate::project_record(ctx, from, to, Projection::Json)
+                    .ok()??
                     .into_iter()
-                    .map(|slot| slot.map(CopySlot::Field))
+                    .map(|slot| match slot {
+                        crate::RecordSlot::Copy(field) => Some(CopySlot::Field(field)),
+                        crate::RecordSlot::Missing(_) => None,
+                    })
                     .collect();
             }
             (Array(s), Array(t)) => {

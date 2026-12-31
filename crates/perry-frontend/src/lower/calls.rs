@@ -466,15 +466,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::AppendTextFields(headers, source) => {
                     let headers = self.expression(headers)?;
                     let source = self.expression(source)?;
-                    let record =
-                        perry_mir::typed::<RecordType>(self.ctx, source.get_type(self.ctx))
-                            .ok_or_else(|| internal!("text fields need a record"))?;
-                    let names: Vec<_> = (record.deref(self.ctx).fields().to_diag(self.ctx)?.iter())
-                        .map(|(name, _)| name.clone())
-                        .collect();
-                    for name in names {
-                        let value = self.record_field(source, &name)?;
-                        let name = self.mir.string(self.ctx, &name);
+                    let width = perry_mir::record_type(self.ctx, source)
+                        .to_diag(self.ctx)?
+                        .fields()
+                        .to_diag(self.ctx)?
+                        .len();
+                    for i in 0..width {
+                        let load = FieldGetOp::indexed(self.ctx, source, i).to_diag(self.ctx)?;
+                        let value = self.field_read(load)?;
+                        let name = self.mir.string(self.ctx, &load.field(self.ctx));
                         let operands = vec![headers, name, value];
                         self.intrinsic_void(VoidIntrinsic::HeadersAppend, operands);
                     }
