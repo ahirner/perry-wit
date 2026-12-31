@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# scripts/check.sh [proofs|mutants|suites|upstream|test262]...
-# Runs the named stages, or all except test262, which takes one machine hours.
+# scripts/check.sh [proofs|mutants|suites|upstream]...
+# Runs the named stages, or the ones that CI runs from the fastest to the slowest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -51,18 +51,6 @@ upstream() {
     npm ci --prefix tests/upstream/zod --ignore-scripts --no-audit --no-fund
     node --frozen-intrinsics tests/upstream/zod/run.mjs
 UPSTREAM
-}
-
-test262() {
-  release_compiler
-  checkout test262 tc39/test262 6eace5bb56f720c62bfdbd0c20dc11d9739e4deb
-  nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 -c bash -euo pipefail <<'TEST262'
-    run=(node tests/upstream/test262/run.mjs target/upstream/test262 --shard "${SHARD:-0/1}")
-    status=0
-    "${run[@]}" || status=$?
-    "${run[@]}" --known-failures
-    exit "$status"
-TEST262
 }
 
 if (( $# == 0 )); then set -- proofs mutants suites upstream; fi

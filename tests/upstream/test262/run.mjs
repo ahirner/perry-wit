@@ -1,103 +1,143 @@
-// node tests/upstream/test262/run.mjs CHECKOUT [--known-failures] [--shard I/N] [--jobs N] [PATH PREFIX...]
-import { execFile } from "node:child_process"
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+// node --frozen-intrinsics run.mjs CHECKOUT --report FILE [--shard I/N] [--jobs N] [PATH PREFIX...]
+import { execFile, execFileSync } from "node:child_process"
+import { once } from "node:events"
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { join } from "node:path"
+import { text } from "node:stream/consumers"
 import { fileURLToPath } from "node:url"
-import { parseArgs, promisify } from "node:util"
+import { parseArgs } from "node:util"
+import { Worker } from "node:worker_threads"
+import { Suite } from "./suite.mjs"
 
-const { values: options, positionals: [suite, ...prefixes] } = parseArgs({
+const { values: options, positionals: [checkout, ...prefixes] } = parseArgs({
   allowPositionals: true,
   options: {
+    report: { type: "string" },
     shard: { type: "string", default: "0/1" },
-    "known-failures": { type: "boolean", default: false },
     jobs: { type: "string", default: String(availableParallelism()) },
   },
 })
-if (!suite) throw new Error("Supply a tc39/test262 checkout")
-const checkout = resolve(suite)
-const here = path => fileURLToPath(new URL(path, import.meta.url))
-const compiler = process.env.PERRY_WIT || "perry-wit"
-const wasmtime = process.env.WASMTIME || "wasmtime"
-const lines = path => readFileSync(path, "utf8").split("\n").filter(Boolean)
-const harness = readFileSync(here("harness.js"), "utf8")
-const include = name => readFileSync(join(checkout, "harness", name), "utf8")
-const run = (program, args, cwd) => promisify(execFile)(program, args, { cwd, timeout: 60_000 })
-  .then(result => ({ code: 0, ...result }), error => error)
+if (!checkout || !options.report) throw new Error("Supply a tc39/test262 checkout and --report FILE")
+if (!Object.isFrozen(Array.prototype)) throw new Error("Run Node.js with --frozen-intrinsics")
 
-const COMPILE_ERRORS = {
-  parse: /error\[parse-error\]/,
-  resolution: /error\[(unresolved-module|unknown-export|ambiguous-export|cyclic-import|parse-error)\]/,
+const COMPILER = process.env.PERRY_WIT || "perry-wit"
+const WORLD = fileURLToPath(new URL(".", import.meta.url))
+const SECONDS = 1000
+const LIMITS = { node: 10 * SECONDS, compile: 60 * SECONDS, component: 20 * SECONDS }
+const RUNS_PER_WORKER = 100
+const COMPLETE = "Test262:AsyncTestComplete"
+const EARLY_ERRORS = {
+  parse: ["parse-error"],
+  resolution: ["parse-error", "unresolved-module", "unknown-export", "ambiguous-export", "cyclic-import"],
 }
 
-function metadata(source) {
-  const text = /\/\*---([\s\S]*?)---\*\//.exec(source)?.[1] ?? ""
-  const list = key => (new RegExp(`^${key}:\\s*(\\[[^\\]]*\\]|(?:\\n[ \\t]+-.*)+)`, "m").exec(text)?.[1] ?? "").match(/[\w./-]*\w/g) ?? []
-  const negative = /^negative:\s*\n((?:[ \t]+.*\n?)+)/m.exec(text)?.[1]
-  return {
-    flags: list("flags"),
-    includes: list("includes"),
-    phase: /phase:\s*(\w+)/.exec(negative)?.[1],
-    type: /type:\s*(\w+)/.exec(negative)?.[1],
+const within = (limit, promise) => new Promise((settle, fail) => {
+  const timer = setTimeout(settle, limit, null)
+  promise.then(settle, fail).finally(() => clearTimeout(timer))
+})
+
+async function passesInNode({ file, module, async, negative }) {
+  const worker = new Worker(new URL("node.mjs", import.meta.url), { workerData: { file, module, negative }, stdout: true, stderr: true })
+  const output = text(worker.stdout)
+  const failed = once(worker, "error").then(() => false)
+  const code = await within(LIMITS.node, Promise.race([failed, once(worker, "exit").then(([code]) => code === 0)]))
+  await worker.terminate()
+  return code === true && (!async || (await output).includes(COMPLETE))
+}
+
+/** Either the size of the component or how the compiler rejected the program. */
+const compile = (file, component) => new Promise((settle, fail) => {
+  execFile(COMPILER, [file, "--wit", WORLD, "-o", component], { timeout: LIMITS.compile }, (error, _, stderr) => {
+    const code = /error\[([\w-]+)\]/.exec(stderr)?.[1]
+    if (error?.syscall || code === "io") fail(new Error(stderr || error.message))
+    else if (error) settle({ rejected: { timeout: error.killed, code, message: stderr } })
+    else settle({ wasm_bytes: statSync(component).size })
+  })
+})
+
+/** Runs components one after the other and replaces a worker that hangs, crashes or has grown. */
+class Runner {
+  #worker = null
+  #runs = 0
+
+  async run(component) {
+    this.#worker ??= new Worker(new URL("component.mjs", import.meta.url), { stderr: true })
+    const worker = this.#worker
+    const settled = Promise.race([
+      once(worker, "message").then(([result]) => result, error => ({ stdout: "", error: String(error) })),
+      once(worker, "exit").then(([code]) => ({ stdout: "", error: `the process exited with ${code}` })),
+    ])
+    worker.postMessage(component)
+    const result = await within(LIMITS.component, settled)
+    const crashed = result === null || worker.threadId === -1
+    if (crashed || ++this.#runs % RUNS_PER_WORKER === 0) await this.close()
+    return result
+  }
+
+  async close() {
+    await this.#worker?.terminate()
+    this.#worker = null
   }
 }
 
-async function failure(path) {
-  const file = join(checkout, "test", path)
-  const source = readFileSync(file, "utf8")
-  const { flags, includes, phase, type } = metadata(source)
-  const work = mkdtempSync(join(tmpdir(), "perry-test262-"))
-  try {
-    if (flags.includes("module") || /(?:from|import)\s*\(?\s*['"]\./.test(source)) {
-      for (const name of readdirSync(dirname(file))) if (name !== "case.js") symlinkSync(join(dirname(file), name), join(work, name))
-    }
-    writeFileSync(join(work, "case.js"), flags.includes("raw") ? source : [
-      flags.includes("onlyStrict") ? '"use strict";' : "",
-      harness,
-      ...[...(flags.includes("async") ? ["doneprintHandle.js"] : []), ...includes].map(include),
-      source,
-    ].join("\n"))
-    const built = await run(compiler, ["--wit", here("."), "-o", "case.wasm", "case.js"], work)
-    if (built.code !== 0) return COMPILE_ERRORS[phase]?.test(built.stderr) ? null : built.killed ? "compiler timeout" : built.stderr
-    if (phase in COMPILE_ERRORS) return `compiled despite a ${phase} error`
-    const ran = await run(wasmtime, ["run", "-C", "cache=n", "-O", "opt-level=0", "-S", "p3=y", "-W", "component-model-async=y", "-W", "fuel=100000000000", "case.wasm"], work)
-    if (phase === "runtime") return ran.code !== 0 && ran.stderr.includes(`Uncaught ${type}:`) ? null : `expected ${type}`
-    if (ran.code !== 0) return ran.killed ? "timeout" : ran.stderr
-    return flags.includes("async") && !ran.stdout.includes("Test262:AsyncTestComplete") ? ran.stdout : null
-  } finally {
-    rmSync(work, { recursive: true, force: true })
+/** The outcome of a case and its reason. A pass has a reason if the diagnostic does not match the error. */
+async function judge({ async, negative }, rejected, run) {
+  if (rejected?.timeout) return ["timeout", "compiler"]
+  const expected = EARLY_ERRORS[negative?.phase]
+  if (expected) {
+    if (!rejected) return ["missed_error", `compiles despite a ${negative.type}`]
+    if (!rejected.code || rejected.code === "internal") return ["compile_fail", rejected.message]
+    return expected.includes(rejected.code) ? ["pass"] : ["pass", rejected.message]
   }
+  if (rejected) return ["compile_fail", rejected.message]
+  const ran = await run()
+  if (!ran) return ["timeout", "component"]
+  if (negative) return ran.error?.startsWith("Uncaught") ? ["pass"] : ["runtime_fail", ran.error ?? `completes despite a ${negative.type}`]
+  if (ran.error) return ["runtime_fail", ran.error]
+  return async && !ran.stdout.includes(COMPLETE) ? ["runtime_fail", ran.stdout] : ["pass"]
 }
 
-const parents = path => [...path.matchAll(/\//g)].map(({ index }) => path.slice(0, index + 1))
-const cases = readdirSync(join(checkout, "test"), { recursive: true })
-  .filter(path => path.endsWith(".js") && !path.includes("_FIXTURE")).sort()
-const known = new Set(lines(here("failing.txt")))
-const failing = new Set(cases.filter(path => known.has(path) || parents(path).some(directory => known.has(directory))))
-
-function collapse(paths) {
-  const mixed = new Set(cases.filter(path => !paths.has(path)).flatMap(parents))
-  return [...new Set([...paths].map(path => parents(path).find(directory => !mixed.has(directory)) ?? path))].sort()
-}
-
+const suite = new Suite(checkout)
 const [shard, shards] = options.shard.split("/").map(Number)
-const selected = cases
-  .filter(path => failing.has(path) === options["known-failures"])
+const selected = suite.cases
   .filter(path => prefixes.length === 0 || prefixes.some(prefix => path.startsWith(prefix)))
   .filter((_, index) => index % shards === shard)
-const lost = []
-let passed = 0
-const queue = selected.values()
-await Promise.all(Array.from({ length: Number(options.jobs) }, async () => {
+const work = mkdtempSync(join(tmpdir(), "perry-test262-"))
+const judged = []
+let notApplicable = 0
+
+async function judgeAll(queue, id) {
+  const runner = new Runner(), component = join(work, `${id}.wasm`)
   for (const path of queue) {
-    const reason = await failure(path)
-    if (reason === null) {
-      passed++
-      if (failing.delete(path)) console.log(`gained ${path}`)
-    } else if (!failing.has(path)) lost.push(`${path}: ${reason.trim().split("\n")[0]}`)
+    const program = suite.program(path, work)
+    if (!program || !(await passesInNode(program))) {
+      notApplicable++
+      continue
+    }
+    const { rejected, wasm_bytes } = await compile(program.file, component)
+    const [outcome, message = ""] = await judge(program, rejected, () => runner.run(component))
+    const reason = message.trim().split("\n")[0].replaceAll(work, "").slice(0, 200)
+    judged.push({ case: path, outcome, reason, wasm_bytes })
+    if (outcome === "pass" && reason) console.error(`mismatch ${path}: ${reason}`)
   }
+  await runner.close()
+}
+
+try {
+  suite.prepare(work)
+  const queue = selected.values()
+  await Promise.all(Array.from({ length: Number(options.jobs) }, (_, id) => judgeAll(queue, id)))
+} finally {
+  rmSync(work, { recursive: true, force: true })
+}
+if (judged.length === 0) throw new Error("No case applies")
+writeFileSync(options.report, JSON.stringify({
+  test262_pinned: execFileSync("git", ["-C", checkout, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  node_runtime: process.version,
+  shard: options.shard,
+  not_applicable: notApplicable,
+  judged,
 }))
-console.log(`${passed} of ${selected.length} selected cases pass`)
-for (const line of lost.sort()) console.error(`lost ${line}`)
-process.exitCode = Number(lost.length > 0)
-if (options["known-failures"]) writeFileSync(here("failing.txt"), collapse(failing).join("\n") + "\n")
+const passed = judged.filter(({ outcome }) => outcome === "pass").length
+console.log(`${passed} of ${judged.length} cases pass, ${notApplicable} do not apply`)

@@ -37,8 +37,8 @@ export function verifyToken(header: string): string {
 ```
 
 ```sh
-perry-wit gen-types --wit wit --world auth-filter --entry src/index.ts -o .perry/types
-perry-wit src/index.ts --wit wit --world auth-filter -o dist/auth.wasm
+perry-wit gen-types --entry src/index.ts -o .perry/types
+perry-wit src/index.ts -o dist/auth.wasm  # reads ./wit; several worlds need --world
 wasmtime run -C cache=n -S p3=y -W component-model-async=y --invoke 'verify-token("Bearer tok_live_98a")' dist/auth.wasm
 ```
 
@@ -49,7 +49,7 @@ The handbook's Authoring chapter covers commands, HTTP handlers and the project 
 Enter the pinned development shell with `direnv allow` or `nix develop`.
 It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT_PATH` to the WASI 0.3 packages, and shares runtime builds through `PERRY_RUNTIME_TARGET_DIR`.
 
-`scripts/check.sh` runs what CI runs, from the fastest stage to the slowest. Name stages to run only those. `test262` runs only by name, because it takes hours on one machine.
+`scripts/check.sh` runs what CI runs, from the fastest stage to the slowest. Name stages to run only those.
 
 | Stage | Checks |
 | :--- | :--- |
@@ -57,7 +57,6 @@ It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT
 | `mutants` | Defects that the proofs must reject |
 | `suites` | Clippy, compiler and runtime tests, benchmark record and conformance contracts |
 | `upstream` | jq-ts and Zod test suites against the release compiler |
-| `test262` | Every Test262 case. Fails if one outside `tests/upstream/test262/failing.txt` is lost, and drops gained ones from that list. `SHARD=0/16` selects a sixteenth. |
 
 Narrower commands while editing:
 
@@ -70,8 +69,6 @@ nix flake check                                            # formatting, package
 
 `PERRY_EXPECT_BENCH=1 cargo test --test benchmark` rewrites `tests/benchmark.json`. Commit it together with the change that moves the numbers on purpose. Sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying.
 
-`node tests/upstream/test262/run.mjs CHECKOUT --known-failures` runs the listed cases and removes those that pass from the list.
-
 ### Flake outputs
 
 ```sh
@@ -82,10 +79,16 @@ nix build .#template-component  # starter template component
 nix build .#example-merge-task  # reference component
 ```
 
+### Upstream tests
+
+- **[Test262](https://github.com/tc39/test262)** is the official ECMAScript test suite. Its cases run as compiled components in Node.js, and their results are [compared](docs/src/conformance.md#test262) with an inventory of known failures.
+- **[jq-ts](https://github.com/gabrielbryk/jq-ts)** is a jq implementation in TypeScript. Its own tests run against the library compiled to a component.
+- **[Zod](https://github.com/colinhacks/zod)** validates data against schemas. Components with bundled Zod schemas must return the same results as Node.js for valid and invalid input.
+
 ### Upstream benchmarks
 
-Compare Node and Wasmtime on Perry’s `compare.sh --full` suite and its separate `benchmarks/privargs/effect.ts` Schema driver from the revision pinned in `Cargo.lock`. Nix bundles the driver and a smaller `effect/Equivalence` workload against the same pinned npm package.
-Both Effect drivers compile to WASI components. The runner compares their output with Node and checks the expected counts on every sample.
+Compare Node and Wasmtime on Perry’s `compare.sh --full` suite, its separate `benchmarks/privargs/effect.ts` Schema driver, and a smaller `effect/Equivalence` workload.
+
 `artifacts/bench-perry/` contains a correctness and performance table, peak memory measurements, and per-workload diagnostics.
 
 ```sh
@@ -99,8 +102,12 @@ Human and AI contributors are welcome. As [Heinz von Foerster](https://de.wikipe
 
 Register every new capability contract, input domain and boundary diagnostic in `perry-conformance`.
 
-Releases: (1) Push a `release/X.Y.Z` branch from the latest `main`. (2) Merge the generated PR.
-(3) Check out the merged bump. (4) Run `git tag vX.Y.Z`, then `git push origin tag vX.Y.Z` to publish.
-The tag workflow uploads the release assets to GitHub and publishes the same SDK tarball to npm.
+To release a version:
+
+1. Push a `release/X.Y.Z` branch from the latest `main`.
+2. Merge the generated PR.
+3. Check out the merged bump.
+4. Run `git tag vX.Y.Z`, then `git push origin tag vX.Y.Z` to publish.
+
+The tag workflow uploads the release assets to GitHub and publishes the same SDK tarball to npm. Only the npm release waits for Test262.
 Stable releases use npm's default `latest` tag and prereleases use `next`.
-The npm trusted publisher is `ahirner/perry-wit`, workflow `ci.yml`, environment `npm`, with direct publishing enabled.
