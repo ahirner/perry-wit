@@ -627,6 +627,22 @@ try { console.log(choose(true)); choose(false) } catch (e) { console.log(e insta
             "ABC 22 true\nundefined 21 0 abc\n10 now 21\nABC\ntrue\n",
         ),
         (
+            "operators_convert_objects_to_any_primitive",
+            r#"
+const three = { valueOf: () => 3n }
+function minus(a, b) { return a - b }
+console.log(String(minus(three, 4n)), String(minus(three, three)), minus({ valueOf: () => 3 }, "1"))
+console.log(String(-three), String(~three), typeof (three * 2n))
+try { minus(three, 1) } catch (error) { console.log(error instanceof TypeError) }
+function below(a, b) { return a < b }
+console.log(below(three, { valueOf: () => 4 }), below({ toString: () => "b" }, { toString: () => "a" }))
+let text: any = "9"
+text -= 1
+console.log(text, "9" - "1", text + { toString: () => "!" })
+"#,
+            "-1 0 2\n-3 -4 bigint\ntrue\ntrue false\n8 8 8!\n",
+        ),
+        (
             "class_fields_become_visible_in_initializer_order",
             r#"
 let calls = 0, saved

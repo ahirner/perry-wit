@@ -151,26 +151,20 @@ impl Binary {
     }
 
     pub(crate) fn result(self, ctx: &Context, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
-        if self.concatenates()
-            && operands
-                .iter()
-                .any(|&t| types.kind(t).scalar() == Some(Kind::String))
-        {
-            if let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty)) {
-                let (a, b) = (a.get(ctx), b.get(ctx));
-                // Bound derived text before allocating it. A chain of x + x can double at every binding.
-                const MAX_INFERRED_BYTES: usize = 4096;
-                if a.len() + b.len() <= MAX_INFERRED_BYTES {
-                    return types.literal(ctx, format!("{a}{b}"));
-                }
-            }
-            return Ty::STRING;
-        }
+        // Bound derived text before allocating it. A chain of x + x can double at every binding.
+        const MAX_INFERRED_BYTES: usize = 4096;
         if operands.contains(&Ty::BOTTOM) {
             return Ty::BOTTOM;
         }
         if let Self::Bitwise(_, None) = self {
             return Ty::NUMBER;
+        }
+        if self.concatenates()
+            && let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty))
+            && let (a, b) = (a.get(ctx), b.get(ctx))
+            && a.len() + b.len() <= MAX_INFERRED_BYTES
+        {
+            return types.literal(ctx, format!("{a}{b}"));
         }
         if operands.contains(&Ty::DYNAMIC)
             || self.concatenates()
@@ -191,33 +185,8 @@ impl Binary {
                 Ty::DYNAMIC
             };
         }
-        let bigint = operands
-            .iter()
-            .all(|t| types.alternatives(*t).contains(&Ty::BIGINT));
-        let string = self.concatenates()
-            && operands.iter().any(|t| {
-                types.alternatives(*t).iter().any(|&item| {
-                    types.kind(item).scalar() == Some(Kind::String)
-                        || matches!(types.kind(*t), TyKind::Union(_))
-                            && types.kind(item).scalar().is_none()
-                            && item.absence().is_none()
-                            && !matches!(item, Ty::OPEN | Ty::BOTTOM)
-                })
-            });
-        if bigint {
-            // With two optional operands both may be absent, in which case the result is a number.
-            if string {
-                types.union(&[Ty::NUMBER, Ty::STRING, Ty::BIGINT])
-            } else if operands.contains(&Ty::BIGINT) {
-                Ty::BIGINT
-            } else {
-                types.union(&[Ty::NUMBER, Ty::BIGINT])
-            }
-        } else if string {
-            types.union(&[Ty::NUMBER, Ty::STRING])
-        } else {
-            Ty::NUMBER
-        }
+        let [left, right] = operands;
+        types.operator_result(self.concatenates(), left, right)
     }
 }
 

@@ -1,4 +1,5 @@
 use super::{Ty, TyKind, TypeTable};
+use perry_mir::ValueClass;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types.now(a), types.now(b), out), out matches Some(j) ==> joins(a, b, j)))]
 pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
@@ -68,9 +69,53 @@ impl TypeTable {
             |ty: &Ty| -> bool { !self.form(*ty).refers() },
         )
     }
+
+    /// The result of an operator that converts both operands to primitives. It concatenates
+    /// strings if it `adds`, and computes with their numbers otherwise.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        forall |a: Content, b: Content, v: Content| #![trigger admits(left, a), admits(right, b), yields(adds, a, b, v)] admits(left, a) && admits(right, b) && yields(adds, a, b, v) ==> admits(out, v),
+        refers(left) || refers(right) || admits(out, Content::Undefined) || (admits(out, Content::BigInt(0)) ==> admits(left, Content::BigInt(0)) && admits(right, Content::BigInt(0))) && forall |v: Content| #[trigger] admits(out, v) && v is String ==> adds))]
+    pub(crate) fn operator_result(&mut self, adds: bool, left: Ty, right: Ty) -> Ty {
+        let text = adds
+            && (self.becomes(left, ValueClass::String, adds)
+                || self.becomes(right, ValueClass::String, adds));
+        let bigint = self.becomes(left, ValueClass::BigInt, adds)
+            && self.becomes(right, ValueClass::BigInt, adds);
+        let number = self.becomes(left, ValueClass::Number, adds)
+            && self.becomes(right, ValueClass::Number, adds);
+        self.union(&[
+            if text { Ty::STRING } else { Ty::NEVER },
+            if bigint { Ty::BIGINT } else { Ty::NEVER },
+            if number || !(text || bigint) {
+                Ty::NUMBER
+            } else {
+                Ty::NEVER
+            },
+        ])
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: Content, p: Content| #[trigger] admits(ty, v) && #[trigger] converts(v, p) && counts(class, adds, p) ==> out, out && class is BigInt ==> refers(ty) || admits(self.now(ty), Content::BigInt(0))))]
+    fn becomes(&self, ty: Ty, class: ValueClass, adds: bool) -> bool {
+        !self.alternatives(ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !self.look(*ty).may_become(class, adds)))]
+            |ty: &Ty| -> bool { !self.form(*ty).may_become(class, adds) },
+        )
+    }
 }
 
 impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.may_become(class, adds)))]
+    pub(crate) fn may_become(self, class: ValueClass, adds: bool) -> bool {
+        match self.known_class() {
+            None | Some(ValueClass::Symbol) => false,
+            Some(ValueClass::BigInt) => matches!(class, ValueClass::BigInt),
+            Some(ValueClass::String) if adds => matches!(class, ValueClass::String),
+            Some(ValueClass::Object) if adds => !matches!(class, ValueClass::BigInt),
+            Some(ValueClass::Function) if adds => !matches!(class, ValueClass::BigInt),
+            Some(_) => matches!(class, ValueClass::Number),
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns integral(self)))]
     fn fits_int32(self) -> bool {
         match self {
