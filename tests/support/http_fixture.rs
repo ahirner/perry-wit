@@ -42,16 +42,18 @@ impl HttpFixture {
         let shutdown = Arc::new(AtomicBool::new(false));
         let (log, received) = channel();
         let (stop, handler) = (shutdown.clone(), Arc::new(handler));
-        thread::spawn(move || -> io::Result<()> {
+        thread::spawn(move || {
             for stream in listener.incoming() {
                 if stop.load(Ordering::Relaxed) {
                     break;
                 }
-                let (stream, handler, log) = (stream?, handler.clone(), log.clone());
-                // The client sees each failure here as a broken connection.
-                thread::spawn(move || serve(&stream, &*handler, &log));
+                let (handler, log) = (handler.clone(), log.clone());
+                thread::spawn(move || {
+                    if let Err(error) = stream.and_then(|stream| serve(&stream, &*handler, &log)) {
+                        eprintln!("HTTP fixture: {error}");
+                    }
+                });
             }
-            Ok(())
         });
         Ok(Self {
             address,
