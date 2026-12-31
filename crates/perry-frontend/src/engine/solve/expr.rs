@@ -517,15 +517,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 SiteResolution::Import(id, kind) => {
                     let types = self.import_arguments(s, id, kind, args)?;
-                    return Ok(
-                        if types.contains(&Ty::BOTTOM)
-                            && matches!(expr, Expr::StaticMethodCall { .. })
-                        {
-                            Ty::BOTTOM
-                        } else {
-                            self.import_result(id, kind)
-                        },
-                    );
+                    let unreached = types.contains(&Ty::BOTTOM)
+                        && matches!(expr, Expr::StaticMethodCall { .. });
+                    return if unreached {
+                        Ok(Ty::BOTTOM)
+                    } else {
+                        self.import_result(id, kind)
+                    };
                 }
                 _ => {}
             }

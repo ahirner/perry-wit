@@ -269,7 +269,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => kind.class().is_none(),
         });
         let operands = [lhs, rhs];
-        let optional = operands.map(|v| optional_value(ctx, v.get_type(ctx)));
+        let optional @ [optional_left, optional_right] =
+            operands.map(|v| optional_value(ctx, v.get_type(ctx)));
         let common = if boxed {
             None
         } else {
@@ -279,19 +280,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let scalar = scalar_equality(left, right, loose);
             let aligned = common.filter(|_| !loose || optional.contains(&None));
             // An absence-only operand turns the comparison into a test of the other side.
-            let literal = optional
-                .iter()
-                .position(|ty| ty.is_some_and(|t| t.deref(ctx).is::<NeverType>()));
-            let split = optional
-                .iter()
-                .position(Option::is_some)
-                .filter(|_| aligned.is_none());
-            if let Some(i) = literal.or(split) {
-                let other = operands[1 - i];
+            let sides = [(lhs, optional_left, rhs), (rhs, optional_right, lhs)];
+            let literal = (sides.iter())
+                .find(|(_, ty, _)| ty.is_some_and(|t| t.deref(ctx).is::<NeverType>()));
+            let split = (sides.iter()).find(|(_, ty, _)| ty.is_some() && aligned.is_none());
+            if let Some(&(absent, _, other)) = literal.or(split) {
                 let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
                 return self.map_present(
                     ctx,
-                    operands[i],
+                    absent,
                     boolean,
                     |b, ctx, state| {
                         let states = Absence::matching(state, loose);

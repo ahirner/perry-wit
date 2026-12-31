@@ -230,8 +230,11 @@ impl<'h> Locals<'h> {
     pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
-        self.reserve_ids(id + 1);
-        self.ids[id] = LocalSlot::Bound(index);
+        self.reserve_ids(id);
+        match self.ids.get_mut(id) {
+            Some(slot) => *slot = LocalSlot::Bound(index),
+            None => self.ids.push(LocalSlot::Bound(index)),
+        }
         index
     }
 

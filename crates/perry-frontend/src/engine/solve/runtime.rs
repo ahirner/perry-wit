@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct GeneratedCalls {
-    pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
-    pub(super) iterations: Sites<IteratorTargets>,
+    pub(super) by_body: IdxVec<InstanceId, Sites<Runtime, InstanceId>>,
+    pub(super) iterations: Sites<InstanceId, IteratorTargets>,
     pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
     pub(crate) gained: std::collections::BTreeSet<String>,
 }
@@ -39,7 +39,7 @@ impl GeneratedCalls {
         caller: InstanceId,
         site: Option<ExprIdx>,
     ) -> Option<IteratorTargets> {
-        at(&self.iterations, site, caller.raw())
+        at(&self.iterations, site, caller)
     }
 
     pub(crate) fn target(
@@ -51,7 +51,7 @@ impl GeneratedCalls {
         if let Some(&target) = self.shared.get(&function) {
             return Some(target);
         }
-        at(&self.by_body[caller?], site, function as u32)
+        at(&self.by_body[caller?], site, function)
     }
 }
 
@@ -64,8 +64,7 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<()> {
         let site = self.generated_site(caller);
         let target = self.resolve_runtime(caller, function, &Inputs::plain(operands))?;
-        self.generated_calls.by_body[caller]
-            .insert((super::protocol::position(site), function as u32), target);
+        self.generated_calls.by_body[caller].insert((site, function), target);
         Ok(())
     }
 
@@ -321,8 +320,9 @@ impl<'h> Solver<'h, '_> {
 
     fn reads_iterators(&mut self, caller: InstanceId) -> bool {
         let mut reads = false;
-        let iterators = (Home::ALL.iter().copied())
-            .filter(|home| home.chain()[1..].contains(&Home::IteratorPrototype));
+        let iterators = (Home::ALL.iter().copied()).filter(|home| {
+            (home.chain().iter().skip(1)).any(|base| *base == Home::IteratorPrototype)
+        });
         for home in iterators {
             if self.facts.reaches(caller, Homes::of(&[home])) {
                 self.read_home(caller, home);

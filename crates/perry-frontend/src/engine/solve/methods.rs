@@ -269,7 +269,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return self.class_call(s.inst, call, template, class, (Vec::new(), None));
             }
             if let Some(member) = resource.and_then(|owner| self.decls.world.destructor(owner)) {
-                return Ok(self.import_method(s.inst, expr, member));
+                return self.import_method(s.inst, expr, member);
             }
             if matches!(stripped, Ty::VOID | Ty::NEVER) {
                 self.record_site(s.inst, expr, SiteResolution::UsingCheck);

@@ -231,9 +231,7 @@ impl TypeTable {
         position: usize,
         name: NameId,
     ) -> Option<(usize, &ObjectProp)> {
-        let fields = self.object_slice(props);
-        let at = records::field_index(fields, position, name)?;
-        Some((at, &fields[at]))
+        field(self.object_slice(props), position, name)
     }
 
     pub(crate) fn name_str(&self, id: NameId) -> &str {
@@ -356,6 +354,11 @@ impl TypeTable {
     pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
         self.kind(ty).lists().then(|| self.element(ty))
     }
+}
+
+fn field(fields: &[ObjectProp], position: usize, name: NameId) -> Option<(usize, &ObjectProp)> {
+    let at = records::field_index(fields, position, name)?;
+    Some((at, &fields[at]))
 }
 
 pub(in crate::engine) fn numeric_name(name: &str) -> bool {

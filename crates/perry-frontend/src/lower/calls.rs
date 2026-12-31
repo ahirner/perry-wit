@@ -389,10 +389,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         receiver: Value,
         args: &'s [Expr],
     ) -> Result<Value> {
-        let mut values = vec![receiver];
-        for arg in args {
-            values.push(self.expression(ctx, arg)?);
-        }
+        let args = (args.iter())
+            .map(|arg| self.expression(ctx, arg))
+            .collect::<Result<Vec<_>>>()?;
         let slot = self.builtin_slot(ctx, original)?;
         let original = self.load_initialized(ctx, slot)?;
         let unchanged = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![method, original]);
@@ -401,12 +400,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             json,
             unchanged,
-            |b, ctx| match b.call_instance(ctx, direct, &values)? {
+            |b, ctx| match b.call_instance(ctx, direct, &[&[receiver], &*args].concat())? {
                 Some(value) => b.box_json(ctx, value),
                 None => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             },
             |b, ctx| {
-                let packed = b.packed_values(ctx, &values[1..])?;
+                let packed = b.packed_values(ctx, &args)?;
                 b.dispatch_packed(ctx, method, packed, Invocation::Call(Some(receiver)))
             },
         )

@@ -47,7 +47,7 @@ impl Layout {
         match slot {
             Property(..) if matches!(self, Self::Dictionary(_)) => last,
             Property(i, name) if !matches!(self, Self::Function(_)) => {
-                Some(props[super::records::field_index(props, i, name)?].ty)
+                super::field(props, i, name).map(|(_, field)| field.ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
             Item(i) => items.get(i).copied(),
@@ -90,10 +90,9 @@ impl ChildPairs {
             if let Some(item) = items.get(i) {
                 return Some((*item, *others.get(i)?));
             }
-            if i >= n {
-                return if i == n { last.zip(tail) } else { None };
-            }
-            let p = props[i];
+            let Some(p) = props.get(i).filter(|_| i < n) else {
+                return last.zip(tail).filter(|_| i == n);
+            };
             if let Some(other) = self.right.at(types, Slot::Property(i, p.name)) {
                 return Some((p.ty, other));
             }

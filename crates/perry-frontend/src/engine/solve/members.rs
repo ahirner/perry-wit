@@ -217,9 +217,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         };
         let declared = declared.unwrap_or_else(|| {
-            let slots = [Ty::DYNAMIC; 2];
-            self.types
-                .collection(class, &slots[..if kind == Map { 2 } else { 1 }])
+            let slots: &[Ty] = match kind {
+                Map => &[Ty::DYNAMIC; 2],
+                Set => &[Ty::DYNAMIC],
+            };
+            self.types.collection(class, slots)
         });
         let ty = if weak {
             self.created(s.inst, expr, declared)

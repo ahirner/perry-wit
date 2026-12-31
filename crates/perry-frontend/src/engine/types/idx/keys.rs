@@ -66,6 +66,7 @@ id_type!(
     DispatcherId,
     TimerId,
     ArmsId,
+    PatternScope,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

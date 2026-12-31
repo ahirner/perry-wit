@@ -50,9 +50,9 @@ impl Objects {
         }
     }
 
-    pub(super) fn change(&self, ty: Ty) {
-        self.epoch.set(self.epoch.get() + 1);
-        self.accesses.borrow_mut().push(Access::Changed(ty));
+    pub(super) fn change(&mut self, ty: Ty) {
+        *self.epoch.get_mut() += 1;
+        self.accesses.get_mut().push(Access::Changed(ty));
     }
 }
 

@@ -16,7 +16,7 @@ use perry_hir::{
 };
 use pliron::context::Context;
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod table;
 pub(crate) use table::*;

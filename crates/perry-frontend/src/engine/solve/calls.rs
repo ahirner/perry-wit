@@ -53,9 +53,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) {
             return None;
         }
-        let collection = self.types.strip_nullish(*types.first()?).0;
+        let (&collection, stored) = types.split_first()?;
+        let collection = self.types.strip_nullish(collection).0;
         if op == NewCollectionEntry {
-            self.store_entry(collection, &types[1..]);
+            self.store_entry(collection, stored);
         }
         let receiver = self.settled(collection);
         let slot = hir_compat::collection_slot(op, args);
@@ -171,15 +172,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         member: crate::wit::MemberId,
         kind: crate::wit::ImportKind,
-    ) -> Ty {
+    ) -> Result<Ty> {
         use crate::wit::ImportResult;
-        let result = member.signature(self.decls.world).outcome(kind);
+        let (_, signature) = member.binding(self.decls.world)?;
         let mut reference = |value: Option<crate::wit::WitValue<'_>>| {
             value.map_or(Ty::VOID, |v| {
                 self.types.wit_type(self.ctx, v, WitView::Reference)
             })
         };
-        match result {
+        Ok(match signature.outcome(kind) {
             ImportResult::Value(value) | ImportResult::Resource(_, value) => reference(value),
             ImportResult::Throws(result) => reference(result.ok),
             ImportResult::Async(value) => {
@@ -190,7 +191,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.promise(ty)
                 }
             }
-        }
+        })
     }
 
     pub(super) fn import_arguments(
@@ -200,14 +201,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         kind: crate::wit::ImportKind,
         args: &'h [Expr],
     ) -> Result<Vec<Ty>> {
-        let params = (member
-            .signature(self.decls.world)
-            .abi_params
-            .iter()
-            .flatten())
-        .skip(usize::from(kind == crate::wit::ImportKind::Method))
-        .map(Some)
-        .chain(std::iter::repeat(None));
+        let (_, signature) = member.binding(self.decls.world)?;
+        let params = (signature.abi_params.iter().flatten())
+            .skip(usize::from(kind == crate::wit::ImportKind::Method))
+            .map(Some)
+            .chain(std::iter::repeat(None));
         let types = (args.iter().zip(params))
             .map(|(arg, param)| {
                 let declared =
@@ -251,7 +249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Err(self.annotate_expr_error(s, error, key.offset()));
         };
         self.import_arguments(s, member, crate::wit::ImportKind::Method, args)?;
-        Ok(self.import_method(s.inst, call.site, member))
+        self.import_method(s.inst, call.site, member)
     }
 
     pub(super) fn import_method(
@@ -259,7 +257,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inst: InstanceId,
         expr: &'h Expr,
         member: crate::wit::MemberId,
-    ) -> Ty {
+    ) -> Result<Ty> {
         let kind = crate::wit::ImportKind::Method;
         self.record_site(inst, expr, SiteResolution::Import(member, kind));
         self.import_result(member, kind)

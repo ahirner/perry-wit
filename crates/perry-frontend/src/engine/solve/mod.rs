@@ -613,12 +613,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             linked[caller].extend(calls.values().copied());
         }
         for (&(_, caller), targets) in &self.generated_calls.iterations {
-            linked.as_mut_slice()[caller as usize].extend([
-                targets.open,
-                targets.step,
-                targets.value,
-                targets.close,
-            ]);
+            linked[caller].extend([targets.open, targets.step, targets.value, targets.close]);
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
@@ -822,9 +817,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             FunctionTarget::Direct(id) | FunctionTarget::Closure(id) => Some(apply(self, id)),
             FunctionTarget::Boxed => Some(boxed(self)),
             FunctionTarget::Dispatcher(id) => {
-                let arms = self.helpers.dispatchers[id].arms;
-                for i in 0..self.dispatch_arms[arms].len() {
-                    let arm = apply(self, self.dispatch_arms[arms][i].target);
+                let arms = self.dispatch_arms[self.helpers.dispatchers[id].arms].to_vec();
+                for arm in arms {
+                    let arm = apply(self, arm.target);
                     result = join(self, result, arm);
                 }
                 Some(result)

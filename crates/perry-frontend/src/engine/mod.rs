@@ -143,7 +143,10 @@ impl<T: Copy> CallTargets<T> {
     }
 
     pub(crate) fn instance(&self, id: types::InstanceId) -> Result<T> {
-        self.instances[id]
+        self.instances
+            .get(id)
+            .copied()
+            .flatten()
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing emitted instance {id:?}"))
     }
 

@@ -155,7 +155,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.invoke_constructor(ctx, constructor, Arguments::Plain(args), None);
         }
         let signature = self.signature(class.factory()?)?;
-        let mut values = self.bind_arguments(
+        let bound = self.bind_arguments(
             ctx,
             signature,
             0,
@@ -163,9 +163,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Arguments::Plain(args),
             None,
         )?;
+        let mut bound = bound.into_iter();
+        let mut values = Vec::with_capacity(signature.params.len());
         // A direct call supplies live captures after the source arguments, before
         // the optional class environment. Dynamic dispatch reads them from the callee.
-        for (position, param) in signature.params.iter().enumerate() {
+        for param in &signature.params {
             if let program::Parameter::Capture(_, index) = param.origin {
                 let capture = captures
                     .get(index as usize)
@@ -174,7 +176,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(cell) => cell,
                     None => self.expression_with(ctx, capture, Some(param.binding.carrier))?,
                 };
-                values.insert(position, self.fit(ctx, value, param.binding.carrier)?);
+                values.push(self.fit(ctx, value, param.binding.carrier)?);
+            } else {
+                values.extend(bound.next());
             }
         }
         self.emit_signature_call(ctx, signature, values, None)?

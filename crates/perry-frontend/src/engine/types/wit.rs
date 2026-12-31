@@ -94,8 +94,9 @@ impl TypeTable {
                 if name == RESULT_TAG && ty == Ty::BOOLEAN {
                     tagged = true;
                 } else {
-                    let slot = RESULT_PAYLOADS.iter().position(|&field| field == name)?;
-                    if payloads[slot].replace(ty).is_some() {
+                    let mut slots = payloads.iter_mut().zip(RESULT_PAYLOADS);
+                    let (slot, _) = slots.find(|&(_, field)| field == name)?;
+                    if slot.replace(ty).is_some() {
                         return None;
                     }
                 }

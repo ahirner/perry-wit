@@ -326,15 +326,15 @@ impl<'h> Solver<'h, '_> {
         target: &'h HirType,
         placed: bool,
     ) -> Ty {
-        let active = &mut self.names.active;
-        if let Some(position) = (active.iter()).position(|a| a.application == application) {
-            active[position].names_itself = true;
-            for inner in &mut active[position + 1..] {
+        let mut active = self.names.active.iter_mut();
+        if let Some(outer) = active.find(|a| a.application == application) {
+            outer.names_itself = true;
+            for inner in active {
                 inner.provisional = true;
             }
             return if placed { Ty::NEVER } else { Ty::OPEN };
         }
-        active.push(Active {
+        self.names.active.push(Active {
             application,
             names_itself: false,
             provisional: false,

@@ -1,5 +1,5 @@
 use super::{Inputs, InstanceId, Result, Solver};
-use crate::engine::types::{ExprIdx, Idx};
+use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
 
 /// Declares [Runtime], each function by its name in `runtime.ts`.
@@ -131,17 +131,16 @@ pub(crate) struct IteratorTargets {
     pub(crate) close: InstanceId,
 }
 
-pub(super) type Sites<V> = BTreeMap<(Option<u32>, u32), V>;
+pub(super) type Sites<K, V> = BTreeMap<(Option<ExprIdx>, K), V>;
 
-pub(super) fn position(expr: Option<ExprIdx>) -> Option<u32> {
-    expr.map(Idx::raw)
-}
-
-pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Option<V> {
-    match map.get(&(position(site), key)) {
-        None if site.is_some() => map.get(&(None, key)).copied(),
-        target => target.copied(),
-    }
+pub(super) fn at<K: Copy + Ord, V: Copy>(
+    map: &Sites<K, V>,
+    site: Option<ExprIdx>,
+    key: K,
+) -> Option<V> {
+    map.get(&(site, key))
+        .or_else(|| map.get(&(None, key)))
+        .copied()
 }
 
 impl Solver<'_, '_> {
@@ -176,7 +175,7 @@ impl Solver<'_, '_> {
             close: self.resolve_runtime(caller, Runtime::CloseIterator, &inputs)?,
         };
         let calls = &mut self.generated_calls.iterations;
-        calls.insert((position(site), caller.raw()), targets);
+        calls.insert((site, caller), targets);
         Ok(())
     }
 }

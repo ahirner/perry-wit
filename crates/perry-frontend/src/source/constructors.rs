@@ -21,11 +21,9 @@ pub(crate) fn arguments(expr: &Expr) -> Result<(&[Expr], &[Expr])> {
         Expr::NewDynamic { args, .. } => return Ok((args, &[])),
         _ => return Err(Diagnostic::internal("expected a constructor call")),
     };
-    let count = args
-        .len()
-        .checked_sub(captures)
-        .ok_or_else(|| Diagnostic::internal("invalid constructor capture count"))?;
-    Ok(args.split_at(count))
+    (args.len().checked_sub(captures))
+        .and_then(|count| args.split_at_checked(count))
+        .ok_or_else(|| Diagnostic::internal("invalid constructor capture count"))
 }
 
 pub(crate) use perry_mir::iteration::CollectionKind;

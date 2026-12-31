@@ -82,8 +82,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn escape_thrown(&mut self, thrown: Ty) {
-        for i in 0..self.types.alternatives(thrown).len() {
-            let alternative = self.types.alternatives(thrown)[i];
+        for alternative in self.types.alternatives(thrown).to_vec() {
             self.facts.flags.throws_symbol |= matches!(
                 self.types.kind(alternative),
                 TyKind::Symbol | TyKind::Dynamic | TyKind::Open

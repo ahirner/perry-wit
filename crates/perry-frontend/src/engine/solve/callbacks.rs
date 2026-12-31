@@ -143,7 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // to the widest arm takes one of its elements or `undefined`. When an arm takes rest
         // parameters or reads `arguments`, the dispatcher instead passes the spread as one array
         // and each arm binds it as the source call would.
-        let expanded;
+        let mut expanded;
         let mut spread = None;
         let inputs = match origin {
             CallOrigin::Source(_, Some(at)) => {
@@ -154,7 +154,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     let widest = views.map(TemplateView::fixed_params).max().unwrap_or(0);
                     expanded = parameters(self.types, inputs.to_vec(), Some(at), widest);
-                    &expanded[..widest.max(at)]
+                    expanded.truncate(widest.max(at));
+                    &expanded
                 }
             }
             _ => inputs,
@@ -177,7 +178,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let arms = self.dispatch_arms.intern(arms.as_slice());
         let arg_tys = match spread {
             Some(at) => {
-                let (known, repeated) = inputs.split_at(at);
+                let (known, repeated) = inputs
+                    .split_at_checked(at)
+                    .ok_or_else(|| Diagnostic::internal("a spread starts after the arguments"))?;
                 let mut arguments = known.to_vec();
                 let element = element(self.types, repeated);
                 arguments.push(self.types.array(element));
@@ -216,23 +219,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(pairs) = self.index.expressions.object_fields(expr) else {
             return stored;
         };
-        let mut refined: Option<Vec<_>> = None;
+        let mut refined = HashMap::default();
         for (i, (name, operand)) in pairs.enumerate() {
-            let Some((at, field)) = self.types.named_field(props, i, name) else {
+            let Some((_, &field)) = self.types.named_field(props, i, name) else {
                 continue;
             };
-            let ty = field.ty;
             let written = if self.types.object_of(stored).is_some() {
                 Some(self.operand(operand)).filter(|&ty| ty != Ty::BOTTOM)
             } else {
                 None
             };
-            let value = self.fresh_result_type(operand, written.unwrap_or(ty));
-            if value != ty || refined.is_some() {
-                refined.get_or_insert_with(|| self.types.object_slice(props).to_vec())[at].ty =
-                    value;
+            let value = self.fresh_result_type(operand, written.unwrap_or(field.ty));
+            if value != field.ty || !refined.is_empty() {
+                refined.insert(field.name, value);
             }
         }
-        refined.map_or(stored, |fields| self.types.object(&fields, None))
+        if refined.is_empty() {
+            return stored;
+        }
+        let mut fields = self.types.object_slice(props).to_vec();
+        for field in &mut fields {
+            field.ty = refined.get(&field.name).copied().unwrap_or(field.ty);
+        }
+        self.types.object(&fields, None)
     }
 }

@@ -46,8 +46,9 @@ impl<'h> Solver<'h, '_> {
         expected: Option<crate::engine::types::TypeListId>,
     ) -> Result<Ty> {
         let mut slots = Vec::with_capacity(items.len());
-        for (i, item) in items.iter().enumerate() {
-            let slot = expected.map(|fields| self.types.ty_slice(fields)[i]);
+        let mut expected = expected.map(|fields| self.types.items(fields));
+        for item in items {
+            let slot = (expected.as_mut().and_then(Iterator::next)).map(|slot| self.types[slot]);
             let ty = self.eval_expected(s, item, slot)?;
             if ty == Ty::BOTTOM {
                 return Ok(Ty::BOTTOM);
@@ -58,9 +59,8 @@ impl<'h> Solver<'h, '_> {
         let slots = self.types.type_list(&slots);
         let ty = self.constructed(s.inst, expr, Layout::Tuple(slots))?;
         if let Some(Layout::Tuple(fields)) = self.types.layout(ty) {
-            for (i, item) in items.iter().enumerate() {
-                let slot = self.types.ty_slice(fields)[i];
-                self.record_coercion(s.inst, self.operand(item), slot);
+            for (item, slot) in items.iter().zip(self.types.items(fields)) {
+                self.record_coercion(s.inst, self.operand(item), self.types[slot]);
             }
         }
         self.record_site(s.inst, expr, SiteResolution::ResultType(ty));

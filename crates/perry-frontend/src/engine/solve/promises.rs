@@ -360,10 +360,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         input: Ty,
     ) -> Result<Ty> {
         let site = self.index.expressions.index(expr);
-        let key = (
-            super::protocol::position(site),
-            Runtime::AssimilateThenable as u32,
-        );
+        let key = (site, Runtime::AssimilateThenable);
         let primitive = matches!(
             site.and_then(|index| self.inst_sites[reader].get(index)?.resolution),
             Some(SiteResolution::Primitive { .. })

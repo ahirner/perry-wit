@@ -101,8 +101,7 @@ impl<'h> Solver<'h, '_> {
         self.facts
             .subscriptions
             .read(s.inst, Fact::Exception(Ty::OPEN));
-        for i in 0..self.types.alternatives(reasons).len() {
-            let ty = self.types.alternatives(reasons)[i];
+        for ty in self.types.alternatives(reasons).to_vec() {
             let receiver = self.settled(ty);
             self.facts
                 .subscriptions

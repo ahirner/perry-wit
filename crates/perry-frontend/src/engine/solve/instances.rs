@@ -193,11 +193,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args = widened.as_slice();
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs);
-        if let Some((index, value)) =
-            self.recursive_argument(template, (args_key, req.args), caller)
-        {
-            let mut args = req.args.to_vec();
-            args[index] = value;
+        if let Some(args) = self.recursive_arguments(template, (args_key, req.args), caller) {
             return self.request_instance(InstanceReq { args: &args, ..req });
         }
         let receiver_key = receiver.map(|receiver| match receiver {
@@ -434,12 +430,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(inst_id)
     }
 
-    fn recursive_argument(
+    fn recursive_arguments(
         &mut self,
         template: TemplateId,
         (next, args): (ArgumentKey, &[Ty]),
         caller: Option<InstanceId>,
-    ) -> Option<(usize, Ty)> {
+    ) -> Option<Vec<Ty>> {
+        let replaced = |at: usize, value: Ty| {
+            let kept = args.iter().enumerate();
+            kept.map(|(i, &arg)| if i == at { value } else { arg })
+                .collect()
+        };
         let outer: Vec<_> = std::iter::successors(caller, |&id| self.instances[id].caller)
             .filter(|&id| self.instances[id].template == template)
             .map(|id| self.instances[id].args)
@@ -449,7 +450,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         for inputs in outer {
             let previous = self.argument_key(inputs);
             let previous = self.types.tuple_slice(previous.0).to_vec();
-            for (index, (&previous, &next)) in previous.iter().zip(&next).enumerate() {
+            let given = self.types.tuple_slice(inputs).to_vec();
+            let pairs = previous.iter().zip(&next).zip(given.iter().zip(args));
+            for (index, ((&previous, &next), (&outer, &arg))) in pairs.enumerate() {
                 if previous == next || !self.types.may_reference(previous) {
                     continue;
                 }
@@ -457,17 +460,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if !grows && !self.types.names_new_object(next) {
                     continue;
                 }
-                let outer = self.types.tuple_slice(inputs)[index];
-                if self.types.connect(outer, args[index]) {
-                    return Some((index, self.types.canonical(args[index])));
+                if self.types.connect(outer, arg) {
+                    return Some(replaced(index, self.types.canonical(arg)));
                 }
                 if grows {
-                    growing.get_or_insert(index);
+                    growing.get_or_insert((index, arg));
                 }
             }
         }
-        let index = growing?;
-        self.make_dynamic(args[index]);
-        Some((index, Ty::DYNAMIC))
+        let (index, arg) = growing?;
+        self.make_dynamic(arg);
+        Some(replaced(index, Ty::DYNAMIC))
     }
 }
