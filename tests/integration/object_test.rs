@@ -166,8 +166,18 @@ export function run(n: number) {
     const token = scan(n);
     return token.kind === 'word' ? token.text.length : token.offset;
 }
+export function width(n: number) {
+    const value: string | { length: string } = n ? "abc" : { length: "x" };
+    const size = value.length;
+    return typeof size === "string" ? size.length : size;
+}
 "#,
-        &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
+        &[
+            ("run", &[0.0], 1.0),
+            ("run", &[5.0], 5.0),
+            ("width", &[0.0], 1.0),
+            ("width", &[1.0], 3.0),
+        ],
     )
 }
 

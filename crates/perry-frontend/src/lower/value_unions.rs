@@ -46,15 +46,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None
             }
         });
-        let result = match consensus(&mut fields, None) {
+        let result = consensus(&mut fields, None);
+        drop(variant);
+        let result = match result {
             Ok(ty) => ty,
             Err(NoConsensus::Empty) => bail_diag!(
                 codes::TYPE_MISMATCH,
                 "property does not exist on any union member"
             ),
-            Err(NoConsensus::Mixed) => bail_unsupported!("union property needs one value type"),
+            Err(NoConsensus::Mixed) => return self.named_property(ctx, value, field),
         };
-        drop(variant);
         let result = crate::lower::carriers::admitting(ctx, result, perry_mir::Absence::Undefined);
         let field = self.named_property(ctx, value, field)?;
         self.fit(ctx, field, result)
