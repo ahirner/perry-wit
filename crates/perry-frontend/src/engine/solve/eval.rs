@@ -226,7 +226,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             if view.is_async
                 && let Some(Layout::Promise(value, _)) = self.types.layout(declared)
             {
-                let payload = if preserve || !self.fixes_slot(value) {
+                let payload = if !self.fixes_slot(value)
+                    || (preserve && !self.instances[inst_id].is_witness)
+                {
                     self.stored_layout(value, returned)
                 } else {
                     value

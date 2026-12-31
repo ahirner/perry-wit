@@ -331,11 +331,16 @@ impl<'h> Reference<'h> {
     }
 }
 
-pub fn clone_arguments(expr: &Expr) -> Option<&[Expr]> {
+pub fn clone_source(expr: &Expr) -> Option<&Expr> {
     match expr {
-        Expr::StructuredClone { value, .. } => Some(std::slice::from_ref(value)),
-        Expr::Call { callee, args, .. } if matches!(&**callee, Expr::ExternFuncRef { name, .. } if name == "structuredClone") => {
-            Some(args)
+        Expr::StructuredClone { value, options } if matches!(**options, Expr::Undefined) => {
+            Some(value)
+        }
+        Expr::Call { callee, args, .. }
+            if args.len() == 1
+                && matches!(&**callee, Expr::ExternFuncRef { name, .. } if name == "structuredClone") =>
+        {
+            args.first()
         }
         _ => None,
     }
@@ -394,6 +399,7 @@ pub enum RuntimeCall<'a> {
     NativeTypedArray,
     NativeArrayIterator,
     MatchingArrays,
+    BufferViews,
     AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
     TextFields,
@@ -460,6 +466,7 @@ pub fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCal
             ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray,
             ("nativeArrayIterator", [_]) => RuntimeCall::NativeArrayIterator,
             ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
+            ("bufferViews", []) => RuntimeCall::BufferViews,
             ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
             ("captureFree", [_]) => RuntimeCall::CaptureFree,
             ("textFields", [_]) => RuntimeCall::TextFields,

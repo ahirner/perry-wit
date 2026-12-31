@@ -55,6 +55,7 @@ impl<'s> Callee<'s> {
         }
         if let Expr::ExternFuncRef { name, .. } = expr {
             return match name.as_str() {
+                "structuredClone" => Self::Builtin("cloneWithOptions"),
                 "js_iterator_delegate_kind" => Self::Builtin("delegateKind"),
                 "js_iterator_delegate_step" => Self::Builtin("delegateStep"),
                 "js_iterator_delegate_return" => Self::Builtin("delegateReturn"),
@@ -277,6 +278,12 @@ impl<'s> SourceCall<'s> {
                     _ => "fromEntries",
                 }),
                 Arguments::Plain(std::slice::from_ref(object)),
+                &[][..],
+                0,
+            ),
+            Expr::StructuredClone { value, options } if !matches!(**options, Expr::Undefined) => (
+                Callee::Builtin("cloneWithOptions"),
+                Arguments::Pair(value, options),
                 &[][..],
                 0,
             ),

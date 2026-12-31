@@ -65,7 +65,7 @@ use events::Fact;
 use form::{Layout, TyKind};
 use index::{array_index, array_position};
 use json::{Absent, ValueClass};
-use native::dense_indices;
+use native::{dense_capacity, dense_indices};
 use numeric::{Integer, Interval};
 use range::Range;
 use carriers::Demand;

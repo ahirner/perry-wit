@@ -111,7 +111,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         demand: Demand,
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
-        if let Some([source]) = hir_compat::clone_arguments(expr) {
+        if let Some(source) = hir_compat::clone_source(expr) {
             if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
                 let value = self.dynamic_operand(ctx, source)?;
                 return self.runtime_call(ctx, Runtime::CloneData, &[value]);

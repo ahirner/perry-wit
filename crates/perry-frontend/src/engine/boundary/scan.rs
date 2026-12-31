@@ -361,6 +361,9 @@ impl<'h> ModuleIndex<'h> {
         }
         if let Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } = expr {
             let access = match expr {
+                Expr::LocalSet(_, value) if crate::engine::iteration::scales(*id, value) => {
+                    LocalAccess::Scale
+                }
                 Expr::LocalSet(..) | Expr::Update { .. } => LocalAccess::Assign,
                 _ => LocalAccess::Read(use_kind),
             };

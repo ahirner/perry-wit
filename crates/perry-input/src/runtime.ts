@@ -9,6 +9,13 @@ function requireGlobal(name: string): void {
   if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
 }
 
+export function indirectEval(value: any): any {
+  if (typeof value !== "string") return value;
+  const error: any = new Error("Dynamic evaluation is unavailable");
+  error.name = "EvalError";
+  throw error;
+}
+
 export function globalBinding(name: string, required: unknown = true): any {
   if (required) requireGlobal(name);
   return globalThis[name];
@@ -1024,47 +1031,69 @@ export function cloneData(source: any): any {
   return cloneValue(source, copies);
 }
 
-function clonedError(source: any): any {
-  const copy: any = new Error(source.message);
-  Object.defineProperty(copy, "name", { value: source.name, writable: true, configurable: true });
+function cloneError(): never {
+  const error: any = new Error("The value could not be cloned");
+  error.name = "DataCloneError";
+  throw error;
+}
+
+export function cloneWithOptions(source: any, options: any): any {
+  const transfer = options?.transfer;
+  if (transfer === undefined) return cloneData(source);
+  const buffers = new Set<ArrayBuffer>();
+  for (const buffer of transfer) {
+    if (!json_has_brand(buffer, "ArrayBuffer") || buffer_detached(buffer) || buffers.has(buffer)) cloneError();
+    buffers.add(buffer);
+  }
+  const copy = cloneData(source);
+  for (const buffer of buffers) buffer_transfer(buffer, buffer_length(buffer));
   return copy;
 }
 
+declare function bufferViews(): boolean;
+
 function cloneValue(source: any, copies: Map<unknown, unknown>): any {
-  if (typeof source === "function" || typeof source === "symbol") {
-    const error: any = new Error("The value could not be cloned");
-    error.name = "DataCloneError";
-    throw error;
-  }
+  if (typeof source === "function" || typeof source === "symbol") cloneError();
   if (source === null || typeof source !== "object") return source;
   const cached = copies.get(source);
   if (cached !== undefined) return cached;
-  if (json_has_brand(source, "ArrayBuffer")) {
-    const buffer = bytes_buffer(bytes_copy(bytes_from_buffer(source)));
-    copies.set(source, buffer);
-    return buffer;
-  }
-  if (json_has_brand(source, "DataView")) {
-    const buffer = cloneValue(data_view_buffer(source), copies);
-    const view = data_view_new(buffer, data_view_offset(source), data_view_length(source));
-    copies.set(source, view);
-    return view;
-  }
-  const bytes = json_typed_array_bytes(source);
-  if (bytes !== undefined) {
-    const buffer = cloneValue(bytes_buffer(bytes), copies);
-    const view = json_typed_array_on(source, buffer);
-    copies.set(source, view);
-    return view;
+  if (bufferViews()) {
+    if (json_has_brand(source, "ArrayBuffer")) {
+      if (buffer_detached(source)) cloneError();
+      const buffer = bytes_buffer(bytes_copy(bytes_from_buffer(source)));
+      copies.set(source, buffer);
+      return buffer;
+    }
+    if (json_has_brand(source, "DataView")) {
+      const buffer = cloneValue(data_view_buffer(source), copies);
+      const view = data_view_new(buffer, data_view_offset(source), data_view_length(source));
+      copies.set(source, view);
+      return view;
+    }
+    const bytes = json_typed_array_bytes(source);
+    if (bytes !== undefined) {
+      const buffer = cloneValue(bytes_buffer(bytes), copies);
+      const view = json_typed_array_on(source, buffer);
+      copies.set(source, view);
+      return view;
+    }
   }
   const target: any = source instanceof Date ? new Date(source.getTime())
     : source instanceof RegExp ? regex_clone(source)
-    : source instanceof Error ? clonedError(source)
+    : source instanceof Error ? new Error(source.message)
     : source instanceof Map ? new Map<any, any>()
     : source instanceof Set ? new Set<any>()
     : Array.isArray(source) ? new Array(source.length) : {};
   copies.set(source, target);
   if (source instanceof Date || source instanceof RegExp) return target;
+  if (source instanceof Error) {
+    Object.defineProperty(target, "name", { value: source.name, writable: true, configurable: true });
+    if (Object.hasOwn(source, "cause")) {
+      const value = cloneValue(source.cause, copies);
+      Object.defineProperty(target, "cause", { value, writable: true, configurable: true });
+    }
+    return target;
+  }
   if (source instanceof Map) {
     for (const [key, value] of [...source]) target.set(cloneValue(key, copies), cloneValue(value, copies));
     return target;

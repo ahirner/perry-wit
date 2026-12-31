@@ -30,6 +30,7 @@ impl LocalFlags {
     pub const STATIC_FIELD: Self =
         Self((1 << 8) | Self::INFERRED.0 | Self::GENERATED.0 | Self::MODULE.0);
     pub const TYPE_SOURCE: Self = Self(1 << 14);
+    pub const SCALED: Self = Self(1 << 15);
     pub const ELEMENT_WRITTEN: Self = Self(1 << 9);
     pub const INSPECT: Self = Self(1 << 10);
     pub const TYPED_USE: Self = Self(1 << 11);

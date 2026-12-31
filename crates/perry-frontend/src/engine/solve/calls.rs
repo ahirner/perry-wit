@@ -498,6 +498,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         };
                         return Ok(self.fold_bool(s.inst, expr, known));
                     }
+                    BufferViews => {
+                        let needed = self
+                            .facts
+                            .reaches(s.inst, Homes::of(&[Home::ArrayBufferPrototype]));
+                        return Ok(self.fold_bool(s.inst, expr, needed));
+                    }
                     MatchingArrays => {
                         let Some(matches) = self.matching_array_layouts(&arg_tys) else {
                             return Ok(Ty::BOTTOM);
@@ -548,10 +554,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                             builtins::iterated_element(self.types, storage).unwrap_or(Ty::BOTTOM);
                         // A classifier that never returns needs a concrete representation for the empty Map.
                         let row = if row == Ty::NEVER {
-                            let values = self.types.array(Ty::DYNAMIC);
-                            let row =
-                                self.types
-                                    .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
+                            let row = self.types.tuple(&[
+                                Ty::DYNAMIC,
+                                Ty::DYNAMIC,
+                                Ty::BOOLEAN,
+                                Ty::NUMBER,
+                            ]);
                             let row = self.realize(Ty::BOTTOM, row);
                             self.push_element(input, row);
                             row

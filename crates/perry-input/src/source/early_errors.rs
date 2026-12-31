@@ -122,6 +122,16 @@ impl Visit for EarlyErrors {
         body.visit_children_with(self);
     }
 
+    fn visit_assign_pat_prop(&mut self, prop: &ast::AssignPatProp) {
+        use ast::EsReserved;
+        if !self.sloppy
+            && (prop.key.is_reserved_in_strict_bind() || prop.key.is_reserved_in_strict_mode(false))
+        {
+            self.report(prop.key.span(), "Invalid shorthand binding in strict mode");
+        }
+        prop.visit_children_with(self);
+    }
+
     fn visit_stmt(&mut self, statement: &ast::Stmt) {
         match statement {
             ast::Stmt::If(choice) => {

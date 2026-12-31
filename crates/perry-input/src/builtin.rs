@@ -723,6 +723,7 @@ builtins! {
     Global, Class(DataViewPrototype), 1, Script("dataViewNew"), call "dataViewCall";
     Global, Class(WeakRefPrototype), 1, Script("weakRefNew"), call "weakRefCall";
     Global, Class(URLPrototype), 1, Script("urlNew"), call "urlCall";
+    Global, Name("eval"), 1, Script("indirectEval");
     Global, Name("atob"), 1, Script("decodeBase64");
     Global, Name("fetch"), 1, Script("fetchRequest");
     Global, Name("btoa"), 1, Script("encodeBase64");

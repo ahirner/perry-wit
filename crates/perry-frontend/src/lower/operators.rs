@@ -91,8 +91,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let result = self.shapes.resolved_binding(result)?.carrier;
             let boxed = |b: &mut Self, ctx: &mut Context| {
-                let lhs = b.primitive_operand(ctx, lhs, operation.hint())?;
-                let rhs = b.primitive_operand(ctx, rhs, operation.hint())?;
+                let operand = |b: &mut Self, ctx: &mut Context, value| {
+                    if operation.concatenates() {
+                        b.primitive_operand(ctx, value, "default")
+                    } else {
+                        b.numeric_operand(ctx, value)
+                    }
+                };
+                let lhs = operand(b, ctx, lhs)?;
+                let rhs = operand(b, ctx, rhs)?;
                 let value = b.intrinsic(ctx, intrinsic, vec![lhs, rhs]);
                 b.fit(ctx, value, result)
             };
@@ -470,6 +477,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Ok([value])
         })?;
         Ok(result)
+    }
+
+    pub(super) fn numeric_operand(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let [number] = self.map_numeric(ctx, value, |_, _, value, _| Ok([value]))?;
+        Ok(number)
     }
 
     /// Apply ToNumeric once, preserving both the old and new values of an update.

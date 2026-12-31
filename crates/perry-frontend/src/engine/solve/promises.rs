@@ -88,6 +88,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                     [input] => self.combinator_input(s.inst, combinator, source, input)?,
                     _ => None,
                 };
+                // A native reaction stores the settled bits directly. When the result
+                // widens, the guest reaction must convert them within the same job.
+                let output = self.site_mut(s.inst, expr)?.object;
+                let native = native.and_then(|(input, reason)| {
+                    let Some(output) = output else {
+                        return Some((input, reason));
+                    };
+                    let payload = self.awaited_type(output);
+                    let slot = match (combinator, self.types.layout(payload)) {
+                        (Combinator::All, Some(Layout::Array(item))) => item,
+                        (Combinator::Race, _) => payload,
+                        _ => return None,
+                    };
+                    if slot == input.element() {
+                        return Some((input, reason));
+                    }
+                    match input {
+                        Settlement::Direct(value) => {
+                            self.record_coercion(s.inst, value, slot);
+                            Some((Settlement::Direct(slot), reason))
+                        }
+                        Settlement::Native(_) => (self.argument_key(slot)
+                            == self.argument_key(input.element()))
+                        .then_some((input, reason)),
+                    }
+                });
                 let Some((settlement, reason)) = native else {
                     let helper = match combinator {
                         Combinator::All => Runtime::PromiseAll,

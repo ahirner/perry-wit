@@ -807,6 +807,10 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             {
                 own_element(value, array_index(name)?)
             }
+            d::JSON_REGEX if name == b"lastIndex" => {
+                let regex = &*origin.cast::<perry_rt_sys::layout::regex::Regex>();
+                Some(std_json_from_number(regex.last_index))
+            }
             d::JSON_DICTIONARY => Dictionary::of(value)?.value(name),
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;

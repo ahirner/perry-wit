@@ -480,8 +480,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return match call {
                 RuntimeCall::ToNumeric(expr) => {
                     let value = self.expression(ctx, expr)?;
-                    let [number] = self.map_numeric(ctx, value, |_, _, value, _| Ok([value]))?;
-                    Ok(Some(number))
+                    self.numeric_operand(ctx, value).map(Some)
                 }
                 RuntimeCall::AppendArraySlot(array, value) => {
                     let array = self.defined_operand(ctx, array)?;
@@ -569,6 +568,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 | RuntimeCall::NativeTypedArray
                 | RuntimeCall::NativeArrayIterator
                 | RuntimeCall::RepresentedAs
+                | RuntimeCall::BufferViews
                 | RuntimeCall::MatchingArrays => {
                     bail_internal!("type predicate outside a folded site")
                 }
@@ -846,7 +846,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = match plan {
-                Settlement::Native(_) => b.coerce_promise(ctx, item, settled, Adoption::Observe)?,
+                Settlement::Native(_) => b.as_promise_value(ctx, item)?,
                 Settlement::Direct(_) => {
                     let item = b.fit(ctx, item, settled)?;
                     b.mir.emit_value(PromiseResolvedOp::new(ctx, item), ctx)

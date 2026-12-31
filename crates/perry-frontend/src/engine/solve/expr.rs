@@ -536,13 +536,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_local_get(s, local, None)?;
             return Ok(result);
         }
-        if let Some(args) = hir_compat::clone_arguments(expr) {
-            let [source] = args else {
-                return Err(Diagnostic::new(
-                    codes::TYPE_MISMATCH,
-                    "structuredClone requires one argument",
-                ));
-            };
+        if let Some(source) = hir_compat::clone_source(expr) {
             let input = self.eval_expr(s, source)?;
             if self.can_clone_layout(s.inst, input) {
                 return Ok(input);

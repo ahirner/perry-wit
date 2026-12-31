@@ -351,28 +351,28 @@ impl<'h> Solver<'h, '_> {
                         if matches!(self.types.widened(self.operand(length)), Ty::NUMBER | Ty::INT32)) =>
             {
                 self.leave_holes(at, expr, ty);
-                self.outgrow_elements(at, (expr, ty), self.spelled_number(&args[0]));
+                self.check_extent(at, (expr, ty), &args[0], 0);
             }
             _ => {}
         }
     }
 
-    fn spelled_number(&self, expr: &'h Expr) -> Option<f64> {
-        let initializer = match expr {
-            Expr::LocalGet(id) => self.index.locals.stable_value(*id),
+    /// Repeated scaling can cross the dense limit even from a small initializer.
+    fn check_extent(&mut self, at: At, array: (&Expr, Ty), expr: &Expr, offset: u32) {
+        if !(self.type_may_be_array(array.1) || self.is_boxed(array.1)) {
+            return;
+        }
+        let value = match expr {
+            Expr::LocalGet(id) => self.index.locals.stable_value(*id).unwrap_or(expr),
+            _ => expr,
+        };
+        let length = match crate::engine::iteration::spelled_number(value) {
+            Some(n) if f64::from(n as u32) == n => (n as u32).checked_add(offset),
+            None if self.index.locals.scaled(value) => Some(u32::MAX),
             _ => None,
         };
-        crate::engine::iteration::spelled_number(initializer.unwrap_or(expr))
-    }
-
-    /// Compiled arrays end at the longest dense length. An array that is certain to get a longer
-    /// one is created as a dynamic array, which keeps its far elements as properties.
-    fn outgrow_elements(&mut self, at: At, array: (&Expr, Ty), length: Option<f64>) {
-        let dense = perry_mir::dense_lengths().upper as f64;
-        if length.is_some_and(|length| dense < length && length <= f64::from(u32::MAX))
-            && (self.type_may_be_array(array.1) || self.is_boxed(array.1))
-        {
-            self.edit(at, array, (Change::Descriptor, Property::Element), None);
+        if let Some(edit) = length.and_then(super::property::capacity) {
+            self.edit(at, array, edit, None);
         }
     }
 
@@ -564,14 +564,15 @@ impl<'h> Solver<'h, '_> {
             self.record_write(at, None, Write::Reentry);
         }
         let Some(value) = value else { return };
-        let length = match key {
+        match key {
             hir_compat::MemberKey::Computed(index, _) => {
-                self.spelled_number(index).map(|i| i + 1.0)
+                self.check_extent(at, (object, receiver), index, 1)
             }
-            hir_compat::MemberKey::Named("length", _) => self.spelled_number(value.0),
-            hir_compat::MemberKey::Named(..) => None,
-        };
-        self.outgrow_elements(at, (object, receiver), length);
+            hir_compat::MemberKey::Named("length", _) => {
+                self.check_extent(at, (object, receiver), value.0, 0)
+            }
+            _ => {}
+        }
         if matches!(resolution, Some(SiteResolution::Accessor(_))) {
             return;
         }

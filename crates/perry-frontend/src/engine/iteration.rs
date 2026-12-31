@@ -122,6 +122,28 @@ pub(crate) fn is_iterated(key: MemberKey<'_>) -> bool {
     matches!(key, MemberKey::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
 }
 
+pub(super) fn scales(id: LocalId, value: &Expr) -> bool {
+    use perry_hir::ir::BinaryOp::{Add, Mul, Pow, Shl};
+    let same = |operand: &Expr| matches!(operand, Expr::LocalGet(other) if *other == id);
+    match value {
+        Expr::NumberCoerce(value) => scales(id, value),
+        Expr::Binary {
+            op: Mul | Pow | Shl,
+            left,
+            right,
+            ..
+        }
+        | Expr::MathPow(left, right) => same(left) || same(right),
+        Expr::Binary {
+            op: Add,
+            left,
+            right,
+            ..
+        } => same(left) && same(right),
+        _ => false,
+    }
+}
+
 /// The number that constant arithmetic spells, to choose a layout and never to replace the value.
 pub(crate) fn spelled_number(expr: &Expr) -> Option<f64> {
     use perry_hir::ir::BinaryOp::{Add, Mul, Pow, Sub};
@@ -251,6 +273,19 @@ impl<'h> Locals<'h> {
             _ => position,
         };
         perry_input::hir_compat::literal_index(literal).map(|i| i as usize)
+    }
+
+    pub(super) fn scaled(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::LocalGet(id) => self
+                .row(*id)
+                .is_some_and(|local| local.flags.contains(LocalFlags::SCALED)),
+            Expr::Binary { left, right, .. } | Expr::MathPow(left, right) => {
+                self.scaled(left) || self.scaled(right)
+            }
+            Expr::NumberCoerce(value) => self.scaled(value),
+            _ => false,
+        }
     }
 
     pub(in crate::engine) fn stable_value(&self, id: LocalId) -> Option<&'h Expr> {

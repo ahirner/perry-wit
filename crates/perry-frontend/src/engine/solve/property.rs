@@ -21,6 +21,17 @@ pub(super) enum Change {
 
 pub(super) type Edit = (Change, Property);
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    out is None <==> crate::native::stored(length as int),
+    out matches Some(edit) ==> edit == (Change::Descriptor, Property::Element)))]
+pub(super) fn capacity(length: u32) -> Option<Edit> {
+    if perry_mir::dense_capacity(0, length).is_none() {
+        Some((Change::Descriptor, Property::Element))
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(ensures forall |t: &TypeTable, probe: Probe| #[trigger] decides(t, probe, edit) ==> decides(t, probe, filed(edit)), returns filed(edit)))]
 pub(super) fn filed(edit: Edit) -> Edit {
     match edit {

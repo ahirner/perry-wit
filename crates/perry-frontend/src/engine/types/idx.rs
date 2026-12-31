@@ -274,6 +274,7 @@ pub(crate) enum Rebinding {
 pub(in crate::engine) enum LocalAccess {
     Read(LocalFlags),
     Assign,
+    Scale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,11 +323,16 @@ impl LocalInfo<'_> {
     pub(in crate::engine) fn record_access(&mut self, template: TemplateId, access: LocalAccess) {
         match access {
             LocalAccess::Read(flags) => self.flags.insert(flags),
-            LocalAccess::Assign if self.address.owner != template => {
-                self.rebinding = Rebinding::External
+            LocalAccess::Assign | LocalAccess::Scale => {
+                if matches!(access, LocalAccess::Scale) {
+                    self.flags.insert(LocalFlags::SCALED);
+                }
+                if self.address.owner != template {
+                    self.rebinding = Rebinding::External;
+                } else if !self.reassigned() {
+                    self.rebinding = Rebinding::Owner;
+                }
             }
-            LocalAccess::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
-            LocalAccess::Assign => {}
         }
     }
 
