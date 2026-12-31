@@ -74,7 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
         let settle = view.kind.resolve_site().and_then(|site| {
-            let ty = *self.index.expressions.settled.get(site)?;
+            let ty = *self.index.expressions.settled.get(&site)?;
             let ty = self.written(capture_owner.instance()?, ty);
             Some(self.types.dynamic_any(ty))
         });

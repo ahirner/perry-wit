@@ -380,7 +380,7 @@ impl<'s> InstancePlans<'s> {
 
     pub(crate) fn selected(&self, owner: BodyOwner, expr: &Expr) -> Option<usize> {
         let expressions = &self.decisions.expressions;
-        let control = expressions.controls.get(expressions.index(expr)?)?;
+        let control = expressions.controls.get(&expressions.index(expr)?)?;
         match self.decisions.site_at(owner, *control)?.resolution {
             Some(solve::SiteResolution::Selected(arm)) => Some(arm),
             _ => None,

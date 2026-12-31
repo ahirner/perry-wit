@@ -371,7 +371,7 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         ty: Ty,
     ) {
-        let resolution = (self.inst_sites[owner].get(site)).and_then(|entry| entry.resolution);
+        let resolution = (self.inst_sites[owner].get(&site)).and_then(|entry| entry.resolution);
         let at = (owner, Some(site));
         self.link_site(at, expr, resolution);
         if let Some(reference) = hir_compat::Reference::of(expr) {

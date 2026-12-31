@@ -399,13 +399,13 @@ impl<'h> ModuleIndex<'h> {
         };
         if let Some(name) = name {
             let id = crate::shapes::TypeName::new(scan.ctx, name.into());
-            self.expressions.symbols.set(site, id);
+            self.expressions.symbols.insert(site, id);
         }
         match expr {
             Expr::New { class_name, .. }
                 if let Some(&fields) = scan.literals.get(class_name.as_str()) =>
             {
-                self.expressions.literals.set(site, fields)
+                self.expressions.literals.insert(site, fields);
             }
             Expr::PropertyGet {
                 object,
@@ -450,7 +450,7 @@ impl<'h> ModuleIndex<'h> {
                     }
                 }
                 if scan.locations.has_imports() {
-                    self.call_offsets.set(site, *byte_offset);
+                    self.call_offsets.insert(site, *byte_offset);
                 }
             }
             _ => {}
@@ -462,10 +462,10 @@ impl<'h> ModuleIndex<'h> {
             ..
         } = expr
             && class_name == "Promise"
-            && self.settlers.get(site).is_none()
+            && !self.settlers.contains_key(&site)
         {
             if let Some(ty) = type_args.first() {
-                self.expressions.settled.set(site, ty);
+                self.expressions.settled.insert(site, ty);
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;
@@ -479,7 +479,7 @@ impl<'h> ModuleIndex<'h> {
                     name,
                 ))
             });
-            self.settlers.set(site, pair);
+            self.settlers.insert(site, pair);
         }
         match expr {
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,

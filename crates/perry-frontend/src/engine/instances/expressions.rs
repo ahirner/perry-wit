@@ -18,8 +18,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             for &local in self.index.template_captures(template) {
                 self.record_capture(instance, local);
             }
-            for (index, &site) in self.solved.inst_sites[instance].iter() {
-                let mut site = site;
+            for (&index, site) in &self.solved.inst_sites[instance] {
+                let mut site = *site;
                 match site.resolution {
                     Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {
                         if let CallTarget::Builtin { original, .. } = target {
@@ -28,7 +28,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         if let Some(
                             FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee),
                         ) = target.callee()
-                            && let Some(&offset) = self.index.call_offsets.get(index)
+                            && let Some(&offset) = self.index.call_offsets.get(&index)
                         {
                             let caller = &self.solved.instances[instance];
                             let callee = &self.solved.instances[callee];

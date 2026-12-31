@@ -363,7 +363,7 @@ impl<'h> ModuleIndex<'h> {
         }
         for (site, class, field) in scan.static_uses {
             if let Some(&binding) = static_fields.get(&(class, field)) {
-                idx.expressions.static_fields.set(site, binding);
+                idx.expressions.static_fields.insert(site, binding);
             }
         }
         for (owner, bindings) in scan.bindings.iter_enumerated() {

@@ -33,7 +33,6 @@ checked! {
     "../crates/perry-frontend/src/hir_compat/" [] iterations;
     "../crates/perry-frontend/src/source/" [] scopes;
     "../crates/perry-frontend/src/engine/" [] function_ids;
-    "../crates/perry-frontend/src/engine/plans/" [] rows;
     "../crates/perry-frontend/src/engine/solve/" [] subscriptions property effects locations variables;
     "../crates/perry-frontend/src/engine/types/idx/" [] form;
     "../crates/perry-frontend/src/engine/types/" [] fields algebra arguments slots storage;

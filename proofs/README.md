@@ -23,7 +23,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | --- | --- | --- | --- |
 | [Objects](form.rs) | R2 | Two types of one object are the same type. Two objects become one by [joining their slots](joins.rs). | The object table decides which objects become one. |
 | [Named receivers and thrown objects](algebra.rs) | R2 | A type names every object that a value is or carries. A throw keeps an object unless a dynamic reader can receive it. | A value that can be an object without a name has none. The solver supplies the readers. |
-| [Creation sites](rows.rs) and [functions](function_ids.rs) | R2 | A site keeps its row and location, whichever rows follow. Each function id is given out once. | The solver fills the contents of a row. |
+| [Function ids](function_ids.rs) | R2 | Each function id is given out once. | The passes request the ids. |
 | [Property edits](property.rs) | R3 | An edit wakes each reader whose answer it can change. A layout is replaced exactly if it cannot describe the object after the edit. | The solver classifies the writes of the program and the objects that they reach. |
 | [Runtime lookup](holder.rs) | R2 | A lookup finds the nearest own entry on the prototype chain. A numeric key that a typed array lacks ends there. | Reading the heap is assumed. |
 | [Variables](variables.rs) | R3 | All functions inside an activation find one location for a variable. Its type admits every value that any of them writes there. A read that no write precedes can [find `undefined`](fields.rs). | The solver states which writes precede a read. Each function is assumed to start inside an existing activation. |

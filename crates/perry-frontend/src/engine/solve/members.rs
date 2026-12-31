@@ -79,7 +79,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn calls_accessor(&self, inst: InstanceId, access: &Expr) -> bool {
         let resolution = (self.index.expressions.index(access))
-            .and_then(|site| self.inst_sites[inst].get(site)?.resolution);
+            .and_then(|site| self.inst_sites[inst].get(&site)?.resolution);
         matches!(resolution, Some(SiteResolution::Accessor(_)))
             || hir_compat::Reference::of(access)
                 .is_some_and(|reference| self.calls_accessor(inst, reference.object))

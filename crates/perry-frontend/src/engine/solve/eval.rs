@@ -141,7 +141,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Settler::Resolve(crate::source::Settlement::Thenable(target)) = body {
                 self.link_call((inst_id, Some(site)), target, &Inputs::of(None));
             }
-            let entry = self.inst_sites[inst_id].entry(site, SiteEntry::default);
+            let entry = self.inst_sites[inst_id].entry(site).or_default();
             if entry.settler() != Some(body) {
                 entry.resolution = Some(SiteResolution::Settle(body));
                 self.facts.mark(Fact::Effects(inst_id));
@@ -344,7 +344,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .expressions
             .index(expr)
             .ok_or_else(|| Diagnostic::internal("operand missing from lexical site index"))?;
-        Ok(self.inst_sites[inst].entry(site, SiteEntry::default))
+        Ok(self.inst_sites[inst].entry(site).or_default())
     }
 
     fn select(&mut self, inst: InstanceId, expr: &Expr, selected: Option<usize>) {
@@ -352,11 +352,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             .index
             .expressions
             .index(expr)
-            .and_then(|i| self.index.expressions.controls.get(i));
+            .and_then(|i| self.index.expressions.controls.get(&i));
         if let Some(&index) = index {
-            self.inst_sites[inst]
-                .entry(index, SiteEntry::default)
-                .resolution = selected.map(SiteResolution::Selected);
+            self.inst_sites[inst].entry(index).or_default().resolution =
+                selected.map(SiteResolution::Selected);
         }
     }
 
@@ -392,9 +391,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(site) = self.index.expressions.index(expr) else {
             panic!("a resolved expression outside the lexical site index");
         };
-        self.inst_sites[inst]
-            .entry(site, SiteEntry::default)
-            .resolution = Some(res);
+        self.inst_sites[inst].entry(site).or_default().resolution = Some(res);
     }
 
     fn convert_rest(&mut self, reader: InstanceId, site: &Expr, callee: InstanceId) {

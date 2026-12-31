@@ -623,7 +623,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     queue.push(target);
                 }
             }
-            for (_, entry) in self.inst_sites[caller].iter() {
+            for entry in self.inst_sites[caller].values() {
                 self.for_each_site_target(
                     entry,
                     |target| {

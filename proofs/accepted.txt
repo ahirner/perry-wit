@@ -1,21 +1,5 @@
 crates/perry-frontend/src/engine/function_ids.rs: replace FunctionIds::next -> Option<u32> with None #1
 crates/perry-frontend/src/engine/function_ids.rs: replace match guard !self.given.contains(id as usize) with false in FunctionIds::next #1
-crates/perry-frontend/src/engine/plans/rows.rs: replace SiteRows<V, K>::entry -> &mut V with Box::leak(Box::new(Default::default())) #1
-crates/perry-frontend/src/engine/plans/rows.rs: replace SiteRows<V, K>::get_mut -> Option<&mut V> with None #1
-crates/perry-frontend/src/engine/plans/rows.rs: replace SiteRows<V, K>::get_mut -> Option<&mut V> with Some(Box::leak(Box::new(Default::default()))) #1
-crates/perry-frontend/src/engine/plans/rows.rs: replace SiteRows<V, K>::iter -> impl Iterator<Item =(K, &V)> with ::std::iter::empty() #1
-crates/perry-frontend/src/engine/plans/rows.rs: replace SiteRows<V, K>::iter -> impl Iterator<Item =(K, &V)> with ::std::iter::once((Default::default(), Box::leak(Box::new(Default::default())))) #1
-crates/perry-frontend/src/engine/plans/rows.rs: replace SiteRows<V, K>::set with () #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace >= with < in Summary::insert #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::all -> impl Iterator<Item = Write> with ::std::iter::empty() #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::all -> impl Iterator<Item = Write> with ::std::iter::once(Default::default()) #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::before_return -> &[Write] with Vec::leak(Vec::new()) #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::before_return -> &[Write] with Vec::leak(vec![Default::default()]) #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::len -> usize with 0 #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Effects::len -> usize with 1 #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Summary::holds -> bool with false #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace Write::supplied -> bool with true #1
-crates/perry-frontend/src/engine/solve/effects.rs: replace || with && in Summary::holds #1
 crates/perry-frontend/src/engine/solve/events.rs: replace conversion_key -> bool with false #1
 crates/perry-frontend/src/engine/solve/events.rs: replace conversion_key -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm (Entry(_), _) |(_, Entry(_)) in Property::overlaps #1

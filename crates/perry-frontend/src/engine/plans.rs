@@ -13,8 +13,7 @@ use perry_hir::{
 use rustc_hash::FxHashMap as HashMap;
 
 pub(crate) use super::types::ExprIdx;
-mod rows;
-pub(crate) use rows::SiteRows;
+pub(crate) type SiteRows<V> = std::collections::BTreeMap<ExprIdx, V>;
 
 #[derive(Clone, Copy)]
 enum SourcePlan {
@@ -60,10 +59,10 @@ impl<'h> Expressions<'h> {
         decls: &'a crate::shapes::Declarations<'h>,
         expr: &Expr,
     ) -> Option<&'a crate::shapes::Symbol<'h>> {
-        decls.symbol(*self.symbols.get(self.index(expr)?)?)
+        decls.symbol(*self.symbols.get(&self.index(expr)?)?)
     }
     pub(crate) fn static_field(&self, expr: &Expr) -> Option<(LocalIdx, Option<&'h ClassField>)> {
-        let &(local, field) = self.static_fields.get(self.index(expr)?)?;
+        let &(local, field) = self.static_fields.get(&self.index(expr)?)?;
         // A static definition and a later assignment have the same HIR opcode.
         let definition = matches!(expr, Expr::StaticFieldSet { byte_offset, .. } if *byte_offset == field.byte_offset);
         Some((local, definition.then_some(field)))
@@ -78,7 +77,7 @@ impl<'h> Expressions<'h> {
         crate::hir_compat::object_literal_pairs(expr, self.literal(expr))
     }
     pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [ClassField]> {
-        self.literals.get(self.index(expr)?).copied()
+        self.literals.get(&self.index(expr)?).copied()
     }
 
     pub(super) fn end(&self) -> ExprIdx {
@@ -88,7 +87,8 @@ impl<'h> Expressions<'h> {
     pub(super) fn control(&mut self, expr: &Expr) {
         let site = self.register(expr);
         self.controls
-            .entry(site, || self.source.push(SourcePlan::LowerHir));
+            .entry(site)
+            .or_insert_with(|| self.source.push(SourcePlan::LowerHir));
     }
     pub(super) fn register(&mut self, expr: &Expr) -> ExprIdx {
         *self

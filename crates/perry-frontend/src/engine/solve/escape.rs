@@ -461,7 +461,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn clear_site(&mut self, inst: InstanceId, expr: &Expr) {
         if let Some(site) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst].get_mut(site)
+            && let Some(entry) = self.inst_sites[inst].get_mut(&site)
         {
             entry.resolution = None;
         }

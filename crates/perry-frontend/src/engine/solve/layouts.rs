@@ -106,10 +106,10 @@ impl<'h> Solver<'h, '_> {
         let Some(site) = self.index.expressions.index(expr) else {
             return ty;
         };
-        let current = (self.inst_sites[inst].get(site)).and_then(|entry| entry.object);
+        let current = (self.inst_sites[inst].get(&site)).and_then(|entry| entry.object);
         let object = self.realize(current.unwrap_or(Ty::BOTTOM), ty);
         if object != ty {
-            self.inst_sites[inst].entry(site, SiteEntry::default).object = Some(object);
+            self.inst_sites[inst].entry(site).or_default().object = Some(object);
         }
         object
     }
@@ -118,7 +118,7 @@ impl<'h> Solver<'h, '_> {
         let Some(site) = self.index.expressions.index(expr) else {
             return;
         };
-        let entry = self.inst_sites[inst].entry(site, SiteEntry::default);
+        let entry = self.inst_sites[inst].entry(site).or_default();
         if let Some(previous) = entry.object.replace(object) {
             self.types.connect(previous, object);
         }
@@ -541,7 +541,7 @@ impl<'h> Solver<'h, '_> {
         let written = self.types.object(&props, None);
         let placed = (self.index.expressions.index(expr))
             .filter(|_| props.is_empty())
-            .and_then(|site| self.inst_sites[reader].get(site)?.object);
+            .and_then(|site| self.inst_sites[reader].get(&site)?.object);
         let destination = (self.destination(expr, &props, expected))
             .or_else(|| placed.map(|object| (object, object)));
         let dictionary = destination.is_some_and(|(_, object)| {

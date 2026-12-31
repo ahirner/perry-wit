@@ -437,7 +437,7 @@ impl SiteEntry {
         owner: CaptureOwner,
         site: ExprIdx,
     ) -> Result<Ty> {
-        let entry = owner.instance().and_then(|inst| sites[inst].get(site));
+        let entry = owner.instance().and_then(|inst| sites[inst].get(&site));
         entry.and_then(|entry| entry.object).ok_or_else(|| {
             Diagnostic::internal("missing promise constructor for settlement handle")
         })

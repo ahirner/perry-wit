@@ -157,7 +157,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.push_element(ty, Ty::DYNAMIC);
             }
             self.record_coercion(owner, ty, Ty::DYNAMIC);
-            let entry = self.inst_sites[owner].entry(index, SiteEntry::default);
+            let entry = self.inst_sites[owner].entry(index).or_default();
             if literal {
                 entry.resolution = Some(SiteResolution::ResultType(Ty::DYNAMIC));
             } else {
@@ -239,7 +239,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let site = self.index.expressions.index(expr);
         let previous_site = (self.facts.subscriptions.active).replace((s.inst, site));
         if let Some(site) = site
-            && let Some(entry) = self.inst_sites[s.inst].get_mut(site)
+            && let Some(entry) = self.inst_sites[s.inst].get_mut(&site)
         {
             entry.narrowed = None;
             if matches!(expr, Expr::LocalGet(_))
@@ -280,10 +280,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => None,
         };
         if function.is_some() {
-            self.inst_sites[inst]
-                .entry(site, SiteEntry::default)
-                .function = function;
-        } else if let Some(entry) = self.inst_sites[inst].get_mut(site) {
+            self.inst_sites[inst].entry(site).or_default().function = function;
+        } else if let Some(entry) = self.inst_sites[inst].get_mut(&site) {
             entry.function = None;
         }
     }
