@@ -25,6 +25,7 @@ use pliron::{
         types::{FP32Type, FP64Type, FunctionType, IntegerType, Signedness},
     },
     context::Context,
+    ident,
     identifier::Identifier,
     op::Op,
     r#type::{TypeHandle, TypedHandle},
@@ -50,21 +51,26 @@ mod integers;
 mod parameters;
 mod resources;
 mod scopes;
+mod sum_layout;
 mod sums;
 pub(crate) use sums::SumRead;
 
 use canonical::Canonical;
 pub(super) use exports::export;
 pub use flags::AbiFlags;
+pub(super) use futures::emit_futures;
 pub(crate) use futures::{FutureSource, FutureSpec};
-pub(super) use futures::{
-    READ_CLOSE, READ_EVENT, WRITE_CLOSE, WRITE_EVENT, WRITE_ROLLBACK, emit_futures,
-};
 use resources::Buffers;
 pub(super) use resources::emit_drain;
 pub(super) use scopes::Scope;
+pub use sum_layout::SumLayout;
 use sums::BoundaryValue;
-pub use sums::SumLayout;
+
+pub(crate) const READ_EVENT: Identifier = ident!("perry_future_read_event");
+pub(crate) const READ_CLOSE: Identifier = ident!("perry_future_read_close");
+pub(crate) const WRITE_EVENT: Identifier = ident!("perry_future_write_event");
+pub(crate) const WRITE_CLOSE: Identifier = ident!("perry_future_write_close");
+pub(crate) const WRITE_ROLLBACK: Identifier = ident!("perry_future_write_rollback");
 
 /// WIT function and position supplying a future or stream's canonical intrinsics.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

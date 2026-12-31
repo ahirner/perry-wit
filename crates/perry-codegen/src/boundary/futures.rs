@@ -1,7 +1,6 @@
 //! Canonical ABI lifting and lowering for WASI P3 `future<T>` handles (`Promise<T>`).
 use super::*;
 use perry_abi::layout::{future_read, future_write, promise as promises};
-use pliron::{ident, identifier::Identifier};
 
 const BLOCKED: i32 = -1;
 const COPY_COMPLETED: i32 = 0;
@@ -78,12 +77,6 @@ impl<S: PartialEq> FutureSpec<S> {
         id
     }
 }
-
-pub(crate) const READ_EVENT: Identifier = ident!("perry_future_read_event");
-pub(crate) const READ_CLOSE: Identifier = ident!("perry_future_read_close");
-pub(crate) const WRITE_EVENT: Identifier = ident!("perry_future_write_event");
-pub(crate) const WRITE_CLOSE: Identifier = ident!("perry_future_write_close");
-pub(crate) const WRITE_ROLLBACK: Identifier = ident!("perry_future_write_rollback");
 
 fn lift_name(id: usize) -> Identifier {
     identifier(&format!("perry_future_lift_{id}"))
