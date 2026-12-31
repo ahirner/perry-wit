@@ -31,6 +31,36 @@ cargo run -p perry-conformance -- doc
 
 `--select` filters by contract ID prefix. `doc` prints the catalog table below.
 
+## Test262
+
+[Test262](https://github.com/tc39/test262) is the official test suite of ECMAScript. The [Test262 workflow](https://github.com/ahirner/perry-wit/actions/workflows/test262.yml) compiles its cases with the release compiler and runs the components in Node.js. It runs for each release tag and on demand:
+
+```sh
+gh workflow run test262.yml --ref my-branch
+```
+
+A case applies if Node.js passes it as strict code under `--frozen-intrinsics`. Each case runs with the unmodified harness of Test262. No WIT types or TypeScript annotations are added.
+
+[`inventory.json`](https://github.com/ahirner/perry-wit/blob/main/tests/upstream/test262/inventory.json) counts the results per area and lists the known failures by the directories of Test262. The [areas](https://github.com/ahirner/perry-wit/blob/main/tests/upstream/test262/areas.mjs) use the terms of the catalog below, such as `ecma.array`.
+
+| Outcome | Meaning |
+| :--- | :--- |
+| `pass` | The component completes, or the compiler rejects an invalid program. Any diagnostic counts. |
+| `compile_fail` | The compiler rejects a valid program or crashes. |
+| `runtime_fail` | The component throws, traps or does not complete. |
+| `missed_error` | The compiler accepts an invalid program. |
+| `timeout` | The compiler takes longer than 60 seconds or the component longer than 20. |
+
+The run compares itself with the inventory:
+
+- **Gained** cases open a pull request against the branch. It removes them from the known failures.
+- **Regressed** cases fail the run, and a failed run for a tag blocks the npm release. To accept them, download the reports and commit the inventory:
+
+```sh
+gh run download RUN --pattern 'test262-report-*' --dir reports
+node tests/upstream/test262/inventory.mjs --accept-regressions reports/*/*.json
+```
+
 ## Catalog
 
 {{#include conformance-catalog.md}}
