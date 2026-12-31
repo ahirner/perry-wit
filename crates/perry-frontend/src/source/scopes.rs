@@ -15,30 +15,19 @@ pub(super) struct Declared {
     pub(super) by: Declarer,
 }
 
-impl Declared {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns hides(self)))]
-    fn hides_var(self) -> bool {
-        matches!(self.by, Declarer::Function | Declarer::Lexical)
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(returns var_allowed(declared@)))]
-pub(super) fn admits_var(declared: &[Declared]) -> bool {
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !hides(#[trigger] declared@[i])))]
+/// Whether a `var` is allowed next to the declarations of its name, or could take the place of the
+/// function in block `replaced`.
+#[cfg_attr(verus_keep_ghost, verus_spec(returns var_allowed(declared@, replaced)))]
+pub(super) fn admits_var(declared: &[Declared], replaced: Option<usize>) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant var_allowed(declared@.take(it.index@), replaced)))]
     for declaration in declared {
-        if declaration.hides_var() {
-            return false;
-        }
-    }
-    true
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(returns also_var(declared@, block)))]
-pub(super) fn function_is_var(declared: &[Declared], block: usize) -> bool {
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !bars(#[trigger] declared@[i], block)))]
-    for declaration in declared {
-        let own = declaration.block == block && matches!(declaration.by, Declarer::Function);
-        if matches!(declaration.by, Declarer::Parameter) || declaration.hides_var() && !own {
+        let allowed = match declaration.by {
+            Declarer::Caught => true,
+            Declarer::Parameter => replaced.is_none(),
+            Declarer::Function => replaced == Some(declaration.block),
+            Declarer::Lexical => false,
+        };
+        if !allowed {
             return false;
         }
     }

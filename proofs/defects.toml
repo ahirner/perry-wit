@@ -1,7 +1,7 @@
 ["a function in a block replaces a parameter of its name"]
 file = "crates/perry-frontend/src/source/scopes.rs"
-correct = 'matches!(declaration.by, Declarer::Parameter) || '
-defective = ''
+correct = 'Declarer::Parameter => replaced.is_none(),'
+defective = 'Declarer::Parameter => true,'
 
 ["a callee's delayed write counts as immediate (b9d4779f7)"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
@@ -75,7 +75,7 @@ defective = 'first == equal || equal == last'
 
 ["a mask that fits the register loses it"]
 file = "runtime/abi/src/layout/range.rs"
-correct = '(Self::And, Range::Bounds(a), _, _) if a.lower >= 0 => a,'
+correct = '(Self::And, false, true) => Interval::up_to(a.upper),'
 defective = ''
 
 ["a yield leaves all iterations of a loop one location"]

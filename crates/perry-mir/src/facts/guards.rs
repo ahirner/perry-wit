@@ -1,5 +1,5 @@
 use super::{
-    Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range, precision,
+    Integer, Interval, MirInteger, Presence, ProgramFacts, Range, Side, arithmetic_range, precision,
 };
 use crate::join::Monotone;
 use crate::{
@@ -43,9 +43,9 @@ impl Order {
         bound: impl Fn(Value) -> Range,
     ) -> Range {
         if value == self.smaller {
-            range.below(bound(self.larger), self.strict)
+            range.beside(bound(self.larger), Side::Below, self.strict)
         } else if value == self.larger {
-            range.above(bound(self.smaller), self.strict)
+            range.beside(bound(self.smaller), Side::Above, self.strict)
         } else {
             range
         }

@@ -41,6 +41,13 @@ pub enum Operand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Side {
+    Below,
+    Above,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub enum Precision {
     Double,
     Exact,
@@ -65,9 +72,8 @@ impl Operator {
             || matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Rem)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), x != -i128::MAX, y != -i128::MAX, ensures self.meets(2 * ceiling(), x, y, out), match out {
-        Some(i) => self is Rem && !modeled(y as int) || i.upper - i.lower == if self is Rem { abs(Self::furthest(x as int, y as int)) } else { 0 },
-        None => !(modeled(x as int) && modeled(y as int) && self.accepts_second(y as int)) }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !self.is_bitwise(), x != -i128::MAX, y != -i128::MAX, ensures self.meets(2 * ceiling(), x, y, out),
+        forall |d: Interval| #![trigger d.is_finite(), self.gives(x as int, y as int, d)] modeled(x as int) && modeled(y as int) && d.is_finite() && self.gives(x as int, y as int, d) ==> (out matches Some(i) && i.le(d))))]
     fn corner(self, x: i128, y: i128) -> Option<Interval> {
         let (lower, upper) = match self {
             Self::Add => {
@@ -121,7 +127,7 @@ impl Operator {
         Some(low.join(high).join(rise.join(fall)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> self.maps(a.values(), b.values(), i.values()) && self.accepts(a.values(), b.values()), self.is_bitwise() ==> out is Some, forall |d: Interval| !self.is_bitwise() && #[trigger] self.stays(Range::Bounds(a), Range::Bounds(b), d) ==> (out matches Some(i) && i.le(d))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> self.maps(a.values(), b.values(), i.values()) && self.accepts(a.values(), b.values()), self.is_bitwise() ==> out is Some, forall |d: Interval| #[trigger] self.stays(Range::Bounds(a), Range::Bounds(b), d) ==> (out matches Some(i) && i.le(d))))]
     pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
         if matches!(self, Self::And | Self::Or | Self::Xor) {
             return Some(self.bits(a, b));
@@ -132,38 +138,24 @@ impl Operator {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.is_bitwise(), ensures self.maps(a.values(), b.values(), out.values()) decreases a.signs().is_some() as int + b.signs().is_some() as int))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.is_bitwise(), ensures self.maps(a.values(), b.values(), out.values()), forall |d: Interval| #[trigger] self.stays(Range::Bounds(a), Range::Bounds(b), d) ==> out.le(d)))]
     fn bits(self, a: Interval, b: Interval) -> Interval {
-        if let Some((negative, nonnegative)) = a.signs() {
-            return self.bits(negative, b).join(self.bits(nonnegative, b));
-        }
-        if let Some((negative, nonnegative)) = b.signs() {
-            return self.bits(a, negative).join(self.bits(a, nonnegative));
-        }
-        let (p, q) = (a.magnitudes(), b.magnitudes());
-        let any = Interval::up_to(filled(p.upper.max(q.upper)));
-        let both = Interval::up_to(p.upper.min(q.upper));
-        let either = Interval {
-            lower: p.lower.max(q.lower),
-            ..any
-        };
+        let lower = a.lower.min(b.lower);
+        let any = filled(a.upper.max(b.upper).max(-1 - lower));
         match (self, a.lower < 0, b.lower < 0) {
-            (Self::And, false, false) => both,
-            (Self::And, false, true) => Interval::up_to(p.upper),
-            (Self::And, true, false) => Interval::up_to(q.upper),
-            (Self::And, true, true) => either.complement(),
-            (Self::Or, false, false) => either,
-            (Self::Or, false, true) => Interval::up_to(q.upper).complement(),
-            (Self::Or, true, false) => Interval::up_to(p.upper).complement(),
-            (Self::Or, true, true) => both.complement(),
-            (_, a, b) if a == b => any,
-            _ => any.complement(),
+            (Self::And, false, false) => Interval::up_to(a.upper.min(b.upper)),
+            (Self::And, false, true) => Interval::up_to(a.upper),
+            (Self::And, true, false) => Interval::up_to(b.upper),
+            (_, false, false) => Interval::up_to(any),
+            _ => Interval {
+                lower: -1 - any,
+                upper: any,
+            },
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.yields_integers(precision), ensures
-        self is And && precision is Exact && (lhs.masks(domain) && !(rhs is Bottom) || rhs.masks(domain) && !(lhs is Bottom)) ==> out == Some(domain),
-        forall |d: Interval| #[trigger] self.stays(lhs, rhs, d) && d.le(domain.limits()) && lhs.le(Range::Bounds(d)) && rhs.le(Range::Bounds(d)) && (self.shifts() ==> !rhs.reaches_up(domain.bits() as int))
+        forall |d: Interval| #[trigger] self.stays(lhs.integers(precision), rhs.integers(precision), d) && d.le(domain.limits()) && (self is And || !self.reads_high_bits() && observed is Low && domain.bits() < 64 || lhs.le(Range::Bounds(d)) && rhs.le(Range::Bounds(d))) && (self.shifts() ==> !rhs.reaches(Side::Below, domain.bits() as int, false))
             && (precision is Double ==> d.le(doubles()) && !(observed is All && self.makes_negative_zero(lhs, rhs))) ==> out == Some(domain),
         out matches Some(r) ==> forall |x: int, y: int| modeled(x) && modeled(y) && lhs.values()(x) && rhs.values()(y) ==> #[trigger] self.returned_by(r, precision, observed, x, y)))]
     pub fn register(
@@ -193,17 +185,13 @@ impl Operator {
             return Some(domain);
         }
         let held = match (self, lhs, rhs, results) {
-            (_, _, _, Range::Bottom | Range::Unknown) => return None,
-            (Self::Add | Self::Sub | Self::Mul | Self::Shl, _, _, Range::Bounds(results)) => {
-                results
-            }
-            (Self::And, Range::Bounds(a), Range::Bounds(b), _)
-                if b.lower >= 0 && (a.lower < 0 || b.upper <= a.upper) =>
-            {
-                b
-            }
-            (Self::And, Range::Bounds(a), _, _) if a.lower >= 0 => a,
-            (_, Range::Bounds(a), Range::Bounds(b), _) => a.join(b),
+            (
+                Self::Div | Self::Rem | Self::Shr,
+                Range::Bounds(a),
+                Range::Bounds(b),
+                Range::Bounds(_),
+            ) => a.join(b),
+            (_, _, _, Range::Bounds(results)) => results,
             _ => return None,
         };
         if precision == Precision::Exact {
@@ -306,7 +294,7 @@ fn power(y: i128) -> i128 {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures v <= out && all_ones(out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures v <= out && all_ones(out), forall |m: i128| v <= m && #[trigger] all_ones(m) ==> out <= m))]
 pub(super) fn filled(v: i128) -> i128 {
     i128::MAX >> ((v.max(0) as u128).leading_zeros() - 1)
 }
@@ -416,7 +404,7 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures operator.maps(self.values(), rhs.values(), out.values()), out is Unknown || operator.accepts(self.values(), rhs.values()), operator.is_bitwise() && !(self is Unknown) && !(rhs is Unknown) ==> !(out is Unknown), forall |d: Interval| !operator.is_bitwise() && #[trigger] operator.stays(self, rhs, d) ==> (out matches Self::Bounds(i) && i.le(d))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures operator.maps(self.values(), rhs.values(), out.values()), out is Unknown || operator.accepts(self.values(), rhs.values()), forall |d: Interval| #[trigger] operator.stays(self, rhs, d) && !(self is Unknown) && !(rhs is Unknown) ==> out.le(Self::Bounds(d))))]
     fn exact(self, operator: Operator, rhs: Self) -> Self {
         match (self, rhs) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
@@ -428,8 +416,8 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (if self is Unknown && precision is Exact { Self::Bounds(Interval::FULL) } else { self })))]
-    fn integers(self, precision: Precision) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.integers(precision)))]
+    pub fn integers(self, precision: Precision) -> Self {
         match (self, precision) {
             (Self::Unknown, Precision::Exact) => Self::Bounds(Interval::FULL),
             _ => self,
@@ -485,39 +473,28 @@ impl Range {
         exact.held_by(limits)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| v != floor() ==> #[trigger] out.values()(v) == (self.values()(v) && (self is Unknown || bound.reaches_up(v + strict as int)))))]
-    pub fn below(self, bound: Self, strict: bool) -> Self {
-        let upper = match (self, bound) {
-            (Self::Bounds(_), Self::Bounds(bound)) => bound.upper,
+    /// The values on one side of some value of `bound`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| floor() < v < ceiling() ==> #[trigger] out.values()(v) == (self.values()(v) && (self is Unknown || bound.reaches(side, v, strict)))))]
+    pub fn beside(self, bound: Self, side: Side, strict: bool) -> Self {
+        let bound = match (self, bound) {
+            (Self::Bounds(_), Self::Bounds(bound)) => bound,
             (Self::Bounds(_), Self::Bottom) => return Self::Bottom,
             _ => return self,
         };
-        let upper = if strict && !is_open_end(upper) {
-            upper - 1
-        } else {
-            upper
+        let end = match side {
+            Side::Below => bound.upper,
+            Side::Above => bound.lower,
         };
-        self.intersect(Self::Bounds(Interval {
-            lower: i128::MIN,
-            upper,
-        }))
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| v != ceiling() ==> #[trigger] out.values()(v) == (self.values()(v) && (self is Unknown || bound.reaches_down(v - strict as int)))))]
-    pub fn above(self, bound: Self, strict: bool) -> Self {
-        let lower = match (self, bound) {
-            (Self::Bounds(_), Self::Bounds(bound)) => bound.lower,
-            (Self::Bounds(_), Self::Bottom) => return Self::Bottom,
-            _ => return self,
-        };
-        let lower = if strict && !is_open_end(lower) {
-            lower + 1
-        } else {
-            lower
-        };
-        self.intersect(Self::Bounds(Interval {
-            lower,
-            upper: i128::MAX,
+        let gap = (strict && !is_open_end(end)) as i128;
+        self.intersect(Self::Bounds(match side {
+            Side::Below => Interval {
+                lower: i128::MIN,
+                upper: end - gap,
+            },
+            Side::Above => Interval {
+                lower: end + gap,
+                upper: i128::MAX,
+            },
         }))
     }
 

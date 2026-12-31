@@ -37,10 +37,11 @@ pub mod model {
     }
     impl Range {
         pub open spec fn within(self, limits: Interval) -> Self { if self.le(Self::Bounds(limits)) { self } else { Self::Bounds(limits) } }
-        pub open spec fn masks(self, r: Integer) -> bool { self matches Self::Bounds(i) && 0 <= i.lower && i.le(r.limits()) }
+        pub open spec fn masks(self, d: Interval) -> bool { self matches Self::Bounds(i) && 0 <= i.lower && i.le(d) }
         pub open spec fn negative(self) -> bool { self is Unknown || (self matches Self::Bounds(i) && i.lower < 0) }
-        pub open spec fn reaches_up(self, v: int) -> bool { self is Unknown || (self matches Self::Bounds(i) && (i.upper == ceiling() || v <= i.upper)) }
-        pub open spec fn reaches_down(self, v: int) -> bool { self is Unknown || (self matches Self::Bounds(i) && (i.lower == floor() || i.lower <= v)) }
+        pub open spec fn reaches(self, side: Side, v: int, strict: bool) -> bool {
+            self is Unknown || (self matches Self::Bounds(i) && if side is Below { i.upper == ceiling() || v + strict as int <= i.upper } else { i.lower == floor() || i.lower <= v - strict as int })
+        }
         pub open spec fn values(self) -> Cases<int> {
             match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
         }
@@ -74,10 +75,12 @@ pub mod model {
             forall |x: int, y: int| a(x) && b(y) && self.applies(x, y) ==> out(#[trigger] self.exact(x, y))
         }
         pub open spec fn accepts(self, a: Cases<int>, b: Cases<int>) -> bool { forall |x: int, y: int| a(x) && b(y) ==> #[trigger] self.within(x, y) }
-        /// The results at the ends of finite operands lie in `d`.
+        /// The results at the ends of finite operands lie in `d`, or those of all bits that operands in `d` have.
         pub open spec fn stays(self, a: Range, b: Range, d: Interval) -> bool {
-            a matches Range::Bounds(a) && b matches Range::Bounds(b) && a.is_finite() && b.is_finite() && d.is_finite()
-                && self.gives(a.lower as int, b.lower as int, d) && self.gives(a.lower as int, b.upper as int, d) && self.gives(a.upper as int, b.lower as int, d) && self.gives(a.upper as int, b.upper as int, d)
+            if self.is_bitwise() { all_ones(d.upper) && (d.lower == 0 || d.lower == -1 - d.upper) && (a.le(Range::Bounds(d)) && b.le(Range::Bounds(d)) || self is And && (a.masks(d) || b.masks(d))) } else {
+                a matches Range::Bounds(a) && b matches Range::Bounds(b) && a.is_finite() && b.is_finite() && d.is_finite()
+                    && self.gives(a.lower as int, b.lower as int, d) && self.gives(a.lower as int, b.upper as int, d) && self.gives(a.upper as int, b.lower as int, d) && self.gives(a.upper as int, b.upper as int, d)
+            }
         }
         /// The remainder with the largest magnitude.
         pub open spec fn furthest(x: int, y: int) -> int { max(1 - y, min(x, y - 1)) }
@@ -152,18 +155,17 @@ mod laws {
     }
     pub(super) broadcast proof fn fills(v: u128)
         requires v <= i128::MAX,
-        ensures ({ let m = i128::MAX >> (u128_leading_zeros(v) - 1) as u32; 1 <= #[trigger] u128_leading_zeros(v) && v <= m && all_ones(m) }),
+        ensures ({ let m = i128::MAX >> (u128_leading_zeros(v) - 1) as u32; 1 <= #[trigger] u128_leading_zeros(v) && v <= m && all_ones(m) && forall |k: i128| v <= k && #[trigger] all_ones(k) ==> m <= k }),
     {
         let (z, top) = (u128_leading_zeros(v), i128::MAX);
         let m = top >> sub(z, 1);
-        assert(1 <= z && v <= m && m as u128 & add(m as u128, 1) == 0) by (bit_vector)
+        assert(1 <= z && v <= m && m as u128 & add(m as u128, 1) == 0 && forall |k: i128| 0 <= k && v <= k as u128 && #[trigger] (k as u128 & add(k as u128, 1)) == 0 ==> m <= k) by (bit_vector)
             requires top == 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, m == top >> sub(z, 1), v <= top, z <= 128, z < 128 ==> (v >> sub(127, z as u128)) & 1 != 0, v >> sub(128, z as u128) == 0;
     }
     #[verifier::inline]
     pub open spec fn bits_stay(x: i128, y: i128, m: i128) -> bool {
-        &&& if x < 0 && y < 0 { !m <= x & y && x & y <= x && x & y <= y } else { 0 <= x & y && (x >= 0 ==> x & y <= x) && (y >= 0 ==> x & y <= y) }
-        &&& if x < 0 || y < 0 { x | y < 0 && (x < 0 ==> x <= x | y) && (y < 0 ==> y <= x | y) } else { x <= x | y && y <= x | y && x | y <= m }
-        &&& if (x < 0) == (y < 0) { 0 <= x ^ y && x ^ y <= m } else { !m <= x ^ y && x ^ y < 0 }
+        &&& !m <= x & y && x & y <= m && !m <= x | y && x | y <= m && !m <= x ^ y && x ^ y <= m
+        &&& (x >= 0 ==> 0 <= x & y && x & y <= x) && (y >= 0 ==> 0 <= x & y && x & y <= y) && (x >= 0 && y >= 0 ==> 0 <= x | y && 0 <= x ^ y)
         &&& !m == -1 - m
     }
     pub(super) broadcast proof fn bits(op: Operator, x: int, y: int, m: i128)
@@ -174,15 +176,9 @@ mod laws {
         assert(bits_stay(x, y, m)) by (bit_vector) requires m >= 0, m as u128 & add(m as u128, 1) == 0, -1 - m <= x <= m, -1 - m <= y <= m;
     }
     pub(super) broadcast proof fn registers_hold(op: Operator, r: Integer, x: int, y: int)
-        requires
-            op.reads_high_bits() || op.is_bitwise(), op.applies(x, y),
-            r.limits().values()(x) && r.limits().values()(y) || op is And && (0 <= x && r.limits().values()(x) || 0 <= y && r.limits().values()(y)),
+        requires op.reads_high_bits(), op.applies(x, y), r.limits().values()(x), r.limits().values()(y),
         ensures #[trigger] r.wrapped(op.exact(x, y)) == op.exact(x, y),
-    {
-        ends_are_filled(r);
-        r.wraps(op.exact(x, y));
-        if op.is_bitwise() { bits(op, x, y, if r.limits().values()(x) && r.limits().values()(y) { r.limits().upper } else { i128::MAX }); } else { parts(op, x, y); }
-    }
+    { r.wraps(op.exact(x, y)); parts(op, x, y); }
     proof fn ends_are_filled(r: Integer) ensures all_ones(i128::MAX), all_ones(r.limits().upper) {
         assert(forall |m: u128| m == 0x7f || m == 0xff || m == 0x7fff || m == 0xffff || m == 0x7fff_ffff || m == 0xffff_ffff || m == 0x7fff_ffff_ffff_ffff || m == 0xffff_ffff_ffff_ffff || m == 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff ==> #[trigger] (m & add(m, 1)) == 0) by (bit_vector);
     }
@@ -213,7 +209,7 @@ mod laws {
         let op = Operator::And;
         if modeled(x) && modeled(u) && modeled(y) && r.wrapped(x) == r.wrapped(u) {
             assert(forall |a: i128, b: i128| #[trigger] (a & b) == b & a) by (bit_vector);
-            congruent(op, r, x, y, u, y); registers_hold(op, r, x, y); registers_hold(op, r, u, y);
+            congruent(op, r, x, y, u, y); parts(op, y, x); parts(op, y, u); r.wraps(op.exact(x, y)); r.wraps(op.exact(u, y));
         }
     }
 }

@@ -1,6 +1,6 @@
 verus! {
 use crate::{adapters::items, array_position, numeral};
-broadcast use { crate::adapters::interned, crate::index::positions_are_unique, vstd::seq_lib::lemma_seq_contains_after_push };
+broadcast use { crate::adapters::interned, vstd::seq_lib::lemma_seq_contains_after_push };
 
 pub(crate) ghost enum Name { Text(Seq<u8>), Symbol(NameId), Entry(u32) }
 pub(crate) open spec fn item(k: Name, n: nat) -> bool { k matches Name::Text(s) && exists |i: u32| i < n && #[trigger] array_position(s, i) }

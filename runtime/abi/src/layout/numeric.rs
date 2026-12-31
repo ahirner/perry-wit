@@ -112,35 +112,9 @@ impl Interval {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.signs()))]
-    pub fn signs(self) -> Option<(Self, Self)> {
-        if self.lower < 0 && self.upper >= 0 {
-            Some((Self { upper: -1, ..self }, Self { lower: 0, ..self }))
-        } else {
-            None
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: 0i128, upper })))]
     pub fn up_to(upper: i128) -> Self {
         Self { lower: 0, upper }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.complement()))]
-    pub fn complement(self) -> Self {
-        Self {
-            lower: -1 - self.upper,
-            upper: -1 - self.lower,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.lower < 0 { self.complement() } else { self }))]
-    pub fn magnitudes(self) -> Self {
-        if self.lower < 0 {
-            self.complement()
-        } else {
-            self
-        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.lower <= self.upper, rhs.lower <= rhs.upper, ensures ({
