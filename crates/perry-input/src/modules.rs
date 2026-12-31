@@ -5,7 +5,7 @@ use crate::{
     source::locations::Locations,
     source::{
         pattern_bindings,
-        scripts::{ClearContexts, Rebase, Script},
+        scripts::{ClearContexts, EvalScope, Rebase, Script},
     },
 };
 use perry_parser::swc_ecma_ast as ast;
@@ -73,7 +73,7 @@ pub(crate) fn load<'s>(
         };
         let function_names = crate::source::declared_names(&module);
         module.visit_mut_with(&mut hygiene());
-        module.visit_mut_with(&mut ClearContexts);
+        module.visit_mut_with(&mut ClearContexts::default());
         Ok(Loaded {
             module,
             function_names,
@@ -468,7 +468,13 @@ impl<'a> Graph<'a, '_> {
             evaluated.push(path);
             Some(exports)
         };
-        let (mut renamer, exports) = self.bind_module(&module, path, index, &mut evaluated)?;
+        let (mut renamer, exports) = self.bind_module(
+            &module,
+            path,
+            index,
+            &mut evaluated,
+            SyntaxContext::empty().apply_mark(unresolved),
+        )?;
         let mut items = Vec::new();
         if let Some(exports) = global_exports {
             for id in globals.free {
@@ -549,6 +555,7 @@ impl<'a> Graph<'a, '_> {
         path: &Path,
         index: usize,
         evaluated: &mut Vec<PathBuf>,
+        unresolved: SyntaxContext,
     ) -> Result<(Rename, Exports)> {
         let entry = path == self.entry_path;
         let mut named_exports = Vec::new();
@@ -772,6 +779,7 @@ impl<'a> Graph<'a, '_> {
         }
         Ok((
             Rename {
+                unresolved,
                 replaced,
                 types,
                 names,
@@ -911,6 +919,7 @@ impl Namespace {
 }
 
 struct Rename {
+    unresolved: SyntaxContext,
     // A type declaration can share its SWC identifier with an unrelated runtime import.
     replaced: HashSet<swc_common::Span>,
     types: HashMap<ast::Id, ast::Ident>,
@@ -972,6 +981,10 @@ impl Rename {
     }
 }
 impl VisitMut for Rename {
+    fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
+        Script::inline_eval(statement, EvalScope::Isolated(self.unresolved));
+        statement.visit_mut_children_with(self);
+    }
     fn visit_mut_ts_type_ref(&mut self, reference: &mut ast::TsTypeRef) {
         if let ast::TsEntityName::Ident(id) = &mut reference.type_name {
             self.type_name(id);

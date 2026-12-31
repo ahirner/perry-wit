@@ -4,10 +4,7 @@ use super::{
     module_binding_name,
     scopes::Declarer,
 };
-use super::{
-    early_errors::is_strict,
-    parser::{self, is_sloppy},
-};
+use super::{early_errors::is_strict, parser};
 use perry_parser::swc_ecma_ast as ast;
 use rustc_hash::FxHashMap;
 use std::collections::HashSet;
@@ -17,14 +14,14 @@ use swc_ecma_transforms_base::{rename::rename, resolver};
 use swc_ecma_utils::{ExprFactory, extract_var_ids};
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
-impl Script<'_> {
+impl Script {
     pub(crate) fn parse(
         source: &str,
         identity: &str,
     ) -> perry_wit_diagnostics::Result<ast::Module> {
         let (mut module, sloppy) = parser::parse(source, identity)?;
         if sloppy {
-            Self::desugar(&mut module, identity)
+            Self::desugar(&mut module);
         }
         Ok(module)
     }
@@ -32,7 +29,7 @@ impl Script<'_> {
     /// enclosing function where its declaration stands, unless a parameter or a binding of an
     /// enclosing block has its name (ECMAScript Annex B.3.2 to B.3.4). A statement `eval("text")` is
     /// the block of its text, and its functions are `var`s.
-    fn desugar(module: &mut ast::Module, identity: &str) {
+    fn desugar(module: &mut ast::Module) -> bool {
         GLOBALS.set(&Globals::new(), || {
             let unresolved = Mark::new();
             module.visit_mut_with(&mut PlaceFunctions);
@@ -41,7 +38,6 @@ impl Script<'_> {
             let mut body: Vec<_> = items.filter_map(ast::ModuleItem::stmt).collect();
             let functions = body.iter().filter_map(|s| s.as_decl()?.as_fn_decl());
             let mut script = Script {
-                identity,
                 unresolved: SyntaxContext::empty().apply_mark(unresolved),
                 blocks: Blocks::default(),
                 functions: functions
@@ -52,17 +48,30 @@ impl Script<'_> {
             };
             script.body(&mut body);
             for statement in &mut body {
-                script.inline_eval(statement, ast::Expr::unwrap_seqs_and_parens);
+                Self::inline_eval(statement, EvalScope::Global(&script));
             }
             module.body = body.into_iter().map(ast::ModuleItem::Stmt).collect();
             module.visit_mut_with(&mut rename(&script.locals));
-            module.visit_mut_with(&mut ClearContexts);
-        });
+            let mut clear = ClearContexts {
+                unresolved: script.unresolved,
+                external: false,
+            };
+            module.visit_mut_with(&mut clear);
+            !clear.external
+        })
     }
 }
-pub(crate) struct ClearContexts;
+#[derive(Default)]
+pub(crate) struct ClearContexts {
+    unresolved: SyntaxContext,
+    external: bool,
+}
 impl VisitMut for ClearContexts {
+    fn visit_mut_this_expr(&mut self, _: &mut ast::ThisExpr) {
+        self.external = true;
+    }
     fn visit_mut_syntax_context(&mut self, context: &mut SyntaxContext) {
+        self.external |= *context == self.unresolved;
         *context = SyntaxContext::empty();
     }
 }
@@ -104,8 +113,13 @@ impl VisitMut for PlaceFunctions {
     }
 }
 
-pub(crate) struct Script<'a> {
-    identity: &'a str,
+pub(crate) enum EvalScope<'a> {
+    Direct(&'a Script),
+    Global(&'a Script),
+    Isolated(SyntaxContext),
+}
+
+pub(crate) struct Script {
     unresolved: SyntaxContext,
     blocks: Blocks,
     /// The functions of the script, whose names a `var` of a module cannot share.
@@ -126,7 +140,7 @@ pub(super) fn constant_text(expr: &ast::Expr) -> Option<String> {
     }
 }
 
-impl Script<'_> {
+impl Script {
     fn activation(&mut self, params: Vec<ast::Ident>, node: &mut impl VisitMutWith<Self>) {
         let blocks = std::mem::take(&mut self.blocks);
         let functions = std::mem::take(&mut self.functions);
@@ -172,28 +186,45 @@ impl Script<'_> {
         }
     }
 
-    /// Indirect `eval` evaluates its text in the global scope.
-    fn inline_eval(
-        &self,
-        statement: &mut ast::Stmt,
-        callee: fn(&ast::Expr) -> &ast::Expr,
-    ) -> Option<()> {
+    /// Only closed lexical code can run an indirect eval in a local block.
+    pub(crate) fn inline_eval(statement: &mut ast::Stmt, scope: EvalScope<'_>) -> Option<()> {
         let ast::Expr::Call(call) = &*statement.as_expr()?.expr else {
             return None;
         };
         let [ast::ExprOrSpread { spread: None, expr }] = &call.args[..] else {
             return None;
         };
-        let callee = callee(call.callee.as_expr()?).as_ident()?;
-        if callee.sym != "eval" || callee.ctxt != self.unresolved {
+        let target = call.callee.as_expr()?.unwrap_parens();
+        let callee = if let Some(seq) = target.as_seq() {
+            let (last, prefix) = seq.exprs.split_last()?;
+            if !prefix.iter().all(|e| e.is_lit()) {
+                return None;
+            }
+            last.unwrap_parens().as_ident()?
+        } else {
+            target.as_ident()?
+        };
+        if callee.sym != "eval" {
             return None;
         }
+        let script = match (scope, target.is_seq()) {
+            (EvalScope::Direct(s), false) | (EvalScope::Global(s), true)
+                if s.unresolved == callee.ctxt =>
+            {
+                Some(s)
+            }
+            (EvalScope::Isolated(mark), true) if mark == callee.ctxt => None,
+            _ => return None,
+        };
         let text = constant_text(expr)?;
         if !super::parser::is_script(&text) {
             return None;
         }
-        let module = Self::parse(&text, self.identity).ok()?;
-        if !is_sloppy(&module, self.identity) {
+        let (mut module, sloppy) = parser::parse(&text, "eval.js").ok()?;
+        if !sloppy {
+            return None;
+        }
+        if !Self::desugar(&mut module) && script.is_none() {
             return None;
         }
         let items = module.body.into_iter();
@@ -202,8 +233,10 @@ impl Script<'_> {
             |statement: &ast::Stmt| statement.as_decl().is_some_and(ast::Decl::is_fn_decl);
         let clashes = |statement: &ast::Stmt| {
             extract_var_ids(statement).iter().any(|name| {
-                !self.blocks.admits_var(&name.sym)
-                    || !is_function(statement) && self.functions.contains(&name.sym)
+                script.is_none_or(|script| {
+                    !script.blocks.admits_var(&name.sym)
+                        || !is_function(statement) && script.functions.contains(&name.sym)
+                })
             })
         };
         if stmts.iter().any(clashes) {
@@ -216,7 +249,7 @@ impl Script<'_> {
             })) = statement
             {
                 let value = ast::Expr::Fn(function.take().into());
-                *statement = self.initialize(ident.take(), value);
+                *statement = script?.initialize(ident.take(), value);
             }
         }
         stmts.visit_mut_with(&mut Rebase(expr.span().lo.0));
@@ -229,7 +262,7 @@ impl Script<'_> {
     }
 }
 
-impl VisitMut for Script<'_> {
+impl VisitMut for Script {
     /// The code of a class is strict.
     fn visit_mut_class(&mut self, _: &mut ast::Class) {}
 
@@ -272,7 +305,7 @@ impl VisitMut for Script<'_> {
         let outer = self.blocks.block();
         statement.visit_mut_children_with(self);
         self.blocks.leave(outer);
-        self.inline_eval(statement, ast::Expr::unwrap_parens);
+        Self::inline_eval(statement, EvalScope::Direct(self));
     }
 
     fn visit_mut_block_stmt(&mut self, block: &mut ast::BlockStmt) {
