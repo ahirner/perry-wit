@@ -14,6 +14,7 @@ struct Uses {
     head: Vec<ast::Ident>,
     captured: HashSet<ast::Id>,
     in_function: bool,
+    destructures: bool,
 }
 
 impl Uses {
@@ -27,15 +28,20 @@ impl Uses {
         self.head.iter().any(|head| head.to_id() == id.to_id())
     }
 
-    fn of_loop(declaration: &ast::VarDecl, loop_: &ast::ForStmt) -> (Captured, Vec<ast::Ident>) {
+    fn of_loop(
+        declaration: &ast::VarDecl,
+        loop_: &ast::ForStmt,
+        generator: bool,
+    ) -> (&'static [Step], Vec<ast::Ident>) {
         let mut uses = Self::default();
         for declarator in &declaration.decls {
             crate::source::pattern_bindings(&declarator.name, &mut |id, _| {
                 uses.head.push(id.clone());
             });
         }
-        declaration.visit_with(&mut uses);
         loop_.update.visit_with(&mut uses);
+        let statement_update = generator && uses.destructures;
+        declaration.visit_with(&mut uses);
         loop_.test.visit_with(&mut uses);
         let in_head = !uses.captured.is_empty();
         loop_.body.visit_with(&mut uses);
@@ -48,11 +54,15 @@ impl Uses {
         };
         let mut variables = uses.head;
         variables.retain(|variable| uses.captured.contains(&variable.to_id()));
-        (captured, variables)
+        (iteration(captured, statement_update), variables)
     }
 }
 
 impl Visit for Uses {
+    fn visit_assign_target_pat(&mut self, node: &ast::AssignTargetPat) {
+        self.destructures |= !self.in_function;
+        node.visit_children_with(self);
+    }
     fn visit_function(&mut self, node: &ast::Function) {
         self.enter(node);
     }
@@ -147,8 +157,7 @@ impl super::Prepare<'_> {
         declaration: &ast::VarDecl,
         labels: &[(swc_common::Span, ast::Ident)],
     ) -> Vec<ast::Stmt> {
-        let (captured, variables) = Uses::of_loop(declaration, loop_);
-        let steps = iteration(captured);
+        let (steps, variables) = Uses::of_loop(declaration, loop_, self.generator.is_some());
         let Some(copy) = steps.iter().position(|step| *step == Step::Copy) else {
             return Vec::new();
         };
