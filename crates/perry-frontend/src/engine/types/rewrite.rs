@@ -246,7 +246,7 @@ impl TypeTable {
                 for field in &mut fields {
                     *field = types.normalize_field(*field);
                 }
-                *props = types.members.properties.intern(&*fields);
+                *props = types.intern_normalized(&fields);
             }
         }
         match &mut layout {

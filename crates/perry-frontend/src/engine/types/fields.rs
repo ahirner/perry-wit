@@ -50,7 +50,7 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], Absence::Both, seq![out.0], out.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures partitions(ty, Absence::Both, out.0, out.1)))]
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
     }
@@ -75,7 +75,7 @@ impl TypeTable {
         false
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], excluded, seq![out.0], out.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures partitions(ty, excluded, out.0, out.1)))]
     pub(super) fn partition_absences(
         &mut self,
         ty: Ty,

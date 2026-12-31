@@ -3,6 +3,14 @@ verus! {
 broadcast use { crate::form::laws::lists, laws::pushed };
 pub(crate) use laws::{carries, integer_type};
 use laws::*;
+pub(super) closed spec fn normalized(x: ObjectProp, y: ObjectProp) -> bool {
+    &&& x.name == y.name && x.optional == y.optional && x.readonly == y.readonly
+    &&& x.ty == y.ty || x.optional && y.ty != Ty::BOTTOM && y.ty != Ty::NEVER && y.ty != Ty::DYNAMIC && within(y.ty, x.ty)
+    &&& holds(x.ty, y) && compact(y)
+}
+pub(super) closed spec fn normalizes(x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int) -> bool {
+    x.len() == y.len() && forall |i: int| 0 <= i < x.len() ==> if i < n { normalized(x[i], #[trigger] y[i]) } else { x[i] == y[i] }
+}
 pub(super) closed spec fn uses(kind: TyKind, name: NameId, at: int) -> bool {
     match kind {
         TyKind::Layout(Layout::Dictionary(_)) => at == 0,
@@ -33,7 +41,16 @@ pub(super) closed spec fn overlays(earlier: Option<ObjectProp>, copied: ObjectPr
 mod laws {
     use super::*;
     pub(crate) open spec fn integer_type(domain: crate::numeric::Integer) -> Ty { if domain.bits() == 64 { Ty::BIGINT } else { Ty::NUMBER } }
-    pub(crate) open spec fn covers(x: ObjectProp, y: ObjectProp) -> bool { x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && stores(x.ty, y.ty) }
+    pub(crate) open spec fn compact(y: ObjectProp) -> bool {
+        y.optional && admits(y.ty, Content::Undefined) ==> forall |v: Content| !(v is Undefined) && #[trigger] admits(y.ty, v) ==> forall |w: Content| admits(y.ty, w)
+    }
+    pub(crate) open spec fn holds(x: Ty, y: ObjectProp) -> bool {
+        stores(x, y.ty) || y.optional && y.ty != Ty::DYNAMIC &&
+            forall |v: Content| #[trigger] admits(x, v) && !(v is Undefined) ==> admits(y.ty, v)
+    }
+    pub(crate) open spec fn covers(x: ObjectProp, y: ObjectProp) -> bool {
+        x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && compact(y) && holds(x.ty, y)
+    }
     pub(crate) open spec fn placed(x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && covers(x, #[trigger] y[k]) }
     pub(crate) open spec fn names(f: Seq<ObjectProp>, n: int, name: NameId) -> bool { exists |k: int| 0 <= k < n && (#[trigger] f[k]).name == name }
     pub(crate) open spec fn carries(x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {

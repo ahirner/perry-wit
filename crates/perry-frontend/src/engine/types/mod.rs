@@ -340,25 +340,8 @@ impl TypeTable {
         }
     }
 
-    fn normalize_field(&mut self, mut field: ObjectProp) -> ObjectProp {
-        if field.optional {
-            let present = self.partition_absences(field.ty, Absence::Undefined).0;
-            if present != Ty::NEVER {
-                field.ty = present;
-            }
-        }
-        field
-    }
-
-    pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
-        let mut normalized = std::borrow::Cow::Borrowed(props);
-        for (i, &old) in props.iter().enumerate() {
-            let field = self.normalize_field(old);
-            if old != field {
-                normalized.to_mut()[i] = field;
-            }
-        }
-        self.members.properties.intern(&*normalized)
+    fn intern_normalized(&mut self, fields: &[ObjectProp]) -> PropertiesId {
+        self.members.properties.intern(fields)
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {

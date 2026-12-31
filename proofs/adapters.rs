@@ -137,7 +137,7 @@ trusted! { impl<K: Kind> Table<K>;
     (pub fn ty_slice(&self, list: TypeListId) -> (out: &[Ty]) ensures out@ == items(list))
     (pub fn object_slice(&self, list: PropertiesId) -> (out: &[ObjectProp]) ensures out@ == props(list))
     (pub fn type_list(&mut self, members: &[Ty]) -> (out: TypeListId) ensures items(out) == members@)
-    (pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@)
+    (pub fn intern_normalized(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@)
     (pub fn intern_kind(&mut self, kind: K) -> (out: Ty)
         requires kind.sound(),
         ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty))

@@ -20,6 +20,33 @@ impl Ty {
 }
 
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures normalized(field, out)))]
+    pub(super) fn normalize_field(&mut self, mut field: ObjectProp) -> ObjectProp {
+        if field.optional {
+            let present = self.partition_absences(field.ty, Absence::Undefined).0;
+            if !matches!(present, Ty::NEVER | Ty::DYNAMIC) {
+                field.ty = present;
+            }
+        }
+        field
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures normalizes(fields@, props(out), fields@.len() as int)))]
+    pub(crate) fn intern_properties(&mut self, fields: &[ObjectProp]) -> PropertiesId {
+        let mut changed = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant normalizes(fields@, if changed@.len() > 0 { changed@ } else { fields@ }, i as int)))]
+        for i in 0..fields.len() {
+            let field = self.normalize_field(fields[i]);
+            if field.ty != fields[i].ty {
+                if changed.is_empty() {
+                    changed.extend_from_slice(fields);
+                }
+                changed[i] = field;
+            }
+        }
+        self.intern_normalized(if changed.is_empty() { fields } else { &changed })
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.look(ty) { TyKind::Layout(layout) => Some(layout), _ => None }))]
     pub(crate) fn layout(&self, ty: Ty) -> Option<Layout> {
         match self.kind(ty) {
@@ -129,19 +156,19 @@ impl TypeTable {
                     ..field
                 },
             };
-            fields.push(field);
+            fields.push(self.normalize_field(field));
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(props(left), props(left).len() as int, props(right), i as int, fields@)))]
         for i in 0..self.object_slice(right).len() {
             let field = self.object_slice(right)[i];
             if field_index(self.object_slice(left), i, field.name).is_none() {
-                fields.push(ObjectProp {
+                fields.push(self.normalize_field(ObjectProp {
                     optional: true,
                     ..field
-                });
+                }));
             }
         }
-        self.intern_properties(&fields)
+        self.intern_normalized(&fields)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out)))]
