@@ -1,7 +1,8 @@
 //! Runtime capabilities and transitive effects shared by optimization and ProgramFacts.
 use crate::{
-    calls::{CallGraph, is_async},
+    calls::{CallGraph, FunctionId, Functions, is_async},
     collections::StringConstOp,
+    rows::Rows,
     semantics::{OperationKind, PrimitiveSemantics},
 };
 use pliron::{
@@ -346,13 +347,14 @@ fn cyclic_blocks(
 /// Resolve context-independent effects once. Failure still depends on handlers and promise outcomes.
 pub(crate) fn prepare(
     ctx: &Context,
-    functions: &[FuncOp],
-    mut visit: impl FnMut(usize, Ptr<Operation>, OperationKind, Option<usize>),
-) -> Result<Vec<Effects>> {
+    functions: &Functions,
+    mut visit: impl FnMut(FunctionId, Ptr<Operation>, OperationKind, Option<FunctionId>),
+) -> Result<Rows<FunctionId, Effects>> {
     let mut graph = CallGraph::new(ctx, functions);
-    let mut local = Vec::with_capacity(functions.len());
-    let mut loop_calls = vec![Vec::new(); functions.len()];
-    for (index, function) in functions.iter().enumerate() {
+    let mut local = Rows::default();
+    let mut loop_calls = functions.map(|_| Vec::new());
+    for index in functions.ids() {
+        let function = &functions[index];
         let meta = crate::calls::function_meta(ctx, function);
         let atomic = meta.atomic_construction;
         if atomic && meta.asynchronous {
@@ -535,7 +537,7 @@ pub(crate) fn prepare(
         let mut summary = Effects::default();
         for &i in &group.nodes {
             summary.include(local[i]);
-            for &j in &graph.callees[i] {
+            for j in graph.callees(i) {
                 summary.include(local[j]);
             }
             summary.repeated_allocations |= loop_calls[i].iter().any(|&j| local[j].allocates);

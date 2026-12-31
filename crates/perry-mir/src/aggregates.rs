@@ -7,7 +7,7 @@
 //!   `perry.field_get`/`perry.field_set`) becomes one local per field, which `mem2reg` promotes
 //!   to SSA values.
 use crate::{
-    calls::{CallOp, is_async, is_exported},
+    calls::{CallOp, FunctionId, Functions, is_async, is_exported},
     control::{BrOp, ReturnOp},
     exceptions::{CaughtOp, caught},
     functions,
@@ -141,8 +141,9 @@ impl InlineBody {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct InlineTarget {
+    sites: Vec<(Ptr<Operation>, FunctionId)>,
     calls: usize,
     inlined: usize,
     leaf: Option<(usize, bool)>,
@@ -151,18 +152,14 @@ struct InlineTarget {
 /// Count synchronous and asynchronous users together. Only calls in the former
 /// group can be replaced. A callee can become a leaf during this same sweep.
 pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edits) {
-    let functions = functions(root, ctx);
+    let functions: Functions = functions(root, ctx).into_iter().collect();
     let mut graph = crate::calls::CallGraph::new(ctx, &functions);
-    let mut targets = vec![InlineTarget::default(); functions.len()];
-    let mut sites = vec![Vec::new(); functions.len()];
-    for (from, function) in functions.iter().enumerate() {
-        let body = ctx.summary(*function);
-        for (callee, call) in &body.calls {
+    let mut targets = functions.map(|_| InlineTarget::default());
+    for from in functions.ids() {
+        for &(ref callee, call) in &ctx.summary(functions[from]).calls {
             if let Some(to) = graph.connect(from, callee) {
                 targets[to].calls += 1;
-                if let Some(op) = *call {
-                    sites[from].push((op, to));
-                }
+                targets[from].sites.extend(call.map(|op| (op, to)));
             }
         }
     }
@@ -171,7 +168,7 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edi
         let specialized = (function.get_operation().deref(ctx).attributes.0)
             .contains_key(&crate::facts::SPECIALIZATION);
         let mut budget = 256usize;
-        for &(call, to) in &sites[from] {
+        for (call, to) in std::mem::take(&mut targets[from].sites) {
             let target = &mut targets[to];
             let Some((size, throws)) = target.leaf else {
                 continue;
@@ -372,9 +369,9 @@ pub(crate) fn promote_arguments(
     root: Ptr<Operation>,
     ctx: &mut crate::pipeline::Edits,
 ) -> Result<()> {
-    let functions = functions(root, ctx);
+    let functions: Functions = functions(root, ctx).into_iter().collect();
     // One asynchronous call rules out promotion for this callee.
-    let mut sites: Vec<Option<Vec<(FuncOp, CallOp)>>> = vec![Some(Vec::new()); functions.len()];
+    let mut sites = functions.map(|_| Some(Vec::new()));
     let effects = crate::effects::prepare(ctx, &functions, |from, op, _, target| {
         let Some(id) = target else { return };
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
@@ -385,7 +382,7 @@ pub(crate) fn promote_arguments(
             sites[id] = None;
         }
     })?;
-    for ((&function, effects), row) in functions.iter().zip(effects).zip(sites) {
+    for ((&function, effects), row) in functions.values().zip(effects).zip(sites) {
         let Some(calls) = row else { continue };
         if !private(ctx, &function) || effects.may_change(crate::effects::Observed::Fields) {
             continue;

@@ -2,8 +2,11 @@
 //!
 //! Every MIR callee is a static module symbol, keeping interprocedural escape summaries and
 //! inlining exact.
-use crate::signatures::{OutputContract, ResultType, Signature, Ty};
-use crate::types::PromiseType;
+use crate::{
+    rows::Rows,
+    signatures::{OutputContract, ResultType, Signature, Ty},
+    types::PromiseType,
+};
 use pliron::{
     builtin::{
         attributes::IdentifierAttr, op_interfaces::SymbolOpInterface, ops::FuncOp,
@@ -11,11 +14,13 @@ use pliron::{
     },
     common_traits::Verify,
     context::{Context, Ptr},
+    graph::traversals::region::Scc,
     identifier::Identifier,
     op::Op,
     operation::Operation,
     result::Result,
     r#type::{TypeHandle, Typed},
+    utils::table::HMap,
     value::Value,
     verify_err,
 };
@@ -58,36 +63,40 @@ pub(crate) fn set_callee(ctx: &Context, op: Ptr<Operation>, callee: Identifier) 
     }
 }
 
-/// Dense indices are shared by the call graph and the pass's per-function rows.
+crate::rows::row_ids!(FunctionId);
+
+pub(crate) type Functions = Rows<FunctionId, FuncOp>;
+
 pub(crate) struct CallGraph {
-    symbols: pliron::utils::table::HMap<Identifier, usize>,
-    pub callees: Vec<Vec<usize>>,
+    symbols: HMap<Identifier, FunctionId>,
+    callees: Rows<FunctionId, Vec<usize>>,
 }
 
 impl CallGraph {
-    pub(crate) fn new(ctx: &Context, functions: &[FuncOp]) -> Self {
+    pub(crate) fn new(ctx: &Context, functions: &Functions) -> Self {
+        let named = |id| (functions[id].get_symbol_name(ctx), id);
         Self {
-            symbols: functions
-                .iter()
-                .enumerate()
-                .map(|(i, f)| (f.get_symbol_name(ctx), i))
-                .collect(),
-            callees: vec![Vec::new(); functions.len()],
+            symbols: functions.ids().map(named).collect(),
+            callees: functions.map(|_| Vec::new()),
         }
     }
 
-    pub(crate) fn connect(&mut self, from: usize, callee: &Identifier) -> Option<usize> {
+    pub(crate) fn connect(&mut self, from: FunctionId, callee: &Identifier) -> Option<FunctionId> {
         let &to = self.symbols.get(callee)?;
-        self.callees[from].push(to);
+        self.callees[from].push(to.0);
         Some(to)
     }
 
-    pub(crate) fn callees_first(
-        &self,
-    ) -> impl Iterator<Item = pliron::graph::traversals::region::Scc<usize>> {
-        pliron_control::graph::components(&self.callees)
-            .into_iter()
-            .rev()
+    pub(crate) fn callees(&self, id: FunctionId) -> impl Iterator<Item = FunctionId> {
+        self.callees[id].iter().copied().map(FunctionId)
+    }
+
+    pub(crate) fn callees_first(&self) -> impl Iterator<Item = Scc<FunctionId>> {
+        let groups = pliron_control::graph::components(self.callees.values().as_slice());
+        groups.into_iter().rev().map(|group| Scc {
+            nodes: group.nodes.into_iter().map(FunctionId).collect(),
+            is_cyclic: group.is_cyclic,
+        })
     }
 }
 

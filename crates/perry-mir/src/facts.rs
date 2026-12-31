@@ -4,7 +4,13 @@
 //! representation facts forward and required widths backward, including recursive calls.
 //! Rewriting runs after the analysis converges, fixing semantic wrap points before
 //! SCCP, inlining and other algebraic transformations.
-use crate::{attrs::BinaryKind, rows::Rows, semantics::OperationKind, types::PromiseType};
+use crate::{
+    attrs::BinaryKind,
+    calls::{FunctionId, Functions},
+    rows::Rows,
+    semantics::OperationKind,
+    types::PromiseType,
+};
 use pliron::{
     builtin::{
         attributes::{IdentifierAttr, TypeAttr},
@@ -55,7 +61,7 @@ use value::{Outcomes, Presence, Representation, ValueFacts, ValueState};
 mod outcomes;
 pub(crate) use outcomes::project_fulfilled;
 
-crate::rows::row_ids!(FunctionId, ContextId);
+crate::rows::row_ids!(ContextId);
 
 pliron::dict_key!(WIT_SIGNATURE, "perry_wit_signature");
 pliron::dict_key!(SPECIALIZATION, "perry_specialization");
@@ -815,16 +821,14 @@ impl ProgramFacts {
             .get::<FactLimits>(&FACT_LIMITS)
             .copied()
             .unwrap_or_default();
-        let functions = crate::functions(root, ctx);
-        let mut operations: Rows<FunctionId, _> = functions.iter().map(|_| Vec::new()).collect();
+        let functions: Functions = crate::functions(root, ctx).into_iter().collect();
+        let mut operations = functions.map(|_| Vec::new());
         let effects = crate::effects::prepare(ctx, &functions, |id, op, kind, target| {
-            operations[FunctionId(id)].push((op, kind, target.map(FunctionId)))
+            operations[id].push((op, kind, target))
         })?;
         let mut retained = ISet::default();
         let mut analysis = Self::default();
-        for ((&function, effects), operations) in
-            functions.iter().zip(effects).zip(operations.into_values())
-        {
+        for ((&function, effects), operations) in functions.values().zip(effects).zip(operations) {
             let body = Body::new(ctx, function, effects, operations, &mut retained, dominance)?;
             let id = analysis.bodies.push(body);
             analysis.names.insert(function.get_symbol_name(ctx), id);
@@ -833,7 +837,7 @@ impl ProgramFacts {
         debug_assert_eq!(analysis.names.len(), functions.len());
         let has_integer_constraints = roots.is_some() && {
             let persistent = functions
-                .iter()
+                .values()
                 .any(|f| f.get_symbol_name(ctx).as_ref() == crate::globals::INITIALIZER);
             analysis
                 .bodies
@@ -844,7 +848,7 @@ impl ProgramFacts {
             limits,
             retained,
             families: if roots.is_some() {
-                functions.iter().map(|_| Family::default()).collect()
+                functions.map(|_| Family::default())
             } else {
                 Rows::default()
             },

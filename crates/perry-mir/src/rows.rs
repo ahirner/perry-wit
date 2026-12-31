@@ -52,8 +52,8 @@ impl<I: RowId, T> Rows<I, T> {
         (0..self.rows.len()).map(I::new)
     }
 
-    pub(crate) fn into_values(self) -> impl Iterator<Item = T> {
-        self.rows.into_iter()
+    pub(crate) fn map<U>(&self, row: impl FnMut(&T) -> U) -> Rows<I, U> {
+        self.rows.iter().map(row).collect()
     }
 
     pub(crate) fn values(&self) -> std::slice::Iter<'_, T> {
@@ -68,6 +68,15 @@ impl<I: RowId, T> Rows<I, T> {
 impl<I, T> Default for Rows<I, T> {
     fn default() -> Self {
         Self::from_iter([])
+    }
+}
+
+impl<I, T> IntoIterator for Rows<I, T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
     }
 }
 
