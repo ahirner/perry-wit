@@ -10,7 +10,7 @@ defective = 'When::InLaterJob => effect.1,'
 
 ["callers miss a grown callee (0a3e496c5)"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
-correct = 'added.kept.push((function, effect));'
+correct = 'self.kept.push((function, effect));'
 defective = ''
 
 ["unknown code writes to fresh objects only"]
@@ -94,6 +94,7 @@ correct = 'self.add_absences(held, Some(Absence::Undefined))'
 defective = 'held'
 
 ["an object as an operand never becomes a bigint"]
+contract = "becomes"
 file = "crates/perry-frontend/src/engine/types/algebra.rs"
 correct = '_ if self.refers() => true,'
 defective = ''

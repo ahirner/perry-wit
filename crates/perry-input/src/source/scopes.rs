@@ -15,19 +15,25 @@ pub(super) struct Declared {
     pub(super) by: Declarer,
 }
 
-/// Whether a `var` is allowed next to the declarations of its name, or could take the place of the
-/// function in block `replaced`.
-#[cfg_attr(verus_keep_ghost, verus_spec(returns var_allowed(declared@, replaced)))]
-pub(super) fn admits_var(declared: &[Declared], replaced: Option<usize>) -> bool {
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant var_allowed(declared@.take(it.index@), replaced)))]
-    for declaration in declared {
-        let allowed = match declaration.by {
+impl Declared {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.permits(replaced)))]
+    fn allows(self, replaced: Option<usize>) -> bool {
+        match self.by {
             Declarer::Caught => true,
             Declarer::Parameter => replaced.is_none(),
-            Declarer::Function => replaced == Some(declaration.block),
+            Declarer::Function => replaced == Some(self.block),
             Declarer::Lexical => false,
-        };
-        if !allowed {
+        }
+    }
+}
+
+/// Whether a `var` is allowed next to the declarations of its name, or could take the place of the
+/// function in block `replaced`.
+#[cfg_attr(verus_keep_ghost, verus_spec(returns declared@.all(|d: Declared| d.permits(replaced))))]
+pub(super) fn admits_var(declared: &[Declared], replaced: Option<usize>) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant declared@.take(it.index@).all(|d: Declared| d.permits(replaced))))]
+    for &d in declared {
+        if !d.allows(replaced) {
             return false;
         }
     }

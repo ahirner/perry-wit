@@ -48,7 +48,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 
 | Decisions | Level | What is established | Where it stops |
 | --- | --- | --- | --- |
-| [Call effects](effects.rs) | R3 | A caller does everything that its callees do, in whatever order calls and writes arrive. A write to a parameter becomes one to the argument. Writes to objects that the callee created stay there. After 64 writes, a function records only unknown code and what its callers supply. | The solver supplies the calls and the writes of each body. Termination is not proved. |
+| [Call effects](effects.rs) | R3 | A caller does everything that its callees do, in whatever order calls and writes arrive. A write to a parameter becomes one to the argument. Writes to objects that the callee created stay there. After 64 writes, a function records only unknown code and what its callers supply. Linking a new caller reports the callee’s prior effects through retained or summarized writes, except for hits already covered. | The solver supplies calls and writes and consumes the reports. Termination is open. |
 | [Subscriptions](subscriptions.rs) | R3 | Each fact lists a reader once. A reader outside the queue sees current facts after any sequence of reads, updates and restarts. Entering and resuming a nested reader preserve the lists and restore the saved site. | The driver announces each change, resets each restarted reader’s observations and resumes the matching site. |
 | [MIR facts](requirements.rs) | R3 | A changed fact queues the operations that depend on it. Each job waits once in the queue. [Demand](carriers.rs) grows by [least joins](../runtime/abi/src/join.rs). | MIR builds the dependencies. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries. | The collector clears dead entries. |
@@ -78,7 +78,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 scripts/check.sh proofs mutants
 ```
 
-The first stage verifies the [harness](verify.rs) with the [pinned Verus](verus.nix). The second [injects defects](../scripts/mutate.py) into the checked files, which are [past bugs](defects.toml) and the mutants of cargo-mutants. It fails if the proofs accept one that is not on the list.
+The first stage verifies the [harness](verify.rs) with the [pinned Verus](verus.nix). The second [injects defects](../scripts/mutate.py) into the checked files, which are [past bugs](defects.toml) and the mutants of cargo-mutants. Each named defect must fail a postcondition of the affected function or its designated consumer. A failed invariant, a timeout or an invalid mutant cannot satisfy this check. Generated survivors must appear in [accepted.txt](accepted.txt).
 
 This checks one file:
 

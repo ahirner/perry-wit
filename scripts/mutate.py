@@ -2,8 +2,9 @@
 """scripts/mutate.py [--accepted] [--jobs N] [FILE...]
 
 Verifies defective copies of the checked files, or of the given ones: the mutants of cargo-mutants
-and the defects in proofs/defects.toml. Fails if the proofs accept one that proofs/accepted.txt
-does not list. With --accepted, judges the listed ones and drops those that are rejected now.
+and the defects in proofs/defects.toml. Each named defect must break its contract.
+Generated survivors must appear in proofs/accepted.txt. With --accepted, judge the
+listed mutants and drop the ones that now fail a postcondition.
 
 One Verus run carries a mutant in every function, because a body can only break its own proof.
 """
@@ -30,7 +31,7 @@ VERUS = "rust_verify --rlimit 30 --edition=2024 --crate-type lib proofs/verify.r
 UNDECIDED = "esource limit"
 
 # `shared` marks a definition that specifications read, so that it can break proofs elsewhere.
-Mutant = collections.namedtuple("Mutant", "key file first last start end text shared")
+Mutant = collections.namedtuple("Mutant", "key file first last start end text shared contract", defaults=[None])
 
 
 def sources():
@@ -69,17 +70,26 @@ def generated(files):
             yield Mutant(f"{what} #{seen[what]}", file, first, last, start, end, found["replacement"], shared)
 
 
-def past_defects(files):
+def past_defects(files=None):
     for name, defect in tomllib.loads((ROOT / "proofs/defects.toml").read_text()).items():
         file, correct = defect["file"], defect["correct"]
-        if file not in files:
+        if files is not None and file not in files:
             continue
         text = (ROOT / file).read_text()
         if text.count(correct) != 1:
             sys.exit(f"{file} contains the correct text {text.count(correct)} times: {name}")
         start = text.index(correct)
         line = text.count("\n", 0, start) + 1
-        yield Mutant(name, file, line, line, start, start + len(correct), defect["defective"], True)
+        # A shared definition can be checked at its consumer.
+        if "contract" in defect:
+            target = f"fn {defect['contract']}("
+            if text.count(target) != 1:
+                sys.exit(f"{name} must identify exactly one contract in {file}")
+            owner = text.index(target)
+        else:
+            owner = text.rindex("fn ", 0, start)
+        contract = text.count("\n", 0, owner) + 1
+        yield Mutant(name, file, line, line, start, start + len(correct), defect["defective"], True, contract)
 
 
 def batches(mutants):
@@ -116,6 +126,23 @@ def written(span):
     return span
 
 
+def source(span):
+    return os.path.normpath(f"proofs/{span['file_name'].removeprefix('proofs/')}")
+
+
+def rejects(mutant, error):
+    if "postcondition not satisfied" not in error["message"]:
+        return False
+    if mutant.contract is None:
+        return True
+    spans = {s["label"]: s for s in error["spans"] if source(s) == mutant.file}
+    clause = spans.get("failed this postcondition")
+    end = spans.get("at the end of the function body") or spans.get("at this exit")
+    if not clause or not end or not clause["line_start"] <= mutant.contract <= end["line_end"]:
+        return False
+    return "at this exit" not in spans or mutant.first <= end["line_end"]
+
+
 def judge(copy, batch, everywhere=False):
     placed = apply(copy, batch)
     modules = {MODULES.get(file[:-3].split("/", file.count("/") - 1)[-1], pathlib.Path(file).stem) for file in {m.file for m in batch}}
@@ -129,14 +156,19 @@ def judge(copy, batch, everywhere=False):
     verdicts = {}
     for mutant in batch:
         function, line = placed[mutant]
-        near = lambda span: os.path.normpath(f"proofs/{span['file_name'].removeprefix('proofs/')}") == mutant.file and span["line_start"] in function
-        unreached = lambda span: near(span) and span["label"] == "at this exit" and span["line_end"] < line
-        own = [error["message"] for error in errors if mutant.shared or any(map(near, error["spans"]))]
-        failed = [error["message"] for error in errors if (mutant.shared or any(map(near, error["spans"]))) and not any(map(unreached, error["spans"])) and UNDECIDED not in error["message"]]
+
+        def near(span):
+            return source(span) == mutant.file and span["line_start"] in function
+
+        def unreached(span):
+            return near(span) and span["label"] == "at this exit" and span["line_end"] < line
+
+        own = [error for error in errors if mutant.shared or any(map(near, error["spans"]))]
+        failed = [error for error in own if not any(map(unreached, error["spans"])) and UNDECIDED not in error["message"]]
         if "verification results::" not in output:
             if own:
                 verdicts[mutant] = "invalid"
-        elif any("postcondition not satisfied" in message for message in failed):
+        elif any(rejects(mutant, error) for error in failed):
             verdicts[mutant] = "rejected"
         else:
             verdicts[mutant] = "broken" if failed else "accepted"
@@ -179,17 +211,20 @@ def main():
     options = parser.parse_args()
     files = [os.path.relpath(file, ROOT) for file in options.files] or checked_files()
     listed = ACCEPTED.read_text().splitlines()
-    mutants = [mutant for source in (generated, past_defects) for mutant in source(files)]
-    judged = verdicts([mutant for mutant in mutants if (mutant.key in listed) == options.accepted], options.jobs)
+    mutants = [mutant for mutant in generated(files) if (mutant.key in listed) == options.accepted]
+    defects = [] if options.accepted else list(past_defects(files if options.files else None))
+    judged = verdicts(mutants + defects, options.jobs)
     print(*(f"{count} {verdict}" for verdict, count in sorted(collections.Counter(judged.values()).items())), sep=", ")
-    accepted = {key for key, verdict in judged.items() if verdict == "accepted"}
     if options.accepted:
-        kept = [key for key in listed if key in accepted or key.split(": ")[0] not in files]
-        ACCEPTED.write_text("".join(f"{key}\n" for key in kept))
+        ACCEPTED.write_text("".join(f"{key}\n" for key in listed if judged.get(key) != "rejected"))
         return 0
-    for key in sorted(accepted):
+    survivors = [m.key for m in mutants if judged[m.key] == "accepted"]
+    for defect in defects:
+        if judged[defect.key] != "rejected":
+            survivors.append(f"{defect.key} ({judged[defect.key]}, expected a failed postcondition)")
+    for key in sorted(survivors):
         print(key)
-    return int(bool(accepted))
+    return int(bool(survivors))
 
 
 if __name__ == "__main__":

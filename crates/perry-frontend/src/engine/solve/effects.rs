@@ -109,21 +109,39 @@ impl Call {
 #[cfg_attr(verus_keep_ghost, verus_spec)]
 const DISTINCT_WRITES: usize = 64;
 
-/// Past the limit, unknown code stands for every write to an object that no caller supplies.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(by) => within(effect, by) && (effects.len() < DISTINCT_WRITES ==> effects@.contains(by)), None => bounded(effects@) ==> bounded(effects@.push(effect)) }))]
-fn summary(effects: &[(Write, When)], effect: (Write, When)) -> Option<(Write, When)> {
-    let reentry = (Write::Reentry, effect.1);
-    match effect.0 {
-        Write::Reentry | Write::Edit(Place::Parameter(_) | Place::Receiver, _, _) => None,
-        _ if effects.len() < DISTINCT_WRITES && !effects.contains(&reentry) => None,
-        _ => Some(reentry),
-    }
-}
-
-/// New effects, and those for which a summary stands.
+/// Retained effects wake callers. Even a write covered by reentry has to reach the heap.
 pub(super) struct Added {
     pub(super) kept: Vec<Effect>,
     pub(super) summarized: Vec<Effect>,
+}
+
+impl Added {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        match out {
+            Some(by) => effect != by && within(effect, by) && (effects.len() < DISTINCT_WRITES ==> effects@.contains(by))
+                && final(self).kept == old(self).kept && final(self).summarized@ == old(self).summarized@.push((function, effect)),
+            None => (bounded(effects@) ==> bounded(effects@.push(effect))) && final(self).summarized == old(self).summarized
+                && final(self).kept@ == old(self).kept@.push((function, effect)),
+        }))]
+    fn publish(
+        &mut self,
+        function: InstanceId,
+        effects: &[(Write, When)],
+        effect: (Write, When),
+    ) -> Option<(Write, When)> {
+        let reentry = (Write::Reentry, effect.1);
+        let protected = matches!(
+            effect.0,
+            Write::Reentry | Write::Edit(Place::Parameter(_) | Place::Receiver, _, _)
+        );
+        if !protected && (effects.len() >= DISTINCT_WRITES || effects.contains(&reentry)) {
+            self.summarized.push((function, effect));
+            Some(reentry)
+        } else {
+            self.kept.push((function, effect));
+            None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -153,12 +171,10 @@ impl Effects {
             if self.functions[function].contains(&effect) {
                 continue;
             }
-            if let Some(summary) = summary(&self.functions[function], effect) {
-                added.summarized.push((function, effect));
+            if let Some(summary) = added.publish(function, &self.functions[function], effect) {
                 pending.push((function, summary));
                 continue;
             }
-            added.kept.push((function, effect));
             let callers = &self.callers[function];
             #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.owes(pending@.push((function, effect))), forall |i: int| 0 <= i < it.index@ ==> self.serves(pending@.push((function, effect)), *#[trigger] callers@[i], self.effects(function).push(effect)), forall |x: Effect| #[trigger] owed@.contains(x) ==> self.has(x) || added.summarized@.contains(x) || pending@.push((function, effect)).contains(x)))]
             for call in callers {
@@ -171,7 +187,7 @@ impl Effects {
         added
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).closed(), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).closed(), final(self).makes(call), final(self).tells(*old(self), added)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).closed(), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).closed(), final(self).makes(call), final(self).tells(*old(self), added), old(self).replayed(*call, added)))]
     pub(super) fn link(&mut self, call: Rc<Call>) -> Added {
         let mut owed = Vec::new();
         let effects = &self.functions[call.callee];

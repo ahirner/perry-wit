@@ -1,6 +1,6 @@
 verus! {
 use crate::{TypeTable, adapters::Idx, form::{Content, admits}, property::{Change, Name}};
-broadcast use { crate::form::laws::lists, crate::law::popped, crate::law::push_keeps, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len, vstd::seq_lib::lemma_seq_contains_after_push };
+broadcast use { crate::form::laws::lists, crate::law::popped, crate::law::push_keeps, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len, vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push };
 pub(super) closed spec fn passed(args: Seq<Actual>, position: u32) -> Actual {
     if position < args.len() { args[position as int] } else { Actual { place: Place::Dynamic, key: Property::Any, stored: Stored::Type(Ty::DYNAMIC) } }
 }
@@ -54,6 +54,9 @@ impl Effects {
     spec fn serves(self, pending: Seq<Effect>, call: Call, effects: Seq<(Write, When)>) -> bool {
         forall |t: &TypeTable, outer: Frame, inner: Frame, hit: Hit, x: (Write, When), when: When| #[trigger] outer.enters(t, call, inner) && #[trigger] inner.does(t, x, hit, when) && effects.contains(x) ==>
             exists |y: (Write, When)| #[trigger] outer.does(t, y, hit, later(when, call.when)) && (self.has((call.caller, y)) || pending.contains((call.caller, y)))
+    }
+    pub(super) closed spec fn replayed(self, call: Call, added: Added) -> bool {
+        self.serves(added.kept@ + added.summarized@, call, self.effects(call.callee))
     }
     pub(crate) closed spec fn owes(self, pending: Seq<Effect>) -> bool {
         &&& forall |f: InstanceId| f.at() < self.size() ==> bounded(#[trigger] self.effects(f))
