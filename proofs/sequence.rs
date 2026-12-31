@@ -1,6 +1,7 @@
 verus! {
 type Input = Seq<Option<int>>;
-type Decode = spec_fn(u32, int) -> Option<int>;
+use crate::native::{Member, preserves};
+type Decode = spec_fn(u32, int) -> Option<Member>;
 type Fields = Seq<u32>;
 
 // Expand a rest element to fill the gap between the prefix and suffix.
@@ -12,10 +13,16 @@ pub open spec fn declared(f: Fields, b: Bounds, i: int, n: int) -> u32 {
     else { f[i + f.len() - n] }
 }
 
+// A rest moves the required suffix to the end of the actual input.
+pub open spec fn required(f: Fields, b: Bounds, i: int, n: int) -> bool {
+    let tail = if b.rest < f.len() { f.len() - b.rest - 1 } else { 0 };
+    i + tail < b.required || b.rest <= i < n && n - i <= tail
+}
+
 pub open spec fn step(f: Fields, b: Bounds, i: int, n: int, e: Event) -> u32 {
     match e {
         Event::End => if i >= b.required && (b.rest < f.len() || i <= f.len()) { 1 } else { 0 },
-        Event::Hole if i < b.required => 0,
+        Event::Hole if required(f,b,i,n) => 0,
         _ => declared(f,b,i,n),
     }
 }
@@ -27,31 +34,42 @@ spec fn accepts(f: Fields, b: Bounds, x: Input, d: Decode) -> bool {
         let c = declared(f,b,i,x.len() as int);
         c != 0 && match #[trigger] x[i] {
             Some(v) => d(c,v) is Some,
-            None => i >= b.required,
+            None => !required(f,b,i,x.len() as int),
         }
     }
 }
 
-spec fn agrees(f: Fields, b: Bounds, x: Input, d: Decode, slots: bool, n:int) -> bool {
+// Descriptor addresses may differ. Only the logical results of the
+// individual field decoders agree before choosing a carrier.
+spec fn same_schema(f: Fields, d: Decode, g: Fields, e: Decode) -> bool {
+    &&& f.len() == g.len()
+    &&& forall |i:int| 0 <= i < f.len() ==> ((#[trigger] f[i] == 0) == (#[trigger] g[i] == 0))
+    &&& forall |i:int,v:int| 0 <= i < f.len() && f[i] != 0 ==> #[trigger] d(f[i],v) == #[trigger] e(g[i],v)
+}
+
+spec fn agrees(f: Fields, b: Bounds, x: Input, d: Decode, g: Fields, e: Decode, slots: bool, n:int) -> bool {
     let len = x.len() as int;
-    let read = |i:int| if slots { f[i] } else { step(f,b,i,n,Event::Item) };
-    let success = (if slots { len == f.len() } else { step(f,b,len,n,Event::End) != 0 })
+    let read = |i:int| if slots { g[i] } else { step(g,b,i,n,Event::Item) };
+    let success = (if slots { len == g.len() } else { step(g,b,len,n,Event::End) != 0 })
         && forall |i:int| 0 <= i < len ==> match #[trigger] x[i] {
-            Some(v) => read(i) != 0 && d(read(i),v) is Some,
-            None => !slots && step(f,b,i,n,Event::Hole) != 0,
+            Some(v) => read(i) != 0 && e(read(i),v) is Some,
+            None => !slots && step(g,b,i,n,Event::Hole) != 0,
         };
     &&& success == accepts(f,b,x,d)
-    &&& success ==> (if slots { f.len() } else { x.len() }) == len
+    &&& success ==> (if slots { g.len() } else { x.len() }) == len
     &&& success ==> forall |i:int| 0 <= i < len ==> match #[trigger] x[i] {
-        Some(v) => d(read(i),v) == d(declared(f,b,i,len),v),
+        Some(v) => preserves(e(read(i),v),d(declared(f,b,i,len),v)),
         None => !slots,
     }
 }
 
-proof fn independent(f: Fields, b: Bounds, x: Input, d: Decode)
+proof fn independent(f: Fields, b: Bounds, x: Input, d: Decode, g: Fields, e: Decode)
     ensures
-        agrees(f,b,x,d,false,x.len() as int),
-        b.rest + 1 >= f.len() ==> agrees(f,b,x,d,false,0),
-        b.rest == f.len() && b.required == f.len() ==> agrees(f,b,x,d,true,0),
-{}
+        same_schema(f,d,f,d),
+        same_schema(f,d,g,e) ==> {
+            &&& agrees(f,b,x,d,g,e,false,x.len() as int)
+            &&& b.rest + 1 >= f.len() ==> agrees(f,b,x,d,g,e,false,0)
+            &&& b.rest == f.len() && b.required == f.len() ==> agrees(f,b,x,d,g,e,true,0)
+        },
+{ crate::native::union_readback(); }
 }
