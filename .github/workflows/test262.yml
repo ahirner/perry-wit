@@ -1,0 +1,121 @@
+name: Test262
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - .github/workflows/test262.yml
+      - tests/upstream/test262/**
+      - '!tests/upstream/test262/inventory/**'
+
+# Jobs request only the permissions they need.
+permissions: {}
+
+concurrency:
+  group: test262-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+      with:
+        name: cybertreiber
+        authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+    - name: Take the release compiler of this commit from the cache or build it
+      run: nix build -L .#perry-wit-release
+    - name: Install the latest jco once for all shards
+      run: |
+        nix shell --inputs-from . nixpkgs#nodejs_26 -c bash -eu <<'EOS'
+          npm install --prefix tests/upstream/test262 --ignore-scripts --no-audit --no-fund
+          npm ls --prefix tests/upstream/test262
+        EOS
+        tar -czf tools.tar.gz tests/upstream/test262/node_modules -C result/bin perry-wit
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: test262-tools
+        path: tools.tar.gz
+        if-no-files-found: error
+
+  execute:
+    needs: tools
+    strategy:
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - id: suite
+      run: echo "revision=$(jq -r .test262_pinned tests/upstream/test262/inventory/index.json)" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: tc39/test262
+        ref: ${{ steps.suite.outputs.revision }}
+        path: target/test262
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: test262-tools
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - name: Run the cases
+      env:
+        SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      run: |
+        tar -xzf tools.tar.gz
+        export PERRY_WIT="$PWD/perry-wit"
+        nix shell --inputs-from . nixpkgs#nodejs_26 -c \
+          node --frozen-intrinsics tests/upstream/test262/run.mjs target/test262 --shard "$SHARD" --report "report-${{ matrix.shard }}.json"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: test262-report-${{ matrix.shard }}
+        path: report-${{ matrix.shard }}.json
+        if-no-files-found: error
+
+  inventory:
+    needs: execute
+    runs-on: ubuntu-latest
+    env:
+      BASE: ${{ github.head_ref || (github.ref_type == 'branch' && github.ref_name) || github.event.repository.default_branch }}
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: test262-report-*
+        merge-multiple: true
+        path: reports
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - name: Fail on regressed cases
+      id: compare
+      run: |
+        nix shell --inputs-from . nixpkgs#nodejs_26 -c bash -eu <<'EOS'
+          node --test tests/upstream/test262/ratchet.test.mjs
+          node tests/upstream/test262/inventory.mjs reports/*.json
+        EOS
+    - name: Open a pull request that requires the gained cases
+      if: ${{ !cancelled() && steps.compare.outputs.gained > 0 }}
+      uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5
+      with:
+        token: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
+        base: ${{ env.BASE }}
+        branch: test262/${{ env.BASE }}
+        add-paths: tests/upstream/test262/inventory
+        commit-message: 'test: require ${{ steps.compare.outputs.gained }} more Test262 cases'
+        title: 'test: require ${{ steps.compare.outputs.gained }} more Test262 cases'
+        body: '[This run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) passes ${{ steps.compare.outputs.gained }} cases that the inventory lists as known failures.'

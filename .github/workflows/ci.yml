@@ -255,8 +255,16 @@ jobs:
         files: dist/*
         generate_release_notes: true
 
+  test262:
+    needs: flake-build
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/test262.yml
+    permissions:
+      contents: read
+    secrets: inherit
+
   publish-npm:
-    needs: [release, conformance-and-tests]
+    needs: [release, conformance-and-tests, test262]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: npm

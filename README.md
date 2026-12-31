@@ -37,8 +37,8 @@ export function verifyToken(header: string): string {
 ```
 
 ```sh
-perry-wit gen-types --wit wit --world auth-filter --entry src/index.ts -o .perry/types
-perry-wit src/index.ts --wit wit --world auth-filter -o dist/auth.wasm
+perry-wit gen-types --entry src/index.ts -o .perry/types
+perry-wit src/index.ts -o dist/auth.wasm  # reads ./wit; several worlds need --world
 wasmtime run -C cache=n -S p3=y -W component-model-async=y --invoke 'verify-token("Bearer tok_live_98a")' dist/auth.wasm
 ```
 
@@ -60,8 +60,7 @@ cargo test --test benchmark -- --ignored                   # sizes, fuel and mem
 nix flake check   # rustfmt (both workspaces), WASI WIT, CLI, Wasm compiler, npm package, site, SDK sync, template and example runs
 ```
 
-Benchmark sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying, with Wasmtime's platform-specific copy-on-write initialization disabled. When a change moves benchmark numbers on purpose, run the benchmark with `PERRY_EXPECT_BENCH=1` and commit the rewritten `tests/benchmark.json` together with the change.
-CI additionally runs the collectible runtime tests (`--all-features`), Clippy for both workspaces and all conformance contracts.
+Benchmark sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying, with Wasmtime's platform-specific copy-on-write initialization disabled. When a change moves benchmark numbers on purpose, run the benchmark with `PERRY_EXPECT_BENCH=1` and commit the rewritten `tests/benchmark.json` with it.
 
 ### Flake outputs
 
@@ -73,10 +72,16 @@ nix build .#template-component  # starter template component
 nix build .#example-merge-task  # reference component
 ```
 
+### Upstream tests
+
+- **[Test262](https://github.com/tc39/test262)** is the official ECMAScript test suite. Its cases run as compiled components in Node.js, and their results are [compared](docs/src/conformance.md#test262) with an inventory of known failures.
+- **[jq-ts](https://github.com/gabrielbryk/jq-ts)** is a jq implementation in TypeScript. Its own tests run against the library compiled to a component.
+- **[Zod](https://github.com/colinhacks/zod)** validates data against schemas. Components with bundled Zod schemas must return the same results as Node.js for valid and invalid input.
+
 ### Upstream benchmarks
 
-Compare Node and Wasmtime on Perry’s `compare.sh --full` suite and its separate `benchmarks/privargs/effect.ts` Schema driver from the revision pinned in `Cargo.lock`. Nix bundles the driver and a smaller `effect/Equivalence` workload against the same pinned npm package.
-Both Effect drivers compile to WASI components. The runner compares their output with Node and checks the expected counts on every sample.
+Compare Node and Wasmtime on Perry’s `compare.sh --full` suite, its separate `benchmarks/privargs/effect.ts` Schema driver, and a smaller `effect/Equivalence` workload.
+
 `artifacts/bench-perry/` contains a correctness and performance table, peak memory measurements, and per-workload diagnostics.
 
 ```sh
@@ -90,8 +95,12 @@ Human and AI contributors are welcome. As [Heinz von Foerster](https://de.wikipe
 
 Register every new capability contract, input domain and boundary diagnostic in `perry-conformance`.
 
-Releases: (1) Push a `release/X.Y.Z` branch from the latest `main`. (2) Merge the generated PR.
-(3) Check out the merged bump. (4) Run `git tag vX.Y.Z`, then `git push origin tag vX.Y.Z` to publish.
-The tag workflow uploads the release assets to GitHub and publishes the same SDK tarball to npm.
+To release a version:
+
+1. Push a `release/X.Y.Z` branch from the latest `main`.
+2. Merge the generated PR.
+3. Check out the merged bump.
+4. Run `git tag vX.Y.Z`, then `git push origin tag vX.Y.Z` to publish.
+
+The tag workflow uploads the release assets to GitHub and publishes the same SDK tarball to npm. Only the npm release waits for Test262.
 Stable releases use npm's default `latest` tag and prereleases use `next`.
-The npm trusted publisher is `ahirner/perry-wit`, workflow `ci.yml`, environment `npm`, with direct publishing enabled.

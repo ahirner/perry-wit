@@ -31,6 +31,16 @@ cargo run -p perry-conformance -- doc
 
 `--select` filters by contract ID prefix. `doc` prints the catalog table below.
 
+## Test262
+
+[Test262](https://github.com/tc39/test262) is the official ECMAScript test suite. Each case runs as a compiled component in Node.js, with the unmodified harness of the suite.
+
+A case is judged if Node.js itself passes it as strict code with frozen intrinsics. This leaves out sloppy mode, cases that modify built-ins, and features that Node.js lacks.
+
+A valid program passes if its component completes, including the suite's own assertions about thrown errors. An invalid program passes if the compiler rejects it. A diagnostic about something else, such as an unsupported regular expression, counts as a mismatch within the passes.
+
+The results are compared with an inventory of known failures, grouped by areas such as `ecma.array`. A failure outside the inventory is a regression. A known failure that passes is a gain and leaves the inventory.
+
 ## Catalog
 
 {{#include conformance-catalog.md}}
