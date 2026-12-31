@@ -31,12 +31,13 @@ const summary = [
   `Test262 \`${after.test262_pinned.slice(0, 9)}\` as strict code, judged against Node.js ${after.node_runtime} with frozen intrinsics.`,
   ...(after.node_runtime === before.node_runtime ? [] : [`The inventory was made with Node.js ${before.node_runtime}, which may apply other cases.`]),
   "",
-  "| Area | Judged | Pass | | Rejected | Wrong at run time | Missed error | Timeout |",
-  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  "| Area | Judged | Pass | | Other diagnostic | Rejected | Wrong at run time | Missed error | Timeout |",
+  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ...Object.entries(after.areas).map(([name, count]) =>
-    `| \`${name}\` | ${count.judged} | ${count.pass}${change(count.pass, before.areas[name]?.pass)} | ${count.pass_pct}% | ${count.compile_fail} | ${count.runtime_fail} | ${count.missed_error} | ${count.timeout} |`),
+    `| \`${name}\` | ${count.judged} | ${count.pass}${change(count.pass, before.areas[name]?.pass)} | ${count.pass_pct}% | ${count.mismatch} | ${count.compile_fail} | ${count.runtime_fail} | ${count.missed_error} | ${count.timeout} |`),
   ...list("Regressed", regressed, ({ case: path, outcome, reason }) => `- \`${path}\` ${outcome}: ${reason}`),
   ...list("Gained", gained, ({ case: path }) => `- \`${path}\``),
+  ...list("Passed with another diagnostic", run.judged.filter(({ outcome, reason }) => outcome === "pass" && reason), ({ case: path, reason }) => `- \`${path}\` ${reason}`),
 ].join("\n")
 console.log(summary)
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n")

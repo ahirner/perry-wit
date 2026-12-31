@@ -45,7 +45,8 @@ A case applies if Node.js passes it as strict code under `--frozen-intrinsics`. 
 
 | Outcome | Meaning |
 | :--- | :--- |
-| `pass` | The component completes, or the compiler rejects an invalid program. Any diagnostic counts. |
+| `pass` | The component completes, or the compiler rejects an invalid program. |
+| `mismatch` | Part of `pass`: the compiler rejects an invalid program with a diagnostic about something else, such as an unsupported regex. The run writes each one to stderr. |
 | `compile_fail` | The compiler rejects a valid program or crashes. |
 | `runtime_fail` | The component throws, traps or does not complete. |
 | `missed_error` | The compiler accepts an invalid program. |

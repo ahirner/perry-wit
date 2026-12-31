@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const HOST = "function print(value) { console.log(String(value)); }"
@@ -31,11 +31,14 @@ export class Suite {
     this.cases = this.files.filter(isCase)
   }
 
-  /** Cases import fixtures and themselves by relative paths, so `work` repeats the directories of the suite. */
+  /** Fixtures and the cases beside them import each other by relative paths, so `work` has all of them from the start. */
   prepare(work) {
     writeFileSync(join(work, "package.json"), '{"type":"module"}')
     for (const path of this.cases) mkdirSync(dirname(join(work, path)), { recursive: true })
-    for (const path of this.files.filter(path => !isCase(path))) copyFileSync(join(this.#tests, path), join(work, path))
+    const fixtures = this.files.filter(path => !isCase(path))
+    for (const path of fixtures) copyFileSync(join(this.#tests, path), join(work, path))
+    const linked = new Set(fixtures.map(dirname))
+    for (const path of this.cases.filter(path => linked.has(dirname(path)))) this.program(path, work)
   }
 
   /** Writes the program of a case and tells how to judge it, or null if strict code cannot run it. */
@@ -46,7 +49,7 @@ export class Suite {
     if (flags.has("noStrict") || (raw && !module)) return null
     const harness = ["assert.js", "sta.js", ...(async ? ["doneprintHandle.js"] : []), ...includes]
     const file = join(work, path)
-    writeFileSync(file, raw ? source : ['"use strict";', HOST, ...harness.map(this.include), source].join("\n"))
+    if (!existsSync(file)) writeFileSync(file, raw ? source : ['"use strict";', HOST, ...harness.map(this.include), source].join("\n"))
     return { file, module, async, negative }
   }
 }

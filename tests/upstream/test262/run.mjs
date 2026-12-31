@@ -27,6 +27,10 @@ const SECONDS = 1000
 const LIMITS = { node: 10 * SECONDS, compile: 60 * SECONDS, component: 20 * SECONDS }
 const RUNS_PER_WORKER = 100
 const COMPLETE = "Test262:AsyncTestComplete"
+const EARLY_ERRORS = {
+  parse: ["parse-error"],
+  resolution: ["parse-error", "unresolved-module", "unknown-export", "ambiguous-export", "cyclic-import"],
+}
 
 const within = (limit, promise) => new Promise((settle, fail) => {
   const timer = setTimeout(settle, limit, null)
@@ -46,7 +50,7 @@ const compile = (file, component) => new Promise((settle, fail) => {
   execFile(COMPILER, [file, "--wit", WORLD, "-o", component], { timeout: LIMITS.compile }, (error, _, stderr) => {
     const code = /error\[([\w-]+)\]/.exec(stderr)?.[1]
     if (error?.syscall || code === "io") fail(new Error(stderr || error.message))
-    else settle(error && { timeout: error.killed, crash: !code || code === "internal", message: stderr })
+    else settle(error && { timeout: error.killed, code, message: stderr })
   })
 })
 
@@ -75,12 +79,15 @@ class Runner {
   }
 }
 
+/** The outcome of a case and its reason. A pass has a reason if the diagnostic does not match the error. */
 async function judge({ file, async, negative }, component, runner) {
   const rejected = await compile(file, component)
   if (rejected?.timeout) return ["timeout", "compiler"]
-  if (negative && negative.phase !== "runtime") {
+  const expected = EARLY_ERRORS[negative?.phase]
+  if (expected) {
     if (!rejected) return ["missed_error", `compiles despite a ${negative.type}`]
-    return rejected.crash ? ["compile_fail", rejected.message] : ["pass"]
+    if (!rejected.code || rejected.code === "internal") return ["compile_fail", rejected.message]
+    return expected.includes(rejected.code) ? ["pass"] : ["pass", rejected.message]
   }
   if (rejected) return ["compile_fail", rejected.message]
   const ran = await runner.run(component)
@@ -107,8 +114,10 @@ async function judgeAll(queue, id) {
       notApplicable++
       continue
     }
-    const [outcome, reason = ""] = await judge(program, component, runner)
-    judged.push({ case: path, outcome, reason: reason.trim().split("\n")[0].replaceAll(work, "").slice(0, 200) })
+    const [outcome, message = ""] = await judge(program, component, runner)
+    const reason = message.trim().split("\n")[0].replaceAll(work, "").slice(0, 200)
+    judged.push({ case: path, outcome, reason })
+    if (outcome === "pass" && reason) console.error(`mismatch ${path}: ${reason}`)
   }
   await runner.close()
 }

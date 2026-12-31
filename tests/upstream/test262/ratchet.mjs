@@ -1,7 +1,7 @@
 import { posix } from "node:path"
 import { area } from "./areas.mjs"
 
-const OUTCOMES = ["pass", "compile_fail", "runtime_fail", "missed_error", "timeout"]
+const COUNTS = ["judged", "pass", "mismatch", "compile_fail", "runtime_fail", "missed_error", "timeout"]
 const percent = (part, whole) => Number((100 * part / whole).toFixed(1))
 const sorted = map => Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : 1)))
 
@@ -37,10 +37,12 @@ export function compare(inventory, run) {
 /** The inventory of a run. It leaves out failures that are not in `known`, if that is given. */
 export function inventoryOf(run, known) {
   const counts = new Map(), directories = new Map()
-  for (const { case: path, outcome } of run.judged) {
+  for (const { case: path, outcome, reason } of run.judged) {
     const name = area(path)
-    const count = counts.getOrInsertComputed(name, () => Object.fromEntries(OUTCOMES.map(outcome => [outcome, 0])))
+    const count = counts.getOrInsertComputed(name, () => Object.fromEntries(COUNTS.map(key => [key, 0])))
+    count.judged++
     count[outcome]++
+    if (outcome === "pass" && reason) count.mismatch++
     if (outcome !== "pass" && (known?.has(path) ?? true)) {
       directories.getOrInsertComputed(name, () => new Map()).getOrInsertComputed(posix.dirname(path), () => []).push(posix.basename(path))
     }
@@ -53,10 +55,7 @@ export function inventoryOf(run, known) {
     pass,
     pass_pct: percent(pass, run.judged.length),
     not_applicable: run.not_applicable,
-    areas: sorted([...counts].map(([name, count]) => {
-      const judged = Object.values(count).reduce((sum, value) => sum + value)
-      return [name, { judged, pass: count.pass, pass_pct: percent(count.pass, judged), ...count }]
-    })),
+    areas: sorted([...counts].map(([name, { judged, pass, ...others }]) => [name, { judged, pass, pass_pct: percent(pass, judged), ...others }])),
     known_failures: sorted([...directories].map(([name, paths]) => [name, sorted(paths)])),
   }
 }
