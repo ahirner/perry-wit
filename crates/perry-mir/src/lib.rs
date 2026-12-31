@@ -34,6 +34,7 @@ mod pipeline;
 mod ranges;
 mod receivers;
 mod regex;
+mod rows;
 mod scalar;
 mod semantics;
 mod signatures;

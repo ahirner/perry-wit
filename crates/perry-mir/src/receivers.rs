@@ -36,8 +36,12 @@ pub(crate) fn prove_receivers(
         for (block, op) in crate::block_operations(ctx, &function) {
             if let Some(call) = Operation::get_op::<crate::IntrinsicOp>(op, ctx)
                 && call.intrinsic(ctx) == crate::Intrinsic::RegexSplitStrings
-                && facts.regex_shape(ctx, op.deref(ctx).get_operand(1)).split()
-                    != crate::Intrinsic::RegexSplitStrings
+                && !matches!(
+                    facts
+                        .regex_shape(ctx, op.deref(ctx).get_operand(1))
+                        .captures,
+                    Some((0, _))
+                )
             {
                 let span =
                     crate::source_span(ctx, &call).or_else(|| crate::source_span(ctx, &function));

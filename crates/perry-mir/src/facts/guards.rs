@@ -385,7 +385,11 @@ impl<'a> GuardedFacts<'a> {
         } else if let Some(op) = condition.defining_op()
             && let Some(test) = Operation::get_op::<crate::IsAbsentOp>(op, ctx)
         {
-            let holds = Presence::test(test.states(ctx), truth);
+            let holds = if truth {
+                Presence::absent(test.states(ctx))
+            } else {
+                Presence::ANY.without(test.states(ctx))
+            };
             self.test(dominance, test.get_operand(ctx), holds, value, depth - 1)
         } else {
             // A boolean block argument (`&&`, `||`): join what each feasible incoming edge allows.

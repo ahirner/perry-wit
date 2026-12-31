@@ -1,7 +1,9 @@
 //! Function-local cleanup and module-wide analysis over Perry MIR.
+use crate::diagnostics::internal;
 use pliron::{
     builtin::ops::FuncOp,
     context::{Context, Ptr},
+    graph::dominance::DomInfo,
     irbuild::{IRStatus, match_rewrite::PassWrapper},
     op::Op,
     operation::{Operation, verify_operation},
@@ -37,7 +39,7 @@ impl Pending {
 pub(crate) struct Edits<'a> {
     ctx: &'a mut Context,
     pending: &'a mut Pending,
-    pub(crate) result: PassResult,
+    result: PassResult,
 }
 
 impl<'a> Edits<'a> {
@@ -55,6 +57,14 @@ impl<'a> Edits<'a> {
         read: impl FnOnce(&Context, &crate::JsonCopyPlan) -> R,
     ) -> Result<Option<R>> {
         crate::JsonCopyPlan::with(self.ctx, pair, read)
+    }
+
+    pub(crate) fn into_result(self) -> PassResult {
+        self.result
+    }
+
+    pub(crate) fn preserve_dominance(&mut self) {
+        self.result.set_preserved::<DomInfo>();
     }
 
     pub(crate) fn summary(&mut self, f: FuncOp) -> &crate::aggregates::InlineBody {
@@ -215,23 +225,16 @@ fn prove_bounds(
     ctx: &mut Edits,
     analyses: &mut AnalysisManager,
 ) -> Result<()> {
-    ctx.result
-        .set_preserved::<pliron::graph::dominance::DomInfo>();
+    ctx.preserve_dominance();
     loop {
         analyses.compute_analysis::<crate::ProgramFacts>(root, ctx)?;
-        analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
+        analyses.compute_analysis::<DomInfo>(root, ctx)?;
         let bounds = {
             let Some(facts) = analyses.try_get_analysis::<crate::ProgramFacts>(root) else {
-                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                    "missing program facts"
-                ));
+                return Err(internal("missing program facts"));
             };
-            let Some(mut dom) =
-                analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
-            else {
-                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                    "missing dominance info"
-                ));
+            let Some(mut dom) = analyses.try_get_analysis_mut::<DomInfo>(root) else {
+                return Err(internal("missing dominance info"));
             };
             crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
         };
@@ -398,7 +401,7 @@ fn editing(
     pass(name, move |root, ctx, analyses| {
         let mut edits = Edits::new(ctx, pending.borrow_mut());
         step(root, &mut edits, analyses)?;
-        Ok(edits.result)
+        Ok(edits.into_result())
     })
 }
 

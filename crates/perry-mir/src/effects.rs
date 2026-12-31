@@ -18,23 +18,90 @@ use pliron::{
 };
 use std::collections::BTreeSet;
 
-mod summary;
-pub(crate) use summary::Observed;
-use summary::Retention;
-pub use summary::{Effects, Failure};
-
-#[derive(Debug, thiserror::Error)]
-#[error("{function} contains {operation} outside its atomic construction group")]
-struct AtomicConstructionError {
-    function: String,
-    operation: String,
+/// Failure outcome of a function: synchronous status return (`Throws`) or async promise
+/// rejection (`Rejects`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Failure {
+    #[default]
+    None,
+    Throws {
+        escapes: bool,
+    },
+    Rejects {
+        escapes: bool,
+    },
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Summary {
-    pub effects: Effects,
-    /// Parameters returned, captured by an async call, or stored through an aggregate.
-    pub escapes: BTreeSet<usize>,
+impl Failure {
+    pub fn throws(self) -> bool {
+        matches!(self, Self::Throws { .. })
+    }
+
+    pub fn escapes(self) -> bool {
+        matches!(
+            self,
+            Self::Throws { escapes: true } | Self::Rejects { escapes: true }
+        )
+    }
+
+    pub(crate) fn raised(
+        self,
+        ctx: &Context,
+        owner: &FuncOp,
+        op: Ptr<Operation>,
+        thrown: Self,
+    ) -> Self {
+        let escapes = self.escapes() || thrown.escapes() && !crate::exceptions::is_handled(ctx, op);
+        if is_async(ctx, owner) {
+            Failure::Rejects { escapes }
+        } else {
+            Failure::Throws { escapes }
+        }
+    }
+}
+
+/// Only the initializer may install edges in the permanent instance graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Retention {
+    #[default]
+    Stable,
+    StoresReference,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    retention: Retention,
+    pub allocates: bool,
+    pub atomic_construction: bool,
+    pub may_suspend: bool,
+    pub may_reenter: bool,
+    /// A host operation can remain pending when the source function returns.
+    pub host_work: bool,
+    pub writes_record: bool,
+    pub writes_state: bool,
+    pub(crate) shrinks_arrays: bool,
+    /// An operation without an explicit mutation may write heap state its operands reach.
+    pub(crate) writes_operands: bool,
+    pub failure: Failure,
+    /// Runtime-managed values or effectful services whose task independence is unproven.
+    pub task_state: bool,
+    /// An allocation site or allocating call can execute repeatedly within one task.
+    pub repeated_allocations: bool,
+    pub unknown_helper_bound: bool,
+}
+
+/// The heap state a client reads from the objects it tracks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Observed {
+    /// Record fields.
+    Fields,
+    /// Array lengths, which only a truncation lowers.
+    Length,
+    /// Any reachable state.
+    Contents,
+    /// A module binding.
+    Binding,
 }
 
 impl Observed {
@@ -49,6 +116,46 @@ impl Observed {
 }
 
 impl Effects {
+    pub fn yields_control(&self) -> bool {
+        self.may_suspend || self.may_reenter
+    }
+
+    /// The caller checks before entering an allocating atomic constructor.
+    pub fn may_collect(&self) -> bool {
+        self.yields_control() || self.allocates && !self.atomic_construction
+    }
+
+    /// Whether a function with these effects, callees included, may change `observed` state.
+    /// Other tasks and host code run while it suspends or calls out.
+    pub(crate) fn may_change(&self, observed: Observed) -> bool {
+        self.yields_control()
+            || self.writes_operands
+            || match observed {
+                Observed::Fields => self.writes_record,
+                Observed::Length => self.shrinks_arrays,
+                Observed::Contents => self.writes_state || self.writes_record,
+                Observed::Binding => self.writes_state,
+            }
+    }
+
+    fn include(&mut self, callee: Self) {
+        *self = Self {
+            allocates: self.allocates | callee.allocates,
+            may_suspend: self.may_suspend | callee.may_suspend,
+            may_reenter: self.may_reenter | callee.may_reenter,
+            host_work: self.host_work | callee.host_work,
+            writes_record: self.writes_record | callee.writes_record,
+            writes_state: self.writes_state | callee.writes_state,
+            retention: self.retention.max(callee.retention),
+            shrinks_arrays: self.shrinks_arrays | callee.shrinks_arrays,
+            writes_operands: self.writes_operands | callee.writes_operands,
+            task_state: self.task_state | callee.task_state,
+            repeated_allocations: self.repeated_allocations | callee.repeated_allocations,
+            unknown_helper_bound: self.unknown_helper_bound | callee.unknown_helper_bound,
+            ..*self
+        };
+    }
+
     pub fn fixed_state(&self, initializer: bool) -> bool {
         match self.retention {
             Retention::Unknown => false,
@@ -62,21 +169,18 @@ impl Effects {
     }
 }
 
-impl Failure {
-    pub(crate) fn raised(
-        self,
-        ctx: &Context,
-        owner: &FuncOp,
-        op: Ptr<Operation>,
-        escapes: bool,
-    ) -> Self {
-        let escapes = self.escapes() || escapes && !crate::exceptions::is_handled(ctx, op);
-        if is_async(ctx, owner) {
-            Failure::Rejects { escapes }
-        } else {
-            Failure::Throws { escapes }
-        }
-    }
+#[derive(Debug, thiserror::Error)]
+#[error("{function} contains {operation} outside its atomic construction group")]
+struct AtomicConstructionError {
+    function: String,
+    operation: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub effects: Effects,
+    /// Parameters returned, captured by an async call, or stored through an aggregate.
+    pub escapes: BTreeSet<usize>,
 }
 
 /// Explicit storage mutations. Operand zero is the destination.
@@ -372,7 +476,8 @@ pub(crate) fn prepare(
                 // The raw ABI keeps the unwrap status even when a presence
                 // proof removes the check and the need for a WIT error channel.
                 if throws || Operation::is_op::<crate::UnwrapOp>(op, ctx) {
-                    effects.failure = effects.failure.raised(ctx, function, op, throws);
+                    let thrown = Failure::Throws { escapes: throws };
+                    effects.failure = effects.failure.raised(ctx, function, op, thrown);
                 }
             }
             let allocates = allocation != Allocation::None || async_call;
@@ -419,7 +524,8 @@ pub(crate) fn prepare(
                     ..effects
                 };
                 if !async_call {
-                    effects.failure = effects.failure.raised(ctx, function, op, true);
+                    let thrown = Failure::Throws { escapes: true };
+                    effects.failure = effects.failure.raised(ctx, function, op, thrown);
                 }
             }
         }

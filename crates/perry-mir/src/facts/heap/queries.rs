@@ -29,14 +29,21 @@ fn reachable_heap(
         };
         value = operand;
     };
-    let mut open = heap[root].objects.is_empty();
-    let objects = crate::reachable(heap[root].objects.iter().copied().collect(), |id, visit| {
-        let object = &heap[id];
-        open |= object.open;
-        for slot in object.contents.slots().iter() {
-            heap[slot].objects.iter().copied().for_each(&mut *visit);
-        }
-    });
+    let mut open = heap.cells[root].objects.is_empty();
+    let objects = crate::reachable(
+        heap.cells[root].objects.iter().copied().collect(),
+        |id, visit| {
+            let object = &heap.objects[id];
+            open |= object.open;
+            for slot in object.contents.slots().iter() {
+                heap.cells[slot]
+                    .objects
+                    .iter()
+                    .copied()
+                    .for_each(&mut *visit);
+            }
+        },
+    );
     (objects, open)
 }
 
@@ -106,7 +113,7 @@ struct Interference<'a> {
     ctx: &'a Context,
     observed: Observed,
     tracked: Tracked<'a>,
-    calls: HMap<usize, bool>,
+    calls: HMap<ContextId, bool>,
 }
 
 impl Interference<'_> {
@@ -158,12 +165,12 @@ impl ProgramFacts {
         value: Value,
         observed: Observed,
     ) -> Interference<'a> {
-        let tracked = match (observed, self.generic.get(&function)) {
+        let tracked = match (observed, self.context_of(function)) {
             (_, None) => Tracked::Unknown,
             (Observed::Binding, Some(_)) => {
                 global(ctx, value).map_or(Tracked::Unknown, Tracked::Global)
             }
-            (_, Some(&id)) => {
+            (_, Some(id)) => {
                 let state = &self.states[id];
                 Tracked::Objects(state, Aliases::new(ctx, &self.heap, state, value))
             }
@@ -179,7 +186,7 @@ impl ProgramFacts {
 
     /// Whether calling the function of context `root` may change the `observed` state of
     /// `aliases`, through its own operations or its callees'.
-    fn call_changes(&self, root: usize, aliases: &Aliases<'_>, observed: Observed) -> bool {
+    fn call_changes(&self, root: ContextId, aliases: &Aliases<'_>, observed: Observed) -> bool {
         let mut pending = vec![root];
         let mut seen = HSet::new();
         while let Some(id) = pending.pop() {
@@ -207,11 +214,10 @@ impl ProgramFacts {
                     }
                     continue;
                 }
-                let Some(index) = target else {
+                let Some(callee) = target else {
                     return true;
                 };
-                let child = self.generic[index];
-                pending.push(child);
+                pending.push(self.generic[callee]);
             }
         }
         false

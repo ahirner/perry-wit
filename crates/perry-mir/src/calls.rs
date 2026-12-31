@@ -49,6 +49,15 @@ pub(crate) fn callee(ctx: &Context, op: Ptr<Operation>) -> Option<Identifier> {
         .or_else(|| Operation::get_op::<AsyncCallOp>(op, ctx).map(|call| call.callee(ctx)))
 }
 
+pub(crate) fn set_callee(ctx: &Context, op: Ptr<Operation>, callee: Identifier) {
+    let callee = IdentifierAttr::new(callee);
+    if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+        call.set_attr_perry_callee(ctx, callee);
+    } else if let Some(call) = Operation::get_op::<AsyncCallOp>(op, ctx) {
+        call.set_attr_perry_async_callee(ctx, callee);
+    }
+}
+
 /// Dense indices are shared by the call graph and the pass's per-function rows.
 pub(crate) struct CallGraph {
     symbols: pliron::utils::table::HMap<Identifier, usize>,

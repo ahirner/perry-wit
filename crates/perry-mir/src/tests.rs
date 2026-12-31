@@ -585,11 +585,7 @@ fn verifier_rejects_malformed_operation_contracts() {
             .verify(ctx)
             .is_err()
     );
-    assert!(
-        crate::ConcatSegmentsOp::new(ctx, value)
-            .verify(ctx)
-            .is_err()
-    );
+    assert!(crate::ConcatSegmentsOp::new(ctx, value).is_err());
 
     let promises = "p = perry.promise_resolved v : perry.promise <builtin.fp64>; \
         ps = perry.array_new Unassigned (p) : perry.array <perry.promise <builtin.fp64>>;";

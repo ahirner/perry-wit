@@ -149,6 +149,11 @@ pub fn source_span(ctx: &Context, operation: &dyn Op) -> Option<SourceSpan> {
     decode_span(value.as_str())
 }
 
+/// The error for a state that earlier steps rule out.
+pub(crate) fn internal(what: &'static str) -> pliron::result::Error {
+    pliron::input_error_noloc!(Diagnostic::internal(what))
+}
+
 pub fn attach_caller_notes(
     ctx: &Context,
     operation: &dyn Op,

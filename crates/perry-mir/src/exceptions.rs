@@ -230,19 +230,3 @@ pub fn error_views(ctx: &Context, module: Ptr<Operation>) -> bool {
         .get::<pliron::builtin::attributes::UnitAttr>(&ERROR_VIEWS)
         .is_some()
 }
-
-impl crate::ValueIntrinsic {
-    /// This read of an error's property in a program without error views ([error_views]): the
-    /// read of the error's struct, which cannot throw.
-    pub fn without_error_views(self) -> Self {
-        match self {
-            Self::ExceptionMessage => Self::ExceptionMessagePlain,
-            Self::ExceptionCause => Self::ExceptionCausePlain,
-            Self::ExceptionName => Self::ExceptionNamePlain,
-            Self::ExceptionDisplay => Self::ExceptionDisplayPlain,
-            Self::SuppressedError => Self::SuppressedErrorPlain,
-            Self::SuppressedPrior => Self::SuppressedPriorPlain,
-            other => other,
-        }
-    }
-}

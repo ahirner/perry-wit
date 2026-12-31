@@ -57,17 +57,17 @@ impl Solver {
         let mut aliases = self.aliases(cell, reader);
         let mut sparse = false;
         while let Some(object) = aliases.next(&self.analysis.heap) {
-            let slot = self.analysis.heap[object].contents.slots().start;
+            let slot = self.analysis.heap.objects[object].contents.slots().start;
             if depth > 1 {
                 sparse |= self.array_elements(slot, depth - 1, reader, slots);
             } else {
                 if let Contents::Array { holes, readers, .. } =
-                    &mut self.analysis.heap[object].contents
+                    &mut self.analysis.heap.objects[object].contents
                 {
                     readers.insert(reader);
                     sparse |= *holes;
                 }
-                self.analysis.heap[slot].readers.insert(reader);
+                self.analysis.heap.cells[slot].readers.insert(reader);
                 slots.push(slot);
             }
         }
@@ -75,7 +75,7 @@ impl Solver {
     }
 
     fn slot_facts(&mut self, slot: CellId, reader: Work) -> ValueFacts {
-        let slot = &mut self.analysis.heap[slot];
+        let slot = &mut self.analysis.heap.cells[slot];
         slot.readers.insert(reader);
         slot.facts
     }
@@ -88,7 +88,7 @@ impl Solver {
 
     fn fulfillment(&mut self, ctx: &Context, promise: CellId) -> Result<CellId> {
         let object = self.allocated_object(ctx, promise)?;
-        Ok(self.analysis.heap[object].contents.slots().start)
+        Ok(self.analysis.heap.objects[object].contents.slots().start)
     }
 
     fn read_projection(
@@ -102,7 +102,10 @@ impl Solver {
         let mut aliases = self.aliases(base, reader);
         let mut facts = ValueFacts::default();
         while let Some(object) = aliases.next(&self.analysis.heap) {
-            let slot = self.analysis.heap[object].contents.slots().at(position);
+            let slot = self.analysis.heap.objects[object]
+                .contents
+                .slots()
+                .at(position);
             if let Some(result) = result {
                 self.copy_aliases(ctx, slot, result, reader)?;
             }
@@ -118,15 +121,15 @@ impl Solver {
     pub(in crate::facts) fn heap_call_results(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         index: usize,
-        child: usize,
+        child: ContextId,
         op: Ptr<Operation>,
     ) -> Result<()> {
-        let reader = Work::Operation(id, index);
+        let reader = Work::Operation(id.0, index);
         for (position, result) in op.deref(ctx).results().enumerate() {
             if let Some(to) = self.heap_value(ctx, id, result)
-                && let Some(from) = self.analysis.states[child].results[position].heap
+                && let Some(from) = self.analysis.states[child].result(position).heap
             {
                 let to = if Operation::is_op::<crate::AsyncCallOp>(op, ctx) {
                     self.fulfillment(ctx, to)?
@@ -142,13 +145,13 @@ impl Solver {
     pub(in crate::facts) fn heap_operation(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         index: usize,
         op: Ptr<Operation>,
         kind: OperationKind,
         has_aggregate: bool,
     ) -> Result<Option<ValueFacts>> {
-        let reader = Work::Operation(id, index);
+        let reader = Work::Operation(id.0, index);
         let operation = op.deref(ctx);
         let edits = matches!(kind, OperationKind::Intrinsic(call) if call.edits_properties());
         self.analysis.has_array_holes |=
@@ -208,7 +211,7 @@ impl Solver {
                     && let Some(input) = operation.operands().next()
                     && let Some(from) = self.heap_value(ctx, id, input)
                 {
-                    let to = self.analysis.heap[object].contents.slots().at(slot);
+                    let to = self.analysis.heap.objects[object].contents.slots().at(slot);
                     self.copy_aliases(ctx, from, to, reader)?;
                 }
             }
@@ -223,7 +226,7 @@ impl Solver {
                     let mut aliases = self.aliases(from, reader);
                     while let Some(object) = aliases.next(&self.analysis.heap) {
                         let Contents::Fields(allocated, fields) =
-                            self.analysis.heap[object].contents
+                            self.analysis.heap.objects[object].contents
                         else {
                             return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
                         };
@@ -243,7 +246,7 @@ impl Solver {
                 let Some(object) = self.heap_allocation(ctx, id, value)? else {
                     return Ok(None);
                 };
-                let slots = self.analysis.heap[object].contents.slots();
+                let slots = self.analysis.heap.objects[object].contents.slots();
                 if array {
                     let length = operation.get_num_operands() as i128;
                     self.widen_length(
@@ -307,7 +310,10 @@ impl Solver {
                             Mutation::Field { slot } => slot,
                             _ => Slot::FIRST,
                         };
-                        let slot = self.analysis.heap[object].contents.slots().at(position);
+                        let slot = self.analysis.heap.objects[object]
+                            .contents
+                            .slots()
+                            .at(position);
                         self.write_slot(ctx, id, slot, operation.get_operand(value), reader)?;
                     }
                 }
@@ -341,8 +347,8 @@ impl Solver {
                     if sparse {
                         self.mark_array_holes(object);
                     }
-                    let output = self.analysis.heap[object].contents.slots().start;
-                    self.analysis.heap[output].readers.insert(reader);
+                    let output = self.analysis.heap.objects[object].contents.slots().start;
+                    self.analysis.heap.cells[output].readers.insert(reader);
                     for &input in &slots {
                         self.copy_slot(ctx, input, output, reader)?;
                     }
@@ -362,7 +368,7 @@ impl Solver {
                 let mut aliases = self.aliases(base, reader);
                 while let Some(object) = aliases.next(&self.analysis.heap) {
                     if let Contents::Array { readers, .. } =
-                        &mut self.analysis.heap[object].contents
+                        &mut self.analysis.heap.objects[object].contents
                     {
                         readers.insert(reader);
                     }
@@ -395,7 +401,7 @@ impl Solver {
                         length,
                         readers,
                         ..
-                    } = &mut self.analysis.heap[object].contents
+                    } = &mut self.analysis.heap.objects[object].contents
                     else {
                         continue;
                     };
@@ -404,11 +410,11 @@ impl Solver {
                     let element_facts = self.slot_facts(element, reader);
                     facts.outcome = facts.outcome.join(element_facts.outcome);
                     if let Some(object) = output {
-                        let slot = self.analysis.heap[object].contents.slots().start;
+                        let slot = self.analysis.heap.objects[object].contents.slots().start;
                         let mut facts = element_facts;
-                        facts.outcome = Outcomes::unknown(ctx, self.analysis.heap[slot].ty);
+                        facts.outcome = Outcomes::unknown(ctx, self.analysis.heap.cells[slot].ty);
                         self.update_slot(slot, facts);
-                        if aggregate(ctx, self.analysis.heap[slot].ty) {
+                        if aggregate(ctx, self.analysis.heap.cells[slot].ty) {
                             self.read_projection(ctx, element, Slot::FIRST, Some(slot), reader)?;
                         }
                     } else {
@@ -434,11 +440,11 @@ impl Solver {
                         if is_external {
                             self.open_aliases(from);
                         }
-                        let to = if let Some(to) = self.analysis.states[id].results[position].heap {
+                        let to = if let Some(to) = self.analysis.states[id].result(position).heap {
                             to
                         } else {
                             let to = self.heap_cell(value.get_type(ctx));
-                            self.analysis.states[id].results[position].heap = Some(to);
+                            self.analysis.states[id].result(position).heap = Some(to);
                             self.notify_callers(id);
                             to
                         };
@@ -451,12 +457,12 @@ impl Solver {
                     self.heap_value(ctx, id, operation.get_operand(0)),
                     self.heap_value(ctx, id, operation.get_operand(1)),
                 ) {
-                    self.analysis.heap[to].readers.insert(reader);
-                    self.analysis.heap[from].readers.insert(reader);
-                    let src_open = self.analysis.heap[from]
+                    self.analysis.heap.cells[to].readers.insert(reader);
+                    self.analysis.heap.cells[from].readers.insert(reader);
+                    let src_open = self.analysis.heap.cells[from]
                         .objects
                         .iter()
-                        .any(|&obj| self.analysis.heap[obj].open);
+                        .any(|&obj| self.analysis.heap.objects[obj].open);
                     if src_open {
                         self.open_aliases(to);
                     }
@@ -474,7 +480,7 @@ impl Solver {
                 ) {
                     let mut aliases = self.aliases(promise, reader);
                     while let Some(object) = aliases.next(&self.analysis.heap) {
-                        let slot = self.analysis.heap[object].contents.slots().start;
+                        let slot = self.analysis.heap.objects[object].contents.slots().start;
                         if dest.get_type(ctx) == value.get_type(ctx) {
                             self.read_projection(ctx, from, Slot::FIRST, Some(slot), reader)?;
                         } else {

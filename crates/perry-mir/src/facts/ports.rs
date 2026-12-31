@@ -32,14 +32,6 @@ impl From<Option<Integer>> for ArgumentDomain {
 }
 
 impl ResultDomain {
-    pub(super) fn declared(width: Option<Integer>, preserve: bool) -> Self {
-        match width {
-            Some(i) => Self::Integer(i),
-            None if preserve => Self::Original,
-            None => Self::Inferred,
-        }
-    }
-
     pub(super) fn return_value(
         self,
         mut value: ValueFacts,
@@ -132,6 +124,6 @@ impl Contract<'_> {
             Demand::Observed(_) => None,
             _ => demand.register(),
         });
-        ResultDomain::declared(width, false)
+        width.map_or(ResultDomain::Inferred, ResultDomain::Integer)
     }
 }

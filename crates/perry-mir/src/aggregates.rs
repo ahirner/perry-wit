@@ -79,8 +79,8 @@ pub fn operations(ctx: &Context, function: &FuncOp) -> Vec<Ptr<Operation>> {
     block_operations(ctx, function).map(|(_, op)| op).collect()
 }
 
-pub fn function_values<C: Default + Extend<Value>>(ctx: &Context, function: &FuncOp) -> C {
-    let mut values = C::default();
+pub fn function_values(ctx: &Context, function: &FuncOp) -> Vec<Value> {
+    let mut values = Vec::new();
     for block in function.get_region(ctx).deref(ctx).iter(ctx) {
         let block = block.deref(ctx);
         values.extend(block.arguments());

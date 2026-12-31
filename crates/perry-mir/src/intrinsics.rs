@@ -211,6 +211,20 @@ impl ValueIntrinsic {
         let value = op.get_operation().deref(ctx).get_result(0);
         (op, value)
     }
+
+    /// This read of an error's property in a program without error views ([crate::error_views]): the
+    /// read of the error's struct, which cannot throw.
+    pub fn without_error_views(self) -> Self {
+        match self {
+            Self::ExceptionMessage => Self::ExceptionMessagePlain,
+            Self::ExceptionCause => Self::ExceptionCausePlain,
+            Self::ExceptionName => Self::ExceptionNamePlain,
+            Self::ExceptionDisplay => Self::ExceptionDisplayPlain,
+            Self::SuppressedError => Self::SuppressedErrorPlain,
+            Self::SuppressedPrior => Self::SuppressedPriorPlain,
+            other => other,
+        }
+    }
 }
 
 impl VoidIntrinsic {

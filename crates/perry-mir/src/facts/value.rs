@@ -1,5 +1,11 @@
 use super::{Demand, Fact, Feedback, Integer, Range, Repr};
-use crate::{Absence, join::Monotone};
+use crate::{
+    Absence,
+    join::Monotone,
+    optional::Carrier,
+    types::{NeverType, OptionalType, PromiseType},
+};
+use pliron::{context::Context, r#type::TypeHandle};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,10 +24,27 @@ impl Outcomes {
     pub(super) fn may_reject(self) -> bool {
         self.0 & Self::REJECTED.0 != 0
     }
+
+    pub(super) fn unknown(ctx: &Context, mut ty: TypeHandle) -> Self {
+        loop {
+            let view = ty.deref(ctx);
+            if view.is::<PromiseType>() {
+                return Self::ANY;
+            }
+            let Some(optional) = view.downcast_ref::<OptionalType>() else {
+                return Self::default();
+            };
+            ty = optional.value();
+        }
+    }
 }
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
-pub(crate) type Presence = crate::optional::Carrier<bool>;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Presence {
+    pub(super) present: bool,
+    pub(super) absent: Option<Absence>,
+}
 
 impl Monotone for Presence {
     fn join(self, other: Self) -> Self {
@@ -42,10 +65,33 @@ impl Presence {
         absent: Some(Absence::Both),
     };
 
-    pub(super) fn test(absence: Absence, truth: bool) -> Self {
+    pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
+        let view = ty.deref(ctx);
+        if !view.is::<OptionalType>() {
+            return Self {
+                present: !view.is::<NeverType>(),
+                absent: None,
+            };
+        }
+        drop(view);
+        let carrier = Carrier::of(ctx, ty);
         Self {
-            present: !truth,
-            absent: Absence::Both.refine(absence, truth),
+            present: !carrier.present.deref(ctx).is::<NeverType>(),
+            absent: carrier.absent,
+        }
+    }
+
+    pub(super) fn absent(absence: Absence) -> Self {
+        Self {
+            present: false,
+            absent: Some(absence),
+        }
+    }
+
+    pub(super) fn without(self, absence: Absence) -> Self {
+        Self {
+            absent: self.absent.and_then(|held| held.refine(absence, false)),
+            ..self
         }
     }
 
@@ -64,7 +110,7 @@ impl Presence {
     }
 
     pub(crate) fn admits(self, absence: Absence) -> bool {
-        !self.intersect(Self::test(absence, true)).is_empty()
+        !self.intersect(Self::absent(absence)).is_empty()
     }
 }
 

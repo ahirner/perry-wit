@@ -34,44 +34,42 @@ fn sequence(ctx: &Context, v: Value) -> bool {
     ty.is::<StringType>() || ty.is::<ArrayType>()
 }
 
-impl OperationKind {
-    fn copies_sequence(self) -> bool {
-        matches!(
-            self,
-            Self::Concat { depth: 1 }
-                | Self::Intrinsic(
-                    Intrinsic::StringCharAt
-                        | Intrinsic::StringCharAtIndex
-                        | Intrinsic::StringSlice
-                        | Intrinsic::StringSubstring
-                )
-        )
-    }
+fn copies_sequence(kind: OperationKind) -> bool {
+    matches!(
+        kind,
+        OperationKind::Concat { depth: 1 }
+            | OperationKind::Intrinsic(
+                Intrinsic::StringCharAt
+                    | Intrinsic::StringCharAtIndex
+                    | Intrinsic::StringSlice
+                    | Intrinsic::StringSubstring
+            )
+    )
+}
 
-    fn borrows_sequence(self, ctx: &Context, user: Ptr<Operation>, value: Value) -> bool {
-        match self {
-            Self::ArrayLength
-            | Self::Project(Projection::Element { .. })
-            | Self::Mutate(Mutation::Element { .. } | Mutation::InBoundsElement) => {
-                let op = user.deref(ctx);
-                op.get_operand(0) == value && !op.operands().skip(1).any(|v| v == value)
-            }
-            Self::Alias
-            | Self::Mutate(Mutation::Extend)
-            | Self::StringLength
-            | Self::Compare
-            | Self::Return
-            | Self::Intrinsic(
-                Intrinsic::StringCharCodeAt
-                | Intrinsic::StringIndex
-                | Intrinsic::StringCodePointAt
-                | Intrinsic::StringIndexOf
-                | Intrinsic::StringLastIndexOf
-                | Intrinsic::StringStartsWith
-                | Intrinsic::StringEndsWith,
-            ) => true,
-            _ => self.copies_sequence(),
+fn borrows_sequence(ctx: &Context, user: Ptr<Operation>, value: Value) -> bool {
+    match OperationKind::classify(ctx, user) {
+        OperationKind::ArrayLength
+        | OperationKind::Project(Projection::Element { .. })
+        | OperationKind::Mutate(Mutation::Element { .. } | Mutation::InBoundsElement) => {
+            let op = user.deref(ctx);
+            op.get_operand(0) == value && !op.operands().skip(1).any(|v| v == value)
         }
+        OperationKind::Alias
+        | OperationKind::Mutate(Mutation::Extend)
+        | OperationKind::StringLength
+        | OperationKind::Compare
+        | OperationKind::Return
+        | OperationKind::Intrinsic(
+            Intrinsic::StringCharCodeAt
+            | Intrinsic::StringIndex
+            | Intrinsic::StringCodePointAt
+            | Intrinsic::StringIndexOf
+            | Intrinsic::StringLastIndexOf
+            | Intrinsic::StringStartsWith
+            | Intrinsic::StringEndsWith,
+        ) => true,
+        kind => copies_sequence(kind),
     }
 }
 
@@ -136,7 +134,7 @@ fn reuse_candidates(
                 match OperationKind::classify(ctx, op) {
                     OperationKind::Alias => sequence(ctx, value),
                     OperationKind::Allocate { array: true } | OperationKind::Concat { .. } => true,
-                    kind => kind.copies_sequence(),
+                    kind => copies_sequence(kind),
                 }
             }
         } else if let Some(deps) = incoming.get(&value) {
@@ -156,7 +154,7 @@ fn reuse_candidates(
         let usable = fresh
             && value.uses(ctx).iter().all(|use_| {
                 let user = use_.user_op();
-                if OperationKind::classify(ctx, user).borrows_sequence(ctx, user, value) {
+                if borrows_sequence(ctx, user, value) {
                     return true;
                 }
                 let Some(edge) = pliron_control::forwarded_operand(ctx, user, use_.find_index(ctx))

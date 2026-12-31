@@ -1,5 +1,5 @@
 //! Numeric domains and range operations used by the compositional solver.
-use super::{Fact, Integer, Interval, Precision, Presence, Range, Solver, State};
+use super::{ContextId, Fact, Integer, Precision, Range, Solver, State};
 use crate::{
     attrs::{BinaryKind, Integral},
     integers::BigIntConstOp,
@@ -18,24 +18,6 @@ use pliron::{
     utils::apint::{APInt, bw},
     value::Value,
 };
-
-impl Presence {
-    pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
-        let view = ty.deref(ctx);
-        if !view.is::<crate::types::OptionalType>() {
-            return Self {
-                present: !view.is::<crate::NeverType>(),
-                absent: None,
-            };
-        }
-        drop(view);
-        let carrier = crate::optional::Carrier::of(ctx, ty);
-        Self {
-            present: !carrier.present.deref(ctx).is::<crate::NeverType>(),
-            absent: carrier.absent,
-        }
-    }
-}
 
 pub(crate) trait MirInteger: Sized {
     fn from_type(ctx: &Context, ty: TypeHandle) -> Option<Self>;
@@ -94,13 +76,6 @@ pub(super) fn integral(ctx: &Context, op: Ptr<Operation>) -> Option<Integral> {
     }
 }
 
-impl Integral {
-    pub(super) fn interval(self) -> Interval {
-        let (Self::Literal(value) | Self::Bound(value)) = self;
-        Interval::point(value)
-    }
-}
-
 pub(super) fn arithmetic_range(
     kind: BinaryKind,
     lhs: Range,
@@ -152,7 +127,7 @@ impl Solver {
     pub(super) fn arithmetic(
         &self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         inputs: impl Iterator<Item = Value>,
         result: Value,
     ) -> Fact {

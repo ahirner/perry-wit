@@ -1,5 +1,5 @@
 //! Attributes of the `perry` dialect.
-use perry_abi::layout::range::Operator;
+use perry_abi::layout::{numeric::Interval, range::Operator};
 use pliron::{
     attribute::Attribute,
     builtin::{
@@ -185,6 +185,11 @@ impl Integral {
         } else {
             Self::Literal(value)
         })
+    }
+
+    pub(crate) fn interval(self) -> Interval {
+        let (Self::Literal(value) | Self::Bound(value)) = self;
+        Interval::point(value)
     }
 
     pub(crate) fn literal(self) -> Option<i128> {

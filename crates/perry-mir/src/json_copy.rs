@@ -13,6 +13,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
+use crate::diagnostics::internal;
 use crate::intrinsics::{Intrinsic, JsonStringifyOp, intrinsic_of};
 use crate::optional::{UnwrapOp, absence};
 use crate::types::RecordType;
@@ -218,9 +219,7 @@ impl JsonCopyPlan {
             .get_mut(index)
             .and_then(|data| data.downcast_mut::<CopyPlans>())
         else {
-            return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                "invalid JSON copy plan table"
-            ));
+            return Err(internal("invalid JSON copy plan table"));
         };
         plans.insert(pair, plan);
         Ok(Some(result))

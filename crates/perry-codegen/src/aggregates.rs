@@ -80,7 +80,7 @@ impl RecordLayouts {
         .to_diag(ctx)?;
         let roots = functions
             .iter()
-            .flat_map(|f| perry_mir::function_values::<Vec<_>>(ctx, f))
+            .flat_map(|f| perry_mir::function_values(ctx, f))
             .map(|value| value.get_type(ctx))
             .chain([completion_error.into()]);
         let mut native = HashMap::new();

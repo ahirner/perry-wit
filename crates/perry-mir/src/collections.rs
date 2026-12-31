@@ -293,11 +293,6 @@ op_schema! {
     /// Dynamic argument spreads normalize to a sequence of typed dense segments.
     pub ConcatSegmentsOp(sources) -> fallible;
     name = "perry.concat_segments";
-    constructors {
-        pub new(sources: Value) -> infallible => explicit(
-            Self::result_contract(ctx, sources).unwrap_or_else(|_| sources.get_type(ctx))
-        );
-    }
     result(ctx, sources: Value): TypeHandle = element(ctx, sources);
     check element(ctx, sources)?.deref(ctx).is::<ArrayType>() => "expects an array of arrays";
 }

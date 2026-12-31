@@ -559,6 +559,40 @@ impl VariantType {
     pub fn cases(&self) -> &[(String, Option<TypeHandle>)] {
         &self.cases
     }
+
+    /// The case layout shared by tagged variants and JavaScript value unions.
+    pub fn of(ctx: &Context, ty: TypeHandle) -> Result<std::cell::Ref<'_, Self>> {
+        let variants = ty
+            .deref(ctx)
+            .downcast_ref::<ValueUnionType>()
+            .map_or(ty, |union| union.variants());
+        std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<Self>())
+            .map_err(|_| pliron::verify_error_noloc!(crate::variants::InvalidVariant))
+    }
+
+    pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
+        self.cases()
+            .iter()
+            .filter_map(|(name, ty)| ty.map(|t| (name.as_str(), t)))
+    }
+
+    pub fn payload_type(
+        &self,
+        ctx: &Context,
+        tags: Option<&std::collections::HashSet<&str>>,
+    ) -> std::result::Result<TypeHandle, crate::join::NoConsensus> {
+        let cases = self.cases().iter().map(|(name, ty)| (name.as_str(), *ty));
+        crate::variants::select_carrier(ctx, tags, cases)
+    }
+
+    /// A known tag can have an empty payload.
+    pub fn case(&self, tag: &str) -> Option<Option<TypeHandle>> {
+        let index = self
+            .cases()
+            .binary_search_by(|(name, _)| name.as_str().cmp(tag))
+            .ok()?;
+        self.cases().get(index).map(|(_, payload)| *payload)
+    }
 }
 
 impl Verify for VariantType {

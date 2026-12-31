@@ -4,13 +4,13 @@ use crate::{
     exceptions::caught,
     optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp},
     scalar::{CompareOp, NumericCastOp},
-    types::{BigIntType, StringType},
+    types::StringType,
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
         op_interfaces::{BranchOpInterface, OneOpdInterface, OneResultInterface},
-        types::{FP64Type, IntegerType},
+        types::IntegerType,
     },
     context::{Context, Ptr},
     derive::op_interface_impl,
@@ -188,57 +188,42 @@ impl CanonicalizeInterface for ConcatOp {
     }
 }
 
-impl NumericCastOp {
-    pub(crate) fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
-        let input = self.get_operand(ctx);
-        let source = crate::typed::<IntegerType>(ctx, input.get_type(ctx))?;
-        let width = source.deref(ctx).width();
-        let result = self.result_type(ctx).deref(ctx);
-        (result.is::<FP64Type>() && width <= 32 || result.is::<BigIntType>() && width == 64)
-            .then_some((input, source))
+fn bypass(
+    ctx: &Context,
+    (input, source): (Value, TypedHandle<IntegerType>),
+    target: TypeHandle,
+) -> Option<Value> {
+    let target = crate::typed::<IntegerType>(ctx, target)?.deref(ctx);
+    let source = source.deref(ctx);
+    // Negative floats saturate to zero on conversion to u64, while integers wrap.
+    if target.width() == 64 && target.is_unsigned() && source.width() <= 32 && !source.is_unsigned()
+    {
+        return None;
     }
-
-    fn bypass(&self, ctx: &Context, target: TypeHandle) -> Option<Value> {
-        let (input, source) = self.exact_integer(ctx)?;
-        let target = crate::typed::<IntegerType>(ctx, target)?.deref(ctx);
-        let source = source.deref(ctx);
-        // Negative floats saturate to zero on conversion to u64, while integers wrap.
-        if target.width() == 64
-            && target.is_unsigned()
-            && source.width() <= 32
-            && !source.is_unsigned()
-        {
-            return None;
-        }
-        Some(input)
-    }
+    Some(input)
 }
 
-impl CompareOp {
-    fn type_test(&self, ctx: &Context) -> Option<(Value, perry_abi::json::TypeOf)> {
-        if !self.kind(ctx).is_equality() {
-            return None;
+fn type_test(ctx: &Context, lhs: Value, rhs: Value) -> Option<(Value, perry_abi::json::TypeOf)> {
+    let (lhs, rhs) = (lhs.defining_op()?, rhs.defining_op()?);
+    for (call, literal) in [(lhs, rhs), (rhs, lhs)] {
+        if crate::intrinsics::intrinsic_of(ctx, call) == Some(crate::Intrinsic::JsonTypeOf) {
+            let string = Operation::get_op::<StringConstOp>(literal, ctx)?;
+            let text = string.get_attr_perry_string_value(ctx)?;
+            let tag = perry_abi::json::TypeOf::from_text(text.as_str())?;
+            return Some((call.deref(ctx).get_operand(0), tag));
         }
-        let op = self.get_operation().deref(ctx);
-        let lhs = op.get_operand(0).defining_op()?;
-        let rhs = op.get_operand(1).defining_op()?;
-        for (call, literal) in [(lhs, rhs), (rhs, lhs)] {
-            if crate::intrinsics::intrinsic_of(ctx, call) == Some(crate::Intrinsic::JsonTypeOf) {
-                let string = Operation::get_op::<StringConstOp>(literal, ctx)?;
-                let text = string.get_attr_perry_string_value(ctx)?;
-                let tag = perry_abi::json::TypeOf::from_text(text.as_str())?;
-                return Some((call.deref(ctx).get_operand(0), tag));
-            }
-        }
-        None
     }
+    None
 }
 
 #[op_interface_impl]
 impl CanonicalizeInterface for CompareOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let op = self.get_operation();
-        if let Some((input, tag)) = self.type_test(ctx) {
+        let [lhs, rhs] = [0, 1].map(|position| op.deref(ctx).get_operand(position));
+        if self.kind(ctx).is_equality()
+            && let Some((input, tag)) = type_test(ctx, lhs, rhs)
+        {
             let (query, value) = crate::ValueIntrinsic::JsonTypeTag.build(ctx, vec![input]);
             let constant = crate::integer_constant(ctx, 32, tag as u64);
             rewriter.set_insertion_point_before_operation(op);
@@ -249,14 +234,10 @@ impl CanonicalizeInterface for CompareOp {
             rewriter.notify_operation_modified(ctx, op);
             return IRStatus::Changed;
         }
-        let integer = |index| {
-            let def = op.deref(ctx).get_operand(index).defining_op()?;
-            Operation::get_op::<NumericCastOp>(def, ctx)?.exact_integer(ctx)
+        let integer = |value: Value| {
+            Operation::get_op::<NumericCastOp>(value.defining_op()?, ctx)?.exact_integer(ctx)
         };
-        let Some((lhs, left)) = integer(0) else {
-            return IRStatus::Unchanged;
-        };
-        let Some((rhs, right)) = integer(1) else {
+        let (Some((lhs, left)), Some((rhs, right))) = (integer(lhs), integer(rhs)) else {
             return IRStatus::Unchanged;
         };
         if left != right {
@@ -280,7 +261,7 @@ impl CanonicalizeInterface for NumericCastOp {
         let Some(input) = operand
             .defining_op()
             .and_then(|op| Operation::get_op::<Self>(op, ctx))
-            .and_then(|cast| cast.bypass(ctx, target))
+            .and_then(|cast| bypass(ctx, cast.exact_integer(ctx)?, target))
         else {
             return IRStatus::Unchanged;
         };

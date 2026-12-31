@@ -71,15 +71,6 @@ impl Parsable for RegexLiteral {
 mod shape;
 pub use shape::RegexShape;
 
-impl RegexShape {
-    pub(crate) fn split(self) -> crate::Intrinsic {
-        match self.captures {
-            Some((0, _)) => crate::Intrinsic::RegexSplitStrings,
-            _ => crate::Intrinsic::RegexSplit,
-        }
-    }
-}
-
 impl RegexLiteral {
     pub fn intern(ctx: &Context, pattern: String, flags: String) -> Self {
         Self::from_spelling(ctx, Spelling(pattern.into(), flags.into()))

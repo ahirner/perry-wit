@@ -2,21 +2,6 @@ use super::*;
 use crate::{ForeignOp, PromiseResolvedOp, PromiseValueOp, foreign::FulfilledInputs};
 use pliron::builtin::op_interfaces::OneResultInterface;
 
-impl Outcomes {
-    pub(super) fn unknown(ctx: &Context, mut ty: TypeHandle) -> Self {
-        loop {
-            let view = ty.deref(ctx);
-            if view.is::<PromiseType>() {
-                return Self::ANY;
-            }
-            let Some(optional) = view.downcast_ref::<crate::types::OptionalType>() else {
-                return Self::default();
-            };
-            ty = optional.value();
-        }
-    }
-}
-
 impl State {
     pub(super) fn outcome(&self, value: Value) -> Outcomes {
         self.value(value).outcome
@@ -26,13 +11,15 @@ impl State {
 impl ProgramFacts {
     /// Every producer delivers an already-fulfilled promise to this value.
     pub(crate) fn is_fulfilled(&self, function: &FuncOp, promise: Value) -> bool {
-        let facts = self.states[self.generic[&function.get_operation()]].value(promise);
-        facts.outcome == Outcomes::FULFILLED && facts.presence == Presence::PRESENT
+        self.state_of(function).is_some_and(|state| {
+            let facts = state.value(promise);
+            facts.outcome == Outcomes::FULFILLED && facts.presence == Presence::PRESENT
+        })
     }
 
     pub fn may_reject(&self, function: &FuncOp, promise: Value) -> bool {
-        let state = &self.states[self.generic[&function.get_operation()]];
-        state.outcome(promise).may_reject()
+        self.state_of(function)
+            .is_none_or(|state| state.outcome(promise).may_reject())
     }
 }
 
@@ -85,7 +72,8 @@ pub(crate) fn project_fulfilled(
             .map(|a| a.0.clone())
             .unwrap_or_default();
         let index = index as u32;
-        inputs.insert(inputs.partition_point(|&i| i < index), index);
+        inputs.push(index);
+        inputs.sort_unstable();
         call.set_attr_perry_fulfilled_inputs(ctx, FulfilledInputs(inputs));
         if let Some(producer) = producer
             && promise.num_uses(ctx) == 0
