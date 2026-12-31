@@ -1,17 +1,17 @@
 // node inventory.mjs [--accept-regressions] REPORT...
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { parseArgs } from "node:util"
-import { compare, format, inventoryOf, knownFailures, merge } from "./ratchet.mjs"
+import { casesOf, compare, inventoryOf, merge } from "./ratchet.mjs"
 
 const { values: options, positionals: reports } = parseArgs({ allowPositionals: true, options: { "accept-regressions": { type: "boolean", default: false } } })
-const FILE = new URL("inventory.json", import.meta.url)
+const file = name => new URL(`inventory/${name}`, import.meta.url)
 const read = path => JSON.parse(readFileSync(path, "utf8"))
 
 const run = merge(reports.map(read))
-const before = existsSync(FILE) ? read(FILE) : inventoryOf(run, new Set())
-const { gained, regressed } = compare(before, run)
-const after = inventoryOf(run, options["accept-regressions"] ? undefined : knownFailures(before))
-writeFileSync(FILE, format(after))
+const before = read(file("index.json")), known = casesOf(read(file("known_failures.json")))
+const { gained, regressed } = compare(known, run)
+const after = inventoryOf(run, options["accept-regressions"] ? undefined : known)
+for (const [name, text] of Object.entries(after)) writeFileSync(file(name), text)
 
 const SHOWN = 500
 const list = (title, cases, line) => cases.length === 0 ? [] : [
@@ -23,21 +23,21 @@ const list = (title, cases, line) => cases.length === 0 ? [] : [
   "",
   "</details>",
 ]
-const change = (now, then) => now === then || then === undefined ? "" : ` (${now > then ? "+" : ""}${now - then})`
+const passed = run.judged.filter(({ outcome }) => outcome === "pass")
+const [header, ...areas] = after["areas.csv"].trimEnd().split("\n").map(row => `| ${row.replaceAll(",", " | ")} |`)
 const summary = [
   "## Test262",
   "",
-  `**${after.pass} of ${after.judged} cases pass (${after.pass_pct}%)**, ${gained.length} gained, ${regressed.length} regressed.`,
-  `Test262 \`${after.test262_pinned.slice(0, 9)}\` as strict code, judged against Node.js ${after.node_runtime} with frozen intrinsics.`,
-  ...(after.node_runtime === before.node_runtime ? [] : [`The inventory was made with Node.js ${before.node_runtime}, which may apply other cases.`]),
+  `**${passed.length} of ${run.judged.length} cases pass**, ${gained.length} gained, ${regressed.length} regressed.`,
+  `Test262 \`${run.test262_pinned.slice(0, 9)}\` as strict code, judged against Node.js ${run.node_runtime} with frozen intrinsics.`,
+  ...(run.node_runtime === before.node_runtime ? [] : [`The inventory was made with Node.js ${before.node_runtime}, which may apply other cases.`]),
   "",
-  "| Area | Judged | Pass | | Other diagnostic | Rejected | Wrong at run time | Missed error | Timeout |",
-  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-  ...Object.entries(after.areas).map(([name, count]) =>
-    `| \`${name}\` | ${count.judged} | ${count.pass}${change(count.pass, before.areas[name]?.pass)} | ${count.pass_pct}% | ${count.mismatch} | ${count.compile_fail} | ${count.runtime_fail} | ${count.missed_error} | ${count.timeout} |`),
+  header,
+  header.replaceAll(/\w+/g, "---"),
+  ...areas,
   ...list("Regressed", regressed, ({ case: path, outcome, reason }) => `- \`${path}\` ${outcome}: ${reason}`),
   ...list("Gained", gained, ({ case: path }) => `- \`${path}\``),
-  ...list("Passed with another diagnostic", run.judged.filter(({ outcome, reason }) => outcome === "pass" && reason), ({ case: path, reason }) => `- \`${path}\` ${reason}`),
+  ...list("Passed with another diagnostic", passed.filter(({ reason }) => reason), ({ case: path, reason }) => `- \`${path}\` ${reason}`),
 ].join("\n")
 console.log(summary)
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n")

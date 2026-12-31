@@ -73,6 +73,12 @@ nix build .#template-component  # starter template component
 nix build .#example-merge-task  # reference component
 ```
 
+### Upstream tests
+
+- **[Test262](https://github.com/tc39/test262)** is the official ECMAScript test suite. Its cases run as compiled components in Node.js, and the results are [compared](docs/src/conformance.md#test262) with an inventory of known failures.
+- **[jq-ts](https://github.com/gabrielbryk/jq-ts)** is a jq implementation in TypeScript. Its own tests run against the library compiled to a component.
+- **[Zod](https://github.com/colinhacks/zod)** validates data against schemas. Components with bundled Zod schemas must return the same results as Node.js for valid and invalid input.
+
 ### Upstream benchmarks
 
 Compare Node and Wasmtime on Perry’s `compare.sh --full` suite and its separate `benchmarks/privargs/effect.ts` Schema driver from the revision pinned in `Cargo.lock`. Nix bundles the driver and a smaller `effect/Equivalence` workload against the same pinned npm package.

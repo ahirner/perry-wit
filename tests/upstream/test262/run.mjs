@@ -1,7 +1,7 @@
 // node --frozen-intrinsics run.mjs CHECKOUT --report FILE [--shard I/N] [--jobs N] [PATH PREFIX...]
 import { execFile, execFileSync } from "node:child_process"
 import { once } from "node:events"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import { join } from "node:path"
 import { text } from "node:stream/consumers"
@@ -46,11 +46,13 @@ async function passesInNode({ file, module, async, negative }) {
   return code === true && (!async || (await output).includes(COMPLETE))
 }
 
+/** Either the size of the component or how the compiler rejected the program. */
 const compile = (file, component) => new Promise((settle, fail) => {
   execFile(COMPILER, [file, "--wit", WORLD, "-o", component], { timeout: LIMITS.compile }, (error, _, stderr) => {
     const code = /error\[([\w-]+)\]/.exec(stderr)?.[1]
     if (error?.syscall || code === "io") fail(new Error(stderr || error.message))
-    else settle(error && { timeout: error.killed, code, message: stderr })
+    else if (error) settle({ rejected: { timeout: error.killed, code, message: stderr } })
+    else settle({ wasm_bytes: statSync(component).size })
   })
 })
 
@@ -80,8 +82,7 @@ class Runner {
 }
 
 /** The outcome of a case and its reason. A pass has a reason if the diagnostic does not match the error. */
-async function judge({ file, async, negative }, component, runner) {
-  const rejected = await compile(file, component)
+async function judge({ async, negative }, rejected, run) {
   if (rejected?.timeout) return ["timeout", "compiler"]
   const expected = EARLY_ERRORS[negative?.phase]
   if (expected) {
@@ -90,7 +91,7 @@ async function judge({ file, async, negative }, component, runner) {
     return expected.includes(rejected.code) ? ["pass"] : ["pass", rejected.message]
   }
   if (rejected) return ["compile_fail", rejected.message]
-  const ran = await runner.run(component)
+  const ran = await run()
   if (!ran) return ["timeout", "component"]
   if (negative) return ran.error?.startsWith("Uncaught") ? ["pass"] : ["runtime_fail", ran.error ?? `completes despite a ${negative.type}`]
   if (ran.error) return ["runtime_fail", ran.error]
@@ -114,9 +115,10 @@ async function judgeAll(queue, id) {
       notApplicable++
       continue
     }
-    const [outcome, message = ""] = await judge(program, component, runner)
+    const { rejected, wasm_bytes } = await compile(program.file, component)
+    const [outcome, message = ""] = await judge(program, rejected, () => runner.run(component))
     const reason = message.trim().split("\n")[0].replaceAll(work, "").slice(0, 200)
-    judged.push({ case: path, outcome, reason })
+    judged.push({ case: path, outcome, reason, wasm_bytes })
     if (outcome === "pass" && reason) console.error(`mismatch ${path}: ${reason}`)
   }
   await runner.close()

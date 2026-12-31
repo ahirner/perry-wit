@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@bytecodealliance/jco-transpile": "0.23.0",
-    "@bytecodealliance/preview3-shim": "0.13.0"
+    "@bytecodealliance/jco-transpile": "latest",
+    "@bytecodealliance/preview3-shim": "latest"
   }
 }

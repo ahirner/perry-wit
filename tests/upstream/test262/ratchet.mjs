@@ -1,9 +1,9 @@
 import { posix } from "node:path"
 import { area } from "./areas.mjs"
 
-const COUNTS = ["judged", "pass", "mismatch", "compile_fail", "runtime_fail", "missed_error", "timeout"]
-const percent = (part, whole) => Number((100 * part / whole).toFixed(1))
-const sorted = map => Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : 1)))
+const COUNTS = ["judged", "pass", "mismatch", "compile_fail", "runtime_fail", "missed_error", "timeout", "compiled", "wasm_bytes"]
+const sorted = map => [...map].sort(([a], [b]) => (a < b ? -1 : 1))
+const json = value => JSON.stringify(value, null, 2) + "\n"
 
 /** One run from the reports of its shards. */
 export function merge(reports) {
@@ -23,47 +23,37 @@ export function merge(reports) {
   }
 }
 
-export const knownFailures = inventory => new Set(Object.values(inventory.known_failures)
+export const casesOf = failures => new Set(Object.values(failures)
   .flatMap(directories => Object.entries(directories))
   .flatMap(([directory, names]) => names.map(name => `${directory}/${name}`)))
 
-export function compare(inventory, run) {
-  const known = knownFailures(inventory)
+export function compare(known, run) {
   const gained = run.judged.filter(({ case: path, outcome }) => outcome === "pass" && known.has(path))
   const regressed = run.judged.filter(({ case: path, outcome }) => outcome !== "pass" && !known.has(path))
   return { gained, regressed }
 }
 
-/** The inventory of a run. It leaves out failures that are not in `known`, if that is given. */
-export function inventoryOf(run, known) {
-  const counts = new Map(), directories = new Map()
-  for (const { case: path, outcome, reason } of run.judged) {
+/** The files of the inventory of a run. They leave out failures that are not in `known`, if that is given. */
+export function inventoryOf({ judged, ...run }, known) {
+  const areas = new Map(), failures = new Map()
+  for (const { case: path, outcome, reason, wasm_bytes } of judged) {
     const name = area(path)
-    const count = counts.getOrInsertComputed(name, () => Object.fromEntries(COUNTS.map(key => [key, 0])))
+    const count = areas.getOrInsertComputed(name, () => Object.fromEntries(COUNTS.map(key => [key, 0])))
     count.judged++
     count[outcome]++
     if (outcome === "pass" && reason) count.mismatch++
+    if (wasm_bytes !== undefined) {
+      count.compiled++
+      count.wasm_bytes += wasm_bytes
+    }
     if (outcome !== "pass" && (known?.has(path) ?? true)) {
-      directories.getOrInsertComputed(name, () => new Map()).getOrInsertComputed(posix.dirname(path), () => []).push(posix.basename(path))
+      failures.getOrInsertComputed(name, () => new Map()).getOrInsertComputed(posix.dirname(path), () => []).push(posix.basename(path))
     }
   }
-  const pass = run.judged.filter(({ outcome }) => outcome === "pass").length
+  const pass = judged.filter(({ outcome }) => outcome === "pass").length
   return {
-    test262_pinned: run.test262_pinned,
-    node_runtime: run.node_runtime,
-    judged: run.judged.length,
-    pass,
-    pass_pct: percent(pass, run.judged.length),
-    not_applicable: run.not_applicable,
-    areas: sorted([...counts].map(([name, { judged, pass, ...others }]) => [name, { judged, pass, pass_pct: percent(pass, judged), ...others }])),
-    known_failures: sorted([...directories].map(([name, paths]) => [name, sorted(paths)])),
+    "index.json": json({ ...run, judged: judged.length, pass }),
+    "areas.csv": [["area", ...COUNTS], ...sorted(areas).map(([name, count]) => [name, ...Object.values(count)])].map(row => row.join(",") + "\n").join(""),
+    "known_failures.json": json(Object.fromEntries(sorted(failures).map(([name, directories]) => [name, Object.fromEntries(sorted(directories))]))),
   }
-}
-
-/** JSON with one line per area and one per failing case, so that a change reads as a list. */
-export function format(inventory) {
-  const { areas, known_failures, ...totals } = inventory
-  const line = ([name, count]) => `  ${JSON.stringify(name)}: ${JSON.stringify(count).replaceAll(",", ", ").replaceAll(":", ": ")}`
-  const head = JSON.stringify(totals, null, 1).slice(0, -2)
-  return `${head},\n "areas": {\n${Object.entries(areas).map(line).join(",\n")}\n },\n "known_failures": ${JSON.stringify(known_failures, null, 1).replaceAll("\n", "\n ")}\n}\n`
 }
