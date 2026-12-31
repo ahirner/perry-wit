@@ -3,13 +3,12 @@ name = "perry-frontend"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "TypeScript module resolution, specialization and lowering to Perry MIR"
+description = "Specialize Perry HIR and lower it to typed MIR"
 
 [dependencies]
+perry-input.workspace = true
 perry-mir.workspace = true
 perry-hir.workspace = true
-perry-transform.workspace = true
-perry-parser.workspace = true
 perry-wit-diagnostics.workspace = true
 perry-contract.workspace = true
 wit-parser.workspace = true
@@ -17,13 +16,7 @@ pliron.workspace = true
 indexmap = "2"
 rustc-hash = "2"
 smallvec.workspace = true
-serde_json.workspace = true
-swc_ecma_utils = "37.1"
-swc_ecma_visit = "31.0"
-swc_ecma_parser = "48.1"
 swc_common = "28.0"
-swc_atoms = "11.0"
-swc_ecma_transforms_base = "52.0"
 
 [dev-dependencies]
 pliron-control.workspace = true

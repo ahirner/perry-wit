@@ -83,7 +83,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             right,
             ..
         } = expr
-            && let Some(hir_compat::RecordExpr::Length(source)) = locals.expression(right)
+            && let Some(crate::engine::iteration::RecordExpr::Length(source)) =
+                locals.expression(right)
             && let Some(pattern) = self.frame.pattern(source)
         {
             let position = self.load(ctx, pattern.position)?;
@@ -96,8 +97,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some(record) = locals.expression(expr) {
             return match record {
-                hir_compat::RecordExpr::Value(value) => self.expression_with(ctx, value, expected),
-                hir_compat::RecordExpr::Payload(payload, expr) => {
+                crate::engine::iteration::RecordExpr::Value(value) => {
+                    self.expression_with(ctx, value, expected)
+                }
+                crate::engine::iteration::RecordExpr::Payload(payload, expr) => {
                     let value = self.expression(ctx, expr)?;
                     let ty = value.get_type(ctx);
                     let json = JsonType::get(ctx).into();
@@ -130,14 +133,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     Ok(value)
                 }
-                hir_compat::RecordExpr::RequireObject(value) => {
+                crate::engine::iteration::RecordExpr::RequireObject(value) => {
                     let v = self.defined_operand(ctx, value)?;
                     if v.get_type(ctx).deref(ctx).is::<JsonType>() {
                         self.intrinsic_void(ctx, VoidIntrinsic::JsonRequireCoercible, vec![v]);
                     }
                     Ok(v)
                 }
-                hir_compat::RecordExpr::Length(source) => {
+                crate::engine::iteration::RecordExpr::Length(source) => {
                     let source = self.expression(ctx, source)?;
                     // A value that never exists has no length to read.
                     if source.get_type(ctx).deref(ctx).is::<NeverType>() {
@@ -153,7 +156,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Ok(self.array_length(ctx, source))
                     }
                 }
-                hir_compat::RecordExpr::Close {
+                crate::engine::iteration::RecordExpr::Close {
                     source,
                     done,
                     abrupt,
@@ -173,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     self.absent_literal(ctx, Absent::Undefined, expected)
                 }
-                hir_compat::RecordExpr::RestAppend(array, item) => {
+                crate::engine::iteration::RecordExpr::RestAppend(array, item) => {
                     let array = self.defined_operand(ctx, array)?;
                     self.append_slot(ctx, array, item)?;
                     Ok(array)
@@ -573,8 +576,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Expr::New { byte_offset, .. }
-                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance) =>
+                if let Some(id) = self.shapes.symbol(expr).and_then(|s| s.instance) =>
             {
+                let class = &self.shapes.specialization.bodies.classes[id];
                 self.class_new(ctx, class, expr)
                     .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?
             }

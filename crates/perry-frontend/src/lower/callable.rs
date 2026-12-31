@@ -88,7 +88,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let spec = self.shapes.specialization;
         let name = &spec.templates[function.template].name;
-        let call = match (crate::modules::runtime_member(name), args) {
+        let call = match (perry_input::names::runtime_member(name), args) {
             (Some("openWithMethod" | "getIterator"), []) => IteratorCall::Open,
             (Some("delegateStep"), [_]) | (Some("stepIterator"), []) => IteratorCall::Next,
             _ => return Ok(None),

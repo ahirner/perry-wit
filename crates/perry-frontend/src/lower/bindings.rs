@@ -10,7 +10,7 @@ pub(super) enum Binding {
 /// The initializer leaves each module binding's layout behind. Functions materialize
 /// its address on first use and restore the layout on exit.
 pub(super) struct Bindings<'s> {
-    locals: &'s hir_compat::Locals<'s>,
+    locals: &'s crate::engine::iteration::Locals<'s>,
     values: IdxVec<LocalIdx, Option<Binding>>,
     saved: Vec<(LocalIdx, Option<Binding>)>,
 }
@@ -19,7 +19,7 @@ pub(super) struct Bindings<'s> {
 pub(super) struct Scope(usize);
 
 impl<'s> Bindings<'s> {
-    pub(super) fn new(locals: &'s hir_compat::Locals<'s>) -> Self {
+    pub(super) fn new(locals: &'s crate::engine::iteration::Locals<'s>) -> Self {
         Self {
             locals,
             values: locals.rows.filled(None),

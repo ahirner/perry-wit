@@ -29,7 +29,7 @@ impl Shapes<'_, Preparing<'_>> {
 impl Shapes<'_> {
     pub(in crate::lower) fn function_result(
         &self,
-        function: &crate::source::InstanceFunction<'_>,
+        function: &crate::engine::program::InstanceFunction<'_>,
     ) -> Result<Option<BindingType>> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {

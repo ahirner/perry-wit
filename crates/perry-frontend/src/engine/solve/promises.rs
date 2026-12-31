@@ -1,6 +1,6 @@
 //! Resolve guest promise handlers and timer callbacks.
 use super::*;
-use crate::source::{Adoption, CombinatorInput, Settlement};
+use crate::engine::statics::{Adoption, CombinatorInput, Settlement};
 use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -46,10 +46,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         expr: &'h Expr,
-        method: crate::source::StaticMethod,
+        method: crate::engine::statics::StaticMethod,
         args: &'h [Expr],
     ) -> Result<Ty> {
-        use crate::source::StaticMethod::*;
+        use crate::engine::statics::StaticMethod::*;
         let args_ty = self.eval_args(s, args)?;
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {

@@ -1,10 +1,25 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-use crate::{Absence, engine::types::comparison};
+use crate::Absence;
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
 };
+use perry_mir::CompareKind;
+
+pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
+    use CompareKind::*;
+    match op {
+        CompareOp::Eq => (Eq, false),
+        CompareOp::Ne => (Ne, false),
+        CompareOp::LooseEq => (Eq, true),
+        CompareOp::LooseNe => (Ne, true),
+        CompareOp::Lt => (Lt, false),
+        CompareOp::Le => (Le, false),
+        CompareOp::Gt => (Gt, false),
+        CompareOp::Ge => (Ge, false),
+    }
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Path<'s>(Option<LocalId>, Vec<&'s str>);
@@ -293,7 +308,8 @@ impl<'s> Guards<'s> {
             Expr::Call { callee, args, .. }
                 if truth
                     && let Expr::ExternFuncRef { name, .. } = callee.as_ref()
-                    && crate::modules::runtime_member(name) == Some("json_enumerable_property")
+                    && perry_input::names::runtime_member(name)
+                        == Some("json_enumerable_property")
                     && let [Expr::LocalGet(base), Expr::LocalGet(key)] = args.as_slice() =>
             {
                 self.push(Path::local(*base), Fact::Present(*key, Presence::Own));

@@ -1,5 +1,8 @@
 //! Bind solved instances to borrowed source declarations and native MIR operation plans.
-use crate::source::{Bodies, InstanceBodies, InstanceClass, InstanceFunction};
+use crate::{
+    engine::program::{InstanceBodies, InstanceClass, InstanceFunction},
+    source::Bodies,
+};
 mod async_helpers;
 mod expressions;
 mod funcs;

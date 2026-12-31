@@ -413,8 +413,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(record) = self.index.locals.expression(expr) {
             return match record {
-                hir_compat::RecordExpr::Value(inner) => self.eval_expr(s, inner),
-                hir_compat::RecordExpr::Payload(_, inner) => {
+                crate::engine::iteration::RecordExpr::Value(inner) => self.eval_expr(s, inner),
+                crate::engine::iteration::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.settled(ty);
                     match self.iteration_of(s.inst, resolved, inner)? {
@@ -426,22 +426,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Iteration::Native(_) => Ok(ty),
                     }
                 }
-                hir_compat::RecordExpr::RequireObject(inner) => {
+                crate::engine::iteration::RecordExpr::RequireObject(inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     Ok(self.types.strip_nullish(ty).0)
                 }
-                hir_compat::RecordExpr::Length(src) => {
+                crate::engine::iteration::RecordExpr::Length(src) => {
                     self.eval_expr(s, src)?;
                     Ok(Ty::NUMBER)
                 }
-                hir_compat::RecordExpr::Close { source, done, .. } => {
+                crate::engine::iteration::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.settled(src_ty);
                     self.iteration_of(s.inst, resolved, source)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
-                hir_compat::RecordExpr::RestAppend(array, item) => {
+                crate::engine::iteration::RecordExpr::RestAppend(array, item) => {
                     let ty = self.eval_expr(s, array)?;
                     self.eval_expr(s, item)?;
                     self.append_slot(s.inst, array, item);
@@ -1062,7 +1062,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::NUMBER);
                     }
                 }
-                if !hir_compat::is_destructured_literal(expr) {
+                if !crate::engine::iteration::is_destructured_literal(expr) {
                     self.check_host_arguments(s, method, &arg_tys, 0)?;
                 }
                 Ok(Ty::OPEN)

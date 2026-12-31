@@ -72,7 +72,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         // which its dynamic value shows.
         let dynamic = value.get_type(ctx).deref(ctx).is::<JsonType>()
             || Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Exception);
-        if dynamic && let Some(class) = symbol.and_then(|s| s.reflective) {
+        if dynamic && let Some(id) = symbol.and_then(|s| s.reflective) {
+            let class = &self.shapes.specialization.bodies.classes[id];
             let value = self.box_json(ctx, value)?;
             let class = self.class_object(ctx, class)?;
             let prototype = self.json_get(ctx, class, "prototype");

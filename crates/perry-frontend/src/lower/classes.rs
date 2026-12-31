@@ -17,7 +17,7 @@ pub(super) enum Heritage {
 
 pub(super) enum StaticField<'s> {
     Class(
-        &'s crate::source::InstanceClass<'s>,
+        &'s crate::engine::program::InstanceClass<'s>,
         Option<&'s perry_hir::ir::ClassField>,
     ),
     Local(LocalId),
@@ -96,7 +96,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn class_object(
         &mut self,
         ctx: &mut Context,
-        class: &'s crate::source::InstanceClass<'s>,
+        class: &'s crate::engine::program::InstanceClass<'s>,
     ) -> Result<Value> {
         self.cached_json(ctx, format!("class_{}", class.declaration.id), |b, ctx| {
             let env = b.shared_class_environment(ctx, class.declaration.id)?;
@@ -112,7 +112,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let plans = &self.shapes.specialization.instances;
         let (local, definition) = plans.expressions().static_field(expr)?;
         Some(match self.shapes.symbol(expr).and_then(|s| s.reflective) {
-            Some(class) => StaticField::Class(class, definition),
+            Some(id) => {
+                StaticField::Class(&self.shapes.specialization.bodies.classes[id], definition)
+            }
             None => StaticField::Local(plans.locals.rows[local].id),
         })
     }
@@ -127,9 +129,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if matches!(
             target.callee(),
             Some(crate::engine::solve::FunctionTarget::Boxed)
-        ) && let Some(class) = self.shapes.symbol(call.site).and_then(|s| s.reflective)
+        ) && let Some(id) = self.shapes.symbol(call.site).and_then(|s| s.reflective)
             && let crate::source::Callee::Static { method, .. } = call.callee
         {
+            let class = &self.shapes.specialization.bodies.classes[id];
             let constructor = self.class_object(ctx, class)?;
             let callable = if hir_compat::is_static_block(method) {
                 let env = self.shared_class_environment(ctx, class.declaration.id)?;
@@ -146,7 +149,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn class_new(
         &mut self,
         ctx: &mut Context,
-        class: &'s crate::source::InstanceClass<'s>,
+        class: &'s crate::engine::program::InstanceClass<'s>,
         expr: &'s Expr,
     ) -> Result<Value> {
         let (args, captures) = crate::source::constructors::arguments(expr)?;
@@ -188,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn construct(
         &mut self,
         ctx: &mut Context,
-        class: &'s crate::source::InstanceClass<'s>,
+        class: &'s crate::engine::program::InstanceClass<'s>,
     ) -> Result<Value> {
         if class.mode.reflective() {
             return self.class_this(ctx);
@@ -356,7 +359,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let locals = &self.shapes.specialization.instances.locals;
         if locals.checked_class_capture(*id).is_some() {
-            if matches!(locals.binding(*id), Some(hir_compat::Binding::ClassCell(_))) {
+            if matches!(
+                locals.binding(*id),
+                Some(crate::engine::iteration::Binding::ClassCell(_))
+            ) {
                 return self.load_binding(ctx, *id).map(Some);
             }
             let slot = self.local(ctx, *id)?;
@@ -438,7 +444,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn new_class(
         &mut self,
         ctx: &mut Context,
-        class: &crate::source::InstanceClass<'s>,
+        class: &crate::engine::program::InstanceClass<'s>,
         env: Value,
         heritage: Option<Heritage>,
     ) -> Result<Value> {
@@ -496,7 +502,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn define_field(
         &mut self,
         ctx: &mut Context,
-        class: &crate::source::InstanceClass<'s>,
+        class: &crate::engine::program::InstanceClass<'s>,
         instance: Value,
         field: hir_compat::FieldKey<'_>,
         value: Value,
@@ -523,7 +529,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn initialize_statics(
         &mut self,
         ctx: &mut Context,
-        class: &crate::source::InstanceClass<'s>,
+        class: &crate::engine::program::InstanceClass<'s>,
         constructor: Value,
         env: Value,
         statics: hir_compat::FreshStatics<'s>,
@@ -548,7 +554,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn static_block(
         &mut self,
         ctx: &mut Context,
-        class: &crate::source::InstanceClass<'s>,
+        class: &crate::engine::program::InstanceClass<'s>,
         name: &str,
         env: Value,
     ) -> Result<Value> {
@@ -614,7 +620,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         instance: Value,
-        class: &crate::source::InstanceClass<'s>,
+        class: &crate::engine::program::InstanceClass<'s>,
     ) -> Result<()> {
         let record = perry_mir::typed::<RecordType>(ctx, instance.get_type(ctx));
         let previous = self.frame.owner;

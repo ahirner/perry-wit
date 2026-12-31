@@ -1381,21 +1381,14 @@ dependencies = [
  "indexmap",
  "perry-contract",
  "perry-hir",
+ "perry-input",
  "perry-mir",
- "perry-parser",
- "perry-transform",
  "perry-wit-diagnostics",
  "pliron",
  "pliron-control",
  "rustc-hash",
- "serde_json",
  "smallvec",
- "swc_atoms",
  "swc_common",
- "swc_ecma_parser",
- "swc_ecma_transforms_base",
- "swc_ecma_utils",
- "swc_ecma_visit",
  "wit-parser 0.264.0",
 ]
 
@@ -1421,6 +1414,28 @@ dependencies = [
  "swc_ecma_ast",
  "swc_ecma_transforms_base",
  "swc_ecma_visit",
+]
+
+[[package]]
+name = "perry-input"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "perry-contract",
+ "perry-hir",
+ "perry-mir",
+ "perry-parser",
+ "perry-transform",
+ "perry-wit-diagnostics",
+ "rustc-hash",
+ "serde_json",
+ "swc_atoms",
+ "swc_common",
+ "swc_ecma_parser",
+ "swc_ecma_transforms_base",
+ "swc_ecma_utils",
+ "swc_ecma_visit",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -1516,6 +1531,7 @@ dependencies = [
  "perry-codegen",
  "perry-contract",
  "perry-frontend",
+ "perry-input",
  "perry-mir",
  "perry-rt-build",
  "perry-wit-diagnostics",

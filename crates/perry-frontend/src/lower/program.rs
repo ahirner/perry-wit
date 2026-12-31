@@ -76,7 +76,10 @@ pub(super) enum Body<'s> {
     Command,
     Source(&'s Function<'s>),
     Inline(&'s Function<'s>),
-    Constructor(&'s crate::source::InstanceClass<'s>, &'s Function<'s>),
+    Constructor(
+        &'s crate::engine::program::InstanceClass<'s>,
+        &'s Function<'s>,
+    ),
     Native(&'s crate::engine::NativeBody),
 }
 
@@ -198,13 +201,17 @@ fn direct_export(
 
 pub(crate) fn build_module<'r>(
     ctx: &mut Context,
-    declarations: &crate::source::ModuleDeclarations,
-    decls: crate::shapes::Declarations<'_>,
-    locations: &mut hir_compat::Locations<'_>,
-    specialization: &crate::engine::Specialization,
-    exports: hir_compat::Witnesses<'r, FuncId>,
-    layouts: (crate::engine::types::TypeTable, perry_mir::RecordLayouts),
+    plan: crate::engine::Planned<'_, 'r>,
 ) -> Result<LoweredProgram<'r>> {
+    let crate::engine::Planned {
+        declarations,
+        mut decls,
+        locations,
+        ref specialization,
+        exports,
+        mut types,
+        records,
+    } = plan;
     let bodies = &specialization.bodies;
     let mut functions = HashMap::new();
     let mut command = None;
@@ -212,8 +219,15 @@ pub(crate) fn build_module<'r>(
     if specialization.flags.error_views() {
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
-    let decls = decls.with_instances(ctx, bodies.classes.iter());
-    let (mut types, records) = layouts;
+    for (id, instance) in bodies.classes.iter_enumerated() {
+        if instance.mode.reflective() {
+            decls.bind_reflection(ctx, &instance.declaration.name, id);
+            decls.bind_reflection(ctx, &instance.name, id);
+        }
+        if !hir_compat::is_object_literal(&instance.name) {
+            decls.bind_class(ctx, &instance.name, instance.declaration, id);
+        }
+    }
     let shapes = Shapes::new(
         module,
         &decls,
@@ -221,7 +235,7 @@ pub(crate) fn build_module<'r>(
         specialization,
         (&mut types, records),
     );
-    locations.set_mir_frames(ctx, &module);
+    perry_mir::set_caller_frames(ctx, &module, locations.caller_frames());
     let mut shapes = shapes.prepare(ctx);
     shapes.define_environments(ctx)?;
     let mut signatures = indexmap::IndexMap::new();
@@ -457,7 +471,13 @@ pub(crate) fn build_module<'r>(
                     name,
                 )
             })?;
-        locations.set_mir_location(ctx, &func, name);
+        let (span, caller) = locations.definition(name);
+        if let Some(span) = span {
+            perry_mir::set_source_span(ctx, &func, &span);
+        }
+        if let Some(caller) = caller {
+            perry_mir::set_caller_origin(ctx, &func, caller);
+        }
         if let Some((params, results)) = signature.wit_constraints() {
             perry_mir::constrain_signature(ctx, &func, params, results);
         }

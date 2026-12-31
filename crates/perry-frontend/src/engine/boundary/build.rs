@@ -95,7 +95,7 @@ impl<'h> ModuleIndex<'h> {
         for f in &bodies.functions {
             let tid = idx.register_member(&mut scan, TemplateKind::Function, f);
             idx.views[tid].explicit_return = locations.has_explicit_return(&f.name);
-            if let Some(name) = crate::modules::runtime_member(&f.name) {
+            if let Some(name) = perry_input::names::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
             let js_name = match declarations.closure_name(f.id) {

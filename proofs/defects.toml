@@ -1,5 +1,5 @@
 ["a function in a block replaces a parameter of its name"]
-file = "crates/perry-frontend/src/source/scopes.rs"
+file = "crates/perry-input/src/source/scopes.rs"
 correct = 'Declarer::Parameter => replaced.is_none(),'
 defective = 'Declarer::Parameter => true,'
 
@@ -79,7 +79,7 @@ correct = '(Self::And, false, true) => Interval::up_to(a.upper),'
 defective = ''
 
 ["a yield leaves all iterations of a loop one location"]
-file = "crates/perry-frontend/src/hir_compat/iterations.rs"
+file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '&[Copy, Update, Test, Body, Keep]'
 defective = '&[Update, Test, Body]'
 

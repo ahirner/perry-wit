@@ -362,7 +362,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn iteration_input(
         &mut self,
         ctx: &mut Context,
-        iteration: hir_compat::Iteration<'s>,
+        iteration: crate::engine::iteration::Iteration<'s>,
     ) -> Result<Input> {
         let source = iteration.source;
         if matches!(source, Expr::UrlSearchParamsNew(_)) {

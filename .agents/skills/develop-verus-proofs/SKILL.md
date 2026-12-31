@@ -32,7 +32,7 @@ commands. Update it with each law.
 | --- | --- |
 | Numbers | `runtime/abi/src/layout/{range,numeric,native}.rs`, `crates/perry-mir/src/{facts/carriers,ranges/slack,attrs/keys}.rs` |
 | Compile time | `crates/perry-frontend/src/engine/solve/{subscriptions,property,effects,events,locations}.rs`, `crates/perry-mir/src/facts/requirements.rs`, `runtime/abi/src/join.rs` |
-| Variables | `crates/perry-frontend/src/engine/solve/variables.rs`, `crates/perry-frontend/src/hir_compat/iterations.rs` |
+| Variables | `crates/perry-frontend/src/engine/solve/variables.rs`, `crates/perry-input/src/hir_compat/iterations.rs` |
 | Types | `crates/perry-frontend/src/engine/types/{fields,algebra,arguments,slots,storage,unions,joins,records}.rs`, `crates/perry-frontend/src/engine/types/idx/{form,dense}.rs` |
 
 ## Mutation

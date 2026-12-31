@@ -193,7 +193,7 @@ pub(crate) struct DispatchArm {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Settler {
-    Resolve(crate::source::Settlement),
+    Resolve(crate::engine::statics::Settlement),
     Reject(Option<Ty>),
 }
 
@@ -308,7 +308,7 @@ pub(crate) enum SiteResolution {
         shared: Ty,
     },
     Import(crate::wit::MemberId, crate::wit::ImportKind),
-    Static(crate::source::StaticMethod),
+    Static(crate::engine::statics::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     Accessor(MemberCall),
     DisplayException {
@@ -395,9 +395,11 @@ impl SiteResolution {
                 driver: Some(target),
             }
             | Self::DynamicAwait(target)
-            | Self::Settle(Settler::Resolve(crate::source::Settlement::Thenable(target)))
-            | Self::Static(crate::source::StaticMethod::Resolve(
-                crate::source::Settlement::Thenable(target),
+            | Self::Settle(Settler::Resolve(crate::engine::statics::Settlement::Thenable(
+                target,
+            )))
+            | Self::Static(crate::engine::statics::StaticMethod::Resolve(
+                crate::engine::statics::Settlement::Thenable(target),
             )) => [Some(direct(target)), None],
             Self::CollectionNew(_, CollectionInit::Populate(target)) => [
                 Some(CallTarget::Method(FunctionTarget::Direct(target))),

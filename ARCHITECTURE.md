@@ -35,7 +35,8 @@ The compiler workspace separates these responsibilities:
 | Crate | Responsibility |
 | :--- | :--- |
 | `perry-contract` | Traverses resolved WIT contracts and defines TypeScript and export naming conventions. |
-| `perry-frontend` | Implements Stages 1–3: loads modules, reads Perry HIR, binds WIT exports and resource classes, runs fixed-point inference and specialization, elaborates eager SSA MIR, and generates WIT TypeScript declarations. |
+| `perry-input` | Loads modules, normalizes Perry HIR, binds WIT exports and resource classes, and generates TypeScript declarations. |
+| `perry-frontend` | Computes a fixed point over the bound inputs, selects specializations, and lowers the resulting plan to SSA MIR. |
 | `perry-mir` | Defines typed executable MIR, `ProgramFacts`, and the four-phase optimization pipeline. |
 | `perry-codegen` | Lowers MIR to `pliron-wasm`, inserts async splits, GC safe points, and Canonical ABI adapters, and reports allocation tiers. |
 | `perry-wit-diagnostics` | Holds source spans, error categories, and portable diagnostics. |
@@ -45,7 +46,7 @@ The compiler workspace separates these responsibilities:
 | `perry-wit` | Orchestrates WIT loading, contract binding, HTTP handler adaptation, runtime linking, component encoding, and the CLI and SDK surfaces. |
 | `perry-conformance` | Runs differential capability and contract suites comparing Wasmtime execution against Node.js. |
 
-`perry-frontend` owns Stages 1–3 and returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
+In Stages 1–3, `perry-input` provides the source and export witnesses. `perry-frontend` returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
 Verus checks selected bodies of the solver, `perry-mir` and the runtime against the laws in `proofs/README.md`, which also lists what they assume and leave out.
 

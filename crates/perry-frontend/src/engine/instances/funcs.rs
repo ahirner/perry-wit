@@ -2,8 +2,8 @@
 use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::TemplateKind;
+use crate::engine::iteration::Binding;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use crate::hir_compat::Binding;
 use perry_wit_diagnostics::{Result, codes, diag, unsupported};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {

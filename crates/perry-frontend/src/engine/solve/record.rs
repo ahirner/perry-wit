@@ -324,7 +324,7 @@ impl<'h> Solver<'h, '_> {
                     TyKind::Literal(name) => {
                         perry_mir::array_index(name.get(self.ctx).as_bytes()).map(|i| i as usize)
                     }
-                    _ => hir_compat::tuple_position(expr),
+                    _ => crate::engine::iteration::tuple_position(expr),
                 };
                 match position {
                     Some(position) => position,
@@ -445,7 +445,7 @@ impl<'h> Solver<'h, '_> {
                 .and_then(|local| self.heap.initializers.get(&local).copied()),
             _ => None,
         };
-        hir_compat::spelled_number(initializer.unwrap_or(expr))
+        crate::engine::iteration::spelled_number(initializer.unwrap_or(expr))
     }
 
     /// Compiled arrays end at the longest dense length. An array that is certain to get a longer

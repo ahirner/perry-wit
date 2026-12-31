@@ -18,8 +18,7 @@ use pliron::context::Context;
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-mod table;
-pub(crate) use table::*;
+pub(crate) use perry_input::builtin::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
@@ -352,7 +351,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) all_public_class_methods: Vec<TemplateId>,
     pub(super) numeric_class_methods: Vec<TemplateId>,
     pub(super) class_member_activation: FxHashMap<TemplateId, (ClassId, ClassHome)>,
-    pub(crate) locals: hir_compat::Locals<'h>,
+    pub(crate) locals: crate::engine::iteration::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(super) locations: IdxVec<LocId, ()>,
     pub(super) receivers: BitSet,
@@ -454,7 +453,7 @@ impl<'h> ModuleIndex<'h> {
     }
 
     pub(crate) fn in_runtime(&self, template: TemplateId) -> bool {
-        crate::modules::runtime_member(&self.enclosing_function(template).name).is_some()
+        perry_input::names::runtime_member(&self.enclosing_function(template).name).is_some()
     }
 
     pub(super) fn captured_class(&self, template: TemplateId) -> Option<ClassId> {
@@ -659,7 +658,7 @@ struct ScanCtx<'h, 'a> {
     static_home: Option<&'h str>,
     /// The classes that a function defines on each call.
     per_evaluation: Vec<&'h str>,
-    class_captures: hir_compat::ClassCaptures<'h>,
+    class_captures: crate::engine::iteration::ClassCaptures<'h>,
     /// Fields of object-literal classes by name, the only identity `new` has for them. These
     /// classes have no [`ClassId`]; each `new` site records its fields by site.
     literals: HashMap<&'h str, &'h [perry_hir::ir::ClassField]>,

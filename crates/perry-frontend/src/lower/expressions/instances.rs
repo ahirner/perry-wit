@@ -99,7 +99,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn running_class(
         &mut self,
         ctx: &mut Context,
-        class: &'s crate::source::InstanceClass<'s>,
+        class: &'s crate::engine::program::InstanceClass<'s>,
     ) -> Result<Value> {
         if class.per_evaluation {
             let env = self.frame.class_env()?;
@@ -677,7 +677,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
             }
             (Selected(arm), _)
-                if let Some((effect, operand)) = hir_compat::selected_operand(expr, arm) =>
+                if let Some((effect, operand)) =
+                    crate::engine::iteration::selected_operand(expr, arm) =>
             {
                 if let Some(effect) = effect {
                     self.effect(ctx, effect)?;

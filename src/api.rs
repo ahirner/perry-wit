@@ -32,7 +32,7 @@ pub struct Options {
     pub core_only: bool,
 }
 
-pub use perry_frontend::sdk::Declaration as Artifact;
+pub use perry_input::sdk::Declaration as Artifact;
 
 fn module_name(name: &str) -> Result<&str> {
     ensure_diag!(
@@ -138,5 +138,5 @@ pub fn compile_core(input: &Program) -> Result<Vec<u8>, crate::CompileError> {
 pub fn generate_sdk(wit: &Wit, world: Option<&str>) -> Result<Vec<Artifact>, crate::CompileError> {
     let (resolve, package) = crate::component::wit::resolve_contents(wit)?;
     let world = crate::component::wit::select_world(&resolve, package, world)?;
-    perry_frontend::sdk::declarations(&resolve, world).map_err(Into::into)
+    perry_input::sdk::declarations(&resolve, world).map_err(Into::into)
 }

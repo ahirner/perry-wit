@@ -21,7 +21,7 @@ pub(crate) mod json;
 mod operators;
 pub(super) mod program;
 mod promises;
-use crate::source::Adoption;
+use crate::engine::statics::Adoption;
 mod resources;
 mod shapes;
 use crate::engine::boundary::ArgumentsUse;
@@ -144,4 +144,4 @@ pub struct LoweredProgram<'r> {
 mod tests;
 
 use crate::engine::BodyOwner;
-use crate::source::InstanceFunction as Function;
+use crate::engine::program::InstanceFunction as Function;

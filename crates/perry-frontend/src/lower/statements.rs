@@ -52,8 +52,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                         done,
                         |b, ctx| Ok(b.boolean(ctx, false)),
                         |b, ctx| match element.available {
-                            hir_compat::Availability::Test(test) => b.condition(ctx, test),
-                            hir_compat::Availability::Known(value) => Ok(b.boolean(ctx, value)),
+                            crate::engine::iteration::Availability::Test(test) => {
+                                b.condition(ctx, test)
+                            }
+                            crate::engine::iteration::Availability::Known(value) => {
+                                Ok(b.boolean(ctx, value))
+                            }
                         },
                     )?;
                     let value = self.choose(

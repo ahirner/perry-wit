@@ -1758,7 +1758,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
 #[test]
 fn built_in_modules_export_every_sdk_declaration() -> Result<()> {
     use anyhow::Context;
-    let declarations = include_str!("../../../crates/perry-frontend/src/sdk/runtime.d.ts");
+    let declarations = include_str!("../../../crates/perry-input/src/sdk/runtime.d.ts");
     let mut checked = 0;
     for block in declarations.split("declare module \"").skip(1) {
         let Some((specifier, body)) = block.split_once("\" {") else {

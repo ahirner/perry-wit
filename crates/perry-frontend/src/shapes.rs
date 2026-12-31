@@ -1,20 +1,20 @@
 //! Source declarations used by type inference and MIR lowering.
 
 use perry_contract::types::{INTEGERS, Integer};
+use perry_input::imports;
+pub(crate) use perry_input::imports::Imported;
 use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use rustc_hash::FxHashMap as HashMap;
-pub(crate) mod imports;
-pub(crate) use imports::Imported;
 pub(crate) type TypeName = pliron::uniqued_any::Uniqued<String>;
 
 #[derive(Default)]
 pub(crate) struct Symbol<'h> {
     interface: Option<&'h perry_hir::ir::Interface>,
     alias: Option<&'h perry_hir::ir::TypeAlias>,
-    pub(crate) reflective: Option<&'h crate::source::InstanceClass<'h>>,
+    pub(crate) reflective: Option<crate::index::ClassInstId>,
     class: Option<&'h perry_hir::ir::Class>,
-    pub(crate) instance: Option<&'h crate::source::InstanceClass<'h>>,
+    pub(crate) instance: Option<crate::index::ClassInstId>,
     pub(crate) import: Option<Imported<'h>>,
     pub(crate) foreign: Option<&'h crate::wit::Foreign<'h>>,
     integer: Option<Integer>,
@@ -56,6 +56,22 @@ pub(crate) struct Declarations<'h> {
 }
 
 impl<'h> Declarations<'h> {
+    pub(crate) fn direct(
+        &self,
+        ctx: &Context,
+        expr: &perry_hir::ir::Expr,
+    ) -> Option<(crate::wit::MemberId, crate::wit::ImportKind)> {
+        crate::wit::MemberId::direct(
+            self.world,
+            expr,
+            |name| match self.symbol(TypeName::new(ctx, name.into()))?.import? {
+                Imported::Foreign(id) => Some(id),
+                _ => None,
+            },
+            |name| self.resource(ctx, TypeName::new(ctx, name.into())),
+        )
+    }
+
     pub(crate) fn new(
         ctx: &Context,
         interfaces: &'h [perry_hir::ir::Interface],
@@ -118,24 +134,25 @@ impl<'h> Declarations<'h> {
         Ok(declarations)
     }
 
-    pub(crate) fn with_instances(
-        mut self,
+    pub(crate) fn bind_class(
+        &mut self,
         ctx: &Context,
-        instances: impl Iterator<Item = &'h crate::source::InstanceClass<'h>>,
-    ) -> Self {
-        for instance in instances {
-            for name in [&instance.declaration.name, &instance.name] {
-                if instance.mode.reflective() {
-                    self.entry(ctx, name).reflective.get_or_insert(instance);
-                }
-            }
-            if !crate::hir_compat::is_object_literal(&instance.name) {
-                let symbol = self.entry(ctx, &instance.name);
-                symbol.class = Some(instance.declaration);
-                symbol.instance = Some(instance);
-            }
-        }
-        self
+        name: &str,
+        declaration: &'h perry_hir::ir::Class,
+        id: crate::index::ClassInstId,
+    ) {
+        let symbol = self.entry(ctx, name);
+        symbol.class = Some(declaration);
+        symbol.instance = Some(id);
+    }
+
+    pub(crate) fn bind_reflection(
+        &mut self,
+        ctx: &Context,
+        name: &str,
+        id: crate::index::ClassInstId,
+    ) {
+        self.entry(ctx, name).reflective.get_or_insert(id);
     }
 
     fn entry(&mut self, ctx: &Context, name: &str) -> &mut Symbol<'h> {

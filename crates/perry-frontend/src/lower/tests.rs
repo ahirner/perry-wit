@@ -6,7 +6,7 @@ fn lower_without_foreign(
     source: &str,
     file: &str,
 ) -> perry_wit_diagnostics::Result<ModuleOp> {
-    let sources = crate::source_files::load(source, file)?;
+    let sources = perry_input::source_files::load(source, file)?;
     crate::lower_sources(ctx, source, file, &sources, &Default::default())
 }
 

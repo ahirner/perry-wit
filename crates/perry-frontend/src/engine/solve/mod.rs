@@ -61,11 +61,12 @@ use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
 };
+pub(crate) use perry_input::services::Runtime;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 pub(super) use property::Property;
 use property::{Change, Probe, Reach};
-pub(crate) use protocol::{GeneratedCalls, IteratorTargets, Runtime};
+pub(crate) use protocol::{GeneratedCalls, IteratorTargets};
 use record::Inputs;
 use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;

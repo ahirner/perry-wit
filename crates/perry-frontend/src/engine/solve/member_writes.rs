@@ -47,9 +47,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ty);
         }
         let property = match key {
-            hir_compat::MemberKey::Computed(index, _) => {
-                self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
-            }
+            hir_compat::MemberKey::Computed(index, _) => self.indexed_property(
+                receiver,
+                crate::engine::iteration::tuple_position(index),
+                key_type,
+            ),
             hir_compat::MemberKey::Named(name, _) => (!(name == "length"
                 && self.type_may_be_array(receiver))
                 && self.native_properties(receiver))
@@ -118,7 +120,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, ty)?;
         } else if let hir_compat::MemberKey::Computed(index, _) = key
-            && let position = hir_compat::tuple_position(index).map(|i| i.to_string())
+            && let position = crate::engine::iteration::tuple_position(index).map(|i| i.to_string())
             && let Some(stored) = self.write_field(receiver, position.as_deref(), ty)
         {
             self.record_coercion(s.inst, ty, stored);
@@ -134,7 +136,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(index) = key.expression() else {
             return false;
         };
-        let position = hir_compat::tuple_position(index);
+        let position = crate::engine::iteration::tuple_position(index);
         let slot = builtins::index_type(self.types, receiver, position);
         self.types.item(receiver, slot) == Item::Boxed
     }

@@ -18,6 +18,7 @@ members = [
   "crates/conformance",
   "crates/perry-mir",
   "crates/perry-frontend",
+  "crates/perry-input",
   "crates/perry-contract",
   "crates/pliron-wasm",
   "crates/pliron-control",
@@ -40,6 +41,7 @@ http-body-util = "0.1"
 perry-abi = { path = "runtime/abi" }
 perry-contract = { path = "crates/perry-contract" }
 perry-frontend = { path = "crates/perry-frontend" }
+perry-input = { path = "crates/perry-input" }
 perry-hir = { git = "https://github.com/PerryTS/perry", rev = "4e79645595e0be1a29b476090f5f1ba56be190d5" }
 perry-transform = { git = "https://github.com/PerryTS/perry", rev = "4e79645595e0be1a29b476090f5f1ba56be190d5" }
 perry-mir = { path = "crates/perry-mir" }
@@ -81,6 +83,7 @@ strip = true
 [dependencies]
 perry-contract.workspace = true
 perry-frontend.workspace = true
+perry-input.workspace = true
 perry-codegen = { path = "crates/perry-codegen" }
 perry-mir.workspace = true
 perry-wit-diagnostics.workspace = true

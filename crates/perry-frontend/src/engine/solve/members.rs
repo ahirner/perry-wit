@@ -397,7 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
-        let position = hir_compat::tuple_position(index);
+        let position = crate::engine::iteration::tuple_position(index);
         let property = self.indexed_property(receiver, position, idx_ty);
         if let Some(field) = property
             && field != Ty::DYNAMIC
@@ -526,7 +526,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             Read => receiver,
             Delete => self.as_list(receiver),
             Assign(_) | Update { .. } => {
-                let position = key.expression().and_then(hir_compat::tuple_position);
+                let position = key
+                    .expression()
+                    .and_then(crate::engine::iteration::tuple_position);
                 let key = position.map_or(Property::Text, Property::item);
                 let needs = property::Needs::of((Change::Value, key), self.types);
                 self.reshape(receiver, needs)
@@ -542,7 +544,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = match key {
             Named(name, offset) => self.read_property(s, site, object, receiver, name, offset)?,
             Computed(index, offset) => {
-                let element = if hir_compat::is_iterated(key) {
+                let element = if crate::engine::iteration::is_iterated(key) {
                     let resolved = self.settled(receiver);
                     self.iteration_of(s.inst, resolved, object)?.element()
                 } else {

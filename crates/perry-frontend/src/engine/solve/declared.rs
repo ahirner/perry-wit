@@ -124,7 +124,7 @@ impl<'h> Solver<'h, '_> {
                 builtins::property_type(self.types, object, name)
             }
             hir_compat::MemberKey::Computed(index, _) => {
-                let position = hir_compat::tuple_position(index);
+                let position = crate::engine::iteration::tuple_position(index);
                 builtins::index_type(self.types, object, position)
             }
         }

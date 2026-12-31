@@ -5,8 +5,11 @@ pub(crate) mod boundary;
 pub(crate) mod builtins;
 mod function_ids;
 mod instances;
+pub(crate) mod iteration;
 mod plans;
+pub(crate) mod program;
 pub(crate) mod solve;
+pub(crate) mod statics;
 pub(crate) mod types;
 
 use crate::source::SourceModule;
@@ -184,7 +187,7 @@ pub(crate) struct InstancePlans<'s> {
     decisions: plans::Decisions<'s>,
     variables: plans::Variables,
     pub(crate) targets: CallTargets<FuncId>,
-    pub(crate) locals: crate::hir_compat::Locals<'s>,
+    pub(crate) locals: crate::engine::iteration::Locals<'s>,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
 }
@@ -197,7 +200,7 @@ pub(crate) struct InstalledBuiltin {
 pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
-    pub(crate) bodies: crate::source::InstanceBodies<'s>,
+    pub(crate) bodies: crate::engine::program::InstanceBodies<'s>,
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
     pub(crate) builtins: Vec<InstalledBuiltin>,
@@ -262,12 +265,22 @@ impl<'s> Specialization<'s> {
     }
 }
 
-pub(crate) fn lower_module<'r>(
-    ctx: &mut Context,
-    mut source: SourceModule<'_>,
+pub(crate) struct Planned<'h, 'r> {
+    pub(crate) declarations: &'h crate::source::ModuleDeclarations,
+    pub(crate) decls: crate::shapes::Declarations<'h>,
+    pub(crate) locations: &'h crate::hir_compat::Locations<'h>,
+    pub(crate) specialization: Specialization<'h>,
+    pub(crate) exports: crate::hir_compat::Witnesses<'r, FuncId>,
+    pub(crate) types: TypeTable,
+    pub(crate) records: perry_mir::RecordLayouts,
+}
+
+pub(crate) fn specialize<'h, 'r: 'h>(
+    ctx: &Context,
+    source: &'h mut SourceModule<'_>,
     exports: Vec<crate::hir_compat::SourceWitness<'r>>,
-    world: &crate::wit::WorldTypes<'_>,
-) -> Result<crate::LoweredProgram<'r>> {
+    world: &'h crate::wit::WorldTypes<'h>,
+) -> Result<Planned<'h, 'r>> {
     let mut types = TypeTable::new();
     let (mut index, decls) = ModuleIndex::build(
         ctx,
@@ -280,7 +293,7 @@ pub(crate) fn lower_module<'r>(
     let resources = std::mem::take(&mut source.resources);
     let (solved, exports) = solve::solve(
         ctx,
-        &source,
+        source,
         (exports, resources),
         &index,
         &decls,
@@ -321,15 +334,15 @@ pub(crate) fn lower_module<'r>(
 
         instances,
     };
-    crate::lower::program::build_module(
-        ctx,
-        &source.declarations,
+    Ok(Planned {
+        declarations: &source.declarations,
         decls,
-        &mut source.locations,
-        &specialization,
+        locations: &source.locations,
+        specialization,
         exports,
-        (types, records),
-    )
+        types,
+        records,
+    })
 }
 
 impl<'s> InstancePlans<'s> {

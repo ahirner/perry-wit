@@ -497,7 +497,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn load_local(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
         let loaded = self.load_binding(ctx, id)?;
-        if let Some(hir_compat::Binding::ClassCell(source)) =
+        if let Some(crate::engine::iteration::Binding::ClassCell(source)) =
             self.shapes.specialization.instances.locals.binding(id)
         {
             self.check_initialized(ctx, source, loaded)?;

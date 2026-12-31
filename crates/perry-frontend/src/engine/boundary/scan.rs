@@ -108,7 +108,11 @@ impl<'h> ModuleIndex<'h> {
                     let existing = self.local_idx(*id);
                     let local = existing.unwrap_or_else(|| {
                         let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
-                        let iteration = scan.declarations.local(*id).and_then(|d| d.iteration);
+                        let iteration = scan
+                            .declarations
+                            .local(*id)
+                            .filter(|d| d.iteration_element)
+                            .map(|_| super::super::iteration::Binding::Element);
                         if module_root && iteration.is_none() {
                             flags.insert(LocalFlags::MODULE);
                         }
@@ -423,7 +427,7 @@ impl<'h> ModuleIndex<'h> {
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
         }
-        if let Some(method) = crate::source::StaticMethod::select(expr, scan.types) {
+        if let Some(method) = crate::engine::statics::StaticMethod::select(expr, scan.types) {
             self.expressions
                 .declare(site, SiteResolution::Static(method));
         }
@@ -499,7 +503,7 @@ impl<'h> ModuleIndex<'h> {
                 && let &[state, done, sent, executing, step, ..] = captures.as_slice()
                 && let Some(local) = self.local_idx(step) =>
             {
-                self.locals.rows[local].role = Some(hir_compat::Binding::Step);
+                self.locals.rows[local].role = Some(crate::engine::iteration::Binding::Step);
                 self.scan_expr(scan, obj, owner);
                 if let Some(tid) = self.template_of_func(*func_id) {
                     let controls = [state, done, sent, executing];
@@ -647,7 +651,7 @@ impl<'h> ModuleIndex<'h> {
                 .flags
                 .insert(LocalFlags::ELEMENT_WRITTEN);
         }
-        if let Some((id, kind)) = crate::wit::MemberId::direct(scan.ctx, expr, scan.decls) {
+        if let Some((id, kind)) = scan.decls.direct(scan.ctx, expr) {
             self.expressions
                 .declare(site, SiteResolution::Import(id, kind));
         }

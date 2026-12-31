@@ -1,8 +1,8 @@
 //! Guest promise creation and settlement.
 use super::*;
 use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, Settler};
+use crate::engine::statics::Settlement;
 use crate::lower::calls::CallArguments::Values;
-use crate::source::Settlement;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn assimilate(

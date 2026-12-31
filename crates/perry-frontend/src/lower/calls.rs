@@ -748,11 +748,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn static_call(
         &mut self,
         ctx: &mut Context,
-        method: crate::source::StaticMethod,
+        method: crate::engine::statics::StaticMethod,
         args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        use crate::source::{Settlement, StaticMethod::*};
+        use crate::engine::statics::{Settlement, StaticMethod::*};
         let expected_settled = expected.and_then(|ty| {
             perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
                 .map(|p| p.deref(ctx).value())
@@ -811,10 +811,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         inputs: &'s Expr,
-        plan: crate::source::CombinatorInput,
+        plan: crate::engine::statics::CombinatorInput,
     ) -> Result<Value> {
+        use crate::engine::statics::Settlement;
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        use crate::source::Settlement;
         let settled = self.shapes.resolved_binding(plan.element())?.carrier;
         let promise = PromiseType::get(ctx, settled).into();
         if matches!(inputs, Expr::Array(items, _) if items.is_empty()) {

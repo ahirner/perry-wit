@@ -127,9 +127,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .index
                                 .runtime_template(Runtime::AssimilateThenable.name())?
                     {
-                        (crate::source::Settlement::Direct(arg), Ty::BOTTOM)
+                        (crate::engine::statics::Settlement::Direct(arg), Ty::BOTTOM)
                     } else {
-                        self.adoption(inst_id, arg, crate::source::Adoption::Resolve)?
+                        self.adoption(inst_id, arg, crate::engine::statics::Adoption::Resolve)?
                     };
                     let payload = plan.value();
                     self.share_slot(payload);
@@ -138,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Settler::Resolve(plan)
                 }
             };
-            if let Settler::Resolve(crate::source::Settlement::Thenable(target)) = body {
+            if let Settler::Resolve(crate::engine::statics::Settlement::Thenable(target)) = body {
                 self.link_call((inst_id, Some(site)), target, &Inputs::of(None));
             }
             let entry = self.inst_sites[inst_id].entry(site).or_default();
@@ -526,9 +526,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some((element, tail)) = self.index.locals.element(remaining) {
                 let value = self.eval_expr(s, element.value)?;
                 let ty = match element.available {
-                    hir_compat::Availability::Known(true) => value,
-                    hir_compat::Availability::Known(false) => Ty::VOID,
-                    hir_compat::Availability::Test(_) => {
+                    crate::engine::iteration::Availability::Known(true) => value,
+                    crate::engine::iteration::Availability::Known(false) => Ty::VOID,
+                    crate::engine::iteration::Availability::Test(_) => {
                         let missing = self.missing_element(s, element.value)?;
                         self.types.with_absences(value, missing)
                     }
@@ -556,7 +556,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(Layout::Tuple(items)) => Some(self.types.ty_slice(items).len()),
             _ => None,
         };
-        Ok(Absence::beyond(hir_compat::tuple_position(index), length))
+        Ok(Absence::beyond(
+            crate::engine::iteration::tuple_position(index),
+            length,
+        ))
     }
 
     /// Publishing only the empty branch of a built-in such as pop() can

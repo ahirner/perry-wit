@@ -538,7 +538,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn condition(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         if let Some(crate::engine::solve::SiteResolution::Selected(arm)) =
             self.site(expr)?.resolution
-            && let Some((effect, operand)) = hir_compat::selected_operand(expr, arm)
+            && let Some((effect, operand)) = crate::engine::iteration::selected_operand(expr, arm)
         {
             if let Some(effect) = effect {
                 self.effect(ctx, effect)?;

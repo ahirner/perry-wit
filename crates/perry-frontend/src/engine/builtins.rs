@@ -2,19 +2,12 @@
 use super::types::{Callee, Collection, GeneratorKind, Layout, Read, Ty, TyKind, TypeTable};
 use crate::Absence;
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
+pub(crate) use perry_input::builtin::GeneratorRequest;
 use perry_mir::{
     BinaryKind, BuiltinHome as Home, ValueIntrinsic as Intrinsic, ValueKind as Kind,
     iteration::{IterableRecord, IteratorView},
 };
 use pliron::context::Context;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub(crate) enum GeneratorRequest {
-    Next = 0,
-    Return = 1,
-    Throw = 2,
-}
 
 fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {
     if let (TyKind::Layout(Layout::Tuple(items)), Some(i)) = (types.kind(ty), position) {

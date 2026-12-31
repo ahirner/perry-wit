@@ -17,9 +17,9 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
+use crate::engine::program::InstanceClass;
 use crate::engine::types::{Callee, Layout, ObjectProp, PropertiesId, Ty, WitView};
 use crate::shapes::Declarations;
-use crate::source::InstanceClass;
 use crate::wit::WitResult;
 
 mod representation;
@@ -90,7 +90,7 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
     pub(super) promise_coercions:
-        HashMap<(TypeHandle, TypeHandle, crate::source::Adoption), Identifier>,
+        HashMap<(TypeHandle, TypeHandle, crate::engine::statics::Adoption), Identifier>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, &'h InstanceClass<'h>>,
