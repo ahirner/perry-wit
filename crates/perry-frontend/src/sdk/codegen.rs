@@ -14,9 +14,8 @@ fn type_to_ts(names: &TsNames<'_>, input: Input) -> String {
     convert(
         names.resolve,
         input,
-        &mut (),
-        &|(), id| names.name(id),
-        &|(), contract| match contract {
+        &|id| names.name(id),
+        &|contract| match contract {
             Contract::Alias(ty) => ty,
             Contract::Scalar(Scalar::Bool) => "boolean".into(),
             Contract::Scalar(Scalar::Integer(domain)) if domain.bits() == 64 => "bigint".into(),

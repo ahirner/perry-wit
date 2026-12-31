@@ -78,22 +78,21 @@ pub enum Input {
     Definition(TypeId),
 }
 
-pub fn convert<S, T>(
+pub fn convert<T>(
     resolve: &Resolve,
     input: Input,
-    state: &mut S,
-    reference: &impl Fn(&mut S, TypeId) -> Option<T>,
-    construct: &impl Fn(&mut S, Contract<'_, T>) -> T,
+    reference: &impl Fn(TypeId) -> Option<T>,
+    construct: &impl Fn(Contract<'_, T>) -> T,
 ) -> T {
     let ty = match input {
-        Input::Reference(Type::Id(id)) if let Some(named) = reference(state, id) => return named,
+        Input::Reference(Type::Id(id)) if let Some(named) = reference(id) => return named,
         Input::Reference(ty) => ty,
         Input::Definition(id) => Type::Id(id),
     };
     let contract = project(resolve, ty, |ty| {
-        convert(resolve, Input::Reference(*ty), state, reference, construct)
+        convert(resolve, Input::Reference(*ty), reference, construct)
     });
-    construct(state, contract)
+    construct(contract)
 }
 
 /// Classify one WIT node, mapping its immediate children in declaration order.
