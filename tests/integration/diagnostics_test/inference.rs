@@ -429,6 +429,19 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     );
     api::compile_core(&program_with("dynamic-parameter.ts", &forwarded, &[]))?;
     api::compile_core(&program_with("unused-generic.ts", &finite, &[]))?;
+    let mut typed = crate::core_program::Program::new(
+        r#"
+        function ignore<T>(unused:T):number { return 1; }
+        function typed<T>(unused:T):number {
+            try { const decoded:T = JSON.parse('"text"'); return typeof decoded === "string" ? 2 : 3; }
+            catch { return 0; }
+        }
+        export function run():number {
+            let n = 0;
+            return ignore(++n) + n + typed("key") + typed(1);
+        }"#,
+    );
+    assert_eq!(typed.outcome("run", &[]), (4.0, 0));
     let error = api::compile_core(&program_with("budget.ts", &observed(&finite), &[]))
         .err()
         .context("expected the per-function specialization budget to be exhausted")?;
@@ -476,10 +489,18 @@ fn guards_follow_identity_across_shared_layouts() -> anyhow::Result<()> {
         );
         crate::node_oracle::assert_numbers(&source, &[("run", &[], 7.)])?;
         let alias = source.replace(&format!("const b = {create}"), "const b = a");
-        let err = perry_wit::compile_core(&alias, "alias.ts")
-            .err()
-            .context("the write through b clears a.next")?;
-        assert_eq!(err.primary().code(), codes::POSSIBLY_NULL_RECEIVER);
+        let nested = source
+            .replace(
+                "b.next = null;",
+                "if (a.next.next === null) return 0; b.next = null;",
+            )
+            .replace("return a.next.n;", "return a.next.next.n;");
+        for invalid in [alias, nested] {
+            let err = perry_wit::compile_core(&invalid, "alias.ts")
+                .err()
+                .context("a write through b must invalidate a guard on the same field")?;
+            assert_eq!(err.primary().code(), codes::POSSIBLY_NULL_RECEIVER);
+        }
     }
     Ok(())
 }

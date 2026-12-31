@@ -41,6 +41,11 @@ impl<'s> Path<'s> {
         self
     }
 
+    pub(crate) fn item(mut self, index: u32) -> Self {
+        self.1.push(Segment::Item(index));
+        self
+    }
+
     fn root(&self) -> Option<LocalId> {
         self.0
     }
@@ -56,9 +61,7 @@ pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
         } => Some(path(object)?.field(property)),
         Expr::IndexGet { object, index, .. } => {
             let item = crate::hir_compat::literal_index(index)?;
-            let mut path = path(object)?;
-            path.1.push(Segment::Item(item));
-            Some(path)
+            Some(path(object)?.item(item))
         }
         _ => None,
     }

@@ -166,6 +166,7 @@ impl<'h> ModuleIndex<'h> {
                         self.scan_expr(scan, init, owner);
                         let defined = |id: LocalId| scan.defined_locals.contains(id as usize);
                         let row = &mut self.locals[local];
+                        row.initializer.get_or_insert(init);
                         if matches!(row.written, HirType::Any)
                             && !row.flags.is_explicit()
                             && !defined(*id)
@@ -174,7 +175,7 @@ impl<'h> ModuleIndex<'h> {
                                 _ => true,
                             })
                         {
-                            row.source = Some(init);
+                            row.flags.insert(LocalFlags::TYPE_SOURCE);
                         }
                     }
                     scan.defined_locals.insert(*id as usize);
@@ -481,13 +482,14 @@ impl<'h> ModuleIndex<'h> {
         }
         match expr {
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
-            Expr::ScopedTemp { id, .. } => {
-                self.ensure_local(
+            Expr::ScopedTemp { id, value, .. } => {
+                let local = self.ensure_local(
                     *id,
                     owner,
                     &HirType::Any,
                     hir_compat::declaration_flags(scan.declarations, *id),
                 );
+                self.locals[local].initializer = Some(value);
                 scan.defined_locals.insert(*id as usize);
             }
             Expr::LinkGeneratorPrototype {

@@ -326,7 +326,7 @@ impl<'h> ModuleIndex<'h> {
                         storage: LocalStorage::Module(loc),
                     },
                     written: &field.ty,
-                    source: None,
+                    initializer: None,
                     flags: LocalFlags::STATIC_FIELD,
                 });
                 scan.bindings

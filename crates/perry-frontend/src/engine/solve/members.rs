@@ -391,6 +391,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_timer_member(obj_def, byte_offset)?;
         let key = hir_compat::MemberKey::Computed(index, byte_offset);
         let idx_ty = self.eval_key(s, key)?;
+        // Boxing can erase the function's prototype before a computed key settles.
+        let original = self.operand(object);
+        if self.types.has_func(original) && idx_ty != Ty::NEVER {
+            let possible = if idx_ty == Ty::BOTTOM {
+                Ty::DYNAMIC
+            } else {
+                idx_ty
+            };
+            self.record_key(s.inst, original, (key, possible), MemberRead::Exact);
+        }
         if idx_ty == Ty::NEVER {
             self.record_site(s.inst, site, SiteResolution::DynamicMember);
             return Ok(Ty::NEVER);

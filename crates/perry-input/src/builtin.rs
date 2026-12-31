@@ -351,7 +351,7 @@ pub fn lacks(home: Home, name: &str) -> bool {
         NumberPrototype => matches!(name, "toExponential" | "toLocaleString" | "toPrecision"),
         BigIntPrototype => name == "toLocaleString",
         RegExpPrototype => name == "compile",
-        ArrayPrototype => matches!(name, "copyWithin" | "toLocaleString" | "toSpliced"),
+        ArrayPrototype => matches!(name, "copyWithin" | "toLocaleString"),
         MapPrototype | WeakMapPrototype => {
             matches!(name, "getOrInsert" | "getOrInsertComputed")
         }
@@ -950,6 +950,7 @@ builtins! {
     ArrayPrototype, Name("forEach"), 1, Script("arrayForEach");
     ArrayPrototype, Name("sort"), 1, Script("arraySort");
     ArrayPrototype, Name("toSorted"), 1, Script("arrayToSorted");
+    ArrayPrototype, Name("toSpliced"), 2, Script("arrayToSpliced");
     ArrayPrototype, Name("some"), 1, Script("arraySome");
     ArrayPrototype, Name("every"), 1, Script("arrayEvery");
     ArrayPrototype, Name("toString"), 0, Script("arrayToString"), also TypedArrayPrototype;

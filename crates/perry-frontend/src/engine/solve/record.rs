@@ -36,10 +36,6 @@ impl<'e> Inputs<'e> {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn note_initializer(&mut self, local: LocalIdx, value: &'h Expr) {
-        self.heap.initializers.insert(local, value);
-    }
-
     fn place_of(&self, owner: InstanceId, expr: &Expr) -> Place {
         if self.types.receivers(self.operand(expr)).is_some() {
             return Place::Dynamic;
@@ -115,7 +111,7 @@ impl<'h> Solver<'h, '_> {
                 Place::Parameter(position)
             };
         }
-        match self.heap.initializers.get(&local) {
+        match row.initializer {
             Some(value) => self.place_of(owner, value),
             None => Place::Dynamic,
         }
@@ -201,7 +197,7 @@ impl<'h> Solver<'h, '_> {
             (),
             |solver, id| solver.link_call(at, id, inputs),
             |_, (), ()| (),
-            |solver| solver.record_write(at, Write::Reentry),
+            |solver| solver.record_write(at, None, Write::Reentry),
         );
     }
 
@@ -213,8 +209,12 @@ impl<'h> Solver<'h, '_> {
         value: Option<(&Expr, Ty)>,
     ) {
         let source = value.map(|(expr, ty)| (self.place_of(owner, expr), ty));
+        let root = match expr {
+            Expr::LocalGet(id) => Some(*id),
+            _ => None,
+        };
         for &place in Places::of(self.types, receiver, self.place_of(owner, expr)).all() {
-            self.record_write(at, place.edit(edit, source));
+            self.record_write(at, root, place.edit(edit, source));
         }
     }
 
@@ -358,9 +358,7 @@ impl<'h> Solver<'h, '_> {
 
     fn spelled_number(&self, expr: &'h Expr) -> Option<f64> {
         let initializer = match expr {
-            Expr::LocalGet(id) => (self.index.local_idx(*id))
-                .filter(|&local| !self.index.local(local).reassigned())
-                .and_then(|local| self.heap.initializers.get(&local).copied()),
+            Expr::LocalGet(id) => self.index.locals.stable_value(*id),
             _ => None,
         };
         crate::engine::iteration::spelled_number(initializer.unwrap_or(expr))
@@ -562,7 +560,7 @@ impl<'h> Solver<'h, '_> {
         if matches!(resolution, Some(SiteResolution::DynamicMember))
             && (keys.iter()).any(|&key| self.runs_accessor(owner, receiver, key))
         {
-            self.record_write(at, Write::Reentry);
+            self.record_write(at, None, Write::Reentry);
         }
         let Some(value) = value else { return };
         let length = match key {
@@ -703,7 +701,7 @@ impl<'h> Solver<'h, '_> {
                 };
                 self.read_home(owner, home);
             }
-            Super(_) => self.record_write(at, Write::Reentry),
+            Super(_) => self.record_write(at, None, Write::Reentry),
             _ => {
                 for call in resolution.immediate_calls() {
                     self.link_target(at, call, &Inputs::unknown());

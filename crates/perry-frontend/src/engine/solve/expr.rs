@@ -838,7 +838,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
-                    self.note_initializer(lidx, value);
                 }
                 self.eval_expected(s, body, expected)
             }

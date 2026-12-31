@@ -1306,7 +1306,7 @@ fn a_converted_constant_index_can_exceed_dense_storage() -> anyhow::Result<()> {
     assert_numbers(
         r#"
         const last = Number("4294967294");
-        export function run() {
+        export function run(): number {
             const values = [1];
             values[last] = 9;
             return values[last] === 9 && !(1 in values) ? values.length : 0;

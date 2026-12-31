@@ -137,6 +137,7 @@ pub(crate) fn spelled_number(expr: &Expr) -> Option<f64> {
         Expr::Number(n) => return Some(*n),
         Expr::Integer(n) => return Some(*n as f64),
         Expr::String(name) => return perry_mir::array_index(name.as_bytes()).map(f64::from),
+        Expr::NumberCoerce(value) => return spelled_number(value),
         Expr::MathPow(base, exponent) => (Pow, base, exponent),
         Expr::Binary {
             op, left, right, ..
@@ -246,6 +247,11 @@ impl<'h> Locals<'h> {
     pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
         Some(&self.rows[self.index(id)?])
     }
+    pub(in crate::engine) fn stable_value(&self, id: LocalId) -> Option<&'h Expr> {
+        let local = self.row(id)?;
+        local.initializer.filter(|_| !local.reassigned())
+    }
+
     pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
@@ -496,6 +502,7 @@ impl<'h> Locals<'h> {
                 && matches!(definition(previous), Some((id, Expr::Undefined)) if id == element.id)
                 && let Some(local) = self.index(element.id)
             {
+                self.rows[local].initializer = Some(element.value);
                 self.rows[local].element = Some(self.elements.len());
                 self.elements.push(element);
             }

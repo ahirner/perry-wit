@@ -179,12 +179,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut homes = Homes::default();
         for &alternative in self.types.alternatives(ty) {
-            let Some(Layout::Function(Callee::Constructor(class))) = self.types.layout(alternative)
-            else {
-                return Homes::ALL;
-            };
-            homes.insert(self.constructor_homes(class));
+            homes.insert(match self.types.layout(alternative) {
+                Some(Layout::Function(Callee::Constructor(class))) => self.constructor_homes(class),
+                Some(Layout::Function(Callee::Body(id))) => self.function_homes(id.template),
+                _ => return Homes::ALL,
+            });
         }
+        homes
+    }
+
+    pub(super) fn function_homes(&self, template: TemplateId) -> Homes {
+        let mut homes = Homes::instance(self.index.view(template).function_prototype());
+        homes.insert(Homes::instance("Function"));
         homes
     }
 

@@ -500,7 +500,9 @@ impl<'h> ModuleIndex<'h> {
         {
             let info = self.locals[local];
             let flags = info.flags;
-            if info.implicit_parameter()
+            if (info.implicit_parameter()
+                || flags.contains(LocalFlags::INPUT_ONLY_TYPE)
+                    && !flags.contains(LocalFlags::DYNAMIC_USE))
                 && !flags.contains(LocalFlags::TYPED_USE)
                 && !info.reassigned()
                 && !info.captured()
@@ -665,7 +667,7 @@ impl<'h> ModuleIndex<'h> {
             id,
             address: LocalAddress { owner, storage },
             written,
-            source: None,
+            initializer: None,
             flags,
         })
     }

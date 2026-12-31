@@ -99,7 +99,10 @@ impl<'h> Solver<'h, '_> {
     fn annotated_type(&mut self, body: InstanceId, expr: &Expr) -> Option<Ty> {
         if let Expr::LocalGet(id) = expr {
             let row = self.index.local(self.index.local_idx(*id)?);
-            return match row.source {
+            return match row
+                .initializer
+                .filter(|_| row.flags.contains(LocalFlags::TYPE_SOURCE))
+            {
                 Some(source) => self.annotated_type(body, source),
                 None if self.names_no_layout(row.written, 0) => None,
                 None => Some(self.written(body, row.written)),

@@ -314,7 +314,7 @@ pub(crate) struct LocalInfo<'h> {
     pub(crate) id: LocalId,
     pub(crate) address: LocalAddress,
     pub(crate) written: &'h perry_hir::types::Type,
-    pub(in crate::engine) source: Option<&'h perry_hir::ir::Expr>,
+    pub(in crate::engine) initializer: Option<&'h perry_hir::ir::Expr>,
     pub(crate) flags: LocalFlags,
 }
 

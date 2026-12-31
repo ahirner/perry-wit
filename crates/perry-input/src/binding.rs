@@ -26,8 +26,10 @@ impl LocalFlags {
     pub const PARAM: Self = Self(1 << 4);
     pub const PARAM_ANNOTATED: Self = Self(1 << 5);
     pub const MODULE: Self = Self(1 << 6);
+    pub const INPUT_ONLY_TYPE: Self = Self(1 << 7);
     pub const STATIC_FIELD: Self =
         Self((1 << 8) | Self::INFERRED.0 | Self::GENERATED.0 | Self::MODULE.0);
+    pub const TYPE_SOURCE: Self = Self(1 << 14);
     pub const ELEMENT_WRITTEN: Self = Self(1 << 9);
     pub const INSPECT: Self = Self(1 << 10);
     pub const TYPED_USE: Self = Self(1 << 11);

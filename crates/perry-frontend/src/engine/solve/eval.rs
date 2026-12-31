@@ -456,7 +456,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.guards.reset(local.id);
         }
         if let Some(init_expr) = init {
-            self.note_initializer(lidx, init_expr);
             if needs_context
                 && self
                     .index
@@ -505,6 +504,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.write_local_value(s, lidx, stored)?;
             }
+            if let Expr::Array(items, _) = init_expr
+                && matches!(self.types.layout(declared), Some(Layout::Tuple(_)))
+                && matches!(self.types.layout(init_ty), Some(Layout::Array(_)))
+            {
+                for (i, item) in (0u32..).zip(items) {
+                    if !self
+                        .types
+                        .may_be_absent(self.operand(item), Absence::Undefined)
+                    {
+                        let path = crate::narrowing::Path::local(local.id).item(i);
+                        self.guards.exclude(path, Absence::Undefined);
+                    }
+                }
+            }
             if let Some(cur) = self.read_local_value(s.inst, lidx) {
                 self.record_coercion(s.inst, init_ty, cur);
             }
@@ -537,7 +550,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
-                    self.note_initializer(local, element.value);
                     self.write_local_value(s, local, ty)?;
                 }
                 remaining = tail;
@@ -603,7 +615,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self.index.local(lidx).reassigned()
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
-                    self.record_write((s.inst, Some(site)), Write::Local(*id));
+                    self.record_write((s.inst, Some(site)), None, Write::Local(*id));
                     self.guards.invalidate_binding(*id);
                 }
             }

@@ -276,12 +276,19 @@ pub(crate) fn analyze(
         }
     }
 
+    struct InputType {
+        parameter: Span,
+        declaration: Span,
+        reference: Span,
+    }
+
     struct AstScanner<'a, 's> {
         locations: &'a mut Locations<'s>,
         top_level: swc_common::SyntaxContext,
         analysis: Analysis,
         unresolved: swc_common::SyntaxContext,
         declarations: HashMap<ast::Id, Declaration>,
+        input_types: HashMap<ast::Id, InputType>,
         function_body: bool,
         error: Option<Diagnostic>,
     }
@@ -308,6 +315,35 @@ pub(crate) fn analyze(
                     ident.span,
                     format!("Identifier '{}' has already been declared", ident.sym),
                 );
+            }
+        }
+
+        // A type in f<T>(x: T) can matter even if x is never read, e.g. in JSON.parse(...) as T.
+        fn generic_inputs<'a>(
+            &mut self,
+            types: Option<&ast::TsTypeParamDecl>,
+            params: impl Iterator<Item = &'a ast::Pat>,
+        ) {
+            let Some(types) = types else { return };
+            for pat in params {
+                if let ast::Pat::Ident(x) = pat
+                    && let Some(annotation) = &x.type_ann
+                    && let ast::TsType::TsTypeRef(reference) = annotation.type_ann.as_ref()
+                    && let ast::TsEntityName::Ident(name) = &reference.type_name
+                    && reference.type_params.is_none()
+                    && let Some(t) = types.params.iter().find(|t| t.name.to_id() == name.to_id())
+                    && t.constraint.is_none()
+                    && t.default.is_none()
+                {
+                    self.input_types.insert(
+                        name.to_id(),
+                        InputType {
+                            parameter: x.span,
+                            declaration: t.name.span,
+                            reference: name.span,
+                        },
+                    );
+                }
             }
         }
 
@@ -397,6 +433,13 @@ pub(crate) fn analyze(
 
         fn visit_mut_ident(&mut self, ident: &mut ast::Ident) {
             self.analysis.names.reserve(&ident.sym);
+            if !self.input_types.is_empty()
+                && let Some(input) = self.input_types.get(&ident.to_id())
+                && ident.span != input.declaration
+                && ident.span != input.reference
+            {
+                self.input_types.remove(&ident.to_id());
+            }
         }
 
         fn visit_mut_new_expr(&mut self, expr: &mut ast::NewExpr) {
@@ -410,11 +453,19 @@ pub(crate) fn analyze(
             self.analysis.sparse_arrays |= array.elems.iter().any(Option::is_none);
             array.visit_mut_children_with(self);
         }
+        fn visit_mut_function(&mut self, function: &mut ast::Function) {
+            self.generic_inputs(
+                function.type_params.as_deref(),
+                function.params.iter().map(|p| &p.pat),
+            );
+            function.visit_mut_children_with(self);
+        }
         fn visit_mut_param(&mut self, param: &mut ast::Param) {
             self.record_pattern(&param.pat, Declaration::Parameter);
             param.visit_mut_children_with(self);
         }
         fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
+            self.generic_inputs(arrow.type_params.as_deref(), arrow.params.iter());
             for pat in &arrow.params {
                 self.record_pattern(pat, Declaration::Parameter);
             }
@@ -598,10 +649,18 @@ pub(crate) fn analyze(
         },
         unresolved,
         declarations: HashMap::new(),
+        input_types: HashMap::new(),
         function_body: false,
         error: None,
     };
     module.visit_mut_with(&mut scanner);
+    for input in scanner.input_types.into_values() {
+        scanner
+            .analysis
+            .binding(input.parameter)
+            .flags
+            .insert(LocalFlags::INPUT_ONLY_TYPE);
+    }
     scanner.error.map_or(Ok(scanner.analysis), Err)
 }
 

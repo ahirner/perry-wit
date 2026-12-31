@@ -1,11 +1,11 @@
-use super::effects::{Call, Effect};
+use super::effects::Call;
 use super::*;
 use crate::engine::types::ExprIdx;
 use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct SiteWrites {
-    own: Vec<Effect>,
+    own: Vec<(Write, Option<LocalId>)>,
     pub(super) calls: Vec<Rc<Call>>,
 }
 
@@ -13,11 +13,15 @@ pub(super) type At = (InstanceId, Option<ExprIdx>);
 pub(super) type Writes = BTreeMap<At, SiteWrites>;
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn record_write(&mut self, at @ (inst, site): At, write: Write) {
-        let effect = (inst, (write, self.job_of(site)));
+    pub(super) fn record_write(
+        &mut self,
+        at @ (inst, site): At,
+        root: Option<LocalId>,
+        write: Write,
+    ) {
         let own = &mut self.writes.entry(at).or_default().own;
-        if !own.contains(&effect) {
-            own.push(effect);
+        if !own.contains(&(write, root)) {
+            own.push((write, root));
             self.facts.mark(Fact::Writes(inst));
         }
         if let Write::Local(id) = write
@@ -25,7 +29,9 @@ impl<'h> Solver<'h, '_> {
         {
             return;
         }
-        let added = self.effects.include(vec![effect]);
+        let added = self
+            .effects
+            .include(vec![(inst, (write, self.job_of(site)))]);
         self.publish_effects(added);
     }
 
@@ -42,6 +48,7 @@ impl<'h> Solver<'h, '_> {
             return;
         }
         let mut writes = Vec::new();
+        let mut imported = Vec::new();
         for (_, row) in self.writes.range(sites) {
             writes.extend(row.own.iter().copied());
             for call in &row.calls {
@@ -49,13 +56,15 @@ impl<'h> Solver<'h, '_> {
                 let effects = self.effects.all(call.callee).iter();
                 let before_return = effects.filter(|(_, when)| *when == When::BeforeReturn);
                 for &effect in before_return {
-                    call.import(effect, &mut writes);
+                    call.import(effect, &mut imported);
                 }
             }
         }
-        writes.dedup_by_key(|(_, (write, _))| *write);
+        writes.dedup();
+        imported.dedup_by_key(|(_, (write, _))| *write);
+        let indirect = imported.into_iter().map(|(_, (write, _))| (write, None));
         let mut guards = std::mem::take(&mut self.guards);
-        for (_, (write, _)) in writes {
+        for (write, receiver) in writes.into_iter().chain(indirect) {
             if let Write::Local(id) = write {
                 guards.invalidate_binding(id);
                 continue;
@@ -66,7 +75,14 @@ impl<'h> Solver<'h, '_> {
                     && local.is_some_and(|local| {
                         local.can_change_during_reentry(self.instances[inst].template)
                     });
-                rebound || self.overwrites_path(inst, root, path.iter().copied().chain(tag), write)
+                rebound
+                    || self.overwrites_path(
+                        inst,
+                        root,
+                        path.iter().copied().chain(tag),
+                        write,
+                        receiver,
+                    )
             });
         }
         self.guards = guards;
@@ -104,7 +120,7 @@ impl<'h> Solver<'h, '_> {
             self.guards.suspend();
         }
         if let Some(write) = write {
-            self.record_write((inst, Some(site)), write);
+            self.record_write((inst, Some(site)), None, write);
         }
         let point = (inst, Some(site));
         self.invalidate_at(inst, point..=point);

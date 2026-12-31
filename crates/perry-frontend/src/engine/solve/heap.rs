@@ -10,10 +10,9 @@ struct History {
 }
 
 #[derive(Default)]
-pub(super) struct Heap<'h> {
+pub(super) struct Heap {
     objects: HashMap<Ty, History>,
     stores: Vec<(Edit, Ty)>,
-    pub(super) initializers: HashMap<LocalIdx, &'h Expr>,
 }
 
 impl Property {
@@ -29,7 +28,7 @@ impl Property {
     }
 }
 
-impl Heap<'_> {
+impl Heap {
     pub(super) fn hides(&self, object: Ty) -> bool {
         (self.objects.get(&object)).is_none_or(|history| !history.exposed)
     }
@@ -386,13 +385,49 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    fn fresh_binding(&self, id: LocalId) -> bool {
+        let Some(init) = self.index.locals.stable_value(id) else {
+            return false;
+        };
+        let value = match init {
+            Expr::Call { callee, .. } if let Expr::FuncRef(f) = callee.as_ref() => {
+                let Some(t) = self.index.template_of_func(*f) else {
+                    return false;
+                };
+                let [Stmt::Return(Some(value), _)] = self.index.view(t).body else {
+                    return false;
+                };
+                value
+            }
+            _ => init,
+        };
+        match value {
+            Expr::Object(_)
+            | Expr::Array(..)
+            | Expr::ObjectSpread { .. }
+            | Expr::ArraySpread(_) => true,
+            Expr::New { .. } if self.index.expressions.object_fields(value).is_some() => true,
+            Expr::New { .. } => self.referenced_class(value).is_some_and(|id| {
+                let class = self.index.class(id).declaration;
+                class.constructor.is_none()
+                    && class.extends_name.is_none()
+                    && class.extends_expr.is_none()
+            }),
+            _ => false,
+        }
+    }
+
     pub(super) fn overwrites_path<'s>(
         &mut self,
         reader: InstanceId,
         root: Option<LocalId>,
         fields: impl Iterator<Item = Segment<'s>>,
         write: Write,
+        receiver: Option<LocalId>,
     ) -> bool {
+        let distinct = root
+            .zip(receiver)
+            .is_some_and(|(a, b)| a != b && self.fresh_binding(a) && self.fresh_binding(b));
         let mut ty = match root {
             Some(root) => {
                 let slot = (self.index.local_idx(root))
@@ -406,13 +441,14 @@ impl<'h> Solver<'h, '_> {
                 None => Ty::DYNAMIC,
             },
         };
-        for segment in fields {
+        // Separate allocations can still contain the same object.
+        for (depth, segment) in fields.enumerate() {
             let mut held = Ty::BOTTOM;
             for arm in self.types.alternatives(ty).to_vec() {
                 if !self.may_be_object(arm) {
                     continue;
                 }
-                if self.replaces(reader, arm, segment, write) {
+                if (depth != 0 || !distinct) && self.replaces(reader, arm, segment, write) {
                     return true;
                 }
                 let slot = match segment {

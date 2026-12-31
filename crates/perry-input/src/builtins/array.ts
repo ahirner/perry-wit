@@ -450,12 +450,26 @@ export function arrayUnshift<T = unknown, V extends T = never>(this: T[], ...ite
   replaceRange(array, length, 0, 0, items, size);
   return size;
 }
+function removalCount<D>(argc: number, count: D, available: number): number {
+  return argc === 0 ? 0 : argc === 1 ? available : Math.min(Math.max(integerOf(count), 0), available);
+}
+export function arrayToSpliced<S, D, V>(this: unknown, start: S, deleteCount: D, ...items: V[]) {
+  const array = objectThis(this, "toSpliced");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const removed = removalCount(arguments.length, deleteCount, length - from);
+  checkArrayLengthLimit(replacementLength(length, removed, items.length));
+  const result = [];
+  for (let i = 0; i < from; i++) { result.push(array[i]); }
+  for (let i = 0; i < items.length; i++) { result.push(items[i]); }
+  for (let i = from + removed; i < length; i++) { result.push(array[i]); }
+  return result;
+}
 export function arraySplice<S, D, T = unknown, V extends T = never>(this: T[], start: S, deleteCount: D, ...items: V[]) {
   const array = objectThis(this, "splice");
   const length = lengthOf(array);
   const from = sliceBound(start, length);
-  const removed = arguments.length === 0 ? 0 : arguments.length === 1 ? length - from
-    : Math.min(Math.max(integerOf(deleteCount), 0), length - from);
+  const removed = removalCount(arguments.length, deleteCount, length - from);
   const size = replacementLength(length, removed, items.length);
   const result = copyRange(array, from, from + removed);
   replaceRange(array, length, from, removed, items, size);

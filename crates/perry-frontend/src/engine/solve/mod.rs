@@ -256,7 +256,7 @@ struct Solver<'h, 'a> {
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     operands: expr::Operands,
-    heap: heap::Heap<'h>,
+    heap: heap::Heap,
     effects: Effects,
     guards: Guards<'h>,
     writes: Writes,
