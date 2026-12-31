@@ -1,5 +1,6 @@
 //! Canonical export wrappers, async callbacks and reallocation.
 use super::*;
+use crate::builder::exactly;
 
 /// Emit the export function and its post-return function for `export`.
 pub(crate) fn export(
@@ -309,7 +310,7 @@ fn async_export(
         // Pending: leave the task and wait on its subtasks (none would wait forever).
         b.block = wait;
         let set = b.runtime(ctx, Runtime::TaskSuspend, vec![]);
-        b.trap_unless(ctx, set, false);
+        b.trap_unless(ctx, set);
         let four = b.i32_const(ctx, 4);
         let shifted = b.num(ctx, NumOpcode::I32Shl, vec![set, four]);
         let wait_code = b.i32_const(ctx, WAIT);
@@ -456,7 +457,7 @@ fn async_export(
                 b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![one]);
                 b.br(ctx, draining, vec![]);
             } else {
-                b.close_web_handles(ctx, false);
+                b.close_web_handles(ctx, WebHandles::Inbound);
                 b.commit_resources(ctx);
                 b.finish_resources(ctx);
                 b.host_void(ctx, task_return.clone(), flat);
@@ -486,7 +487,7 @@ fn async_export(
                     b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![one]);
                     b.br(ctx, draining, vec![]);
                 } else {
-                    b.close_web_handles(ctx, true);
+                    b.close_web_handles(ctx, WebHandles::All);
                     b.host_void(ctx, task_return.clone(), values);
                     b.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
                     b.task_free(ctx);
@@ -506,7 +507,7 @@ fn async_export(
                     b.runtime_void(ctx, Runtime::ReportRejection, vec![rej_promise]);
                     b.flush_io(ctx, wait);
                 }
-                b.close_web_handles(ctx, true);
+                b.close_web_handles(ctx, WebHandles::All);
                 b.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
                 b.return_resources(ctx);
                 b.task_free(ctx);
@@ -522,7 +523,7 @@ fn async_export(
             if b.state.uses_fs {
                 b.runtime(ctx, Runtime::FsClose, vec![]);
             }
-            b.close_web_handles(ctx, false);
+            b.close_web_handles(ctx, WebHandles::Inbound);
             b.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
             b.return_resources(ctx);
             b.task_free(ctx);
@@ -615,8 +616,7 @@ fn async_export(
     set_export(ctx, &callback, &callback_name);
     {
         let mut b = FunctionLowering::glue(state, ctx, &callback);
-        let args = b.parameters(ctx);
-        let (event, handle, subtask_state) = (args[0], args[1], args[2]);
+        let [event, handle, subtask_state] = exactly(b.parameters(ctx))?;
         let task = b.host(ctx, ValueHost::ContextGet0, vec![]);
         b.runtime_void(ctx, Runtime::TaskResume, vec![task]);
         let cancellation = b.i32_const(ctx, 6);

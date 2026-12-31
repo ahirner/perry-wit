@@ -1,13 +1,13 @@
 //! Runtime and host intrinsic lowering.
 use crate::strings;
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
+    builder::exactly,
     repr::{Repr, repr},
     runtime::{Runtime, W},
 };
 use perry_mir::{Intrinsic, absence};
-use perry_wit_diagnostics::Result;
-use perry_wit_diagnostics::{codes, ensure_diag, internal};
+use perry_wit_diagnostics::{Result, codes, ensure_diag, internal};
 use pliron::{
     context::{Context, Ptr},
     operation::Operation,
@@ -71,19 +71,19 @@ impl FunctionLowering<'_, '_> {
                 self.state.uses_io = true;
                 let fd = self.i32_const(ctx, fd);
                 let newline = self.i32_const(ctx, 1);
-                self.runtime_void(ctx, Runtime::Print, vec![fd, args[0], newline]);
+                let [text] = exactly(args)?;
+                self.runtime_void(ctx, Runtime::Print, vec![fd, text, newline]);
                 None
             }
             Intrinsic::NumberToString => {
+                let [number] = exactly(args)?;
                 let size = self.i32_const(ctx, 40);
                 let data = self.alloc(ctx, size);
-                let len = self.runtime(ctx, Runtime::NumberFormat, vec![args[0], data]);
+                let len = self.runtime(ctx, Runtime::NumberFormat, vec![number, data]);
                 Some(self.runtime(ctx, Runtime::StringAdopt, vec![data, len]))
             }
             Intrinsic::MathSign => {
-                let &[x] = args.as_slice() else {
-                    return Err(internal!("Math.sign requires one operand"));
-                };
+                let [x] = exactly(args)?;
                 let zero = self.f64_const(ctx, 0.0);
                 let positive = self.num(ctx, NumOpcode::F64Gt, vec![x, zero]);
                 let negative = self.num(ctx, NumOpcode::F64Lt, vec![x, zero]);
@@ -94,8 +94,9 @@ impl FunctionLowering<'_, '_> {
             }
             Intrinsic::MathSqrt => Some(self.num(ctx, NumOpcode::F64Sqrt, args)),
             Intrinsic::BytesAt => {
-                let data = self.load(ctx, MemKind::I32, args[0], perry_abi::BYTES_DATA as u32);
-                let address = self.num(ctx, NumOpcode::I32Add, vec![data, args[1]]);
+                let [bytes, index] = exactly(args)?;
+                let data = self.load(ctx, MemKind::I32, bytes, perry_abi::BYTES_DATA as u32);
+                let address = self.num(ctx, NumOpcode::I32Add, vec![data, index]);
                 let byte = self.load(ctx, MemKind::I32U8, address, 0);
                 let ty = op.deref(ctx).get_result(0).get_type(ctx);
                 let source =
@@ -103,12 +104,25 @@ impl FunctionLowering<'_, '_> {
                 Some(self.numeric_cast(ctx, byte, source, ty)?)
             }
             Intrinsic::NumberIsNaN => {
-                let x = args[0];
+                let [x] = exactly(args)?;
                 Some(self.num(ctx, NumOpcode::F64Ne, vec![x, x]))
             }
-            Intrinsic::NumberIsFinite => Some(self.f64_is_finite(ctx, args[0])),
-            Intrinsic::NumberIsInteger => Some(self.f64_is_integer(ctx, args[0], false)),
-            Intrinsic::NumberIsSafeInteger => Some(self.f64_is_integer(ctx, args[0], true)),
+            Intrinsic::NumberIsFinite => {
+                let [x] = exactly(args)?;
+                Some(self.f64_is_finite(ctx, x))
+            }
+            Intrinsic::NumberIsInteger => {
+                let [x] = exactly(args)?;
+                let finite = self.f64_is_finite(ctx, x);
+                Some(self.f64_is_integral(ctx, x, finite))
+            }
+            Intrinsic::NumberIsSafeInteger => {
+                let [x] = exactly(args)?;
+                let magnitude = self.num(ctx, NumOpcode::F64Abs, vec![x]);
+                let max_safe = self.f64_const(ctx, 9_007_199_254_740_991.0);
+                let safe = self.num(ctx, NumOpcode::F64Le, vec![magnitude, max_safe]);
+                Some(self.f64_is_integral(ctx, x, safe))
+            }
             Intrinsic::DateFromTime
             | Intrinsic::DateTime
             | Intrinsic::DateParse
@@ -125,11 +139,12 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     4
                 };
-                Some(self.load(ctx, MemKind::I32, args[0], offset))
+                let [decoder] = exactly(args)?;
+                Some(self.load(ctx, MemKind::I32, decoder, offset))
             }
             Intrinsic::StringLower | Intrinsic::StringUpper => {
                 use perry_abi::layout::string::{DATA, LEN};
-                let string = args[0];
+                let [string] = exactly(args)?;
                 let data = self.load(ctx, MemKind::I32, string, DATA);
                 let len = self.load(ctx, MemKind::I32, string, LEN);
                 let upper = self.i32_const(ctx, i32::from(intrinsic == Intrinsic::StringUpper));
@@ -155,7 +170,8 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     strings::Character::Scalar
                 };
-                Some(self.char_at_index(ctx, args[0], args[1], representation))
+                let [string, index] = exactly(args)?;
+                Some(self.char_at_index(ctx, string, index, representation))
             }
             Intrinsic::StringCharAt | Intrinsic::StringScalarAt => {
                 let representation = if intrinsic == Intrinsic::StringCharAt {
@@ -163,7 +179,8 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     strings::Character::Scalar
                 };
-                Some(self.char_at(ctx, args[0], args[1], representation))
+                let [string, index] = exactly(args)?;
+                Some(self.char_at(ctx, string, index, representation))
             }
             Intrinsic::StringTryAppend | Intrinsic::StringScalarTryAppend => {
                 let representation = if intrinsic == Intrinsic::StringTryAppend {
@@ -171,11 +188,13 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     strings::Character::Scalar
                 };
-                Some(self.try_string_append(ctx, args[0], args[1], representation))
+                let [string, tail] = exactly(args)?;
+                Some(self.try_string_append(ctx, string, tail, representation))
             }
             Intrinsic::StringScalarLength => {
+                let [scalar] = exactly(args)?;
                 let zero = self.i32_const(ctx, 0);
-                Some(self.num(ctx, NumOpcode::I32GeS, vec![args[0], zero]))
+                Some(self.num(ctx, NumOpcode::I32GeS, vec![scalar, zero]))
             }
             Intrinsic::JsonSpread
                 if op
@@ -189,6 +208,7 @@ impl FunctionLowering<'_, '_> {
                 None
             }
             Intrinsic::JsonSpread => {
+                let [target, source] = exactly(args)?;
                 let target_ty = op.deref(ctx).get_operand(0).get_type(ctx);
                 let source_ty = op.deref(ctx).get_operand(1).get_type(ctx);
                 let (table, count) = self.json_field_table(ctx, target_ty)?;
@@ -200,7 +220,7 @@ impl FunctionLowering<'_, '_> {
                 self.runtime_void(
                     ctx,
                     Runtime::StdJsonRecordSpread,
-                    vec![args[0], args[1], table, count, source_table, source_count],
+                    vec![target, source, table, count, source_table, source_count],
                 );
                 None
             }
@@ -244,24 +264,17 @@ impl FunctionLowering<'_, '_> {
                     .data
                     .string("AbortSignal cancellation is limited to the current export task");
                 let scope_error = self.i32_const(ctx, scope_error as i32);
-                self.runtime_void(ctx, Runtime::Abort, vec![args[0], message, scope_error]);
+                let [signal] = exactly(args)?;
+                self.runtime_void(ctx, Runtime::Abort, vec![signal, message, scope_error]);
                 None
             }
             Intrinsic::JsonIsUndefined => Some(self.num(ctx, NumOpcode::I32Eqz, args)),
             Intrinsic::ExceptionIs => {
-                let &[exception, statuses] = args.as_slice() else {
-                    return Err(internal!(
-                        "an exception test takes an error and a status mask"
-                    ));
-                };
+                let [exception, statuses] = exactly(args)?;
                 Some(self.exception_in(ctx, exception, statuses))
             }
             Intrinsic::ExceptionSetCause => {
-                let &[exception, cause] = args.as_slice() else {
-                    return Err(internal!(
-                        "setting an exception cause takes an error and its cause"
-                    ));
-                };
+                let [exception, cause] = exactly(args)?;
                 use perry_abi::layout::exception::{CAUSE, FLAGS, HAS_CAUSE};
                 self.store(ctx, MemKind::I32, exception, CAUSE, cause);
                 let flags = self.load(ctx, MemKind::I32, exception, FLAGS);
@@ -272,9 +285,7 @@ impl FunctionLowering<'_, '_> {
             }
             // An error made without a cause holds null, the JSON `undefined`.
             Intrinsic::ExceptionCausePlain => {
-                let &[exception] = args.as_slice() else {
-                    return Err(internal!("an error's cause read takes the error"));
-                };
+                let [exception] = exactly(args)?;
                 let cause = perry_abi::layout::exception::CAUSE;
                 Some(self.load(ctx, MemKind::I32, exception, cause))
             }
@@ -297,13 +308,15 @@ impl FunctionLowering<'_, '_> {
                 Some(self.runtime(ctx, Runtime::WebWritableNew, vec![fd]))
             }
             Intrinsic::WriterWrite => {
+                let [writer, chunk] = exactly(args)?;
                 let leased = self.i32_const(ctx, i32::from(self.state.leased.contains(&op)));
-                Some(self.runtime(ctx, Runtime::WebWriterWrite, vec![args[0], args[1], leased]))
+                Some(self.runtime(ctx, Runtime::WebWriterWrite, vec![writer, chunk, leased]))
             }
             Intrinsic::ReaderRead => {
+                let [reader] = exactly(args)?;
                 self.state.uses_streams = true;
                 let leased = self.i32_const(ctx, i32::from(self.state.leased.contains(&op)));
-                Some(self.runtime(ctx, Runtime::WebReaderRead, vec![args[0], leased]))
+                Some(self.runtime(ctx, Runtime::WebReaderRead, vec![reader, leased]))
             }
             other => {
                 if let Some((interface, what)) = other.import() {
@@ -391,14 +404,7 @@ impl FunctionLowering<'_, '_> {
         self.num(ctx, NumOpcode::F64Lt, vec![abs, inf])
     }
 
-    fn f64_is_integer(&mut self, ctx: &mut Context, x: Value, safe: bool) -> Value {
-        let in_range = if safe {
-            let abs = self.num(ctx, NumOpcode::F64Abs, vec![x]);
-            let max_safe = self.f64_const(ctx, 9_007_199_254_740_991.0);
-            self.num(ctx, NumOpcode::F64Le, vec![abs, max_safe])
-        } else {
-            self.f64_is_finite(ctx, x)
-        };
+    fn f64_is_integral(&mut self, ctx: &mut Context, x: Value, in_range: Value) -> Value {
         let trunc = self.num(ctx, NumOpcode::F64Trunc, vec![x]);
         let integral = self.num(ctx, NumOpcode::F64Eq, vec![trunc, x]);
         self.num(ctx, NumOpcode::I32And, vec![in_range, integral])

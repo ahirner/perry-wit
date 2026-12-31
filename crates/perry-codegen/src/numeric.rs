@@ -1,7 +1,8 @@
 mod math;
 
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
+    builder::exactly,
     repr::{Repr, repr},
     runtime::Runtime,
 };
@@ -258,18 +259,6 @@ impl FunctionLowering<'_, '_> {
     ) -> Result<Value> {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let operands = self.operands(ctx, op)?;
-        let divisor = crate::repr::nonzero_i32_constant(ctx, op.deref(ctx).get_operand(1));
-        self.scalar_binary(ctx, kind, ty, operands, divisor)
-    }
-
-    fn scalar_binary(
-        &mut self,
-        ctx: &mut Context,
-        kind: BinaryKind,
-        ty: TypeHandle,
-        operands: Vec<Value>,
-        divisor: Option<i32>,
-    ) -> Result<Value> {
         if ty.deref(ctx).is::<perry_mir::BigIntType>() {
             let runtime = match kind {
                 BinaryKind::Add => Runtime::StdBigintAdd,
@@ -297,7 +286,10 @@ impl FunctionLowering<'_, '_> {
             bail_internal!("{kind:?} requires a resolved numeric representation");
         }
         Ok(match kind {
-            BinaryKind::Rem => self.remainder(ctx, operands, divisor),
+            BinaryKind::Rem => {
+                let divisor = crate::repr::nonzero_i32_constant(ctx, op.deref(ctx).get_operand(1));
+                self.remainder(ctx, exactly(operands)?, divisor)
+            }
             BinaryKind::Add => self.num(ctx, NumOpcode::F64Add, operands),
             BinaryKind::Sub => self.num(ctx, NumOpcode::F64Sub, operands),
             BinaryKind::Mul => self.num(ctx, NumOpcode::F64Mul, operands),
@@ -306,13 +298,12 @@ impl FunctionLowering<'_, '_> {
         })
     }
 
-    pub(super) fn remainder(
+    fn remainder(
         &mut self,
         ctx: &mut Context,
-        operands: Vec<Value>,
+        [dividend, divisor]: [Value; 2],
         constant: Option<i32>,
     ) -> Value {
-        let (dividend, divisor) = (operands[0], operands[1]);
         let a = self.num(ctx, NumOpcode::I32TruncSatF64S, vec![dividend]);
         let back = self.num(ctx, NumOpcode::F64ConvertI32S, vec![a]);
         let mut fast = self.num(ctx, NumOpcode::F64Eq, vec![back, dividend]);
@@ -390,20 +381,14 @@ impl FunctionLowering<'_, '_> {
         Ok(self.num(ctx, comparison_opcode(kind, integer), vec![left, right]))
     }
 
-    pub(super) fn compare_order(
+    pub(super) fn compare_orders(
         &mut self,
         ctx: &mut Context,
         kind: CompareKind,
-        order: Value,
-        reversed: bool,
+        orders: [Value; 2],
     ) -> Value {
-        let zero = self.i32_const(ctx, 0);
-        let values = if reversed {
-            vec![zero, order]
-        } else {
-            vec![order, zero]
-        };
-        self.num(ctx, comparison_opcode(kind, Some(Integer::I32)), values)
+        let opcode = comparison_opcode(kind, Some(Integer::I32));
+        self.num(ctx, opcode, orders.to_vec())
     }
 
     pub(super) fn apply_integer_sign(

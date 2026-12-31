@@ -1,6 +1,6 @@
 //! Canonical discriminants and payloads for closed WIT sums.
 use super::*;
-use crate::variants::Tag;
+use crate::{builder::exactly, variants::Tag};
 use perry_mir::{Absence, Absent, optional_parts, present_type};
 
 type AbiCase = (String, Option<AbiField>);
@@ -17,7 +17,7 @@ pub enum SumLayout {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SumRead {
     Lift(TypeHandle),
-    Discard { release_buffers: bool },
+    Discard(Buffers),
 }
 
 impl SumLayout {
@@ -233,7 +233,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             );
             let statuses = self.i32_const(ctx, exception_layout::ERRORS as i32);
             let matches = self.exception_in(ctx, exception, statuses);
-            self.trap_unless(ctx, matches, true);
+            self.free_task_and_trap_unless(ctx, matches);
             let record = self.state.record_layouts.completion_error;
             let (name, message) = if self.state.error_views {
                 let name = self.runtime(ctx, Runtime::StdExceptionName, vec![exception]);
@@ -241,7 +241,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                 // A name or message that reflection made another value than a string fails here.
                 let status = self.runtime(ctx, Runtime::Status, vec![]);
                 let read = self.num(ctx, NumOpcode::I32Eqz, vec![status]);
-                self.trap_unless(ctx, read, true);
+                self.free_task_and_trap_unless(ctx, read);
                 (name, message)
             } else {
                 let name = self.runtime(ctx, Runtime::StdExceptionNamePlain, vec![exception]);
@@ -285,17 +285,22 @@ impl<'e> FunctionLowering<'_, 'e> {
         let tag = self.load(ctx, MemKind::I32, exception, exception_layout::TAG);
         let expected = self.i32_const(ctx, expected as i32);
         let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
-        self.trap_unless(ctx, matches, true);
+        self.free_task_and_trap_unless(ctx, matches);
         let value = self.load(ctx, kind, exception, exception_layout::VALUE);
         Ok(Some((mir, value)))
     }
-    pub(super) fn sum_switch<T>(
+    pub(super) fn sum_switch<'a>(
         &mut self,
         ctx: &mut Context,
         tag: Value,
-        cases: impl Iterator<Item = (usize, T)>,
+        cases: impl Iterator<Item = IndexedCase<'a>>,
         results: Vec<TypeHandle>,
-        mut case: impl FnMut(&mut Self, &mut Context, usize, T) -> Result<Vec<Value>>,
+        mut case: impl FnMut(
+            &mut Self,
+            &mut Context,
+            usize,
+            (&'a str, Option<&'a AbiField>),
+        ) -> Result<Vec<Value>>,
     ) -> Result<Vec<Value>> {
         let join = self.new_block(ctx, results);
         for (index, payload) in cases {
@@ -340,7 +345,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                 NativeSum::Enum
             }
             SumLayout::Result(_) if mir.deref(ctx).is::<RecordType>() => NativeSum::Tagged(
-                TaggedRecord::result(ctx, self.state.record_layouts.boundary_record(ctx, mir)?)
+                TaggedRecord::result(ctx, self.boundary_record(ctx, mir, "record needs")?)
                     .ok_or_else(|| {
                         diag!(codes::CONTRACT_MISMATCH, "result ok field must be boolean")
                     })?,
@@ -348,7 +353,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             SumLayout::Variant(..)
                 if mir.deref(ctx).is::<RecordType>()
                     && wit.cases().count() == 1
-                    && let layout = self.state.record_layouts.boundary_record(ctx, mir)?
+                    && let layout = self.boundary_record(ctx, mir, "record needs")?
                     && let Some(record) = TaggedRecord::only_case(ctx, layout) =>
             {
                 NativeSum::Tagged(record)
@@ -371,7 +376,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             .collect();
         let count = self.i32_const(ctx, texts.len() as i32);
         let valid = self.num(ctx, NumOpcode::I32LtU, vec![tag, count]);
-        self.trap_unless(ctx, valid, false);
+        self.trap_unless(ctx, valid);
         let table = self.state.data.words(texts);
         let table = self.i32_const(ctx, table as i32);
         let two = self.i32_const(ctx, 2);
@@ -388,7 +393,7 @@ impl<'e> FunctionLowering<'_, 'e> {
     ) -> Result<Value> {
         match sum {
             NativeSum::Variant(_) => self.variant_new(ctx, tag, payload),
-            NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
+            NativeSum::Enum => bail_internal!("enums lift directly from the tag table"),
             NativeSum::Optional { mir, missing, .. } => match payload {
                 Some((_, value)) => Ok(value),
                 None => self.absent_value(ctx, *mir, *missing),
@@ -470,7 +475,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         }
         let (action, result) = match read {
             SumRead::Lift(mir) => ("lift", vec![wasm_type(ctx, mir)?]),
-            SumRead::Discard { .. } => ("discard", vec![]),
+            SumRead::Discard(_) => ("discard", vec![]),
         };
         let readers = &mut self.state.sum_readers;
         let existing = readers
@@ -487,8 +492,8 @@ impl<'e> FunctionLowering<'_, 'e> {
             let source = Canonical::Memory(addr, 0);
             let output = match read {
                 SumRead::Lift(mir) => vec![sub.lift_sum_inline(ctx, abi, sum, mir, source)?],
-                SumRead::Discard { release_buffers } => {
-                    sub.discard_inline(ctx, abi, source, release_buffers)?;
+                SumRead::Discard(buffers) => {
+                    sub.discard_inline(ctx, abi, source, buffers)?;
                     vec![]
                 }
             };
@@ -520,7 +525,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         let source = source.sum_payload(ty)?;
         let mut slots = Vec::new();
         let result = wasm_type(ctx, mir)?;
-        Ok(self.sum_switch(
+        let [value] = exactly(self.sum_switch(
             ctx,
             tag,
             wit.cases().enumerate(),
@@ -549,7 +554,8 @@ impl<'e> FunctionLowering<'_, 'e> {
                 };
                 Ok(vec![b.lift_case(ctx, &sum, (case, name), payload)?])
             },
-        )?[0])
+        )?)?;
+        Ok(value)
     }
 
     fn sum_tag(
@@ -654,7 +660,10 @@ impl<'e> FunctionLowering<'_, 'e> {
                         destination.at(payload_abi.offset),
                     )?;
                     if let Canonical::Flat(values) = destination {
-                        b.coerce_slots(ctx, &mut values[1..], ty.payload_slots()?)?;
+                        let payload = values
+                            .get_mut(1..)
+                            .ok_or_else(|| internal!("sum value has no discriminant"))?;
+                        b.coerce_slots(ctx, payload, ty.payload_slots()?)?;
                     }
                 }
             }

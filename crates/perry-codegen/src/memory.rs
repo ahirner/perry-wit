@@ -1,6 +1,6 @@
 //! Precise compiled roots and closed-aggregate pointer maps.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     module::StaticTable,
     repr::{i32_type, is_traced, repr},
     root_frame::RootFrame,
@@ -29,23 +29,23 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::Module
         let function = FuncOp::new(ctx, export.clone(), ty);
         set_export(ctx, &function, export.as_ref());
         let mut b = FunctionLowering::glue(state, ctx, &function);
-        let mut args = b.parameters(ctx);
+        let input = b.entry.deref(ctx).get_argument(0);
         let value = if runtime == Runtime::GcCounter {
             // Counter 7 counts root slots reserved so far, kept in a data cell.
             let seven = b.i32_const(ctx, 7);
             let compiled = b.num(
                 ctx,
                 pliron_wasm::attrs::NumOpcode::I32Eq,
-                vec![args[0], seven],
+                vec![input, seven],
             );
             let zero = b.i32_const(ctx, 0);
-            args[0] = b.select(ctx, compiled, zero, args[0]);
-            let counted = b.runtime(ctx, runtime, args);
+            let counter = b.select(ctx, compiled, zero, input);
+            let counted = b.runtime(ctx, runtime, vec![counter]);
             let address = b.i32_const(ctx, crate::DATA_BASE as i32);
             let count = b.load(ctx, MemKind::I64, address, 0);
             vec![b.select(ctx, compiled, count, counted)]
         } else {
-            b.runtime_void(ctx, runtime, args);
+            b.runtime_void(ctx, runtime, vec![input]);
             vec![]
         };
         b.finish(ctx, value);
@@ -142,6 +142,13 @@ pub(super) fn explain_tiers(
 
 /// Root frames up to this many slots are reserved inline.
 const INLINE_ROOT_FRAME: u32 = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewRoots {
+    Zeroed,
+    /// The caller stores every slot before the next safe point.
+    StoredNext,
+}
 
 /// How an op can collect, decided before lowering it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -362,9 +369,9 @@ impl FunctionLowering<'_, '_> {
         self.store(ctx, MemKind::I32, stack, root_stack::TOP, mark);
     }
 
-    /// Reserve `count` root slots, zeroed when `zero`, and return their address, which is also
-    /// the mark that releases them. Small frames bump the descriptor in place.
-    fn reserve_roots(&mut self, ctx: &mut Context, count: u32, zero: bool) -> Value {
+    /// Reserve `count` root slots and return their address, which is also the mark that releases
+    /// them. Small frames bump the descriptor in place.
+    fn reserve_roots(&mut self, ctx: &mut Context, count: u32, content: NewRoots) -> Value {
         use pliron_wasm::attrs::NumOpcode;
         if self.state.count_roots {
             let counter = self.i32_const(ctx, crate::DATA_BASE as i32);
@@ -394,7 +401,7 @@ impl FunctionLowering<'_, '_> {
         self.br(ctx, reserved, vec![base]);
         self.block = bump;
         self.store(ctx, MemKind::I32, stack, root_stack::TOP, end);
-        if zero {
+        if content == NewRoots::Zeroed {
             let null = self.i32_const(ctx, 0);
             for slot in 0..count {
                 self.store(ctx, MemKind::I32, top, slot * 4, null);
@@ -405,7 +412,7 @@ impl FunctionLowering<'_, '_> {
 
     /// Root `value` until the returned mark is restored.
     pub(super) fn publish_root(&mut self, ctx: &mut Context, value: Value) -> Value {
-        let mark = self.reserve_roots(ctx, 1, false);
+        let mark = self.reserve_roots(ctx, 1, NewRoots::StoredNext);
         let reference = self.traced_reference(ctx, value);
         self.store(ctx, MemKind::I32, mark, 0, reference);
         mark
@@ -416,7 +423,7 @@ impl FunctionLowering<'_, '_> {
         let Ok(count) = u32::try_from(values.len()) else {
             bail_internal!("{} roots exceed one root frame", values.len());
         };
-        let mark = self.reserve_roots(ctx, count, false);
+        let mark = self.reserve_roots(ctx, count, NewRoots::StoredNext);
         for (offset, &value) in (0..).step_by(4).zip(values) {
             let reference = self.traced_reference(ctx, value);
             self.store(ctx, MemKind::I32, mark, offset, reference);
@@ -455,7 +462,7 @@ impl FunctionLowering<'_, '_> {
     /// root until the boundary code releases it.
     pub(super) fn alloc(&mut self, ctx: &mut Context, size: Value) -> Value {
         let area = self.runtime(ctx, Runtime::Alloc, vec![size]);
-        if self.canonical_borrows {
+        if self.boundary_tx.roots.is_some() {
             self.publish_root(ctx, area);
         }
         area
@@ -470,13 +477,11 @@ impl FunctionLowering<'_, '_> {
     }
 
     /// Reserve the activation's root frame, giving each reference live at a safe point a slot
-    /// it is stored in where it is defined (see [RootFrame]). Every exit restores the frame's
-    /// mark; `restore` keeps the entry mark for exits even when no value needs a slot.
+    /// it is stored in where it is defined (see [RootFrame]). Every exit restores its mark.
     pub(super) fn enter_roots(
         &mut self,
         ctx: &mut Context,
         mir: &pliron::builtin::ops::FuncOp,
-        restore: bool,
     ) -> Result<()> {
         if !self.state.collectible {
             return Ok(());
@@ -494,14 +499,17 @@ impl FunctionLowering<'_, '_> {
         )?;
         let size = plan.size();
         self.root_frame = plan;
-        self.root_base = if size != 0 {
-            Some(self.reserve_roots(ctx, size, true))
-        } else if restore {
-            Some(self.root_mark(ctx))
-        } else {
-            None
-        };
+        if size != 0 {
+            self.root_base = Some(self.reserve_roots(ctx, size, NewRoots::Zeroed));
+        }
         Ok(())
+    }
+
+    /// Restore the entry mark on every exit even when no value needs a slot.
+    pub(super) fn keep_root_mark(&mut self, ctx: &mut Context) {
+        if self.state.collectible && self.root_base.is_none() {
+            self.root_base = Some(self.root_mark(ctx));
+        }
     }
 
     /// Store the rooted values among `values`, just defined, into their root slots. A static

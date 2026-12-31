@@ -12,7 +12,7 @@
 //! slots, where definitions store them and uses load them.
 //! `return v` fulfils the frame's promise, and an exception rejects it with its status.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     module::ModuleState,
     repr::{i32_type, is_traced, slot_kind, wasm_type},
     runtime::Runtime,
@@ -78,139 +78,6 @@ fn live_across_awaits(
     across
 }
 
-/// Lower async MIR function `mir` with dispatch kind `kind`: emit its ramp and step functions,
-/// returning the lowered ramp entry point.
-pub(crate) fn lower(
-    ctx: &mut Context,
-    state: &mut ModuleState,
-    mir: &FuncOp,
-    kind: i32,
-) -> Result<FuncOp> {
-    let name = mir.get_symbol_name(ctx);
-    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
-    let &[result_ty] = mir_results.as_slice() else {
-        bail_internal!("async function {name} returns {} values", mir_results.len());
-    };
-    let entry = mir.get_entry_block(ctx);
-
-    // Frame layout: parameters first, then every other value live across an await.
-    let mut slots: HashMap<Value, (u32, MemKind)> = HashMap::new();
-    let mut offset = SLOTS;
-    let mut pointers = state.collectible.then(|| vec![PROMISE, AWAITED]);
-    let mut alloc_slot = |ty| {
-        if let Some(pointers) = &mut pointers
-            && is_traced(ctx, ty)?
-        {
-            pointers.push(offset);
-        }
-        let wasm_ty = wasm_type(ctx, ty)?;
-        let slot = (offset, slot_kind(ctx, ty)?);
-        offset += 8;
-        Ok((slot, wasm_ty))
-    };
-    let mut wasm_params = Vec::with_capacity(mir_params.len());
-    let mut param_slots = Vec::with_capacity(mir_params.len());
-    for (param, ty) in entry.deref(ctx).arguments().zip(mir_params) {
-        let (slot, wasm_ty) = alloc_slot(ty)?;
-        slots.insert(param, slot);
-        param_slots.push(slot);
-        wasm_params.push(wasm_ty);
-    }
-    for value in live_across_awaits(ctx, mir, state.live) {
-        if let std::collections::hash_map::Entry::Vacant(slot) = slots.entry(value) {
-            slot.insert(alloc_slot(value.get_type(ctx))?.0);
-        }
-    }
-    let frame_size = offset;
-
-    // Ramp: allocate the frame, store the arguments, run the body to its first suspension.
-    let i32 = i32_type(ctx);
-    let ramp_ty = FunctionType::get(ctx, wasm_params, vec![i32]);
-    let ramp = FuncOp::new(ctx, name.clone(), ramp_ty);
-    {
-        let mut b = FunctionLowering::glue(state, ctx, &ramp);
-        let args = b.parameters(ctx);
-        debug_assert_eq!(args.len(), param_slots.len());
-        let size = b.i32_const(ctx, frame_size as i32);
-        let frame = if let Some(offsets) = pointers {
-            let shape = b.state.data.pointer_shape(&offsets);
-            let shape = b.i32_const(ctx, shape as i32);
-            let frame = b.runtime(ctx, Runtime::GcAlloc, vec![size, shape]);
-            let pin = b.runtime(ctx, Runtime::GcPin, vec![frame]);
-            b.store(ctx, MemKind::I32, frame, PIN, pin);
-            frame
-        } else {
-            b.alloc(ctx, size)
-        };
-        let kind_value = b.i32_const(ctx, kind);
-        b.store(ctx, MemKind::I32, frame, KIND, kind_value);
-        let zero = b.i32_const(ctx, 0);
-        b.store(ctx, MemKind::I32, frame, STATE, zero);
-        let promise = b.new_promise(ctx, result_ty)?;
-        b.store(ctx, MemKind::I32, frame, PROMISE, promise);
-        for (&(at, access), arg) in param_slots.iter().zip(args) {
-            b.store(ctx, access, frame, at, arg);
-        }
-        b.call_void(ctx, step_name(&name), vec![frame]);
-        b.finish(ctx, vec![promise]);
-    }
-
-    // Step: the body, entered through a dispatch on the frame's state.
-    let step_ty = FunctionType::get(ctx, vec![i32], vec![]);
-    let step = FuncOp::new(ctx, step_name(&name), step_ty);
-    let frame = step.get_entry_block(ctx).deref(ctx).get_argument(0);
-    let results = values::signature(ctx, mir_results.iter().copied())?;
-    let mut step_frame = Frame {
-        mir: *mir,
-        frame,
-        slots,
-        cleared: HashSet::new(),
-        resumes: Vec::new(),
-    };
-    // Reserving the root frame can branch; dispatch continues where it ends.
-    let (start, dispatch) = {
-        let mut b = FunctionLowering::glue(state, ctx, &step);
-        b.throws = true;
-        b.results = results;
-        b.frame = Some(&mut step_frame);
-        b.enter_roots(ctx, mir, true)?;
-        let dispatch = b.block;
-        let start = b.map_blocks(ctx, mir, None)?;
-        b.translate(ctx, mir)?;
-        (start, dispatch)
-    };
-
-    // Dispatch: state 0 starts with the parameters from the frame; state k resumes await k.
-    let mut b = FunctionLowering::glue(state, ctx, &step);
-    b.block = dispatch;
-    let current = b.load(ctx, MemKind::I32, frame, STATE);
-    let mut targets = vec![start];
-    for &take in &step_frame.resumes {
-        let resume = b.new_block(ctx, vec![]);
-        b.in_block(resume, |b| {
-            let awaited = b.load(ctx, MemKind::I32, frame, AWAITED);
-            b.br(ctx, take, vec![awaited]);
-        });
-        targets.push(resume);
-    }
-    // State 0 enters the body with the parameters loaded from the frame.
-    let begin = b.new_block(ctx, vec![]);
-    b.in_block(begin, |b| {
-        let loaded = param_slots
-            .iter()
-            .map(|&(at, access)| b.load(ctx, access, frame, at))
-            .collect();
-        b.br(ctx, start, loaded);
-    });
-    targets[0] = begin;
-    let invalid = b.new_block(ctx, vec![]);
-    b.br_table(ctx, current, targets, invalid);
-    b.block = invalid;
-    b.trap(ctx);
-    b.attach(ctx);
-    Ok(ramp)
-}
-
 /// Run each continuation to its next suspension before taking another job.
 pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
     if !state.drains_jobs {
@@ -231,9 +98,9 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
         b.br(ctx, next, vec![]);
         b.block = guest;
     }
-    let mut calls = Vec::new();
-    for index in 0..b.state.async_functions.len() {
-        let step = step_name(&b.state.async_functions[index]);
+    let steps: Vec<_> = b.state.async_functions.iter().map(step_name).collect();
+    let mut calls = Vec::with_capacity(steps.len());
+    for step in steps {
         let call_block = b.new_block(ctx, vec![]);
         b.in_block(call_block, |b| {
             b.call_void(ctx, step, vec![frame]);
@@ -249,6 +116,141 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
 }
 
 impl FunctionLowering<'_, '_> {
+    /// Lower async MIR function `mir` with dispatch kind `kind`: emit its ramp and step functions,
+    /// returning the lowered ramp entry point.
+    pub(crate) fn lower_async(
+        ctx: &mut Context,
+        state: &mut ModuleState,
+        mir: &FuncOp,
+        kind: i32,
+    ) -> Result<FuncOp> {
+        let name = mir.get_symbol_name(ctx);
+        let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
+        let &[result_ty] = mir_results.as_slice() else {
+            bail_internal!("async function {name} returns {} values", mir_results.len());
+        };
+        let entry = mir.get_entry_block(ctx);
+
+        // Frame layout: parameters first, then every other value live across an await.
+        let mut slots: HashMap<Value, (u32, MemKind)> = HashMap::new();
+        let mut offset = SLOTS;
+        let mut pointers = state.collectible.then(|| vec![PROMISE, AWAITED]);
+        let mut alloc_slot = |ty| {
+            if let Some(pointers) = &mut pointers
+                && is_traced(ctx, ty)?
+            {
+                pointers.push(offset);
+            }
+            let wasm_ty = wasm_type(ctx, ty)?;
+            let slot = (offset, slot_kind(ctx, ty)?);
+            offset += 8;
+            Ok((slot, wasm_ty))
+        };
+        let mut wasm_params = Vec::with_capacity(mir_params.len());
+        let mut param_slots = Vec::with_capacity(mir_params.len());
+        for (param, ty) in entry.deref(ctx).arguments().zip(mir_params) {
+            let (slot, wasm_ty) = alloc_slot(ty)?;
+            slots.insert(param, slot);
+            param_slots.push(slot);
+            wasm_params.push(wasm_ty);
+        }
+        for value in live_across_awaits(ctx, mir, state.live) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = slots.entry(value) {
+                slot.insert(alloc_slot(value.get_type(ctx))?.0);
+            }
+        }
+        let frame_size = offset;
+
+        // Ramp: allocate the frame, store the arguments, run the body to its first suspension.
+        let i32 = i32_type(ctx);
+        let ramp_ty = FunctionType::get(ctx, wasm_params.clone(), vec![i32]);
+        let ramp = FuncOp::new(ctx, name.clone(), ramp_ty);
+        {
+            let mut b = FunctionLowering::glue(state, ctx, &ramp);
+            let args = b.parameters(ctx);
+            debug_assert_eq!(args.len(), param_slots.len());
+            let size = b.i32_const(ctx, frame_size as i32);
+            let frame = if let Some(offsets) = pointers {
+                let shape = b.state.data.pointer_shape(&offsets);
+                let shape = b.i32_const(ctx, shape as i32);
+                let frame = b.runtime(ctx, Runtime::GcAlloc, vec![size, shape]);
+                let pin = b.runtime(ctx, Runtime::GcPin, vec![frame]);
+                b.store(ctx, MemKind::I32, frame, PIN, pin);
+                frame
+            } else {
+                b.alloc(ctx, size)
+            };
+            let kind_value = b.i32_const(ctx, kind);
+            b.store(ctx, MemKind::I32, frame, KIND, kind_value);
+            let zero = b.i32_const(ctx, 0);
+            b.store(ctx, MemKind::I32, frame, STATE, zero);
+            let promise = b.new_promise(ctx, result_ty)?;
+            b.store(ctx, MemKind::I32, frame, PROMISE, promise);
+            for (&(at, access), arg) in param_slots.iter().zip(args) {
+                b.store(ctx, access, frame, at, arg);
+            }
+            b.call_void(ctx, step_name(&name), vec![frame]);
+            b.finish(ctx, vec![promise]);
+        }
+
+        // Step: the body, entered through a dispatch on the frame's state.
+        let step_ty = FunctionType::get(ctx, vec![i32], vec![]);
+        let step = FuncOp::new(ctx, step_name(&name), step_ty);
+        let frame = step.get_entry_block(ctx).deref(ctx).get_argument(0);
+        let results = values::signature(ctx, mir_results.iter().copied())?;
+        let mut step_frame = Frame {
+            mir: *mir,
+            frame,
+            slots,
+            cleared: HashSet::new(),
+            resumes: Vec::new(),
+        };
+        // Reserving the root frame can branch; dispatch continues where it ends.
+        let (start, dispatch) = {
+            let mut b = FunctionLowering::glue(state, ctx, &step);
+            b.throws = true;
+            b.results = results;
+            b.frame = Some(&mut step_frame);
+            b.enter_roots(ctx, mir)?;
+            b.keep_root_mark(ctx);
+            let dispatch = b.block;
+            let start = b.new_block(ctx, wasm_params);
+            b.map_blocks(ctx, mir, start)?;
+            b.translate(ctx, mir)?;
+            (start, dispatch)
+        };
+
+        // Dispatch: state 0 starts with the parameters from the frame; state k resumes await k.
+        let mut b = FunctionLowering::glue(state, ctx, &step);
+        b.block = dispatch;
+        let current = b.load(ctx, MemKind::I32, frame, STATE);
+        let mut resumes = Vec::with_capacity(step_frame.resumes.len());
+        for &take in &step_frame.resumes {
+            let resume = b.new_block(ctx, vec![]);
+            b.in_block(resume, |b| {
+                let awaited = b.load(ctx, MemKind::I32, frame, AWAITED);
+                b.br(ctx, take, vec![awaited]);
+            });
+            resumes.push(resume);
+        }
+        // State 0 enters the body with the parameters loaded from the frame.
+        let begin = b.new_block(ctx, vec![]);
+        b.in_block(begin, |b| {
+            let loaded = param_slots
+                .iter()
+                .map(|&(at, access)| b.load(ctx, access, frame, at))
+                .collect();
+            b.br(ctx, start, loaded);
+        });
+        let invalid = b.new_block(ctx, vec![]);
+        let targets = std::iter::once(begin).chain(resumes).collect();
+        b.br_table(ctx, current, targets, invalid);
+        b.block = invalid;
+        b.trap(ctx);
+        b.attach(ctx);
+        Ok(ramp)
+    }
+
     pub(crate) fn drain_jobs(&mut self, ctx: &mut Context) {
         self.state.drains_jobs = true;
         self.call_void(ctx, DRAIN, vec![]);

@@ -1,11 +1,10 @@
 //! Module lowering: the state shared by all functions of a module, the order in which
 //! functions, drivers and boundary glue are emitted, and the raw (test) export wrappers.
 use crate::{
-    BoxedElements, DATA_BASE, Exports, HELPER_MODULE, RuntimeFeatures,
+    BoxedElements, DATA_BASE, Exports, FunctionLowering, HELPER_MODULE, RuntimeFeatures,
     aggregates::RecordLayouts,
     analysis::reachable_functions,
     async_split, boundary,
-    function::FunctionLowering,
     host::Host,
     lease, memory,
     repr::{i32_type, is_traced, slot_kind, wasm_type},
@@ -57,7 +56,7 @@ pub(super) enum StaticTable {
 /// Static data placed at [DATA_BASE].
 #[derive(Default)]
 pub(crate) struct Data {
-    pub(crate) bytes: Vec<u8>,
+    bytes: Vec<u8>,
     strings: HashMap<String, u32>,
     constants: HashMap<(usize, Vec<u8>), u32>,
     tables: HashMap<StaticTable, u32>,
@@ -117,6 +116,16 @@ impl Data {
         )
     }
 
+    pub(crate) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
+        let mut fields: Vec<_> = names.enumerate().collect();
+        fields.sort_unstable_by(|(_, a), (_, b)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        let words: Vec<_> = fields
+            .into_iter()
+            .flat_map(|(index, name)| [self.string(name), index as u32])
+            .collect();
+        self.words(words)
+    }
+
     /// Pad the data to a multiple of `alignment` and return the address of its end.
     fn align(&mut self, alignment: usize) -> u32 {
         while !self.bytes.len().is_multiple_of(alignment) {
@@ -130,6 +139,15 @@ impl Data {
         let address = self.align(alignment);
         self.bytes.extend_from_slice(bytes);
         address
+    }
+
+    /// Overwrite data appended at the word-aligned `address`.
+    pub(crate) fn fill(&mut self, address: u32, words: Vec<u32>) {
+        let (data, _) = self.bytes.as_chunks_mut();
+        let start = (address - DATA_BASE) as usize / 4;
+        for (word, value) in data.iter_mut().skip(start).zip(words) {
+            *word = value.to_le_bytes();
+        }
     }
 }
 
@@ -235,14 +253,9 @@ impl ModuleState<'_> {
     }
 
     pub(crate) fn exception_tag(&mut self, site: u32, layout: TypeHandle) -> u32 {
-        let count = self.exception_sites.len();
-        *self
-            .exception_sites
-            .entry((site, layout))
-            .or_insert_with(|| {
-                u32::try_from(count + perry_abi::layout::exception::FIRST_TYPED_RECEIVER as usize)
-                    .expect("too many typed exception origins")
-            })
+        let next =
+            perry_abi::layout::exception::FIRST_TYPED_RECEIVER + self.exception_sites.len() as u32;
+        *self.exception_sites.entry((site, layout)).or_insert(next)
     }
 
     pub(super) fn static_table(&mut self, ctx: &Context, table: StaticTable) -> Result<u32> {
@@ -463,7 +476,7 @@ pub(crate) fn lower(
             perry_mir::attach_caller_notes(ctx, &function, err)
         };
         let wasm = if let Some(kind) = state.async_functions.iter().position(|f| *f == symbol) {
-            let ramp = async_split::lower(ctx, &mut state, &function, kind as i32)
+            let ramp = FunctionLowering::lower_async(ctx, &mut state, &function, kind as i32)
                 .map_err(|err| wrap_err(ctx, err, "async function"))?;
             if raw && is_exported(ctx, &function) {
                 let wrapper = async_export_wrapper(ctx, &mut state, &function, &symbol)?;

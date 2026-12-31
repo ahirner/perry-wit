@@ -1,12 +1,12 @@
 //! Construction helpers of [FunctionLowering]: appending ops, constants, memory accesses,
 //! calls and branches to the current block.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     host::{EffectHost, Host, ValueHost},
     repr::i32_type,
     runtime::Runtime,
 };
-use perry_wit_diagnostics::{Diagnostic, Result};
+use perry_wit_diagnostics::{Diagnostic, Result, internal};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{attributes::FPDoubleAttr, ops::ConstantOp},
@@ -24,6 +24,12 @@ use pliron_wasm::{
 };
 
 pub(crate) type Branch = (Ptr<BasicBlock>, Vec<Value>);
+
+pub(crate) fn exactly<const N: usize>(values: Vec<Value>) -> Result<[Value; N]> {
+    values
+        .try_into()
+        .map_err(|values: Vec<_>| internal!("expected {N} values, found {}", values.len()))
+}
 
 impl FunctionLowering<'_, '_> {
     pub(crate) fn new_block(
@@ -43,6 +49,15 @@ impl FunctionLowering<'_, '_> {
         self.cond_br(ctx, condition, (yes, vec![]), (no, vec![]));
         self.block = yes;
         no
+    }
+
+    /// Enter the false arm and return the block for the true arm.
+    pub(super) fn enter_unless(&mut self, ctx: &mut Context, condition: Value) -> Ptr<BasicBlock> {
+        let yes = self.new_block(ctx, vec![]);
+        let no = self.new_block(ctx, vec![]);
+        self.cond_br(ctx, condition, (yes, vec![]), (no, vec![]));
+        self.block = no;
+        yes
     }
 
     /// Enter the dispatch body. Each completed item branches back to the returned header.
@@ -279,10 +294,21 @@ impl FunctionLowering<'_, '_> {
             let (offset, kind) = slot;
             return Ok(self.load(ctx, kind, frame, offset));
         }
+        self.defined(value)
+    }
+
+    pub(crate) fn defined(&self, value: Value) -> Result<Value> {
         self.values
             .get(&value)
             .copied()
             .ok_or_else(|| Diagnostic::internal("operand defined after its use"))
+    }
+
+    pub(crate) fn lowered_block(&self, mir: Ptr<BasicBlock>) -> Result<Ptr<BasicBlock>> {
+        self.blocks
+            .get(&mir)
+            .copied()
+            .ok_or_else(|| Diagnostic::internal("branch to a block without lowering"))
     }
 
     pub(crate) fn operand(

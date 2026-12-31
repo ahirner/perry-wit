@@ -1,7 +1,7 @@
 //! Exceptions under the status convention: throw targets, raising and catching, and the
 //! exception object ops.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     repr::{Repr, i32_type, repr},
     runtime::{Runtime, ThrownNumber},
 };
@@ -12,8 +12,7 @@ use perry_mir::{
     BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionReceiverOp, ExceptionType, ExitOp,
     RaiseOp, RethrowOp, StringType, TypedExceptionOp,
 };
-use perry_wit_diagnostics::Result;
-use perry_wit_diagnostics::bail_unsupported;
+use perry_wit_diagnostics::{Diagnostic, Result, bail_unsupported};
 use pliron::{
     basic_block::BasicBlock,
     context::{Context, Ptr},
@@ -67,7 +66,8 @@ impl FunctionLowering<'_, '_> {
         }
         if let Some(read) = Operation::get_op::<ExceptionReceiverOp>(op, ctx) {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
-            let layout = perry_mir::optional_value(ctx, ty).expect("verified native payload type");
+            let layout = perry_mir::optional_value(ctx, ty)
+                .ok_or_else(|| Diagnostic::internal("an exception receiver is optional"))?;
             let tag = self.state.exception_tag(read.site(ctx).0, layout);
             let expected = self.i32_const(ctx, tag as i32);
             let exception = self.operand(ctx, op, 0)?;
@@ -203,11 +203,8 @@ impl FunctionLowering<'_, '_> {
         let i32 = i32_type(ctx);
         let block = self.new_block(ctx, vec![i32]);
         self.in_block(block, |b| {
-            let mut values = Vec::with_capacity(b.results.len() + 1);
-            for index in 0..b.results.len() {
-                let zero = b.zero(ctx, b.results[index]);
-                values.push(zero);
-            }
+            let results = b.results.clone();
+            let mut values: Vec<_> = results.into_iter().map(|ty| b.zero(ctx, ty)).collect();
             values.push(block.deref(ctx).get_argument(0));
             b.leave_roots(ctx);
             b.ret(ctx, values);

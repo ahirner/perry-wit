@@ -103,9 +103,10 @@ impl Runtime {
     /// The symbol of the import in the compiled module.
     pub(crate) fn symbol(self) -> Identifier {
         let name = self.name();
-        format!("rt_{}", name.strip_prefix("perry_").unwrap_or(name))
-            .try_into()
-            .expect("runtime names are identifiers")
+        crate::host::symbol(
+            pliron::ident!("rt_"),
+            name.strip_prefix("perry_").unwrap_or(name),
+        )
     }
 
     pub(crate) fn export(

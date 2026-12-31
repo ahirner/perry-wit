@@ -1,7 +1,7 @@
 //! Wasm lowering of one MIR operation: dispatch to the domain lowerings, and directly the
 //! scalar, constant, global, control-flow, call and promise operations.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     module::StaticTable,
     repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
@@ -48,7 +48,7 @@ impl FunctionLowering<'_, '_> {
         if string
             && inner == ty
             && let Some(op) = op
-            && let Some(literal) = self.string_literal_comparison(ctx, op, &[a, b], kind)
+            && let Some(literal) = self.string_literal_comparison(ctx, op, [a, b], kind)
         {
             return Ok(literal);
         }
@@ -98,7 +98,8 @@ impl FunctionLowering<'_, '_> {
                 };
                 let order = self.runtime(ctx, runtime, vec![a, b]);
                 if !kind.is_equality() {
-                    return Ok(self.compare_order(ctx, kind, order, false));
+                    let zero = self.i32_const(ctx, 0);
+                    return Ok(self.compare_orders(ctx, kind, [order, zero]));
                 }
                 self.num(ctx, NumOpcode::I32Eqz, vec![order])
             };
@@ -193,17 +194,20 @@ impl FunctionLowering<'_, '_> {
                 .get_attr_perry_integer_value(ctx)
                 .ok_or_else(|| Diagnostic::internal("BigInt constant without a magnitude"))?
                 .value();
-            use perry_abi::layout::bigint::{EXTRA_LEN, MAGNITUDE, SIZE};
-            let (magnitude_at, size) = (MAGNITUDE as usize, SIZE as usize);
-            let mut bytes = vec![0; magnitude.bw().div_ceil(32).max(2) * 4 + magnitude_at];
-            magnitude.to_u8_slice(&mut bytes[magnitude_at..]);
-            while bytes.len() > size && bytes[bytes.len() - 4..] == [0; 4] {
-                bytes.truncate(bytes.len() - 4);
+            let mut digits = vec![0; magnitude.bw().div_ceil(32).max(2) * 4];
+            magnitude.to_u8_slice(&mut digits);
+            while digits.len() > 8 && digits.ends_with(&[0; 4]) {
+                digits.truncate(digits.len() - 4);
             }
-            let extra_len = u32::try_from((bytes.len() - size) / 4)
+            let extra_len = u32::try_from(digits.len() / 4 - 2)
                 .map_err(|_| Diagnostic::internal("BigInt literal exceeds maximum length"))?;
-            let extra_at = EXTRA_LEN as usize;
-            bytes[extra_at..extra_at + 4].copy_from_slice(&extra_len.to_le_bytes());
+            use perry_abi::layout::bigint::{EXTRA_LEN, MAGNITUDE, NEGATIVE};
+            const { assert!(NEGATIVE == 0 && EXTRA_LEN == 4 && MAGNITUDE == 8) };
+            let bytes = [0, extra_len]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .chain(digits)
+                .collect();
             let address = self.state.data.constant(8, bytes);
             let value = self.i32_const(ctx, address as i32);
             self.define(ctx, op, value);
@@ -263,7 +267,7 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         }
         if Operation::get_op::<MirBrOp>(op, ctx).is_some() {
-            let dest = self.blocks[&op.deref(ctx).get_successor(0)];
+            let dest = self.lowered_block(op.deref(ctx).get_successor(0))?;
             let args = self.flatten_operands(ctx, op, 0)?;
             self.br(ctx, dest, args);
             return Ok(());
@@ -274,11 +278,7 @@ impl FunctionLowering<'_, '_> {
             let mut targets = op
                 .deref(ctx)
                 .successors()
-                .map(|b| {
-                    self.blocks.get(&b).copied().ok_or_else(|| {
-                        Diagnostic::internal("branch table to a block without lowering")
-                    })
-                })
+                .map(|block| self.lowered_block(block))
                 .collect::<Result<Vec<_>>>()?;
             let default = targets
                 .pop()
@@ -289,7 +289,7 @@ impl FunctionLowering<'_, '_> {
         if let Some(cond_br) = Operation::get_op::<MirCondBrOp>(op, ctx) {
             let condition = self.operand(ctx, op, 0)?;
             let mut arm = |succ: usize| -> Result<_> {
-                let dest = self.blocks[&op.deref(ctx).get_successor(succ)];
+                let dest = self.lowered_block(op.deref(ctx).get_successor(succ))?;
                 let mut args = Vec::new();
                 for value in cond_br.successor_operands(ctx, succ) {
                     args.push(self.mapped(ctx, value)?);
@@ -338,13 +338,10 @@ impl FunctionLowering<'_, '_> {
             }
             let wasm_call = CallOp::new(ctx, callee, args, results).get_operation();
             self.insert(ctx, wasm_call);
-            let values: Vec<_> = wasm_call.deref(ctx).results().collect();
-            let result_count = values.len() - usize::from(callee_throws);
-            self.bind_values(ctx, mir_results, values[..result_count].iter().copied())?;
-            if callee_throws {
-                let status = *values
-                    .last()
-                    .ok_or_else(|| Diagnostic::internal("throwing call has no status result"))?;
+            let mut values: Vec<_> = wasm_call.deref(ctx).results().collect();
+            let status = values.pop_if(|_| callee_throws);
+            self.bind_values(ctx, mir_results, values)?;
+            if let Some(status) = status {
                 let throw = self.throw_target(ctx, status);
                 self.br_if(ctx, status, throw);
             }
@@ -378,7 +375,7 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         }
         if Operation::get_op::<StringLenOp>(op, ctx).is_some() {
-            let string = self.operands(ctx, op)?[0];
+            let string = self.operand(ctx, op, 0)?;
             let value = self.load(
                 ctx,
                 MemKind::I32,

@@ -113,18 +113,9 @@ fn literal_bool(ctx: &Context, value: Value) -> Option<bool> {
 
 impl AbiType {
     pub(super) fn constant_memory(&self, ctx: &Context, value: Value) -> Option<Vec<u8>> {
-        let mut bytes = vec![0; self.size as usize];
-        self.write_literal(ctx, value, &mut bytes)?;
-        Some(bytes)
-    }
-
-    fn write_literal(&self, ctx: &Context, value: Value, bytes: &mut [u8]) -> Option<()> {
         use pliron::{operation::Operation, r#type::Typed};
         let sum = match &self.kind {
-            AbiKind::Scalar(Scalar::Bool) => {
-                bytes[0] = literal_bool(ctx, value)?.into();
-                return Some(());
-            }
+            AbiKind::Scalar(Scalar::Bool) => return Some(vec![literal_bool(ctx, value)?.into()]),
             AbiKind::Sum(sum) => sum,
             _ => return None,
         };
@@ -157,13 +148,13 @@ impl AbiType {
             _ => return None,
         };
         let (case, (_, field)) = sum.named_case(tag)?;
-        let width = sum.discriminant().ok()?.bytes() as usize;
-        bytes[..width].copy_from_slice(&(case as u32).to_le_bytes()[..width]);
+        let mut bytes = (case as u32).to_le_bytes().to_vec();
+        bytes.truncate(sum.discriminant().ok()?.bytes() as usize);
         if let Some(field) = field {
-            field
-                .ty
-                .write_literal(ctx, operand?, &mut bytes[field.offset as usize..])?;
+            bytes.resize(field.offset as usize, 0);
+            bytes.extend(field.ty.constant_memory(ctx, operand?)?);
         }
-        Some(())
+        bytes.resize(self.size as usize, 0);
+        Some(bytes)
     }
 }
