@@ -115,7 +115,7 @@ impl AggregateShape {
 
 impl AggregateCase {
     /// Emit the standalone TypeScript source for this case.
-    pub fn source(&self) -> String {
+    pub(crate) fn source(&self) -> String {
         let mut e = Emitter::default();
         e.ordered(
             self.shape.type_defs().iter().map(|def| def.to_string()),

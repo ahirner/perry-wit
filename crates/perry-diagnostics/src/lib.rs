@@ -125,7 +125,7 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidInput => "invalid-input",
             Self::Io => "io",

@@ -162,7 +162,7 @@ impl RecordType {
     }
 
     /// Define or reserve a record, retaining its logical role across layout transformations.
-    pub fn get_kind(
+    pub(crate) fn get_kind(
         ctx: &Context,
         name: Identifier,
         fields: Option<Vec<(String, TypeHandle)>>,
@@ -443,11 +443,11 @@ impl OptionalType {
         Type::instantiate(Self { value, absence }, ctx)
     }
 
-    pub fn value(&self) -> TypeHandle {
+    pub(crate) fn value(&self) -> TypeHandle {
         self.value
     }
 
-    pub fn absence(&self) -> crate::attrs::Absence {
+    pub(crate) fn absence(&self) -> crate::attrs::Absence {
         self.absence
     }
 }
@@ -464,7 +464,7 @@ pub struct ValueUnionType {
 }
 
 impl ValueUnionType {
-    pub fn variants(&self) -> TypeHandle {
+    pub(crate) fn variants(&self) -> TypeHandle {
         self.variants
     }
 }

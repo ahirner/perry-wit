@@ -144,7 +144,7 @@ impl ImportFuncOp {
 }
 
 impl ImportFuncOp {
-    pub fn signature(&self, ctx: &Context) -> Option<TypedHandle<FunctionType>> {
+    pub(crate) fn signature(&self, ctx: &Context) -> Option<TypedHandle<FunctionType>> {
         TypedHandle::from_handle(self.get_attr_wasm_import_type(ctx)?.get_type(ctx), ctx).ok()
     }
 }

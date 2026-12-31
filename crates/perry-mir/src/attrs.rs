@@ -84,7 +84,7 @@ impl CompareKind {
         self.accepted_relations() & perry_abi::number::Relation::order_mask(order) != 0
     }
 
-    pub fn accepted_relations(self) -> i32 {
+    pub(crate) fn accepted_relations(self) -> i32 {
         use perry_abi::number::Relation::*;
         match self {
             Self::Lt => Less as i32,

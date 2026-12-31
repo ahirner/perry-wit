@@ -136,7 +136,7 @@ pub enum WideInteger {
 }
 
 impl WideInteger {
-    pub fn text_and_radix(self) -> (&'static str, i64) {
+    pub(crate) fn text_and_radix(self) -> (&'static str, i64) {
         match self {
             Self::TwoPow53Plus1 => ("9007199254740993", 10),
             Self::TwoPow53Plus3 => ("9007199254740995", 10),

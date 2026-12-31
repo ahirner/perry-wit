@@ -266,7 +266,7 @@ pub(crate) fn check_metamorphic(evidence: &[Evidence]) -> Result<()> {
     Ok(())
 }
 
-pub fn check_equivalence(case: &Case, evidence: &Evidence) -> Result<()> {
+pub(crate) fn check_equivalence(case: &Case, evidence: &Evidence) -> Result<()> {
     equivalence(case, &evidence.oracle, &evidence.component, evidence)
 }
 

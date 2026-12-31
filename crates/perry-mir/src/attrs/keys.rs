@@ -17,7 +17,7 @@ impl ArrayKeys {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         forall |stored: Interval| #[trigger] dense(stored, 1) ==> (out is Elements <==> keys.le(Range::Bounds(stored))),
         out is Numbers <==> !keys.le(Range::Bounds(Interval { lower: 0, upper: 0xffff_fffe }))))]
-    pub fn within(keys: Range) -> Self {
+    pub(crate) fn within(keys: Range) -> Self {
         let indices = Interval {
             lower: 0,
             upper: u32::MAX as i128 - 1,

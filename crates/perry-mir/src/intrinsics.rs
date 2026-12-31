@@ -348,7 +348,7 @@ impl Intrinsic {
         self.types().1
     }
 
-    pub fn result_types(self, ctx: &Context) -> impl Iterator<Item = TypeHandle> + '_ {
+    pub(crate) fn result_types(self, ctx: &Context) -> impl Iterator<Item = TypeHandle> + '_ {
         self.result_kinds().iter().map(|ty| ty.get(ctx))
     }
 
@@ -376,7 +376,7 @@ impl Intrinsic {
         self.throws() && !self.bounded_buffer(ctx, op)
     }
 
-    pub fn edits_properties(self) -> bool {
+    pub(crate) fn edits_properties(self) -> bool {
         matches!(
             self,
             Self::JsonPropertyWrite
@@ -391,7 +391,7 @@ impl Intrinsic {
     }
 
     /// Whether the service may throw (as an ECMAScript exception).
-    pub fn throws(self) -> bool {
+    pub(crate) fn throws(self) -> bool {
         self.policy().effect == ServiceEffect::Throws
     }
 
