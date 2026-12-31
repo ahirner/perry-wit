@@ -60,6 +60,8 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
+The source index owns expression IDs and declarations. The solver specializes each body against this shared index. Once inference finishes, the planner takes the index, the function ID allocator and the live call decisions. Lowering receives the finished plan.
+
 The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
 
 After the worklist drains, empty elements settle to `never`, and an observed reference with a type but no remaining evidence becomes open. The solver then chooses storage formats, which can wake readers again. A build with debug assertions evaluates every body once more and checks that no fact changes.

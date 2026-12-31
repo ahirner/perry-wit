@@ -113,7 +113,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.class_insts[*resource].ty
                         } else if let Some(local) =
                             (view.params.get(i)).and_then(|param| self.index.local_idx(param.id))
-                            && let flags = self.index.locals.rows[local].flags
+                            && let flags = self.index.local(local).flags
                             && flags.contains(LocalFlags::PARAM_ANNOTATED)
                         {
                             let declared = self.declared_local(None, local);

@@ -14,7 +14,7 @@ mod exception;
 mod layouts;
 mod locations;
 mod names;
-pub(crate) use exception::ExceptionDisplays;
+
 use exception::PayloadUse;
 mod exports;
 mod expr;
@@ -35,9 +35,7 @@ mod unify;
 mod variables;
 mod writes;
 use super::BitSet;
-use super::boundary::{
-    ArgumentsUse, BuiltinKey, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
-};
+use super::boundary::{ArgumentsUse, LocalFlags, ModuleIndex, TemplateKind};
 use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
@@ -51,9 +49,13 @@ use crate::{
     shapes::{self, Declarations},
 };
 pub(crate) use facts::ProgramFlags;
+use perry_input::builtin::{BuiltinKey, Home, Homes};
 mod events;
+use super::boundary::PropertyCall;
+use super::decisions::*;
 use effects::{Effects, When, Write};
-use events::{DynamicSource, Fact, Flag};
+pub(crate) use events::Observation;
+use events::{Fact, Flag};
 use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
@@ -64,14 +66,13 @@ use perry_hir::{
 pub(crate) use perry_input::services::Runtime;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(super) use property::Property;
+use property::Property;
 use property::{Change, Probe, Reach};
-pub(crate) use protocol::{GeneratedCalls, IteratorTargets};
+
 use record::Inputs;
 use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;
-pub(crate) use sites::Invocation;
-pub(super) use sites::PropertyCall;
+
 use subscriptions::Worklist;
 mod property;
 use writes::Writes;
@@ -209,7 +210,7 @@ impl EvalState {
     }
 }
 
-pub(crate) fn solve<'h, 'r: 'h>(
+pub(super) fn solve<'h, 'r: 'h>(
     ctx: &Context,
     hir: &'h SourceModule<'h>,
     (witnesses, resources): (
@@ -219,10 +220,10 @@ pub(crate) fn solve<'h, 'r: 'h>(
     index: &ModuleIndex<'h>,
     decls: &Declarations<'h>,
     types: &mut TypeTable,
-) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
+) -> Result<Inference<'r>> {
     let mut solver = Solver::new(ctx, hir, index, decls, types);
     let (init_inst, exports) = solver.infer(witnesses, resources)?;
-    Ok((solver.finish(init_inst), exports))
+    Ok(solver.finish(init_inst, exports))
 }
 
 struct Solver<'h, 'a> {
@@ -276,6 +277,36 @@ struct Solver<'h, 'a> {
     raised: Ty,
 }
 
+use super::types::{LocalInfo, LocalStorage};
+
+pub(in crate::engine) fn location(
+    from: CaptureOwner,
+    instances: &IdxVec<InstanceId, Instance>,
+    local: LocalInfo<'_>,
+    collapsed: Option<LocId>,
+) -> Option<LocId> {
+    let slot = match local.storage {
+        LocalStorage::Module(loc) => return Some(loc),
+        LocalStorage::Activation(slot) => slot,
+    };
+    match variables::declaring_owner(from, local.owner, instances) {
+        CaptureOwner::Instance(id) => instances[id].activation.locations().nth(slot as usize),
+        CaptureOwner::Template(..) => collapsed,
+        CaptureOwner::None => None,
+    }
+}
+
+pub(in crate::engine) fn captured_receiver(
+    from: CaptureOwner,
+    instances: &IdxVec<InstanceId, Instance>,
+) -> Option<Receiver> {
+    match from {
+        CaptureOwner::Instance(id) => instances[id].receiver,
+        CaptureOwner::Template(_, receiver) => receiver,
+        CaptureOwner::None => None,
+    }
+}
+
 pub(crate) fn attach_inst_chain(
     instances: &IdxVec<InstanceId, Instance>,
     index: &ModuleIndex<'_>,
@@ -325,31 +356,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         decls: &'a Declarations<'h>,
         types: &'a mut TypeTable,
     ) -> Self {
-        let mut facts = Facts::new();
-        if index.locations.is_empty() {
-            facts.alloc(Ty::VOID);
-        } else {
-            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
-        }
-        if hir.sparse_arrays {
-            facts.add_source(DynamicSource::SparseArrays);
-        }
-        for class in index.classes.values().filter(|c| {
-            c.hierarchy
-                || c.declaration
-                    .fields
-                    .iter()
-                    .any(|field| field.key_expr.is_some())
-        }) {
-            if let Some(template) = class.identity_template() {
-                facts.dynamic.insert(template.index());
-            }
-            // The class reaches the homes of the built-in class it names. A parent that an
-            // expression gives is a value the solver evaluates, which reaches its homes there.
-            if let Some(name) = class.declaration.extends_name.as_deref() {
-                facts.flags.homes.insert(Homes::binding(name));
-            }
-        }
+        let facts = Facts::for_program(index, hir.sparse_arrays);
         Self {
             resources: Default::default(),
             ctx,
@@ -378,7 +385,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             private_rows: BitSet::default(),
             dynamic_pending: Vec::new(),
             helpers: Helpers::default(),
-            collapsed_locals: index.locals.rows.filled(None),
+            collapsed_locals: index.locals.slots(),
             guards: Default::default(),
             writes: Writes::default(),
             operands: Default::default(),
@@ -654,7 +661,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if retired {
-            (self.facts.subscriptions).retain(|reader| live.contains(reader.index()));
+            self.facts.forget_retired(&live);
         }
     }
 
@@ -672,15 +679,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.box_outgrown();
             // Solve newly requested instances before replaying their readers.
             if self.worklist.is_empty()
-                && (reached != self.instances.len() || self.facts.pending.is_empty())
+                && (reached != self.instances.len() || !self.facts.has_readers())
             {
                 self.refresh_reachability();
                 reached = self.instances.len();
             }
             let wave = if !self.worklist.is_empty() {
                 std::mem::take(&mut self.worklist)
-            } else if !self.facts.pending.is_empty() {
-                std::mem::take(&mut self.facts.pending)
+            } else if let Some(pending) = self.facts.replay() {
+                pending
             } else {
                 return Ok(());
             };
@@ -740,7 +747,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             }
             for &(local, _) in self.index.bindings(inst.template) {
-                if self.index.locals.rows[local].sharing.guard().is_none() {
+                if self.index.local(local).sharing.guard().is_none() {
                     continue;
                 }
                 let location = self.local_location(owner, local);
@@ -750,7 +757,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         self.sync();
-        changed || !self.worklist.is_empty() || !self.facts.pending.is_empty()
+        changed || !self.worklist.is_empty() || self.facts.has_readers()
     }
 
     fn verify_fixed_point(&mut self) -> Result<()> {
@@ -762,16 +769,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_loc_count = self.facts.len();
         let prev_object_count = self.types.object_count();
         self.sync();
-        self.facts.subscriptions.changed = false;
-        let observed = self.facts.subscriptions.count();
+        let observed = self.facts.begin_check();
         let readers = self.instances.ids().filter(|id| live.contains(id.index()));
         for reader in readers.collect::<Vec<_>>() {
             self.evaluate_reader(reader)?;
-        }
-        if self.facts.subscriptions.count() != observed {
-            return Err(Diagnostic::internal(
-                "fixed-point check discovered a dependency",
-            ));
         }
         if self.instances.len() != prev_inst_count {
             return Err(Diagnostic::internal(
@@ -788,12 +789,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "fixed-point check mutated a local frame slot",
             ));
         }
-        if self.facts.subscriptions.changed || !self.facts.pending.is_empty() {
-            return Err(Diagnostic::internal(
-                "fixed-point check changed a solver fact",
-            ));
-        }
-        Ok(())
+        self.facts.check(observed)
     }
 
     fn resolve_call<R>(

@@ -1,6 +1,6 @@
 //! Calls: module functions, WIT imports, imported built-ins and `Promise` statics.
 use super::*;
-use crate::engine::solve::{CallTarget, FunctionTarget};
+use crate::engine::decisions::{CallTarget, FunctionTarget};
 use crate::engine::types::{BoxedId, InstanceId};
 use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
 

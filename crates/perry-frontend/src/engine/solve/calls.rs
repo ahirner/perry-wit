@@ -1,7 +1,8 @@
 //! Call resolution and argument binding.
 use super::*;
-use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
+use crate::engine::boundary::TemplateView;
 use crate::engine::types::WitView;
+use perry_input::builtin::BoxedBuiltin;
 
 #[derive(Clone, Copy)]
 pub(super) enum CallOrigin<'h> {
@@ -574,7 +575,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.share_slots(source, iterator);
                             return Ok(iterator);
                         }
-                        self.facts.add_source(DynamicSource::DynamicIterable);
+                        self.facts.observe(Observation::DynamicIterable);
                         self.read_home(s.inst, home);
                         self.record_coercion(s.inst, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -777,7 +778,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A literal argument list calls a known function with its receiver and argument types.
     /// A dynamic list uses CreateListFromArrayLike before dispatch.
     pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
-        self.facts.add_source(DynamicSource::BoxedCall);
+        self.facts.observe(Observation::BoxedCall);
         FunctionTarget::Boxed
     }
 
@@ -850,10 +851,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let kind = self.index.view(identity.template).kind;
         let script = match kind {
-            TemplateKind::Builtin(Builtin {
-                action: BoxedBuiltin::Script(name),
-                ..
-            }) => Some(*name),
+            TemplateKind::Builtin(builtin) if let BoxedBuiltin::Script(name) = builtin.action => {
+                Some(name)
+            }
             _ => None,
         };
         let index = self.dispatch_arm(
@@ -894,7 +894,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let guest =
             !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
-            self.facts.add_source(DynamicSource::CallableProperty);
+            self.facts.observe(Observation::CallableProperty);
         }
         Ok(index)
     }

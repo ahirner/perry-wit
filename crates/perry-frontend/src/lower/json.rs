@@ -1,7 +1,9 @@
 //! Explicit, checked JSON schema conversion into ordinary native aggregates.
 use super::*;
-use crate::engine::{solve::Runtime, types::InstanceId};
+use crate::engine::Observation;
+use crate::engine::types::InstanceId;
 use perry_hir::ir::ObjectPart;
+use perry_input::services::Runtime;
 use perry_mir::JsonSchema;
 
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
@@ -291,7 +293,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
                     let val = self.dynamic_operand(ctx, value)?;
-                    if self.shapes.specialization.flags.reads_function_name
+                    if self
+                        .shapes
+                        .specialization
+                        .flags
+                        .observes(Observation::FunctionName)
                         && matches!(value, Expr::Closure { .. })
                     {
                         let zero = self.i32(ctx, 0);

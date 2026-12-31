@@ -8,11 +8,15 @@ mod expressions;
 mod funcs;
 mod stmts;
 use super::boundary::{ModuleIndex, TemplateKind};
-use super::solve::Invocation;
-use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
+use super::decisions::Invocation;
 use super::types::{
     Callee, CaptureOwner, ClassId, Idx, IdxVec, InstanceId, Layout, LocId, LocalFlags, Ty,
     TypeTable,
+};
+use super::{
+    decisions::{ClassInst, SiteEntry},
+    solve::Solved,
+    types::Receiver,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -23,15 +27,15 @@ use crate::hir_compat::Witnesses;
 pub(super) fn build<'h, 'r>(
     bodies: &'h Bodies,
     locations: &mut crate::hir_compat::Locations<'_>,
-    index: &mut ModuleIndex<'h>,
+    mut index: ModuleIndex<'h>,
     types: &TypeTable,
-    (solved, exports): (&Solved, Witnesses<'r, super::solve::ExportRoot>),
+    super::solve::Inference {
+        solved,
+        exports,
+        function_ids,
+    }: super::solve::Inference<'r>,
     layouts: (&Context, &mut perry_mir::RecordLayouts),
-) -> Result<(
-    InstanceBodies<'h>,
-    super::InstancePlans<'h>,
-    Witnesses<'r, FuncId>,
-)> {
+) -> Result<(super::Specialization<'h>, Witnesses<'r, FuncId>)> {
     for (id, instance) in solved.instances.iter_enumerated() {
         if !solved.live_instances.contains(id.index()) {
             continue;
@@ -45,28 +49,76 @@ pub(super) fn build<'h, 'r>(
     let mut planner = InstancePlanner {
         bodies,
         locations,
-        index,
+        index: &index,
         types,
-        solved,
-        function_ids: solved.function_ids.clone(),
+        solved: &solved,
+        function_ids,
         layouts,
 
         native: Default::default(),
-        plans: super::InstancePlans {
-            targets: super::CallTargets {
-                instances: solved.instances.filled(None),
-                helpers: Default::default(),
-            },
-            ..Default::default()
+        targets: super::CallTargets {
+            instances: solved.instances.filled(None),
+            helpers: Default::default(),
         },
+        decisions: Default::default(),
+        storage: Default::default(),
+        environments: Default::default(),
+        environment_fields: Default::default(),
+        builtin_value_reads: Default::default(),
     };
     let (bodies, exports) = planner.build_all(exports)?;
     planner.finalize_bodies()?;
-    let mut plans = planner.plans;
-    plans.decisions.expressions = std::mem::take(&mut index.expressions);
-    plans.decisions.expressions.present_receivers = solved.present_receivers.clone();
-    plans.locals = std::mem::take(&mut index.locals);
-    Ok((bodies, plans, exports))
+    let freezes_objects = solved.instances.iter_enumerated().any(|(id, inst)| {
+        solved.live_instances.contains(id.index()) && index.view(inst.template).freezes_objects
+    });
+    let boxed = solved
+        .boxed
+        .iter_enumerated()
+        .filter(|(_, arm)| solved.live_instances.contains(arm.target.index()))
+        .map(|(id, &arm)| (id, arm))
+        .collect();
+    let InstancePlanner {
+        storage,
+        builtin_value_reads,
+        targets,
+        environments,
+        environment_fields,
+        decisions,
+        ..
+    } = planner;
+    let variables = super::plans::Variables {
+        instances: solved.instances,
+        collapsed: solved.collapsed_locals,
+        storage,
+    };
+    let instances = super::InstancePlans {
+        variables,
+        boxed,
+        generated_calls: solved.generated_calls,
+        dispatch_arms: solved.dispatch_arms,
+        builtin_value_reads,
+        targets,
+        environments,
+        environment_fields,
+        decisions,
+        locals: index.locals,
+        expressions: index.expressions,
+        present_receivers: solved.present_receivers,
+    };
+    Ok((
+        super::Specialization {
+            instances,
+            exception_displays: solved.exception_displays,
+            resources: solved.resources,
+            freezes_objects,
+            templates: index.views,
+            bodies,
+            flags: solved.flags,
+            builtins: solved.builtins,
+            capture_free: index.capture_free_templates,
+        },
+        exports,
+    ))
 }
 
 struct InstancePlanner<'h, 'a, 's> {
@@ -79,7 +131,12 @@ struct InstancePlanner<'h, 'a, 's> {
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
-    plans: super::InstancePlans<'h>,
+    targets: super::CallTargets<FuncId>,
+    storage: rustc_hash::FxHashMap<LocId, super::Storage>,
+    decisions: super::plans::Decisions,
+    environments: indexmap::IndexMap<super::types::FuncIdentity, super::Environment>,
+    environment_fields: super::types::Pool<super::types::EnvFieldSpan, super::EnvironmentField>,
+    builtin_value_reads: super::BitSet,
 }
 
 impl<'h> InstancePlanner<'h, '_, '_> {
@@ -121,7 +178,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         .and_then(SiteEntry::settler)
                         .ok_or_else(|| Diagnostic::internal("missing settlement plan"))?;
                     self.promise_handle_function(inst, body)?;
-                    self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
+                    self.targets.instances[inst_id] = Some(inst.emitted_func_id);
                 }
                 TemplateKind::Function
                 | TemplateKind::Closure(_)
@@ -154,11 +211,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 new_classes.push(self.plan_class(id, None)?);
             }
         }
-        use crate::engine::solve::HelperId;
+        use crate::engine::decisions::HelperId;
         for &id in &self.solved.live_helpers {
             self.prepare_helper(id)?;
         }
-        if self.plans.targets.has_boxed_dispatcher()
+        if self.targets.has_boxed_dispatcher()
             && self.solved.boxed.iter().any(|arm| {
                 self.solved.live_instances.contains(arm.target.index())
                     && self
@@ -174,7 +231,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         for (i, witness) in roots.into_iter().enumerate() {
             use crate::engine::{NativeBody, NativeFunction, NativeParam, solve::ExportRoot};
             exports.push(witness.try_map(|decl, root| match root {
-                ExportRoot::Source(id) => self.plans.targets.instance(id),
+                ExportRoot::Source(id) => self.targets.instance(id),
                 ExportRoot::Wit {
                     target,
                     params,
@@ -388,7 +445,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 |&arg| matches!(self.types.layout(arg), Some(Layout::Function(Callee::Body(id))) if needs_frame(id.template)),
             );
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
-        self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
+        self.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {
             template: inst.template,
             inline,

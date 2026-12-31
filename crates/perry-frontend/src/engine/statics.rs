@@ -69,7 +69,7 @@ impl StaticMethod {
             return None;
         };
         if matches!(parent, Expr::GlobalGet(_)) {
-            use crate::engine::boundary::{BuiltinKey, Home, script_member};
+            use perry_input::builtin::{BuiltinKey, Home, script_member};
             return Some(match (class, method) {
                 ("performance", "now") => Self::PerformanceNow,
                 ("Promise", "resolve") if args.len() <= 1 => {
@@ -96,8 +96,7 @@ impl StaticMethod {
             return None;
         };
         // `builtins.ts` rows hold the supported statics (`Callee::of`).
-        if crate::engine::boundary::static_function(&format!("Temporal.{class}"), method).is_some()
-        {
+        if perry_input::builtin::static_function(&format!("Temporal.{class}"), method).is_some() {
             return None;
         }
         let message = format!(

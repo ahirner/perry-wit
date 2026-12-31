@@ -74,7 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
         let settle = view.kind.resolve_site().and_then(|site| {
-            let ty = *self.index.expressions.settled.get(&site)?;
+            let ty = self.index.expressions.promise_argument(site)?;
             let ty = self.written(capture_owner.instance()?, ty);
             Some(self.types.dynamic_any(ty))
         });
@@ -92,7 +92,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let receiver = if view.captures_this {
-            capture_owner.receiver(&self.instances)
+            captured_receiver(capture_owner, &self.instances)
         } else if let Some(Receiver::Object(ty)) = receiver
             && runtime
         {
@@ -177,7 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(declared) = self.annotated_argument(declared, value, inferred) {
                     return declared;
                 }
-                let flags = index.locals.rows[local].flags;
+                let flags = index.local(local).flags;
                 if wide != value && flags.contains(LocalFlags::SWITCH_PARAMETER) {
                     value
                 } else if !inferred
@@ -320,7 +320,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let incoming = supplied.unwrap_or(Ty::VOID);
-                let incoming = if self.index.locals.rows[local].reassigned() {
+                let incoming = if self.index.local(local).reassigned() {
                     self.types.widened(incoming)
                 } else {
                     incoming

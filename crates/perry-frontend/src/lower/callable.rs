@@ -1,12 +1,13 @@
 //! MIR representations and operations for finite sets of function identities.
 use super::*;
-use crate::engine::boundary::{
-    BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
-};
+use crate::engine::Observation;
+use crate::engine::boundary::TemplateKind;
 use crate::engine::builtins::GeneratorRequest;
-use crate::engine::solve::{ArmLink, Runtime};
+use crate::engine::decisions::ArmLink;
 use crate::engine::types::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
+use perry_input::builtin::{BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes};
+use perry_input::services::Runtime;
 
 #[derive(Clone, Copy)]
 struct Resume {
@@ -188,7 +189,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             length: length as u32,
             name: spec
                 .flags
-                .reads_function_name
+                .observes(Observation::FunctionName)
                 .then(|| pliron::builtin::attributes::StringAttr::new(name.to_owned())),
         };
         let arms = spec.instances.boxed.values().map(|arm| {
@@ -274,7 +275,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let global = self.intrinsic(ctx, Intrinsic::JsonInstallPrototypes, vec![registry]);
         let slot = self.named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
         self.store(ctx, slot, global);
-        let mut install_to_string_tags = spec.flags.reads_to_string_tag;
+        let mut install_to_string_tags = spec.flags.observes(Observation::ToStringTag);
         let mut typed_array_tag_getter = None;
         let mut statics = std::collections::HashMap::from([(Home::Global.name(), global)]);
         let freeze = spec.freezes_intrinsics();
@@ -644,8 +645,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let (callee, this, packed) = if self.shapes.specialization.builtins.iter().any(|entry| {
             entry.arm.is_some()
-                && entry.builtin.action
-                    == BoxedBuiltin::Script(crate::engine::boundary::FUNCTION_BIND)
+                && entry.builtin.action == BoxedBuiltin::Script(perry_input::builtin::FUNCTION_BIND)
         }) {
             (
                 self.intrinsic(ctx, Intrinsic::JsonFunctionTarget, vec![callee]),
@@ -766,7 +766,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let resume = self
                 .signatures
                 .solved
-                .helper(crate::engine::solve::HelperId::Resume)?;
+                .helper(crate::engine::decisions::HelperId::Resume)?;
             let value = self.call_resume(ctx, resume, callee, index, mode, arg)?;
             self.emit(ReturnOp::new(ctx, vec![value]), ctx);
         }
@@ -781,7 +781,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn dispatch_body(
         &mut self,
         ctx: &mut Context,
-        dispatch: crate::engine::solve::Dispatcher,
+        dispatch: crate::engine::decisions::Dispatcher,
         parameters: program::CallParameters<'_, '_>,
         args: &[Value],
     ) -> Result<()> {

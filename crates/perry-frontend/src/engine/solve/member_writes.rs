@@ -65,10 +65,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (boxed_receiver || self.type_may_be_array(receiver));
             let receivers = self.types.alternatives(receiver);
             if length || receivers.iter().copied().any(typed) {
-                self.facts.flags.coerces_indexed_property = true;
+                self.facts.observe(Observation::IndexedCoercion);
                 self.make_dynamic(ty);
             } else if boxed_receiver {
-                self.facts.flags.assigns_object_to_dynamic = true;
+                self.facts.observe(Observation::DynamicObjectWrite);
             }
         }
         if native_element || key.name() == Some("length") && self.type_may_be_array(receiver) {

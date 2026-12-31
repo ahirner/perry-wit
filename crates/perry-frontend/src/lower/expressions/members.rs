@@ -1,6 +1,6 @@
 //! An evaluated property reference retains its key through GetValue and PutValue.
 use super::*;
-use crate::engine::solve::{MemberCall, SiteResolution};
+use crate::engine::decisions::{MemberCall, SiteResolution};
 use crate::engine::types::InstanceId;
 use crate::lower::collections::dict_entry_types;
 use hir_compat::{Access, MemberKey};
@@ -489,7 +489,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(v) => Some(self.box_json(ctx, v)?),
             None => None,
         };
-        use crate::engine::solve::Runtime;
+        use perry_input::services::Runtime;
         let (op, argument) = match assigned {
             Some(value) => (Runtime::AssignProperty, value),
             None => (Runtime::OrdinaryGet, object),

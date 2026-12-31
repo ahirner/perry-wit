@@ -147,7 +147,7 @@ impl Arm<'_> {
 /// Branches remember both the guards in scope and the invalidations before entry.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
-    pub(crate) suspended: bool,
+    suspended: bool,
     stack: Vec<Guard<'s>>,
     /// Short-circuit tests whose right operand invalidated a fact from the left.
     invalidated: Vec<&'s Expr>,
@@ -156,6 +156,12 @@ pub(crate) struct Guards<'s> {
 }
 
 impl<'s> Guards<'s> {
+    pub(crate) fn suspended(&self) -> bool {
+        self.suspended
+    }
+    pub(crate) fn suspend(&mut self) {
+        self.suspended = true;
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.kills.len() == self.stack.len()
     }

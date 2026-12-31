@@ -8,10 +8,10 @@ use std::ops::Index;
 #[derive(Default)]
 pub(super) struct Facts {
     pub(super) values: IdxVec<LocId, Ty>,
-    pub(super) subscriptions: Subscriptions,
-    pub(super) pending: Worklist,
+    subscriptions: Subscriptions,
+    pending: Worklist,
     pub(super) escaping: BitSet,
-    pub(super) dynamic: BitSet,
+    dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
     pub(super) dynamic_epoch: u32,
     identified: BitSet,
@@ -29,30 +29,16 @@ pub(super) struct ResolvedFacts {
 /// Facts shared by all reachable functions and their module initializer.
 #[derive(Debug, Default)]
 pub(crate) struct ProgramFlags {
-    /// Inline scalar bitmask (following `cranelift-bitset`'s `ScalarBitSet` pattern) for the
-    /// fixed `DynamicSource` flags without heap allocation.
-    sources: u64,
+    sources: u32,
     pub(crate) homes: Homes,
-    pub(crate) reads_function_name: bool,
-    pub(crate) reads_function_length: bool,
-    pub(crate) throws_symbol: bool,
-    pub(crate) uses_global_this: bool,
-    pub(crate) reads_prototype: bool,
-    pub(crate) reads_to_string_tag: bool,
-    pub(super) reads_constructor: bool,
-    pub(super) mutates_dynamic: bool,
-    pub(super) shows_descriptors: bool,
-    pub(super) coerces_indexed_property: bool,
-    pub(super) assigns_object_to_dynamic: bool,
-    pub(super) tests_integrity: bool,
 }
 
 impl ProgramFlags {
-    pub(super) fn observes(&self, source: DynamicSource) -> bool {
-        (self.sources & (1u64 << source.index())) != 0
+    pub(crate) fn observes(&self, source: Observation) -> bool {
+        (self.sources & (1u32 << source.index())) != 0
     }
     pub(crate) fn sparse_arrays(&self) -> bool {
-        self.observes(DynamicSource::SparseArrays)
+        self.observes(Observation::SparseArrays)
     }
     pub(crate) fn error_views(&self) -> bool {
         self.homes.intersects(Homes::of(&[Home::ErrorPrototype]))
@@ -64,12 +50,98 @@ impl ProgramFlags {
         ]))
     }
     pub(in crate::engine) fn observes_integrity(&self) -> bool {
-        self.mutates_dynamic || self.shows_descriptors || self.tests_integrity
+        [
+            Observation::DynamicWrite,
+            Observation::Descriptors,
+            Observation::Integrity,
+        ]
+        .into_iter()
+        .any(|op| self.observes(op))
     }
 }
 
 impl Facts {
-    pub(super) fn new() -> Self {
+    pub(super) fn for_program(index: &ModuleIndex<'_>, sparse_arrays: bool) -> Self {
+        let mut facts = Facts::new();
+        if index.locations.is_empty() {
+            facts.alloc(Ty::VOID);
+        } else {
+            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
+        }
+        if sparse_arrays {
+            facts.observe(Observation::SparseArrays);
+        }
+        for class in index.classes.values().filter(|c| {
+            c.hierarchy
+                || c.declaration
+                    .fields
+                    .iter()
+                    .any(|field| field.key_expr.is_some())
+        }) {
+            if let Some(template) = class.identity_template() {
+                facts.dynamic.insert(template.index());
+            }
+            // The class reaches the homes of the built-in class it names. A parent that an
+            // expression gives is a value the solver evaluates, which reaches its homes there.
+            if let Some(name) = class.declaration.extends_name.as_deref() {
+                facts.flags.homes.insert(Homes::binding(name));
+            }
+        }
+        facts
+    }
+
+    pub(super) fn is_dynamic(&self, template: TemplateId) -> bool {
+        self.dynamic.contains(template.index())
+    }
+
+    pub(super) fn listen(&mut self, reader: InstanceId, fact: Fact) {
+        self.subscriptions.read(reader, fact);
+    }
+
+    pub(super) fn forget_retired(&mut self, live: &BitSet) {
+        self.subscriptions
+            .retain(|reader| live.contains(reader.index()));
+    }
+
+    pub(super) fn site(&self, caller: InstanceId) -> Option<crate::engine::types::ExprIdx> {
+        match self.subscriptions.current() {
+            Some((owner, site)) if owner == caller => site,
+            _ => None,
+        }
+    }
+
+    pub(super) fn acknowledge(&mut self, reader: InstanceId) {
+        self.pending.shift_remove(&reader);
+    }
+
+    pub(super) fn has_readers(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    pub(super) fn replay(&mut self) -> Option<Worklist> {
+        self.has_readers()
+            .then(|| std::mem::take(&mut self.pending))
+    }
+    pub(super) fn record_collapse(&mut self) {
+        self.subscriptions.set_dirty(true);
+    }
+    pub(super) fn begin_check(&mut self) -> usize {
+        self.subscriptions.set_dirty(false);
+        self.subscriptions.count()
+    }
+    pub(super) fn check(&mut self, observed: usize) -> Result<()> {
+        if self.subscriptions.count() != observed {
+            return Err(Diagnostic::internal(
+                "fixed-point check discovered a dependency",
+            ));
+        }
+        if self.subscriptions.set_dirty(false) || self.has_readers() {
+            return Err(Diagnostic::internal(
+                "fixed-point check changed a solver fact",
+            ));
+        }
+        Ok(())
+    }
+    fn new() -> Self {
         Self {
             // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
             // from dynamic values, as `JSON.parse` and string concatenation do.
@@ -85,7 +157,7 @@ impl Facts {
         }
     }
 
-    pub(super) fn has_source(&mut self, reader: InstanceId, source: DynamicSource) -> bool {
+    pub(super) fn observed(&mut self, reader: InstanceId, source: Observation) -> bool {
         self.subscriptions.read(reader, Fact::Source(source));
         self.flags.observes(source)
     }
@@ -132,8 +204,8 @@ impl Facts {
         self.published.all(&mut self.subscriptions, reader, test)
     }
 
-    pub(super) fn add_source(&mut self, source: DynamicSource) {
-        let mask = 1u64 << source.index();
+    pub(super) fn observe(&mut self, source: Observation) {
+        let mask = 1u32 << source.index();
         if (self.flags.sources & mask) != 0 {
             return;
         }
@@ -208,7 +280,7 @@ impl Facts {
     }
 
     pub(super) fn sync(&mut self, accesses: &[Access]) {
-        let reader = self.subscriptions.active.map(|(owner, _)| owner);
+        let reader = self.subscriptions.current().map(|(owner, _)| owner);
         for &access in accesses {
             match (access, reader) {
                 (Access::Read(ty), Some(reader)) => {
@@ -245,5 +317,20 @@ impl Index<LocId> for Facts {
 
     fn index(&self, loc: LocId) -> &Ty {
         &self.values[loc]
+    }
+}
+
+impl Solver<'_, '_> {
+    /// Nested expressions may use different owners and must restore the enclosing site on error.
+    pub(super) fn reading<T>(
+        &mut self,
+        reader: InstanceId,
+        site: Option<crate::engine::types::ExprIdx>,
+        evaluate: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.facts.subscriptions.enter(reader, site);
+        let result = evaluate(self);
+        self.facts.subscriptions.resume(previous);
+        result
     }
 }

@@ -1,6 +1,7 @@
 //! Value kinds and the ECMAScript conversions between typed MIR values.
 use super::*;
-use crate::engine::solve::Runtime;
+use crate::engine::Observation;
+use perry_input::services::Runtime;
 use perry_mir::join::Monotone;
 
 enum Primitive {
@@ -101,7 +102,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn primitive(&mut self, ctx: &mut Context, value: Value, hint: &str) -> Result<Primitive> {
-        if let Some(target) = self.runtime_target(crate::engine::solve::Runtime::ToPrimitive) {
+        if let Some(target) = self.runtime_target(perry_input::services::Runtime::ToPrimitive) {
             let hint = self.string(ctx, hint);
             if let Some(primitive) = self.call_instance(ctx, target, &[value, hint])? {
                 return Ok(Primitive::Guest(primitive));
@@ -149,7 +150,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let op = if locations.is_javascript(byte_offset)
             || asserted
-            || plans.expressions().declares_present_receiver(site)
+            || plans.declares_present_receiver(site)
             || locations.asserted_receiver(byte_offset)
         {
             UnwrapOp::new(ctx, value)
@@ -984,13 +985,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         mode: DisplayMode,
-        cases: &[crate::engine::solve::ExceptionDisplay],
+        cases: &[crate::engine::decisions::ExceptionDisplay],
         symbol: bool,
     ) -> Result<Value> {
         use crate::engine::types::Idx;
         let Some((case, rest)) = cases.split_first() else {
             if !self.signatures.solved.has_boxed_dispatcher()
-                && !(symbol && self.shapes.specialization.flags.throws_symbol)
+                && !(symbol
+                    && self
+                        .shapes
+                        .specialization
+                        .flags
+                        .observes(Observation::ThrownSymbol))
             {
                 return Ok(self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]));
             }

@@ -1,6 +1,6 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
-use crate::engine::solve::SiteResolution;
+use crate::engine::decisions::SiteResolution;
 use crate::lower::classes::StaticField;
 use perry_mir::Holder;
 
@@ -309,7 +309,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let packed = self.packed_values(ctx, &sources)?;
                 self.runtime_call(
                     ctx,
-                    crate::engine::solve::Runtime::Assign,
+                    perry_input::services::Runtime::Assign,
                     &[target, packed],
                 )?
                 .ok_or_else(|| internal!("missing runtime assign"))?
@@ -415,7 +415,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
             Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
-            expr if let Some((op, args)) = crate::engine::boundary::numeric_call(expr) => {
+            expr if let Some((op, args)) = perry_input::builtin::numeric_call(expr) => {
                 if matches!(args, Arguments::OneSpread(_)) {
                     let packed = self.pack_arguments(ctx, args)?;
                     return self.numeric_array(ctx, op, packed).map(Some);

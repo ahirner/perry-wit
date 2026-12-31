@@ -26,7 +26,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | [Function ids](function_ids.rs) | R2 | Each function id is given out once. | The passes request the ids. |
 | [Property edits](property.rs) | R3 | An edit wakes each reader whose answer it can change. A layout is replaced exactly if it cannot describe the object after the edit. | The solver classifies the writes of the program and the objects that they reach. |
 | [Operators](algebra.rs) | R2 | The result type admits what each pair of operands can yield after both become primitives. An object can become any primitive. The result is text only if the operator adds, and a bigint only if both operands can be one. | Lowering selects the operation that computes the value. |
-| [Variables](variables.rs) | R3 | All functions inside an activation find one location for a variable. Its type admits every value that any of them writes there. A read that no write precedes can [find `undefined`](fields.rs). | The solver states which writes precede a read. Each function is assumed to start inside an existing activation. |
+| [Variables](variables.rs) | R3 | A nested function and its enclosing activation agree on the declaring owner. With a fixed location per owner, a later read admits the earlier write after any number of type increases. | The solver supplies the capture chain, location mapping and order of reads and writes. |
 | [Loop variables](iterations.rs) | R2 | Each iteration of a `for` loop sees the values that ECMAScript prescribes. An iteration gives them a new location only where a function can tell the difference. | The source stage finds the captures and writes each step as statements. |
 | [Functions in blocks](scopes.rs) | R2 | A function in a block is also a `var` exactly if a `var` could replace it and no parameter has its name. | The source stage lists the declarations between the block and its function. |
 
@@ -49,7 +49,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | Decisions | Level | What is established | Where it stops |
 | --- | --- | --- | --- |
 | [Call effects](effects.rs) | R3 | A caller does everything that its callees do, in whatever order calls and writes arrive. A write to a parameter becomes one to the argument. Writes to objects that the callee created stay there. After 64 writes, a function records only unknown code and what its callers supply. | The solver supplies the calls and the writes of each body. Termination is not proved. |
-| [Subscriptions](subscriptions.rs) | R3 | After any history of reads and changes, each reader that is not pending has seen every fact as it is. A fact lists each reader once. | The solver announces each change and forgets what a reader saw before it runs again. |
+| [Subscriptions](subscriptions.rs) | R3 | Each fact lists a reader once. A reader outside the queue sees current facts after any sequence of reads, updates and restarts. Entering and resuming a nested reader preserve the lists and restore the saved site. | The driver announces each change, resets each restarted reader’s observations and resumes the matching site. |
 | [MIR facts](requirements.rs) | R3 | A changed fact queues the operations that depend on it. Each job waits once in the queue. [Demand](carriers.rs) grows by [least joins](../runtime/abi/src/join.rs). | MIR builds the dependencies. |
 | [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries. | The collector clears dead entries. |
 

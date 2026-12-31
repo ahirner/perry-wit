@@ -250,7 +250,7 @@ impl<'h> Solver<'h, '_> {
         }
         self.share_records();
         self.sync();
-        !self.facts.pending.is_empty()
+        self.facts.has_readers()
     }
 
     fn share_records(&mut self) {

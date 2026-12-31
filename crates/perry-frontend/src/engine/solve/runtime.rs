@@ -26,7 +26,7 @@ impl<'h> Solver<'h, '_> {
         function: Runtime,
         operands: &[(&Expr, Ty)],
     ) -> Result<()> {
-        let site = self.generated_site(caller);
+        let site = self.facts.site(caller);
         let target = self.resolve_runtime(caller, function, &Inputs::plain(operands))?;
         self.generated_calls.by_body[caller].insert((site, function), target);
         Ok(())
@@ -58,19 +58,19 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_property_calls(&mut self) -> Result<()> {
-        let boxed = self.facts.flags.observes(DynamicSource::BoxedCall);
-        if boxed && self.facts.flags.reads_prototype {
+        let boxed = self.facts.flags.observes(Observation::BoxedCall);
+        if boxed && self.facts.flags.observes(Observation::Prototype) {
             self.require_shared(Runtime::InstallObjectAccessors)?;
         }
         if boxed {
             self.require_shared(Runtime::OrdinaryGet)?;
         }
         let flags = &self.facts.flags;
-        let dynamic_view = flags.assigns_object_to_dynamic
+        let dynamic_view = flags.observes(Observation::DynamicObjectWrite)
             && flags
                 .homes
                 .intersects(Homes::of(&[Home::TypedArrayPrototype]));
-        if flags.coerces_indexed_property || dynamic_view {
+        if flags.observes(Observation::IndexedCoercion) || dynamic_view {
             let target = self.runtime_instance(Runtime::AssignIndexedProperty, None)?;
             self.generated_calls
                 .shared
@@ -78,7 +78,9 @@ impl<'h> Solver<'h, '_> {
         } else if boxed {
             self.require_shared(Runtime::AssignProperty)?;
         }
-        if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
+        if self.facts.flags.observes(Observation::Descriptors)
+            && self.facts.flags.observes(Observation::Prototype)
+        {
             // A descriptor of a built-in prototype's configurable data property shows the getter
             // and setter that `runtime.ts` makes before the built-ins are frozen.
             self.require_shared(Runtime::Overrides)?;
@@ -142,7 +144,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId) -> Result<()> {
-        if self.facts.has_source(caller, DynamicSource::BoxedCall) {
+        if self.facts.observed(caller, Observation::BoxedCall) {
             self.plan_runtime_call(caller, Runtime::CopyProperties, &[])?;
         }
         Ok(())
@@ -233,7 +235,7 @@ impl<'h> Solver<'h, '_> {
         }
         let view = self.types.kind(source).iterator_view();
         let sparse = matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
-            && self.facts.has_source(caller, DynamicSource::SparseArrays);
+            && self.facts.observed(caller, Observation::SparseArrays);
         let read = match self.types.layout(source) {
             Some(layout) if sparse => {
                 let layout = (self.types).map_layout(layout, |types, item| {
@@ -262,12 +264,8 @@ impl<'h> Solver<'h, '_> {
                 .any(|&arm| self.types.kind(arm).dynamic_view().is_some())
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self.reads_iterators(caller)
-                    || self
-                        .facts
-                        .has_source(caller, DynamicSource::CallableProperty)
-                    || self
-                        .facts
-                        .has_source(caller, DynamicSource::DynamicIterable)
+                    || self.facts.observed(caller, Observation::CallableProperty)
+                    || self.facts.observed(caller, Observation::DynamicIterable)
                     || self.protocol_write(caller, self.iterator_key))
         {
             self.plan_iteration(caller)?;
@@ -311,12 +309,11 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
-        self.facts
-            .has_source(caller, DynamicSource::CallableProperty)
+        self.facts.observed(caller, Observation::CallableProperty)
             || converts
                 && (self
                     .facts
-                    .has_source(caller, DynamicSource::PrototypeConversion)
+                    .observed(caller, Observation::PrototypeConversion)
                     || self.conversion_changed(caller))
     }
 
@@ -505,7 +502,7 @@ impl<'h> Solver<'h, '_> {
         }
         self.places_dynamic = true;
         if !self.boxed.is_empty() {
-            self.facts.add_source(DynamicSource::CallableProperty);
+            self.facts.observe(Observation::CallableProperty);
         }
         Ok(())
     }

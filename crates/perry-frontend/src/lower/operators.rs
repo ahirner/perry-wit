@@ -299,7 +299,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             if loose && scalar.is_none() && (boxed || left.is_none() || left != right) {
                 let equal = self
-                    .runtime_call(ctx, crate::engine::solve::Runtime::LooseEqual, &[lhs, rhs])?
+                    .runtime_call(ctx, perry_input::services::Runtime::LooseEqual, &[lhs, rhs])?
                     .ok_or_else(|| unsupported!("loose equality needs a guest conversion"))?;
                 return Ok(self.equality_result(ctx, kind, equal));
             }
@@ -536,7 +536,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// The truthiness of `expr`, as a branch condition.
     pub(super) fn condition(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        if let Some(crate::engine::solve::SiteResolution::Selected(arm)) =
+        if let Some(crate::engine::decisions::SiteResolution::Selected(arm)) =
             self.site(expr)?.resolution
             && let Some((effect, operand)) = crate::engine::iteration::selected_operand(expr, arm)
         {

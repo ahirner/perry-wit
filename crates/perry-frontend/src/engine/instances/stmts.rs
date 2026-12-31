@@ -30,13 +30,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     }
 
     pub(super) fn record_capture(&mut self, body: InstanceId, index: LocalIdx) {
-        let local = self.index.locals.rows[index];
+        let local = self.index.local(index);
         let cell = local.cell().then_some(local.id);
         if let Some((location, ty)) = self.local_value(CaptureOwner::Instance(body), index)
-            && !self.plans.variables.storage.contains_key(&location)
+            && !self.storage.contains_key(&location)
             && let Some(storage) = self.value_storage(ty, cell, local.flags)
         {
-            self.plans.variables.storage.insert(location, storage);
+            self.storage.insert(location, storage);
         }
     }
 
@@ -49,11 +49,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let Some((location, ty)) = self.local_value(CaptureOwner::Instance(body), index) else {
             perry_wit_diagnostics::bail_internal!(
                 "local {} has no location",
-                self.index.locals.rows[index].id
+                self.index.local(index).id
             );
         };
         let storage = self.binding_storage(body, index, binding, (location, ty))?;
-        self.plans.variables.storage.insert(location, storage);
+        self.storage.insert(location, storage);
         Ok(())
     }
 
@@ -64,7 +64,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         binding: Binding<'_>,
         (location, resolved): (LocId, Ty),
     ) -> Result<Storage> {
-        let local = self.index.locals.rows[index];
+        let local = self.index.local(index);
         let id = local.id;
         let inst = &self.solved.instances[inst_id];
         if let Binding::Parameter(param) = binding

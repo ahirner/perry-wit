@@ -119,11 +119,11 @@ impl<'h> ModuleIndex<'h> {
                         let (activation, guarded) = self.locals.declaration(*id, owner);
                         let local = self.ensure_local(*id, activation, ty, flags);
                         if guarded {
-                            self.locals.rows[local].sharing = Sharing::Guarded(
+                            self.locals[local].sharing = Sharing::Guarded(
                                 scan.types.intern_name(hir_compat::display_name(name)),
                             );
                         }
-                        self.locals.rows[local].role = iteration;
+                        self.locals[local].role = iteration;
                         scan.bindings
                             .slot(activation)
                             .push((local, Binding::Local(name)));
@@ -137,7 +137,7 @@ impl<'h> ModuleIndex<'h> {
                     } else {
                         // A generator reserves the slot in its outer activation. The
                         // lexical declaration in the resume state supplies its value.
-                        let binding = &mut self.locals.rows[local];
+                        let binding = &mut self.locals[local];
                         binding.initial = match init {
                             None => InitialValue::Undefined,
                             Some(Expr::Undefined) if *mutable && !lexical => {
@@ -165,7 +165,7 @@ impl<'h> ModuleIndex<'h> {
                         scan.globals.bind(*id, init);
                         self.scan_expr(scan, init, owner);
                         let defined = |id: LocalId| scan.defined_locals.contains(id as usize);
-                        let row = &mut self.locals.rows[local];
+                        let row = &mut self.locals[local];
                         if matches!(row.written, HirType::Any)
                             && !row.flags.is_explicit()
                             && !defined(*id)
@@ -250,7 +250,7 @@ impl<'h> ModuleIndex<'h> {
                     if let Expr::LocalGet(id) = discriminant
                         && let Some(local) = self.local_idx(*id)
                     {
-                        let local = &mut self.locals.rows[local];
+                        let local = &mut self.locals[local];
                         if local.owner == owner && local.flags.contains(LocalFlags::PARAM) {
                             local.flags.insert(LocalFlags::SWITCH_PARAMETER);
                         }
@@ -400,13 +400,13 @@ impl<'h> ModuleIndex<'h> {
         };
         if let Some(name) = name {
             let id = crate::shapes::TypeName::new(scan.ctx, name.into());
-            self.expressions.symbols.insert(site, id);
+            self.expressions.bind_name(site, id);
         }
         match expr {
             Expr::New { class_name, .. }
                 if let Some(&fields) = scan.literals.get(class_name.as_str()) =>
             {
-                self.expressions.literals.insert(site, fields);
+                self.expressions.object_literal(site, fields);
             }
             Expr::PropertyGet {
                 object,
@@ -444,8 +444,7 @@ impl<'h> ModuleIndex<'h> {
             | Expr::StaticMethodCall { byte_offset, .. } => {
                 if let Some((id, name, _)) = hir_compat::checked_local(expr) {
                     if let Some(local) = self.local_idx(id) {
-                        self.locals.rows[local].sharing =
-                            Sharing::Guarded(scan.types.intern_name(name));
+                        self.locals[local].sharing = Sharing::Guarded(scan.types.intern_name(name));
                     } else {
                         self.locals.reserve(id, TemplateId::INIT, true);
                     }
@@ -465,9 +464,7 @@ impl<'h> ModuleIndex<'h> {
             && class_name == "Promise"
             && !self.settlers.contains_key(&site)
         {
-            if let Some(ty) = type_args.first() {
-                self.expressions.settled.insert(site, ty);
-            }
+            self.expressions.declare_promise(site, type_args.first());
             let offset = *byte_offset;
             use perry_mir::SettleKind;
             let pair = [
@@ -503,7 +500,7 @@ impl<'h> ModuleIndex<'h> {
                 && let &[state, done, sent, executing, step, ..] = captures.as_slice()
                 && let Some(local) = self.local_idx(step) =>
             {
-                self.locals.rows[local].role = Some(crate::engine::iteration::Binding::Step);
+                self.locals[local].role = Some(crate::engine::iteration::Binding::Step);
                 self.scan_expr(scan, obj, owner);
                 if let Some(tid) = self.template_of_func(*func_id) {
                     let controls = [state, done, sent, executing];
@@ -647,9 +644,7 @@ impl<'h> ModuleIndex<'h> {
             && let Expr::LocalGet(id) = reference.object
             && let Some(local) = self.local_idx(*id)
         {
-            self.locals.rows[local]
-                .flags
-                .insert(LocalFlags::ELEMENT_WRITTEN);
+            self.locals[local].flags.insert(LocalFlags::ELEMENT_WRITTEN);
         }
         if let Some((id, kind)) = scan.decls.direct(scan.ctx, expr) {
             self.expressions
@@ -665,9 +660,9 @@ impl<'h> ModuleIndex<'h> {
         access: LocalAccess,
     ) {
         if let Some(local) = self.local_idx(id)
-            && self.locals.rows[local].owner == owner
+            && self.locals[local].owner == owner
         {
-            self.locals.rows[local].record_access(owner, access);
+            self.locals[local].record_access(owner, access);
         } else if owner != TemplateId::INIT {
             let forward = !scan.defined_locals.contains(id as usize);
             scan.external_uses.push((owner, id, access, forward));

@@ -9,11 +9,22 @@ use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
 #[derive(Default)]
 pub(crate) struct Locals<'h> {
-    pub(crate) rows: IdxVec<LocalIdx, LocalInfo<'h>>,
+    rows: IdxVec<LocalIdx, LocalInfo<'h>>,
     ids: Vec<LocalSlot>,
     elements: Vec<Element<'h>>,
 }
 
+impl<'h> std::ops::Index<LocalIdx> for Locals<'h> {
+    type Output = LocalInfo<'h>;
+    fn index(&self, id: LocalIdx) -> &Self::Output {
+        &self.rows[id]
+    }
+}
+impl std::ops::IndexMut<LocalIdx> for Locals<'_> {
+    fn index_mut(&mut self, id: LocalIdx) -> &mut Self::Output {
+        &mut self.rows[id]
+    }
+}
 #[derive(Clone, Copy, Default)]
 enum LocalSlot {
     #[default]
@@ -191,6 +202,16 @@ impl<'h> Locals<'h> {
             binding: *id,
             source,
         })
+    }
+
+    pub(crate) fn slots<T: Clone>(&self) -> IdxVec<LocalIdx, Option<T>> {
+        self.rows.filled(None)
+    }
+    pub(super) fn iter(&self) -> impl Iterator<Item = &LocalInfo<'h>> {
+        self.rows.iter()
+    }
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut LocalInfo<'h>> {
+        self.rows.as_mut_slice().iter_mut()
     }
 
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
@@ -609,7 +630,7 @@ impl<'h> ClassCaptures<'h> {
                     return true;
                 };
                 if let Some(local) = locals.index(alias) {
-                    locals.rows[local].role = Some(Binding::ClassCell(name));
+                    locals[local].role = Some(Binding::ClassCell(name));
                 }
                 false
             });

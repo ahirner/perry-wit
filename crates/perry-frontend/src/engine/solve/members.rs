@@ -123,7 +123,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         lidx: LocalIdx,
         read: Option<&Expr>,
     ) -> Result<Ty> {
-        let local = self.index.locals.rows[lidx];
+        let local = self.index.local(lidx);
         let id = local.id;
         if matches!(
             self.index.view(self.instances[s.inst].template).kind,
@@ -487,8 +487,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = reference;
         if let (Read, Named(property, _)) = (access, key) {
             // A built-in constructor's `prototype` reaches the homes of its instances only.
-            if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
-                self.facts.flags.reads_prototype = true;
+            if let Some(class) = perry_input::builtin::builtin_prototype(site) {
+                self.facts.observe(Observation::Prototype);
                 self.facts.reach(Homes::instance(class));
                 return Ok(Ty::DYNAMIC);
             }
@@ -664,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let homes = self.prototypes(self.types.kind(receiver));
         let missing = (homes.iter())
             .flat_map(|home| home.chain().iter().chain(&[Home::ObjectPrototype]))
-            .find(|&&home| crate::engine::boundary::lacks(home, property));
+            .find(|&&home| perry_input::builtin::lacks(home, property));
         match missing {
             Some(home)
                 if !self.may_be_object(receiver)

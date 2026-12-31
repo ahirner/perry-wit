@@ -19,7 +19,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.index.builtin(operand).is_none()
             && !hir_compat::global_receiver(operand)
         {
-            self.facts.flags.uses_global_this = true;
+            self.facts.observe(Observation::GlobalThis);
             self.eval_member(s, operand, reference)?
         } else {
             self.eval_expr(s, operand)?

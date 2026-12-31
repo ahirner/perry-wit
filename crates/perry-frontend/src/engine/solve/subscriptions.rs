@@ -6,11 +6,16 @@ use crate::engine::types::{ExprIdx, materialize};
 
 pub(super) type Worklist = indexmap::IndexSet<InstanceId, rustc_hash::FxBuildHasher>;
 
+type Active = Option<(InstanceId, Option<ExprIdx>)>;
+
+#[must_use]
+pub(super) struct Paused(Active);
+
 #[derive(Default)]
 pub(super) struct Subscriptions {
-    pub(super) active: Option<(InstanceId, Option<ExprIdx>)>,
+    active: Active,
     rows: [Vec<Dependency>; KINDS],
-    pub(super) changed: bool,
+    changed: bool,
 }
 
 struct Dependency {
@@ -27,6 +32,30 @@ fn unread() -> Dependency {
 }
 
 impl Subscriptions {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.context()))]
+    pub(super) fn current(&self) -> Active {
+        self.active
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(previous => ensures previous.saved(*old(self)), final(self).context() == Some((reader,site)), final(self).retains(*old(self))))]
+    pub(super) fn enter(&mut self, reader: InstanceId, site: Option<ExprIdx>) -> Paused {
+        let previous = Paused(self.active);
+        self.active = Some((reader, site));
+        previous
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures previous.saved(*final(self)), final(self).retains(*old(self))))]
+    pub(super) fn resume(&mut self, previous: Paused) {
+        self.active = previous.0;
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(previous => ensures previous == old(self).dirty(), final(self).dirty() == dirty, final(self).resumes(*old(self)), final(self).retains(*old(self))))]
+    pub(super) fn set_dirty(&mut self, dirty: bool) -> bool {
+        let previous = self.changed;
+        self.changed = dirty;
+        previous
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).subscribed(*final(self), reader, fact)))]
     pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) {
         let (kind, id) = fact.key();

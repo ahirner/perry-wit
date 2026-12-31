@@ -18,7 +18,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn declared_in(&mut self, arguments: &Arguments<'h>, local: LocalIdx) -> Ty {
-        let row = self.index.locals.rows[local];
+        let row = self.index.local(local);
         if !row.annotated() {
             return self.interpret(arguments, Ty::OPEN, row.written);
         }
@@ -98,7 +98,7 @@ impl<'h> Solver<'h, '_> {
 
     fn annotated_type(&mut self, body: InstanceId, expr: &Expr) -> Option<Ty> {
         if let Expr::LocalGet(id) = expr {
-            let row = self.index.locals.rows[self.index.local_idx(*id)?];
+            let row = self.index.local(self.index.local_idx(*id)?);
             return match row.source {
                 Some(source) => self.annotated_type(body, source),
                 None if self.names_no_layout(row.written, 0) => None,
@@ -137,7 +137,7 @@ impl<'h> Solver<'h, '_> {
                 if let Some(slot) = self.local_location(body, local)
                     && self.types.is_unsettled(self.held(slot))
                 {
-                    let written = self.index.locals.rows[local].written;
+                    let written = self.index.local(local).written;
                     declared.insert(slot, self.written(body, written));
                 }
             }

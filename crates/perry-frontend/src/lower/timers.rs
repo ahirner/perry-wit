@@ -1,6 +1,6 @@
 //! Timer allocation, cancellation, and asynchronous callback execution.
 use super::*;
-use crate::engine::{TimerSchedule, solve::CallTarget};
+use crate::engine::{TimerSchedule, decisions::CallTarget};
 use crate::lower::calls::CallArguments::Values;
 
 impl<'s> FunctionBuilder<'s, '_> {

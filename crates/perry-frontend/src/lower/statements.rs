@@ -180,7 +180,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.initialize_cell(ctx, local)?;
                 }
             }
-            Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
+            Stmt::Expr(expr) if perry_input::builtin::inert(expr) => {}
             Stmt::Expr(expr) => {
                 if self.effect(ctx, expr)?.is_some() {
                     self.implicit_return(ctx);
@@ -211,7 +211,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 self.frame.owner,
                                 None,
                                 plans.expressions().index(expr),
-                                crate::engine::solve::Runtime::AssimilateThenable,
+                                perry_input::services::Runtime::AssimilateThenable,
                             );
                             let value =
                                 self.expression_with(ctx, expr, Some(result.expected_type(ctx)))?;
@@ -679,7 +679,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } if !resolution.is_some_and(|site| site.requires_member_read()) => {
                 // Reading a built-in global has no effect.
                 if hir_compat::class_receiver(object).is_none()
-                    && !crate::engine::boundary::inert(object)
+                    && !perry_input::builtin::inert(object)
                 {
                     let receiver = self.expression(ctx, object)?;
                     self.receiver(ctx, expr, receiver, *byte_offset)?;

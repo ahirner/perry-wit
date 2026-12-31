@@ -16,13 +16,6 @@ pub(super) struct Heap<'h> {
 }
 
 impl Property {
-    pub(in crate::engine) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
-        match expr.known_symbol() {
-            Some(name) => Self::Symbol(types.intern_name(&name)),
-            None => Self::AnySymbol,
-        }
-    }
-
     pub(super) fn computed(types: &mut TypeTable, ctx: &Context, ty: Ty) -> Option<Self> {
         match types.kind(ty) {
             TyKind::Bottom => None,
@@ -153,7 +146,7 @@ impl<'h> Solver<'h, '_> {
             Change::Value => value,
             Change::Absent => {
                 if self.type_may_be_array(object) && key.overlaps(Property::Element, self.types) {
-                    self.facts.add_source(DynamicSource::SparseArrays);
+                    self.facts.observe(Observation::SparseArrays);
                 }
                 Ty::VOID
             }
@@ -216,7 +209,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn is_exposed(&mut self, reader: InstanceId, object: Ty) -> bool {
-        self.facts.subscriptions.read(reader, Fact::Edits(object));
+        self.facts.listen(reader, Fact::Edits(object));
         (self.heap.objects.get(&object)).is_some_and(|history| history.exposed)
     }
 

@@ -102,7 +102,7 @@ impl<'h> Solver<'h, '_> {
         let Some(local) = self.index.local_idx(id) else {
             return Place::Dynamic;
         };
-        let row = &self.index.locals.rows[local];
+        let row = &self.index.local(local);
         if row.reassigned() || row.owner != template {
             return Place::Dynamic;
         }
@@ -441,7 +441,7 @@ impl<'h> Solver<'h, '_> {
     fn spelled_number(&self, expr: &'h Expr) -> Option<f64> {
         let initializer = match expr {
             Expr::LocalGet(id) => (self.index.local_idx(*id))
-                .filter(|&local| !self.index.locals.rows[local].reassigned())
+                .filter(|&local| !self.index.local(local).reassigned())
                 .and_then(|local| self.heap.initializers.get(&local).copied()),
             _ => None,
         };
@@ -629,8 +629,8 @@ impl<'h> Solver<'h, '_> {
         let receiver = self.operand(object);
         let prototype = key.name() == Some("__proto__") && !self.runs_natively(owner);
         if prototype {
-            self.facts.flags.reads_prototype = true;
-            self.facts.add_source(DynamicSource::BoxedCall);
+            self.facts.observe(Observation::Prototype);
+            self.facts.observe(Observation::BoxedCall);
         }
         let value = match access {
             hir_compat::Access::Read => None,

@@ -222,7 +222,9 @@ impl Collection {
 }
 
 mod form;
-pub(crate) use form::{Callee, INITIAL_KINDS, Layout, ScalarEquality, TyKind, scalar_equality};
+pub(crate) use form::{
+    Callee, INITIAL_KINDS, Layout, Property, ScalarEquality, TyKind, scalar_equality,
+};
 
 impl From<Layout> for TyKind {
     fn from(layout: Layout) -> Self {

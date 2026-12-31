@@ -30,7 +30,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn job_of(&self, site: Option<ExprIdx>) -> When {
-        if site.is_none() || self.guards.suspended {
+        if site.is_none() || self.guards.suspended() {
             When::InLaterJob
         } else {
             When::BeforeReturn
@@ -45,7 +45,7 @@ impl<'h> Solver<'h, '_> {
         for (_, row) in self.writes.range(sites) {
             writes.extend(row.own.iter().copied());
             for call in &row.calls {
-                (self.facts.subscriptions).read(inst, Fact::Effects(call.callee));
+                self.facts.listen(inst, Fact::Effects(call.callee));
                 let effects = self.effects.all(call.callee).iter();
                 let before_return = effects.filter(|(_, when)| *when == When::BeforeReturn);
                 let imported = before_return.filter_map(|&effect| call.import(effect));
@@ -80,7 +80,7 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         let (start, end) = (sites.start, sites.end);
-        self.facts.subscriptions.read(inst, Fact::Writes(inst));
+        self.facts.listen(inst, Fact::Writes(inst));
         self.invalidate_at(inst, (inst, Some(start))..(inst, Some(end)));
     }
 
@@ -90,7 +90,7 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
             Expr::StaticFieldSet { .. } => match self.index.expressions.static_field(expr) {
                 Some((local, _)) => {
-                    let id = self.index.locals.rows[local].id;
+                    let id = self.index.local(local).id;
                     self.guards.mark_assigned(id);
                     Some(Write::Local(id))
                 }
@@ -99,7 +99,9 @@ impl<'h> Solver<'h, '_> {
             Expr::Await(..) => Some(Write::Reentry),
             _ => None,
         };
-        self.guards.suspended |= matches!(expr, Expr::Await(..));
+        if matches!(expr, Expr::Await(..)) {
+            self.guards.suspend();
+        }
         if let Some(write) = write {
             self.record_write((inst, Some(site)), write);
         }

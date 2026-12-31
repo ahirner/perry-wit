@@ -53,16 +53,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.collapsed_closures.insert(tid.index()) {
             return;
         }
-        self.facts.subscriptions.changed = true;
+        self.facts.record_collapse();
         for &lidx in self.index.template_captures(tid) {
-            let local = self.index.locals.rows[lidx];
+            let local = self.index.local(lidx);
             let cloc =
                 *self.collapsed_locals[lidx].get_or_insert_with(|| self.facts.alloc(Ty::BOTTOM));
             for (id, inst) in self.instances.iter_enumerated() {
                 if inst.template == local.owner
                     && !self.inst_superseded.contains(id.index())
-                    && let Some(loc) =
-                        CaptureOwner::Instance(id).location(&self.instances, local, Some(cloc))
+                    && let Some(loc) = location(
+                        CaptureOwner::Instance(id),
+                        &self.instances,
+                        local,
+                        Some(cloc),
+                    )
                 {
                     self.facts.write(self.types, cloc, self.held(loc));
                 }
@@ -83,10 +87,12 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn escape_thrown(&mut self, thrown: Ty) {
         for alternative in self.types.alternatives(thrown).to_vec() {
-            self.facts.flags.throws_symbol |= matches!(
+            if matches!(
                 self.types.kind(alternative),
                 TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-            );
+            ) {
+                self.facts.observe(Observation::ThrownSymbol);
+            }
             if !self.native_error(alternative) {
                 self.make_dynamic(alternative);
             }
@@ -96,8 +102,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
         for id in self.types.func_members(ty) {
             self.facts
-                .subscriptions
-                .read(reader, Fact::Flag(Flag::Escape(id.template)));
+                .listen(reader, Fact::Flag(Flag::Escape(id.template)));
         }
     }
 
@@ -210,15 +215,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | TyKind::WitCarrier(_)
             | TyKind::Variant(_)
             | TyKind::Layout(Layout::Function(Callee::Declared { .. })) => return,
-            TyKind::String | TyKind::Literal(_) => {
-                debug_assert!(
-                    self.facts
-                        .flags
-                        .homes
-                        .intersects(Homes::of(&[Home::StringPrototype]))
-                );
-                return;
-            }
+            TyKind::String | TyKind::Literal(_) => return,
             TyKind::Boolean | TyKind::BooleanLiteral(_) => {
                 self.facts.reach(Homes::of(&[Home::BooleanPrototype]));
                 return;
@@ -312,7 +309,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(parent) = parent {
                             pending.push(self.class_insts[parent].ty);
                         }
-                        if self.facts.flags.reads_constructor && self.facts.flags.mutates_dynamic {
+                        if self.facts.flags.observes(Observation::Constructor)
+                            && self.facts.flags.observes(Observation::DynamicWrite)
+                        {
                             self.facts.escape_constructor(self.index, class);
                         }
                         self.index.class(class).identity_template()
@@ -327,7 +326,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if converts {
-            self.facts.add_source(DynamicSource::PrototypeConversion);
+            self.facts.observe(Observation::PrototypeConversion);
         }
         if fixed {
             self.dynamic_types.insert(ty.index());
@@ -393,7 +392,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) -> Result<()> {
-        self.facts.flags.uses_global_this = true;
+        self.facts.observe(Observation::GlobalThis);
         self.facts.reach(Homes::binding(name));
         if let Some(template) = self.index.builtin_at(Homes::of(&[Home::Global]), name) {
             self.boxed_arm(template.uncaptured(), reader)?;
@@ -430,7 +429,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.runs_natively(s.inst) {
             return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC));
         }
-        self.facts.flags.uses_global_this = true;
+        self.facts.observe(Observation::GlobalThis);
         let key = match key {
             hir_compat::MemberKey::Named(name, _) => self.types.literal(self.ctx, name),
             hir_compat::MemberKey::Computed(Expr::String(name), _) => {

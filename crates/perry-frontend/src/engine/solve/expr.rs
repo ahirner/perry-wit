@@ -237,30 +237,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         consume: impl FnOnce(&mut Self, Ty) -> Result<Ty>,
     ) -> Result<Ty> {
         let site = self.index.expressions.index(expr);
-        let previous_site = (self.facts.subscriptions.active).replace((s.inst, site));
-        if let Some(site) = site
-            && let Some(entry) = self.inst_sites[s.inst].get_mut(&site)
-        {
-            entry.narrowed = None;
-            if matches!(expr, Expr::LocalGet(_))
-                && matches!(entry.resolution, Some(SiteResolution::Literal(_)))
+        let result = self.reading(s.inst, site, |solver| {
+            if let Some(site) = site
+                && let Some(entry) = solver.inst_sites[s.inst].get_mut(&site)
             {
-                entry.resolution = None;
+                entry.narrowed = None;
+                if matches!(expr, Expr::LocalGet(_))
+                    && matches!(entry.resolution, Some(SiteResolution::Literal(_)))
+                {
+                    entry.resolution = None;
+                }
             }
-        }
-        let previous = s.current_span;
-        s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr, expected).and_then(|ty| {
-            let ty = self.created(s.inst, expr, ty);
-            if self.is_boxed(ty) {
-                self.make_dynamic(ty);
-            }
-            let value = self.complete_value(s.inst, expr, ty);
-            self.record_function(s.inst, expr, value);
-            consume(self, value)
+            let previous = s.current_span;
+            s.current_span = solver.hir.locations.expression_span(expr).or(previous);
+            let result = solver.eval_value(s, expr, expected).and_then(|ty| {
+                let ty = solver.created(s.inst, expr, ty);
+                if solver.is_boxed(ty) {
+                    solver.make_dynamic(ty);
+                }
+                let value = solver.complete_value(s.inst, expr, ty);
+                solver.record_function(s.inst, expr, value);
+                consume(solver, value)
+            });
+            s.current_span = previous;
+            result
         });
-        s.current_span = previous;
-        self.facts.subscriptions.active = previous_site;
         if let Some(site) = site {
             self.finish_writes(s.inst, site, expr);
         }
@@ -319,8 +320,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn explicit_local(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
-        (self.index.locals.rows[local].flags.is_explicit())
-            .then(|| self.declared_local(inst, local))
+        (self.index.local(local).flags.is_explicit()).then(|| self.declared_local(inst, local))
     }
 
     fn store_local(
@@ -333,7 +333,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(existing) = self.read_local_value(s.inst, lidx) else {
             return Ok(());
         };
-        let local = &self.index.locals.rows[lidx];
+        let local = &self.index.local(lidx);
         if local.declared_dynamic() {
             // An `any` or `unknown` binding keeps its first value's type until a
             // write of another type makes it hold dynamic values.
@@ -397,7 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if hir_compat::global_receiver(expr) {
             if !matches!(expr, Expr::GlobalGet(0)) {
-                self.facts.flags.uses_global_this = true;
+                self.facts.observe(Observation::GlobalThis);
             }
             return Ok(Ty::DYNAMIC);
         }
@@ -562,7 +562,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         match expr {
             Expr::WellKnownSymbol("toStringTag") => {
-                self.facts.flags.reads_to_string_tag = true;
+                self.facts.observe(Observation::ToStringTag);
                 Ok(Ty::SYMBOL)
             }
             Expr::LocalGet(id) => {
@@ -622,7 +622,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(step) = self.index.template_of_func(*func_id)
                 {
                     for &local in self.index.template_captures(step) {
-                        let info = self.index.locals.rows[local];
+                        let info = self.index.local(local);
                         if info.owner == self.instances[s.inst].template
                             && info.untyped()
                             && info.rebinding == Rebinding::External
@@ -981,7 +981,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.convert_to_primitive(s.inst, ty)?;
                     }
                 }
-                self.facts.flags.reads_prototype = true;
+                self.facts.observe(Observation::Prototype);
                 if let SuperAccess::Set(_) = member.access {
                     self.demand_runtime(s.inst, Runtime::SetSuper)?;
                 }

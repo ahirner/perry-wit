@@ -1,9 +1,9 @@
 //! Built-in globals and methods of primitive values: `Math`, `JSON`, errors, strings,
 //! bytes, text coding and `console`.
 use super::*;
-use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::builtins::GeneratorRequest;
 use crate::engine::types::GeneratorKind;
+use perry_input::builtin::{BoxedBuiltin, Builtin};
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// Construct an Error with a supported scalar or reference cause.
@@ -55,7 +55,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self
                 .runtime_call(
                     ctx,
-                    crate::engine::solve::Runtime::OrdinaryInstanceOf,
+                    perry_input::services::Runtime::OrdinaryInstanceOf,
                     &[value, class],
                 )?
                 .ok_or_else(|| internal!("missing instanceof runtime"));

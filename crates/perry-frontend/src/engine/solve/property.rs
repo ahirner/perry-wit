@@ -5,19 +5,7 @@ use super::{
 };
 use crate::engine::types::{Layout, NameId, Ty, TypeTable, materialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(in crate::engine) enum Property {
-    Field(NameId),
-    Argument(u32),
-    Symbol(NameId),
-    AnySymbol,
-    Item(u32),
-    Element,
-    Text,
-    Any,
-    Entry(u32),
-}
+pub(super) use crate::engine::types::Property;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]

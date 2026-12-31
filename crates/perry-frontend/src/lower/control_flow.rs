@@ -1,6 +1,6 @@
 //! Structured source control flow expressed as ordinary typed MIR blocks.
 use super::*;
-use crate::engine::solve::IteratorTargets;
+use crate::engine::decisions::IteratorTargets;
 use crate::lower::collections::LiveCursor;
 
 mod traversal;

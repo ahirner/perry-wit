@@ -1,6 +1,6 @@
 //! Native record construction and projection.
 use super::*;
-use crate::engine::solve::SiteResolution;
+use crate::engine::decisions::SiteResolution;
 use crate::engine::types::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, InstanceId, TemplateId};
 

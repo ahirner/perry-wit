@@ -1,11 +1,12 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{
-    CallTarget, FunctionTarget, HelperId, MemberCall, Runtime, SiteEntry, SiteResolution, SuperPlan,
+use crate::engine::decisions::{
+    CallTarget, FunctionTarget, HelperId, MemberCall, SiteEntry, SiteResolution, SuperPlan,
 };
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
+use perry_input::services::Runtime;
 
 impl<'s> FunctionBuilder<'s, '_> {
     fn regex_text(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<Value> {
@@ -199,7 +200,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return self.dynamic_value(ctx, pattern.input).map(Some);
         }
-        if let Some(class) = crate::engine::boundary::builtin_prototype(expr) {
+        if let Some(class) = perry_input::builtin::builtin_prototype(expr) {
             let name = self.string(ctx, class);
             return Ok(Some(self.intrinsic(
                 ctx,
@@ -598,7 +599,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(storage, init), Expr::Call { args, .. }) => {
-                use crate::engine::solve::{CollectionInit, CollectionStorage};
+                use crate::engine::decisions::{CollectionInit, CollectionStorage};
                 use crate::source::CollectionKind;
                 let out = match storage {
                     CollectionStorage::Weak(kind) => self.intrinsic(

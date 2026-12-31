@@ -1,7 +1,8 @@
 //! User-defined class construction, field initialization, methods, accessors, and inheritance.
 use super::*;
-use crate::engine::solve::Runtime;
+use crate::engine::Observation;
 use crate::source::{ClassHome, MemberKind, NamedMember};
+use perry_input::services::Runtime;
 use perry_mir::{
     PrivateAccess,
     property_flags::{PRIVATE, READ_ONLY},
@@ -115,20 +116,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(id) => {
                 StaticField::Class(&self.shapes.specialization.bodies.classes[id], definition)
             }
-            None => StaticField::Local(plans.locals.rows[local].id),
+            None => StaticField::Local(plans.locals[local].id),
         })
     }
 
     pub(super) fn invoke_static_callee(
         &mut self,
         ctx: &mut Context,
-        target: crate::engine::solve::CallTarget,
+        target: crate::engine::decisions::CallTarget,
         call: crate::source::SourceCall<'s>,
         args: crate::lower::calls::CallArguments<'s, '_>,
     ) -> Result<Option<Value>> {
         if matches!(
             target.callee(),
-            Some(crate::engine::solve::FunctionTarget::Boxed)
+            Some(crate::engine::decisions::FunctionTarget::Boxed)
         ) && let Some(id) = self.shapes.symbol(call.site).and_then(|s| s.reflective)
             && let crate::source::Callee::Static { method, .. } = call.callee
         {
@@ -580,7 +581,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.json_get(ctx, class, "prototype")
         };
         let func = self.new_function(ctx, member.arm, env, 0, None)?;
-        if self.shapes.specialization.flags.reads_function_name {
+        if self
+            .shapes
+            .specialization
+            .flags
+            .observes(Observation::FunctionName)
+        {
             let prefix = match member.kind {
                 MemberKind::Method => 0,
                 MemberKind::Getter => 1,

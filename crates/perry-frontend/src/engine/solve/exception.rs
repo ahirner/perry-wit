@@ -1,8 +1,5 @@
 //! Transport and conversion of the exceptional values reaching a solved use.
 use super::*;
-use crate::engine::types::ExceptionSpan;
-
-pub(crate) type ExceptionDisplays = Pool<ExceptionSpan, ExceptionDisplay>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PayloadUse {
@@ -51,12 +48,8 @@ impl<'h> Solver<'h, '_> {
             return None;
         }
         let receiver = self.settled(reason);
-        self.facts
-            .subscriptions
-            .read(reader, Fact::Exception(Ty::OPEN));
-        self.facts
-            .subscriptions
-            .read(reader, Fact::Exception(receiver));
+        self.facts.listen(reader, Fact::Exception(Ty::OPEN));
+        self.facts.listen(reader, Fact::Exception(receiver));
         let eligible = self.types.kind(receiver).thrown_as_is()
             && (self.types.closed_record(receiver)).is_none_or(|props| {
                 self.types.object_slice(props).iter().all(|field| {
@@ -98,14 +91,10 @@ impl<'h> Solver<'h, '_> {
             self.observe_exception(reasons);
         }
         let mut cases = Vec::new();
-        self.facts
-            .subscriptions
-            .read(s.inst, Fact::Exception(Ty::OPEN));
+        self.facts.listen(s.inst, Fact::Exception(Ty::OPEN));
         for ty in self.types.alternatives(reasons).to_vec() {
             let receiver = self.settled(ty);
-            self.facts
-                .subscriptions
-                .read(s.inst, Fact::Exception(receiver));
+            self.facts.listen(s.inst, Fact::Exception(receiver));
             if self.payload_uses.contains_key(&Ty::OPEN)
                 || self.payload_uses.get(&receiver) != Some(&PayloadUse::Native)
             {

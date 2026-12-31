@@ -1,6 +1,6 @@
 //! Guest promise creation and settlement.
 use super::*;
-use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, Settler};
+use crate::engine::decisions::{CallTarget, FunctionTarget, FunctionValue, Settler};
 use crate::engine::statics::Settlement;
 use crate::lower::calls::CallArguments::Values;
 
@@ -103,7 +103,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         promise: crate::engine::types::Ty,
-        executor: crate::engine::solve::PromiseExecutor,
+        executor: crate::engine::decisions::PromiseExecutor,
         args: &'s [Expr],
     ) -> Result<Value> {
         let handles = executor.handles;

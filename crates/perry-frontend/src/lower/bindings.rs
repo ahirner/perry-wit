@@ -22,7 +22,7 @@ impl<'s> Bindings<'s> {
     pub(super) fn new(locals: &'s crate::engine::iteration::Locals<'s>) -> Self {
         Self {
             locals,
-            values: locals.rows.filled(None),
+            values: locals.slots(),
             saved: Vec::new(),
         }
     }

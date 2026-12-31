@@ -20,7 +20,7 @@ pub(crate) struct InstanceClass<'s> {
     pub(crate) declaration: &'s Class,
     pub(crate) name: String,
     pub(crate) fields: Vec<(&'s perry_hir::ir::ClassField, crate::engine::types::Ty)>,
-    pub(crate) mode: crate::engine::solve::ClassMode,
+    pub(crate) mode: crate::engine::decisions::ClassMode,
     pub(crate) per_evaluation: bool,
     /// A presence-only read installs the member without constructing its function.
     pub(crate) members: Vec<(

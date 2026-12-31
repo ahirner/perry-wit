@@ -1,8 +1,22 @@
 use super::{
-    CasesId, ClassInstId, Collection, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId,
+    CasesId, ClassInstId, Collection, FuncIdentity, NameId, ObjectId, PropertiesId, Ty, TypeListId,
 };
 use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::{BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) enum Property {
+    Field(NameId),
+    Argument(u32),
+    Symbol(NameId),
+    AnySymbol,
+    Item(u32),
+    Element,
+    Text,
+    Any,
+    Entry(u32),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScalarEquality {
