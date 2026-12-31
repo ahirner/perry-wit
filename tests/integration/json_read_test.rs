@@ -261,18 +261,26 @@ function nullable(s:string) {
 }
 function mark(_first:unknown, next:any, ...tail:unknown[]) {if(next)next.n=1;}
 export function tuples() {
- const tuple:[number,string|undefined]=JSON.parse('[1]');
+ try { const short:[number,string|undefined]=JSON.parse('[1]'); return short.length+20; }
+ catch(error) { if(!(error instanceof TypeError))return 20; }
+ try { const long:[number]=JSON.parse('[1,2]'); return long.length+21; }
+ catch(error) { if(!(error instanceof TypeError))return 21; }
+ const tuple:[number,string?]=JSON.parse('[1]');
  const target={n:0};
  mark(...tuple,target);
  if(!nullable('{"row":[1,null]}'))return 17;
- try { nullable('{"row":[1],"next":{"row":["bad"]}}');return 18; }
+ try { nullable('{"row":[1,null],"next":{"row":["bad",null]}}');return 18; }
  catch(error) { if(!(error instanceof TypeError))return 19; }
  if(target.n!==1 || count(...tuple)!==1 || tuple.length!==1 || 1 in tuple || JSON.stringify(tuple)!=='[1]')return 1;
  tuple[1]='added';
  if(count(...tuple)!==2 || JSON.stringify(tuple)!=='[1,"added"]')return 2;
- const extra:[number]=JSON.parse('[1,{"2":2,"1":1},-0]');
+ const extra:[number,...unknown[]]=JSON.parse('[1,{"2":2,"1":1},-0]');
  if(count(...extra)!==3 || extra.length!==3 || JSON.stringify(extra)!=='[1,{"1":1,"2":2},0]')return 3;
- const copied = JSON.parse<[number]>(JSON.stringify(extra));
+ const copied = JSON.parse<[number,...unknown[]]>(JSON.stringify(extra));
+ const words:[number,...string[]]=JSON.parse('[1,"a","b"]');
+ if(count(...words)!==3 || words[2]!=="b")return 22;
+ try { const invalid:[number,...string[]]=JSON.parse('[1,"a",2]'); return invalid.length+23; }
+ catch(error) { if(!(error instanceof TypeError))return 23; }
  if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
  const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');
  if(JSON.stringify(result)!=='{"tag":"ok","val":7,"extra":true}')return 4;
@@ -281,7 +289,7 @@ export function tuples() {
  const pair:[number,number|undefined]=[1,2];
  delete pair[1];
  if(pair.length!==2 || 1 in pair || count(...pair)!==2 || JSON.stringify(pair)!=='[1,null]')return 11;
- try { const invalid:[number,string|undefined]=JSON.parse('["x"]'); return 12; }
+ try { const invalid:[number,string?]=JSON.parse('["x"]'); return 12; }
  catch(error) { if(!(error instanceof TypeError))return 13; }
  const rows:[string, number][]=JSON.parse('[["a",1],["b",2]]');
  if(rows.map(r=>r.join("=")).join("&")!=="a=1&b=2")return 14;
@@ -839,9 +847,9 @@ export function retained() {
  const numeric:Choice = JSON.parse('{"tag":"ok","val":{"n":1},"2":2,"1":1,"extra":7}');
  const numericBox:Box = {value:numeric};
  if(JSON.stringify(Object.keys(numericBox.value))!=='["1","2","tag","val","extra"]') return 5;
- const tuple:[number] = JSON.parse('[1,2,3]');
+ const tuple:[number,...number[]] = JSON.parse('[1,2,3]');
  const graph = JSON.parse('[1,2,3]');
- const decoded:[number] = graph;
+ const decoded:[number,...number[]] = graph;
  for(const value of [tuple,decoded]) {
    let keys = "";
    const text = JSON.stringify(value,(key,item) => {
