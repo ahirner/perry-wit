@@ -603,14 +603,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (false, true) => (wanted, ty),
             _ => return Ok(None),
         };
-        let Some(tag) = perry_mir::value_tag(ctx, other) else {
-            return Ok(None);
-        };
-        let payload = perry_mir::VariantType::of(ctx, union)
-            .to_diag(ctx)?
-            .case(tag)
-            .flatten();
-        let Some(payload) = payload else {
+        let Some((tag, payload)) = perry_mir::union_member(ctx, union, other) else {
             return Ok(None);
         };
         if union == ty {

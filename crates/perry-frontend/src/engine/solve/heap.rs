@@ -280,15 +280,55 @@ impl<'h> Solver<'h, '_> {
         self.every_edit(reader, object, shown).then_some(fields)
     }
 
-    pub(super) fn note_parsed(&mut self, ty: Ty) {
-        let mut parts = Vec::new();
-        self.types.holds(ty, &mut |types, ty| {
-            parts.extend(matches!(types.kind(ty), TyKind::Layout(Layout::Record(_))).then_some(ty));
+    pub(super) fn note_parsed(&mut self, ty: Ty, input: &Expr) {
+        let mut positions = Vec::new();
+        let mut records = Vec::new();
+        self.types.holds(ty, &mut |types, item| {
+            match types.layout(item) {
+                Some(Layout::Record(_)) => records.push(item),
+                Some(Layout::Tuple(_)) => positions.push(item),
+                _ => {}
+            }
             false
         });
-        for part in parts {
-            self.note_edit(part, (Change::Undeclared, Property::Any));
+        let edit = (Change::Undeclared, Property::Any);
+        for item in records {
+            self.note_edit(item, edit);
         }
+        if positions.is_empty()
+            || matches!(input, Expr::String(text)
+            if serde_json::from_str(text).is_ok_and(|value| self.exact_widths(ty, &value)))
+        {
+            return;
+        }
+        let needs = property::Needs::of(Reach::Named, edit, self.types);
+        for item in positions {
+            let array = self.reshape(item, needs);
+            self.push_element(array, Ty::DYNAMIC);
+            self.note_edit(item, edit);
+        }
+    }
+
+    fn exact_widths(&self, ty: Ty, value: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        self.types
+            .alternatives(ty)
+            .iter()
+            .all(|&arm| match (self.types.layout(arm), value) {
+                (Some(Layout::Tuple(slots)), Value::Array(values)) => {
+                    let items = self.types.ty_slice(slots);
+                    perry_mir::sequence::fixed(items.len(), Some(values.len()))
+                        && values
+                            .iter()
+                            .zip(items)
+                            .all(|(v, &slot)| self.exact_widths(slot, v))
+                }
+                (Some(Layout::Array(item)), Value::Array(values)) => {
+                    values.iter().all(|v| self.exact_widths(item, v))
+                }
+                (None, _) | (_, Value::Null) => true,
+                _ => false,
+            })
     }
 
     fn every_edit(&mut self, reader: InstanceId, object: Ty, test: impl Fn(Edit) -> bool) -> bool {

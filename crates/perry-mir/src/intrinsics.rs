@@ -9,7 +9,7 @@ use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, Type
 use crate::types::{ArrayType, JsonType, OptionalType};
 use perry_abi::layout::{ElementKind, numeric::Integer, range::Operator};
 use pliron::{
-    builtin::types::IntegerType,
+    builtin::{attributes::TypeAttr, op_interfaces::OneResultInterface, types::IntegerType},
     common_traits::Verify,
     context::{Context, Ptr},
     derive::pliron_attr,
@@ -519,13 +519,34 @@ op_schema! {
     /// Validate and construct the declared schema directly from text or an immutable JSON graph.
     pub JsonDecodeOp(source) -> infallible;
     name = "perry.json_decode";
-    constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
-    result(ctx, source: Value): impl OutputContract = Accepts(move |ctx: &Context, ty| {
-        if Ty::String.matches(ctx, source.get_type(ctx)) { crate::JsonSchema::supports_cursor(ctx, ty) }
-        else { crate::JsonSchema::supports_descriptor(ctx, ty) }
+    format = "$0 ` : ` type($0) opt_attr($perry_schema, $TypeAttr, label($schema))";
+    attributes = (perry_schema: TypeAttr);
+    constructors { create(source: Value, storage: TypeHandle) => explicit(storage); }
+    prepare(this) { let schema = this.schema(ctx); }
+    result(ctx, source: Value, schema: TypeHandle): impl OutputContract = Accepts(move |ctx: &Context, storage| {
+        crate::views::decodes_into(ctx, schema, storage) && crate::JsonSchema::supports_descriptor(ctx, storage) &&
+        if Ty::String.matches(ctx, source.get_type(ctx)) { crate::JsonSchema::supports_cursor(ctx, schema) }
+        else { crate::JsonSchema::supports_descriptor(ctx, schema) }
     });
     check Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
         => "expects JSON text or a dynamic value";
+}
+
+impl JsonDecodeOp {
+    pub fn new(ctx: &mut Context, source: Value, schema: TypeHandle, storage: TypeHandle) -> Self {
+        let op = Self::create(ctx, source, storage);
+        if schema != storage {
+            op.set_attr_perry_schema(ctx, TypeAttr::new(schema));
+        }
+        op
+    }
+
+    pub fn schema(&self, ctx: &Context) -> TypeHandle {
+        self.get_attr_perry_schema(ctx).map_or_else(
+            || self.get_result(ctx).get_type(ctx),
+            |attr| attr.get_type(ctx),
+        )
+    }
 }
 
 op_schema! {

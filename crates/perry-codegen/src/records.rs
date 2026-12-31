@@ -67,7 +67,15 @@ impl RecordLayouts {
         let roots = functions
             .iter()
             .flat_map(|f| perry_mir::function_values(ctx, f))
-            .map(|value| value.get_type(ctx))
+            .flat_map(|value| {
+                let schema = value
+                    .defining_op()
+                    .and_then(|op| {
+                        pliron::operation::Operation::get_op::<perry_mir::JsonDecodeOp>(op, ctx)
+                    })
+                    .map(|decode| decode.schema(ctx));
+                std::iter::once(value.get_type(ctx)).chain(schema)
+            })
             .chain([completion_error.into()]);
         let mut native = HashMap::new();
         let mut resources = HashSet::new();

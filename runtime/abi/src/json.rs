@@ -1,4 +1,5 @@
 //! Allocation-free JSON conventions shared by compiler passes and linked standard libraries.
+pub mod sequence;
 mod tags;
 pub use tags::{Absent, TypeOf, ValueClass, kind, member};
 

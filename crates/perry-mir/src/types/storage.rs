@@ -78,6 +78,16 @@ pub(crate) fn carrier_of(ctx: &Context, ty: TypeHandle) -> Carrier<TypeHandle> {
     Carrier { present, absent }
 }
 
+/// A known value class determines the arm even when it needs a different carrier.
+pub fn union_member(
+    ctx: &Context,
+    union: TypeHandle,
+    source: TypeHandle,
+) -> Option<(&'static str, TypeHandle)> {
+    let tag = value_tag(ctx, source)?;
+    Some((tag, crate::VariantType::of(ctx, union).ok()?.case(tag)??))
+}
+
 pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
     let kind = ValueKind::of(ctx, ty)?;
     let class = kind.class()?;

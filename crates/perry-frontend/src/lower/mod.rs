@@ -44,7 +44,7 @@ use wrappers::{Definition, Wrapper, Wrappers};
 
 use perry_hir::{
     ir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UnaryOp, UpdateOp},
-    types::{FuncId, LocalId, Type as HirType},
+    types::{FuncId, LocalId},
 };
 use perry_mir::{
     Absence, Absent, AllocOp, ArrayGetOp, ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp,

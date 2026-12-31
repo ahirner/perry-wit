@@ -268,7 +268,6 @@ pub(crate) enum SiteResolution {
         env: Option<FuncIdentity>,
     },
     ResultType(Ty),
-    DynamicData,
     VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
     DynamicMember,

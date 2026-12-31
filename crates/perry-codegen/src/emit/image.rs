@@ -197,7 +197,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) opaque_records: HashSet<TypeHandle>,
     /// Operations whose previous results are dead whenever they run again (`lease`).
     pub(crate) leased: HashSet<Ptr<Operation>>,
-    pub(crate) layout_descriptors: HashMap<TypeHandle, u32>,
+    pub(crate) layout_descriptors: HashMap<(TypeHandle, crate::value::json::Storage), u32>,
     pub(crate) exception_sites: HashMap<(u32, TypeHandle), u32>,
     pub(crate) record_layouts: &'e RecordLayouts,
     pub(crate) wit_slots: crate::abi::WitSlots,

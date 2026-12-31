@@ -14,6 +14,13 @@
   (import "__perry_helper" "perry_exception_new" (func $exception (param i32 i32 i64) (result i32)))
   (import "__perry_helper" "perry_exception_raise" (func $raise (param i32) (result i32)))
   (import "__perry_helper" "perry_string_compare" (func $string-compare (param i32 i32) (result i32)))
+  @input.PARSED@
+  (import "__perry_helper" "perry_boxed_word" (func $member (param i32 i64) (result i64)))
+  @input.END_PARSED@
+  @input.PROJECT@
+  (import "__perry_helper" "perry_json_position" (func $position-schema (param i32 i32 i32) (result i32)))
+  (import "__perry_helper" "std_json_box" (func $box (param i64 i32) (result i32)))
+  @input.END_PROJECT@
   (import "__perry_helper" "perry_array_new_typed" (func $array-new (param i32 i32) (result i32)))
   (import "__perry_helper" "perry_append_slot" (func $append (param i32 i32 i64)))
   (import "__perry_helper" "perry_array_hole" (func $array-hole (param i32 i32 i32)))
@@ -62,6 +69,9 @@
         (return (call $absent-bits (local.get $schema)
             (select (i32.const @descriptor.OMITTED_REF@) (i32.const @descriptor.UNDEFINED_REF@) (local.get $omitted)))
           (i32.eqz (i32.and (local.get $schema) (i32.const @descriptor.UNDEFINED_ALLOWED@))))))
+    @input.PROJECT@
+    (if (i32.load offset=4 (local.get $schema)) (then (return (i64.const 0) (i32.const 1))))
+    @input.END_PROJECT@
     (i64.const 0) (i32.ne (i32.load (local.get $schema)) (i32.const @descriptor.JSON_VALUE@)))
 
   (func $record-new (param $schema i32) (param $flags i32) (result i32)
@@ -261,6 +271,10 @@
             (local.set $index (call $graph-element (local.get $source) (local.get $position)))))
         @input.END_GRAPH@
         (loop $item
+          @input.PROJECT@
+          (local.set $length (i32.load offset=@array.LEN@ (local.get $array)))
+          (local.set $child (call $position-schema (local.get $schema) (local.get $length) (i32.const 0)))
+          @input.END_PROJECT@
           (block $read
             @input.NATIVE@
             (local.set $slot (call $slot (local.get $source) (local.get $index)))
@@ -284,6 +298,10 @@
             ;; A snapshot marks holes `ABSENT`; the decoded array keeps them as holes.
             (if (i32.eqz (i32.load (local.get $index)))
               (then
+                @input.PROJECT@
+                (if (i32.eqz (call $position-schema (local.get $schema) (local.get $length) (i32.const 1)))
+                  (then (return (i64.const 0) (i32.const 1))))
+                @input.END_PROJECT@
                 (call $array-hole (local.get $array) (i32.load offset=@array.LEN@ (local.get $array)) (local.get $elements))
                 (local.set $position (i32.add (local.get $position) (i32.const 1)))
                 (br $head)))
@@ -314,6 +332,10 @@
     @input.CURSOR@
     (call $cursor-consume (local.get $source) (i32.const 93))
     @input.END_CURSOR@
+    @input.PROJECT@
+    (if (i32.eqz (call $position-schema (local.get $schema) (i32.load offset=@array.LEN@ (local.get $array)) (i32.const 2)))
+      (then (local.set $errors (i32.const 1))))
+    @input.END_PROJECT@
     (i64.extend_i32_u (local.get $array)) (local.get $errors))
 
   (func $case (param $schema i32) (param $name i32) (result i32)
@@ -481,6 +503,23 @@
             @input.END_CURSOR@
             (return (call $absent-bits (local.get $schema) (i32.const @descriptor.NULL_REF@)) (i32.const 0))))
     ))
+    @input.PROJECT@
+    (if (i32.eq (local.get $kind) (i32.const @descriptor.JSON_VALUE@))
+      (then
+        (local.set $child (i32.load offset=4 (local.get $schema)))
+        (if (local.get $child)
+          (then
+            (call $decode (local.get $child) (local.get $bits) (local.get $mode) (local.get $position))
+            local.set $failed local.set $bits
+            (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
+            @input.GRAPH@
+            (return (i64.extend_i32_u (local.get $source)) (i32.const 0))
+            @input.END_GRAPH@
+            @input.CURSOR@
+            (return (i64.extend_i32_u (call $box (local.get $bits) (local.get $child))) (i32.const 0))
+            @input.END_CURSOR@
+            ))))
+    @input.END_PROJECT@
     (block $aggregate
       (block $scalar (result i64)
         (block $value (block $string (block $boolean
@@ -530,7 +569,7 @@
               local.set $failed local.set $bits
               (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
               (return
-                (i64.add (local.get $bits) (i64.shl (i64.extend_i32_u (i32.load offset=8 (local.get $entry))) (i64.const 32)))
+                (call $member (i32.load offset=8 (local.get $entry)) (local.get $bits))
                 (i32.const 0))))
           (local.set $entry (i32.add (local.get $entry) (i32.const 12)))
           (local.set $index (i32.add (local.get $index) (i32.const 1)))

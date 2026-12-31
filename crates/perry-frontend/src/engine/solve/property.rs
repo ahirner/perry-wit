@@ -295,7 +295,7 @@ impl Needs {
             (Change::Value, Reach::Named, _, Some(i)) => i.saturating_add(1),
             (Change::Value, Reach::Named, Entry(_), _)
             | (Change::Absent, _, Symbol(_) | AnySymbol | Entry(_) | Field(_), None)
-            | (Change::Integrity | Change::Undeclared, _, _, _) => 0,
+            | (Change::Integrity, _, _, _) => 0,
             _ => u32::MAX,
         };
         let properties = match change {

@@ -64,6 +64,7 @@ struct Active {
 #[derive(Default)]
 pub(super) struct NamedTypes<'h> {
     applications: indexmap::IndexMap<Application, Ty>,
+    schemas: HashMap<Ty, Ty>,
     closed: HashMap<(*const HirType, Ty), Ty>,
     active: Vec<Active>,
     objects: Vec<(Ty, Body<'h>)>,
@@ -453,6 +454,26 @@ impl<'h> Solver<'h, '_> {
             }
         };
         self.declare_layout(object, declared);
+    }
+
+    /// Follow the declaration also at recursive references. The live object may
+    /// already use array storage where the schema still requires a tuple prefix.
+    pub(super) fn json_schema(&mut self, ty: Ty) -> Ty {
+        if let Some(&known) = self.names.schemas.get(&ty) {
+            return known;
+        }
+        if self.types.object_of(ty).is_none() {
+            return TypeTable::map_children(self, ty, Self::json_schema);
+        }
+        let declared = self.types.annotation(ty);
+        let Some(layout) = self.types.layout(declared) else {
+            return declared;
+        };
+        let schema = self.types.allocate(None, declared);
+        self.names.schemas.insert(ty, schema);
+        let fields = TypeTable::map_layout(self, layout, Self::json_schema);
+        self.types.store(schema, fields);
+        schema
     }
 
     pub(super) fn declare_layout(&mut self, object: Ty, declared: Ty) {

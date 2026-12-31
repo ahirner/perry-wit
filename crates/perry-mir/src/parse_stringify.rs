@@ -31,7 +31,11 @@ impl ParseStringifySite {
     }
 
     pub(crate) fn at(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
-        if !is_unary(ctx, op) {
+        if !is_unary(ctx, op)
+            || Operation::get_op::<crate::JsonDecodeOp>(op, ctx).is_some_and(|decode| {
+                decode.schema(ctx) != op.deref(ctx).get_result(0).get_type(ctx)
+            })
+        {
             return None;
         }
         let arg = op.deref(ctx).get_operand(0);

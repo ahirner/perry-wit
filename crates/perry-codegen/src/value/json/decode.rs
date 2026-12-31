@@ -21,7 +21,15 @@ pub(crate) fn json_decode(
     let operand = op.deref(ctx).get_operand(0);
     let from = operand.get_type(ctx);
     let source = body.mapped(ctx, operand)?;
-    let schema = json::layout_descriptor(body, ctx, ty)?;
+    let declared = Operation::get_op::<perry_mir::JsonDecodeOp>(op, ctx)
+        .map_or(ty, |decode| decode.schema(ctx));
+    let storage = (declared != ty).then_some(ty);
+    let schema = json::descriptor_for(
+        body,
+        ctx,
+        declared,
+        storage.map_or(json::Storage::Native, json::Storage::Into),
+    )?;
     let schema = body.cursor.i32_const(ctx, schema as i32);
     let copy = Operation::is_op::<perry_mir::JsonCopyOp>(op, ctx);
     let (decoder, inputs, address, cursor) = if copy {
@@ -44,10 +52,11 @@ pub(crate) fn json_decode(
         let bits = body.cursor.slot_bits(ctx, cursor.unwrap_or(scalar));
         let mode = body.cursor.i32_const(ctx, i32::from(text));
         let zero = body.cursor.i32_const(ctx, 0);
-        let decoder = if text {
-            Runtime::JsonDescriptorCursor
-        } else {
-            Runtime::JsonDescriptorGraph
+        let decoder = match (text, storage.is_some()) {
+            (true, false) => Runtime::JsonDescriptorCursor,
+            (false, false) => Runtime::JsonDescriptorGraph,
+            (true, true) => Runtime::JsonProjectCursor,
+            (false, true) => Runtime::JsonProjectGraph,
         };
         let inputs = [bits, mode, zero];
         (decoder, inputs, json_result(body, None), cursor)

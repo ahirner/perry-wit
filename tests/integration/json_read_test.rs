@@ -254,11 +254,19 @@ export function members() {
  return 0;
 }
 function count(...args:unknown[]) {return args.length;}
+interface Link { row:[number,string|null|undefined]; next?:Link; }
+function nullable(s:string) {
+ const result:string|Link=JSON.parse(s);
+ return typeof result!=="string" && (1 in result.row) && result.row[1]===null;
+}
 function mark(_first:unknown, next:any, ...tail:unknown[]) {if(next)next.n=1;}
 export function tuples() {
  const tuple:[number,string|undefined]=JSON.parse('[1]');
  const target={n:0};
  mark(...tuple,target);
+ if(!nullable('{"row":[1,null]}'))return 17;
+ try { nullable('{"row":[1],"next":{"row":["bad"]}}');return 18; }
+ catch(error) { if(!(error instanceof TypeError))return 19; }
  if(target.n!==1 || count(...tuple)!==1 || tuple.length!==1 || 1 in tuple || JSON.stringify(tuple)!=='[1]')return 1;
  tuple[1]='added';
  if(count(...tuple)!==2 || JSON.stringify(tuple)!=='[1,"added"]')return 2;
@@ -275,9 +283,16 @@ export function tuples() {
  if(pair.length!==2 || 1 in pair || count(...pair)!==2 || JSON.stringify(pair)!=='[1,null]')return 11;
  try { const invalid:[number,string|undefined]=JSON.parse('["x"]'); return 12; }
  catch(error) { if(!(error instanceof TypeError))return 13; }
+ const rows:[string, number][]=JSON.parse('[["a",1],["b",2]]');
+ if(rows.map(r=>r.join("=")).join("&")!=="a=1&b=2")return 14;
+ rows[0].reverse();
+ if(JSON.stringify(rows[0])!=='[1,"a"]')return 15;
  const tupleError=new Error('tuple',{cause:tuple});
  if(!Array.isArray(tupleError.cause) || tupleError.cause[0]!==1 || tupleError.cause[1]!=='added' || tupleError.cause.length!==2)return 6;
  if(JSON.stringify(tupleError.cause)!=='[1,"added"]')return 7;
+ const scores:Partial<Record<string,number>>=JSON.parse('{"a":1}');
+ Object.assign(scores,{b:'two'});
+ if(JSON.stringify(scores)!=='{"a":1,"b":"two"}')return 16;
  const table:Record<string,string>={first:'one'};
  const tableError=new Error('dictionary',{cause:table});
  if(Array.isArray(tableError.cause) || tableError.cause.length!==undefined || tableError.cause.first!=='one')return 8;

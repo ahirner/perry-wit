@@ -431,22 +431,40 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::StringFromCharCode(_) | Expr::StringFromCharCodeSpread(_) => {
                 bail_unsupported!("fromCharCode uses UTF-16 code units; use fromCodePoint")
             }
-            Expr::JsonParse(text) => self.parse_json_text(ctx, text, expected)?,
-            Expr::JsonParseTyped { text, ty, .. } => {
-                let target = match self.site(expr)?.resolution {
-                    Some(SiteResolution::ResultType(target))
-                        if !matches!(ty, HirType::Any | HirType::Unknown) =>
+            Expr::JsonParse(text)
+            | Expr::JsonParseTyped { text, .. }
+            | Expr::JsonParseWithReviver(text, _) => {
+                if let Expr::JsonParseWithReviver(_, reviver) = expr {
+                    ensure_unsupported!(
+                        matches!(&**reviver, Expr::Null | Expr::Undefined),
+                        "JSON revivers are not supported; parse into a typed shape and transform it in code"
+                    );
+                }
+                let site = self.site(expr)?;
+                let target = match site.resolution {
+                    Some(SiteResolution::ResultType(schema))
+                        if schema != crate::engine::types::Ty::DYNAMIC =>
                     {
-                        self.shapes.resolved_binding(target)?.expected_type(ctx)
+                        let storage = site.object.unwrap_or(schema);
+                        Some((
+                            self.shapes.resolved_binding(schema)?.expected_type(ctx),
+                            self.shapes.resolved_binding(storage)?.expected_type(ctx),
+                        ))
                     }
-                    _ => expected.unwrap_or_else(|| JsonType::get(ctx).into()),
+                    _ => expected.map(|ty| (ty, ty)),
                 };
-                let parsed = self.parse_json_text(ctx, text, Some(target))?;
-                let decoded = self.fit(ctx, parsed, target)?;
-                if expected != Some(target) {
-                    self.bigint_view(ctx, decoded)
+                let parsed = self.parse_json_text(ctx, text, target)?;
+                if let Some((_, storage)) = target
+                    && matches!(expr, Expr::JsonParseTyped { .. })
+                {
+                    let decoded = self.fit(ctx, parsed, storage)?;
+                    if expected != Some(storage) {
+                        self.bigint_view(ctx, decoded)
+                    } else {
+                        decoded
+                    }
                 } else {
-                    decoded
+                    parsed
                 }
             }
             Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
@@ -455,13 +473,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let replacer = replacer.map(|arg| self.expression(ctx, arg)).transpose()?;
                 let space = space.map(|arg| self.expression(ctx, arg)).transpose()?;
                 self.stringify(ctx, value, replacer, space)?
-            }
-            Expr::JsonParseWithReviver(text, reviver) => {
-                ensure_unsupported!(
-                    matches!(&**reviver, Expr::Null | Expr::Undefined),
-                    "JSON revivers are not supported; parse into a typed shape and transform it in code"
-                );
-                self.parse_json_text(ctx, text, expected)?
             }
             Expr::TypeOf(value) => {
                 let value = self.expression(ctx, value)?;

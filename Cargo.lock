@@ -1387,6 +1387,7 @@ dependencies = [
  "pliron",
  "pliron-control",
  "rustc-hash",
+ "serde_json",
  "smallvec",
  "swc_common",
  "wit-parser 0.264.0",

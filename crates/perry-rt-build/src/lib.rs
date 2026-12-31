@@ -231,12 +231,16 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
     for (name, entry) in [
         ("graph", "decode_graph"),
         ("cursor", "decode_cursor"),
+        ("graph", "project_graph"),
+        ("cursor", "project_cursor"),
         ("copy", "copy"),
     ] {
+        let projected = entry.starts_with("project_");
         let mut source = source
             .replace("@input.NAME@", entry)
             .replace("@input.MODE@", name);
         for (section, enabled) in [
+            ("PROJECT", projected),
             ("CURSOR", name == "cursor"),
             ("GRAPH", name == "graph"),
             ("NATIVE", name == "copy"),
@@ -259,7 +263,8 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
             return Err(format!("unresolved JSON codec constant in {name}").into());
         }
         let bytes = wat::parse_str(source)?;
-        store_module(&output.join(format!("json-{name}.wasm")), &bytes)?;
+        let file = if projected { entry } else { name };
+        store_module(&output.join(format!("json-{file}.wasm")), &bytes)?;
     }
     Ok(())
 }

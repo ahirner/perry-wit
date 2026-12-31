@@ -483,8 +483,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (DynamicData, Expr::JsonParse(text)) => self.parse_json_text(ctx, text, expected)?,
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
+            (
+                ResultType(_),
+                Expr::JsonParse(_) | Expr::JsonParseTyped { .. } | Expr::JsonParseWithReviver(..),
+            ) => return self.source_operand(ctx, expr, expected, demand),
             (ResultType(ty) | TypedArray(ty), _) => {
                 let spread = matches!(expr, Expr::ObjectSpread { .. });
                 let dynamic_aggregate = ty == Ty::DYNAMIC

@@ -88,7 +88,7 @@ The solver chooses machine layouts once the types settle. Records that meet in o
 
 Code that holds an object without knowing its type publishes its edits. They concern every object that such code can reach. An object becomes reachable when it is stored in a dynamic value or passed to an unknown function, and so do the objects in its slots, including later ones.
 
-The edits of an object also determine its storage. A tuple whose length can change becomes a list. A list whose items receive accessors or attributes is a dynamic array, and a dictionary with a symbol key is a dynamic object.
+The edits of an object also determine its storage. A tuple keeps fixed slots only when its width and presence are known. A JSON literal can establish the width. Otherwise the tuple uses an array, so deleting the last element leaves its length intact. A list whose items receive accessors or attributes is a dynamic array, and a dictionary with a symbol key is a dynamic object.
 
 **A caller writes what its callees write.** The summary of a function lists its edits in terms of its parameters, its receiver, its new objects and objects of unknown origin. Each call substitutes the arguments and adds the result to the summary of the caller. Writes in later jobs, such as those after an `await` or in a queued callback, have their own list. A function with more than 64 distinct writes counts as one that can run any code, as does an unknown callee. Recursion ends because a summary only grows.
 
@@ -181,6 +181,8 @@ Inlining and effect analysis visit call graph components in callee order. Functi
 Cleanup runs a local pliron worklist per function, including SCCP, block argument simplification, closed-record SROA and dead-code elimination. An ordered set holds the functions that need a pass. A local change or an inlined call returns the affected function to this set. Erasing a function cancels its pending visit. The inliner still examines the module each round. Debug and test builds check that each changing round decreases the IR complexity measure.
 
 Promise projection, JSON round-trip normalization, unwrap reuse and bounds elision reopen the functions they edit for a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
+
+A JSON decode has an input, a schema and a result type. Its schema defaults to the result type. When storage changes, a position still uses the declared decoder. Array storage checks omitted positions at the end and appends only the items the input supplied. A dynamic slot keeps the validated JSON node when reading a graph. A text cursor boxes the decoded value. The same reader template omits these steps when the two types agree.
 
 A native descriptor selects a physical representation and a JSON conversion independently. For example, an absence-only field and a number share the same 64-bit carrier. Only the number accepts a numeric token. The ABI defines both decisions, slot access and absence encoding. The WAT decoder traverses fields and elements using dispatch generated from that table.
 

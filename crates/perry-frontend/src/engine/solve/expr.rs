@@ -927,20 +927,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::JsonParseWithReviver(_, reviver) = expr {
                     self.eval_expr(s, reviver)?;
                 }
-                if let Expr::JsonParseTyped { ty, .. } = expr {
+                let declared = if let Expr::JsonParseTyped { ty, .. } = expr {
                     let ty = self.written(s.inst, ty);
-                    let ty = self.types.dynamic_any(ty);
-                    let ty = self.created(s.inst, expr, ty);
-                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
-                    Ok(ty)
+                    self.types.dynamic_any(ty)
                 } else {
-                    let context = expected.and_then(|ty| self.types.literal_context(ty));
-                    let ty = context.unwrap_or(Ty::DYNAMIC);
-                    if ty == Ty::DYNAMIC && matches!(expr, Expr::JsonParse(_)) {
-                        self.record_site(s.inst, expr, SiteResolution::DynamicData);
-                    }
-                    Ok(ty)
+                    expected
+                        .and_then(|ty| self.types.literal_context(ty))
+                        .unwrap_or(Ty::DYNAMIC)
+                };
+                let shape = self.declared_type(declared);
+                let schema = self.json_schema(shape);
+                self.record_site(s.inst, expr, SiteResolution::ResultType(schema));
+                if shape != declared {
+                    self.place_at(s.inst, expr, declared);
                 }
+                Ok(declared)
             }
             Expr::StaticFieldGet { .. } => match self.index.expressions.static_field(expr) {
                 Some((local, _)) => self.read_binding(s, local, Some(expr)),

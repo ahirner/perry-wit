@@ -2,6 +2,27 @@
 use perry_abi::layout::descriptor::{self as d, Absent, Codec};
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_boxed_word(head: u32, payload: u64) -> u64 {
+    d::boxed_word(head, payload)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_json_position(desc: *const u32, i: usize, event: u32) -> u32 {
+    use perry_abi::json::sequence::{Event, Position, next};
+    let event = match event {
+        0 => Event::Item,
+        1 => Event::Hole,
+        _ => Event::End,
+    };
+    // Only the extended descriptor has the prefix count and position table.
+    unsafe {
+        let fields =
+            core::slice::from_raw_parts(desc.add(4).cast::<Position>(), *desc.add(3) as usize);
+        next(fields, *desc.add(1), i, event).unwrap_or(0)
+    }
+}
+
+#[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn perry_absent_bits(schema: u32, absent: u32) -> u64 {
     let (_, repr) = unsafe { d::header(schema) };
     match Absent::from_offset(absent.into()).and_then(|a| a.bits(repr)) {

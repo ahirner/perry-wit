@@ -241,9 +241,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             JsonSchema::supports_descriptor(ctx, target),
             "unsupported JSON schema"
         );
-        Ok(self
-            .mir
-            .emit_value(perry_mir::JsonDecodeOp::new(ctx, input, target), ctx))
+        Ok(self.mir.emit_value(
+            perry_mir::JsonDecodeOp::new(ctx, input, target, target),
+            ctx,
+        ))
     }
 
     pub(super) fn unbox_json(
@@ -266,21 +267,28 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         input: &'s Expr,
-        expected: Option<TypeHandle>,
+        target: Option<(TypeHandle, TypeHandle)>,
     ) -> Result<Value> {
         let value = self.expression(ctx, input)?;
         let text = self.display(ctx, value)?;
-        let target = expected.filter(|ty| {
-            !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_descriptor(ctx, *ty)
-        });
-        if let Some(target) = target.filter(|&ty| JsonSchema::supports_cursor(ctx, ty)) {
-            return self.decode_json(ctx, text, target);
+        let Some((schema, storage)) = target.filter(|&(ty, _)| {
+            !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_descriptor(ctx, ty)
+        }) else {
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonParse, vec![text]));
+        };
+        let source = if JsonSchema::supports_cursor(ctx, schema) {
+            text
+        } else {
+            self.intrinsic(ctx, Intrinsic::JsonParse, vec![text])
+        };
+        if schema != storage && perry_mir::can_widen(ctx, schema, storage) {
+            let native = self.decode_json(ctx, source, schema)?;
+            return self.fit(ctx, native, storage);
         }
-        let parsed = self.intrinsic(ctx, Intrinsic::JsonParse, vec![text]);
-        match target {
-            Some(target) => self.decode_json(ctx, parsed, target),
-            None => Ok(parsed),
-        }
+        Ok(self.mir.emit_value(
+            perry_mir::JsonDecodeOp::new(ctx, source, schema, storage),
+            ctx,
+        ))
     }
 
     pub(super) fn object_spread(

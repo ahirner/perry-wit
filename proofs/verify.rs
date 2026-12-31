@@ -28,7 +28,7 @@ mod source { pub(crate) use crate::adapters::ClassId; }
 
 checked! {
     "../runtime/abi/src/" [] join ephemeron;
-    "../runtime/abi/src/json/" [] index;
+    "../runtime/abi/src/json/" [] index sequence;
     "../runtime/abi/src/layout/" [] numeric range native;
     "../crates/perry-input/src/hir_compat/" [] iterations;
     "../crates/perry-input/src/source/" [] scopes;

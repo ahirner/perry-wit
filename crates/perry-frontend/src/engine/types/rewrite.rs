@@ -50,6 +50,7 @@ impl Layout {
                 super::field(props, i, name).map(|(_, field)| field.ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
+            Item(_) if matches!(self, Self::Array(_)) => last,
             Item(i) => items.get(i).copied(),
             Terminal => last,
         }

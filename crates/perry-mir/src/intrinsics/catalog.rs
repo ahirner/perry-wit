@@ -258,6 +258,8 @@ macro_rules! intrinsic_catalog {
                 JsonUnbox = "std_json_unbox" (I32, I32) -> I64;
                 JsonDescriptorGraph = "json_descriptor_decode_graph" (I32, I64, I32, I32, I32) -> I32;
                 JsonDescriptorCursor = "json_descriptor_decode_cursor" (I32, I64, I32, I32, I32) -> I32;
+                JsonProjectCursor = "json_descriptor_project_cursor" (I32, I64, I32, I32, I32) -> I32;
+                JsonProjectGraph = "json_descriptor_project_graph" (I32, I64, I32, I32, I32) -> I32;
                 JsonDescriptorCopy = "json_descriptor_copy" (I32, I64, I32, I32, I32) -> I32;
                 JsonCursorBegin = "json_cursor_begin" (I32) -> I32;
                 JsonCursorFinish = "json_cursor_finish" (I32, I32);
