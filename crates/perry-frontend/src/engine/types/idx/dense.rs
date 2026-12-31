@@ -2,9 +2,10 @@ use super::{Idx, sealed};
 
 /// A table indexed only by the key minted for its storage.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify(reject_recursive_types(I)))]
 pub(crate) struct Table<I, C> {
     pub(super) data: C,
-    marker: std::marker::PhantomData<fn(I) -> I>,
+    marker: std::marker::PhantomData<I>,
 }
 
 impl<I, C: Default> Default for Table<I, C> {
@@ -19,10 +20,12 @@ impl<I, C: Default> Default for Table<I, C> {
 pub(crate) type IdxVec<I, T> = Table<I, Vec<T>>;
 
 #[allow(private_bounds)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
     pub(crate) fn next_id(&self) -> I {
         I::from_usize(self.data.len())
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@ == old(self)@.push(value)))]
     pub(crate) fn push(&mut self, value: T) -> I {
         let id = self.next_id();
         self.data.push(value);
@@ -37,12 +40,6 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
     pub(crate) fn filled<U: Clone>(&self, value: U) -> IdxVec<I, U> {
         IdxVec {
             data: vec![value; self.len()],
-            marker: std::marker::PhantomData,
-        }
-    }
-    pub(crate) fn map<U>(&self, f: impl FnMut(&T) -> U) -> IdxVec<I, U> {
-        IdxVec {
-            data: self.data.iter().map(f).collect(),
             marker: std::marker::PhantomData,
         }
     }
@@ -64,6 +61,12 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
 }
 
 impl<I: Idx, T> IdxVec<I, T> {
+    pub(crate) fn map<U>(&self, f: impl FnMut(&T) -> U) -> IdxVec<I, U> {
+        IdxVec {
+            data: self.data.iter().map(f).collect(),
+            marker: std::marker::PhantomData,
+        }
+    }
     pub(crate) fn get(&self, id: I) -> Option<&T> {
         self.data.get(id.index())
     }
@@ -90,14 +93,18 @@ pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
     &mut rows[n]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Idx, T> std::ops::Index<I> for IdxVec<I, T> {
     type Output = T;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns &self@[id.at() as int]))]
     fn index(&self, id: I) -> &Self::Output {
         &self.data[id.index()]
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures *out == old(self)@[id.at() as int], final(self)@ == old(self)@.update(id.at() as int, *final(out))))]
     fn index_mut(&mut self, id: I) -> &mut T {
         &mut self.data[id.index()]
     }

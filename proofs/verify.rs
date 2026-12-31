@@ -22,7 +22,7 @@ use crate as solve;
 mod adapters;
 mod law;
 use adapters::*;
-mod types { pub(crate) use crate::{adapters::*, dense::materialize, form::{Layout, TyKind}, TypeTable}; }
+mod types { pub(crate) use crate::{adapters::*, dense::{IdxVec, materialize}, form::{Layout, TyKind}, TypeTable}; }
 mod shapes { pub(crate) use crate::adapters::TypeName; }
 mod source { pub(crate) use crate::adapters::ClassId; }
 
@@ -56,6 +56,7 @@ mod dense {
     include!("dense.rs");
 }
 
+use dense::IdxVec;
 use absence::Absence;
 use catalog::ValueKind;
 use events::Fact;

@@ -10,6 +10,10 @@ macro_rules! ids {
             open spec fn at(self) -> usize { self.0 as usize }
             fn index(self) -> usize { self.0 as usize }
         }
+        impl sealed::MintIdx for $name {
+            #[verifier::external_body]
+            fn from_usize(n: usize) -> Self { $name(n as u32) }
+        }
     )* } };
 }
 ids!(ClassId InstanceId LocId TemplateId Ty ExprIdx NameId TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome IteratorView);
@@ -38,31 +42,6 @@ pub trait Idx: Copy {
     spec fn at(self) -> usize;
     #[verifier::when_used_as_spec(at)]
     fn index(self) -> (i: usize) returns self.at();
-}
-
-#[verifier::reject_recursive_types(I)]
-pub struct IdxVec<I, T> { pub data: Vec<T>, pub key: PhantomData<I> }
-impl<I, T> View for IdxVec<I, T> {
-    type V = Seq<T>;
-    open spec fn view(&self) -> Seq<T> { self.data@ }
-}
-impl<I, T> Default for IdxVec<I, T> {
-    fn default() -> Self { IdxVec { data: Vec::new(), key: PhantomData } }
-}
-impl<I, T> IdxVec<I, T> {
-    pub fn push(&mut self, x: T) ensures final(self)@ == old(self)@.push(x) { self.data.push(x); }
-}
-impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
-    open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }
-}
-impl<I: Idx, T> std::ops::Index<I> for IdxVec<I, T> {
-    type Output = T;
-    fn index(&self, i: I) -> (out: &T) ensures *out == self@[i.at() as int] { &self.data[i.index()] }
-}
-impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
-    fn index_mut(&mut self, i: I) -> (out: &mut T)
-        ensures *out == old(self)@[i.at() as int], final(self)@ == old(self)@.update(i.at() as int, *final(out)),
-    { &mut self.data[i.index()] }
 }
 
 pub struct FxBuildHasher;
@@ -170,7 +149,7 @@ pub broadcast proof fn interned<K: Kind>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
 {}
 }
-pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
+verus! { pub mod sealed { pub trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } } }
 pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
 #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
