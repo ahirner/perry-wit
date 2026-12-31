@@ -5,14 +5,24 @@ use pliron::utils::table::{HMap, HSet};
 
 use crate::absence;
 use crate::diagnostics::internal;
-use crate::types::RecordType;
-use crate::{Absent, JsonSchema};
+use crate::{Absent, JsonSchema, ProjectedField, Projection};
 use perry_abi::layout::descriptor::{COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr};
 
 pub(crate) type TypePair = (TypeHandle, TypeHandle);
 
-mod record;
-pub use record::CopySlot;
+pub enum CopySlot {
+    Field(ProjectedField),
+    Child(TypePair),
+}
+
+impl CopySlot {
+    pub fn types(&self) -> TypePair {
+        match self {
+            Self::Field(field) => field.types,
+            Self::Child(types) => *types,
+        }
+    }
+}
 
 pliron::dict_key!(COPY_PLANS, "perry_json_copy_plans");
 type CopyPlans = HMap<TypePair, JsonCopyPlan>;
@@ -109,7 +119,6 @@ impl JsonCopyPlan {
         let source = JsonSchema::of(ctx, src.present)?;
         let target = JsonSchema::of(ctx, dst.present)?;
         let nullable = dst.absent.is_some_and(|a| a.admits(Absent::Null));
-        let contained = |types| Some(CopySlot { types, field: None });
         let mut position = COPY_FIELD;
         let mut slots = Vec::new();
         let mut depth = 1;
@@ -121,22 +130,22 @@ impl JsonCopyPlan {
                     return None;
                 }
                 self.has_records = true;
-                if src.is_tuple() {
+                let projection = if src.is_tuple() {
                     position = COPY_ELEMENT;
-                }
-                slots = record::project(source_fields, target_fields, from, src.is_tuple())?;
-                if target_fields
-                    .iter()
-                    .zip(&slots)
-                    .any(|((_, ty), slot)| slot.is_none() && !crate::admits_undefined(ctx, *ty))
-                {
-                    return None;
-                }
+                    Projection::Tuple
+                } else {
+                    Projection::Json
+                };
+                slots = projection
+                    .project(source_fields, target_fields, from, |ty| absence(ctx, ty))?
+                    .into_iter()
+                    .map(|slot| slot.map(CopySlot::Field))
+                    .collect();
             }
             (Array(s), Array(t)) => {
                 position = COPY_ELEMENT;
                 self.needs_validation |= !absence(ctx, t).is_some_and(|a| a.admits(Absent::Null));
-                slots.push(contained((s, t)))
+                slots.push(Some(CopySlot::Child((s, t))))
             }
             (
                 Dictionary {
@@ -144,7 +153,7 @@ impl JsonCopyPlan {
                 },
                 Dictionary { entry: t, .. },
             ) if !crate::admits_undefined(ctx, value) => {
-                slots.push(contained((s.into(), t.into())))
+                slots.push(Some(CopySlot::Child((s.into(), t.into()))))
             }
             (Variant(s), Variant(t)) if s == t => {
                 let variant = s.deref(ctx);
@@ -154,7 +163,7 @@ impl JsonCopyPlan {
                         if !shapes.insert(PayloadShape::of(ctx, ty)) {
                             return None;
                         }
-                        contained((ty, ty))
+                        Some(CopySlot::Child((ty, ty)))
                     } else {
                         None
                     };
@@ -175,7 +184,7 @@ impl JsonCopyPlan {
             _ => return None,
         }
         for slot in slots.iter().flatten() {
-            depth = depth.max(1 + self.visit(ctx, slot.types, position)?);
+            depth = depth.max(1 + self.visit(ctx, slot.types(), position)?);
         }
         self.nodes.insert(pair, Some(CopyNode { depth, slots }));
         Some(depth)
@@ -202,7 +211,7 @@ impl PayloadShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ArrayType, OptionalType};
+    use crate::types::{ArrayType, OptionalType, RecordType};
     use pliron::builtin::types::FP64Type;
 
     #[test]

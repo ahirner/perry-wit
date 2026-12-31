@@ -120,7 +120,8 @@ fn json_copy_plan(
             words.extend([0, 0]);
             continue;
         };
-        let offset = if let Some((record, index)) = slot.field {
+        let offset = if let perry_mir::CopySlot::Field(field) = slot {
+            let (record, index) = field.source;
             let layout = body.state.record_layouts.get(ctx, record)?;
             let (_, field) = layout
                 .fields
@@ -130,7 +131,7 @@ fn json_copy_plan(
         } else {
             0
         };
-        let child = json_copy_plan(body, ctx, layout, slot.types, result)?;
+        let child = json_copy_plan(body, ctx, layout, slot.types(), result)?;
         words.extend([child, offset]);
     }
     let plan = body.state.data.words(words);

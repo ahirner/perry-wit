@@ -77,8 +77,6 @@ crates/perry-mir/src/facts/carriers.rs: replace match guard a == b with false in
 crates/perry-mir/src/facts/carriers.rs: replace match guard held.fits(common) with false in Fact::joined #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard matches!(self, Self::Truncated(_)) with true in Demand::register #1
 crates/perry-mir/src/facts/requirements.rs: replace match guard a.facts().parameter() != b.facts().parameter() with true in Queue::revisit #1
-crates/perry-mir/src/json_copy/record.rs: replace && with || in project #1
-crates/perry-mir/src/json_copy/record.rs: replace project -> Option<Vec<Option<CopySlot>>> with None #1
 crates/perry-mir/src/types/carrier.rs: replace Carrier<T>::select -> Option<Carrier<Option<T>>> with None #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Callable in ValueKind::class #1
 crates/perry-mir/src/types/kinds/catalog.rs: delete match arm Self::Json | Self::Exception | Self::ValueUnion in ValueKind::class #1

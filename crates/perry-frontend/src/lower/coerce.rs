@@ -258,7 +258,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         ) && from.deref(ctx).kind() == RecordKind::Callable
             && to.deref(ctx).kind() == RecordKind::Callable
         {
-            let function = self.copy_record(ctx, value, to, Self::fit)?;
+            let function = self
+                .copy_record(ctx, value, to, Self::fit)?
+                .ok_or_else(|| internal!("incompatible callable layouts"))?;
             return self.fit(ctx, function, target);
         }
         if wanted.deref(ctx).is::<JsonType>() {
@@ -549,13 +551,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.boundary_fit(ctx, boxed, target, side);
         }
         if ty != target
-            && let Some(record) = record_projection(ctx, ty, wanted)
-        {
-            let kind = record.deref(ctx).kind();
-            let copy = self.copy_record(ctx, value, record, |b, ctx, value, target| {
+            && let Some(record) = perry_mir::typed::<RecordType>(ctx, wanted)
+            && let Some(copy) = self.copy_record(ctx, value, record, |b, ctx, value, target| {
                 b.boundary_fit(ctx, value, target, side)
-            })?;
-            if side == Side::Guest && kind == RecordKind::Object {
+            })?
+        {
+            if side == Side::Guest && record.deref(ctx).kind() == RecordKind::Object {
                 self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
             }
             return self.fit(ctx, copy, target);
@@ -1045,29 +1046,6 @@ fn names_entries(ctx: &Context, source: TypeHandle, wanted: TypeHandle) -> bool 
 }
 
 /// A destination record whose required fields exist on the source.
-fn record_projection(
-    ctx: &Context,
-    source: TypeHandle,
-    wanted: TypeHandle,
-) -> Option<TypedHandle<RecordType>> {
-    let src_rec = perry_mir::typed::<RecordType>(ctx, source)?;
-    let dst_rec = perry_mir::typed::<RecordType>(ctx, wanted)?;
-    let (src, dst) = (src_rec.deref(ctx), dst_rec.deref(ctx));
-    let fields = src.fields().ok()?;
-    if src.is_tuple() || dst.is_tuple() {
-        // Positional records convert element by element.
-        let same = src.kind() == dst.kind() && fields.len() == dst.fields().ok()?.len();
-        return same.then_some(dst_rec);
-    }
-    dst.fields()
-        .ok()?
-        .iter()
-        .all(|(name, ty)| {
-            absence(ctx, *ty).is_some() || fields.iter().any(|(source, _)| source == name)
-        })
-        .then_some(dst_rec)
-}
-
 fn describe_type(ctx: &Context, ty: TypeHandle) -> String {
     if let Some(layout) = shapes::CollectionLayout::of(ctx, ty) {
         match layout.fields {

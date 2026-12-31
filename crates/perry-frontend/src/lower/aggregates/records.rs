@@ -374,18 +374,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         source: Value,
         record: TypedHandle<RecordType>,
         mut copy_field: impl FnMut(&mut Self, &mut Context, Value, TypeHandle) -> Result<Value>,
-    ) -> Result<Value> {
-        let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
-        let mut values = Vec::with_capacity(fields.len());
-        let source_shape = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
-        for (name, ty) in fields {
-            if source_shape.is_some_and(|r| r.deref(ctx).field(&name).is_none()) {
+    ) -> Result<Option<Value>> {
+        let Some(from) = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx)) else {
+            return Ok(None);
+        };
+        let plan = {
+            let (src, dst) = (from.deref(ctx), record.deref(ctx));
+            let projection = if src.is_tuple() || dst.is_tuple() {
+                if src.kind() != dst.kind() {
+                    return Ok(None);
+                }
+                perry_mir::Projection::Tuple
+            } else {
+                perry_mir::Projection::Boundary
+            };
+            projection.project(
+                src.fields().to_diag(ctx)?,
+                dst.fields().to_diag(ctx)?,
+                from,
+                |ty| absence(ctx, ty),
+            )
+        };
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
+        let mut values = Vec::with_capacity(plan.len());
+        for (i, slot) in plan.into_iter().enumerate() {
+            let Some(slot) = slot else {
+                let ty = record.deref(ctx).fields().to_diag(ctx)?[i].1;
                 values.push(match absence(ctx, ty) {
                     Some(Absence::Null) => self.absent_literal(ctx, Absent::Null, Some(ty))?,
                     _ => self.mir.emit_value(OmittedOp::with_type(ctx, ty), ctx),
                 });
                 continue;
-            }
+            };
+            let (owner, position) = slot.source;
+            let ty = slot.types.1;
+            let name = owner.deref(ctx).fields().to_diag(ctx)?[position].0.clone();
             let field = self.record_field(ctx, source, &name)?;
             let value = if admits_undefined(ctx, field.get_type(ctx)) && admits_undefined(ctx, ty) {
                 let present = FieldPresentOp::new(ctx, source, name).to_diag(ctx)?;
@@ -402,8 +427,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(value);
         }
-        Ok(self
-            .mir
-            .emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx))
+        Ok(Some(self.mir.emit_value(
+            AllocOp::ordered(ctx, record, values, Vec::new()),
+            ctx,
+        )))
     }
 }

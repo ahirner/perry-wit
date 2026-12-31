@@ -721,7 +721,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx));
         }
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
-            let copy = self.copy_record(ctx, value, record, Self::fit)?;
+            let copy = self
+                .copy_record(ctx, value, record, Self::fit)?
+                .ok_or_else(|| internal!("record cannot be copied to its own layout"))?;
             if record.deref(ctx).kind() == RecordKind::Object {
                 self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
             }

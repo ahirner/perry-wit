@@ -39,7 +39,7 @@ checked! {
     "../crates/perry-frontend/src/engine/types/" [#[verifier::exec_allows_no_decreases_clause]] unions joins records;
     "../crates/perry-mir/src/attrs/" [] keys absence;
     "../crates/perry-mir/src/facts/" [] requirements carriers;
-    "../crates/perry-mir/src/json_copy/" [] record;
+    "../crates/perry-mir/src/" [] record;
     "../crates/perry-mir/src/types/" [] carrier;
     "../crates/perry-mir/src/ranges/" [] slack;
     "../crates/perry-mir/src/regex/" [] shape;

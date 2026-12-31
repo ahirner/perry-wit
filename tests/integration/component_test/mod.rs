@@ -489,6 +489,47 @@ fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
 }
 
 #[test]
+fn nested_record_exports_validate_required_fields_in_destination_order() -> Result<()> {
+    boundary!(
+        r#"package test:fields;
+world boundary {
+    record row { last: f64, note: option<string>, first: f64 }
+    export rows: func(text: string) -> list<row>;
+    export fixed: func() -> list<row>;
+}"#
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+        export function fixed() {
+            const row = { first: 11, extra: 33, last: 22 };
+            return [row];
+        }
+        export function rows(text: string): any {
+            return JSON.parse(text);
+        }
+        "#,
+    )?;
+    let expected = vec![Row {
+        last: 22.0,
+        note: None,
+        first: 11.0,
+    }];
+    guest.check("fixed", (), &expected)?;
+    for item in [
+        r#"[{"first":11,"last":22}]"#,
+        r#"[{"last":22,"note":null,"first":11}]"#,
+    ] {
+        guest.check("rows", (item,), &expected)?;
+    }
+    let rows = guest
+        .instance
+        .get_typed_func::<(&str,), (Vec<Row>,)>(&mut guest.store, "rows")?;
+    assert!(rows.call(&mut guest.store, (r#"[{"first":11}]"#,)).is_err());
+    Ok(())
+}
+
+#[test]
 fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
     boundary!(
         r#"package test:projection;

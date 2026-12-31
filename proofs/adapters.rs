@@ -157,11 +157,10 @@ pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub re
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
 pub struct TypeHandle(u32);
 #[derive(Clone, Copy)]
-pub struct RecordType;
+pub struct RecordType(u64);
 #[derive(Clone, Copy)]
 pub struct TypedHandle<T>(pub T);
 }
-pub type TypePair = (TypeHandle, TypeHandle);
 pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }
 verus! {
 pub uninterp spec fn float(bits: u64) -> f64;
