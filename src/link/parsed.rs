@@ -92,6 +92,15 @@ impl<'a> ParsedModule<'a> {
         Ok(module)
     }
 
+    pub(super) fn function_type(&self, function: u32) -> Option<&wasm_encoder::FuncType> {
+        let index = function as usize;
+        let ty = match self.imports.get(index) {
+            Some((_, _, ty)) => ty,
+            None => self.function_types.get(index - self.imports.len())?,
+        };
+        self.types.get(*ty as usize)
+    }
+
     pub(super) fn emit_functions(
         &self,
         functions: &mut FunctionSection,
