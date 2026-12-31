@@ -15,46 +15,46 @@ pub(super) enum CallArguments<'s, 'v> {
     Values(&'v [Value]),
 }
 
-impl CallTarget {
-    pub(super) fn invoke<'s>(
-        self,
-        b: &mut FunctionBuilder<'s, '_>,
+impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn invoke(
+        &mut self,
         ctx: &mut Context,
+        target: CallTarget,
         value: Option<Value>,
         receiver: Option<Value>,
         args: CallArguments<'s, '_>,
     ) -> Result<Option<Value>> {
-        let Some(function) = self.callee() else {
+        let Some(function) = target.callee() else {
             if let CallArguments::Expressions(args) = args {
                 for (arg, spread) in Arguments::expand(args) {
                     if spread {
-                        b.call_spread_input(ctx, arg, None)?;
+                        self.call_spread_input(ctx, arg, None)?;
                     } else {
-                        b.discard_function_operand(ctx, arg)?;
+                        self.discard_function_operand(ctx, arg)?;
                     }
                 }
             }
-            return Ok(Some(b.raise_non_callable(ctx)));
+            return Ok(Some(self.raise_non_callable(ctx)));
         };
-        let (signature, callee) = function.bind(b, ctx, value)?;
+        let (signature, callee) = self.bind_callee(ctx, function, value)?;
         if matches!(function, FunctionTarget::Boxed) {
             let callee = callee.ok_or_else(|| internal!("missing dynamic callee"))?;
-            let callee = b.box_json(ctx, callee)?;
+            let callee = self.box_json(ctx, callee)?;
             if let (Some(receiver), CallArguments::Expressions(Arguments::Plain(items))) =
                 (receiver, &args)
-                && let Some(result) = b.iterator_invocation(ctx, callee, receiver, items)?
+                && let Some(result) = self.iterator_invocation(ctx, callee, receiver, items)?
             {
                 return Ok(Some(result));
             }
             let packed = match args {
-                CallArguments::Expressions(args) => b.pack_arguments(ctx, args)?,
-                CallArguments::Values(values) => b.packed_values(ctx, values)?,
+                CallArguments::Expressions(args) => self.pack_arguments(ctx, args)?,
+                CallArguments::Values(values) => self.packed_values(ctx, values)?,
             };
-            return b
+            return self
                 .dispatch_packed(ctx, callee, packed, Invocation::Call(receiver))
                 .map(Some);
         }
-        let receiver = if self.needs_receiver() {
+        let receiver = if target.needs_receiver() {
             Some(receiver.ok_or_else(|| internal!("missing call receiver"))?)
         } else {
             None
@@ -62,46 +62,42 @@ impl CallTarget {
         let prefix = callee.into_iter().chain(receiver);
         match args {
             CallArguments::Expressions(args) => {
-                b.invoke_arguments(ctx, signature, prefix, args, None)
+                self.invoke_arguments(ctx, signature, prefix, args, None)
             }
             CallArguments::Values(args) => {
-                b.invoke_arguments(ctx, signature, prefix.chain(args.iter().copied()), [], None)
+                self.invoke_arguments(ctx, signature, prefix.chain(args.iter().copied()), [], None)
             }
         }
     }
-}
 
-impl FunctionTarget {
-    pub(super) fn bind<'s>(
-        self,
-        b: &mut FunctionBuilder<'s, '_>,
+    fn bind_callee(
+        &mut self,
         ctx: &mut Context,
+        target: FunctionTarget,
         value: Option<Value>,
     ) -> Result<(&'s Signature<'s>, Option<Value>)> {
-        let signature = b.signatures.solved.callee(self)?;
-        let operand = match (self, value) {
-            (Self::Direct(_), _) => None,
-            (Self::Dispatcher(_) | Self::Boxed, Some(value)) => Some(value),
-            (Self::Closure(_), Some(value)) => {
-                let wrapper = b.defined(ctx, value)?;
-                Some(b.capture_field(ctx, wrapper, 0)?)
+        let signature = self.signatures.solved.callee(target)?;
+        let operand = match (target, value) {
+            (FunctionTarget::Direct(_), _) => None,
+            (FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed, Some(value)) => Some(value),
+            (FunctionTarget::Closure(_), Some(value)) => {
+                let wrapper = self.defined(ctx, value)?;
+                Some(self.capture_field(ctx, wrapper, 0)?)
             }
             _ => bail_internal!("missing callable operand"),
         };
         Ok((signature, operand))
     }
-}
 
-impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn call_instance(
         &mut self,
         ctx: &mut Context,
         target: crate::engine::types::InstanceId,
         values: &[Value],
     ) -> Result<Option<Value>> {
-        CallTarget::Function(FunctionTarget::Direct(target)).invoke(
-            self,
+        self.invoke(
             ctx,
+            CallTarget::Function(FunctionTarget::Direct(target)),
             None,
             None,
             CallArguments::Values(values),
@@ -326,7 +322,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 let bits = self.number(ctx, width.into());
                 let args = CallArguments::Values(&[bits, value]);
-                return target.invoke(self, ctx, None, None, args);
+                return self.invoke(ctx, target, None, None, args);
             }
             _ => return self.invoke_static_callee(ctx, target, call, args),
         };
@@ -369,7 +365,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (self.call_operand(ctx, target, callee)?, None)
         };
-        target.invoke(self, ctx, callable, receiver, args)
+        self.invoke(ctx, target, callable, receiver, args)
     }
 
     fn low_bits(&mut self, ctx: &mut Context, value: Value, width: u32, signed: bool) -> Value {
@@ -437,9 +433,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             None => None,
         };
-        target.invoke(
-            self,
+        self.invoke(
             ctx,
+            target,
             callable,
             receiver,
             CallArguments::Expressions(args),

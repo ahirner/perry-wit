@@ -138,9 +138,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.string(ctx, method);
                 self.dynamic_property(ctx, constructor, key, None)?
             };
-            return target.invoke(self, ctx, Some(callable), Some(constructor), args);
+            return self.invoke(ctx, target, Some(callable), Some(constructor), args);
         }
-        target.invoke(self, ctx, None, None, args)
+        self.invoke(ctx, target, None, None, args)
     }
 
     pub(super) fn class_new(
@@ -679,11 +679,5 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn is_proven_this_class(&self, ctx: &Context, class_name: &str) -> bool {
         matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name==class_name))
-    }
-}
-
-impl NamedMember<'_> {
-    fn environment_slot(self) -> String {
-        format!("{:?}{}", self.kind, self.name)
     }
 }

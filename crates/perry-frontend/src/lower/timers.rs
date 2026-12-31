@@ -68,8 +68,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         let (&timer, args) = args
             .split_first()
             .ok_or_else(|| internal!("missing timer handle"))?;
-        let mut args = args;
-        let callback_value = callback.take_operand(&mut args)?;
+        let (callback_value, args) = if callback.needs_value() {
+            let (&value, args) = args
+                .split_first()
+                .ok_or_else(|| internal!("missing callback argument"))?;
+            (Some(value), args)
+        } else {
+            (None, args)
+        };
         let (delay, args) = if !schedule.has_delay {
             (self.number(ctx, 0.0), args)
         } else {
@@ -101,7 +107,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let cancelled = self.record_field(ctx, timer, "cancelled")?;
         self.branch(ctx, cancelled, done, run);
         self.switch_to(run);
-        callback.invoke(self, ctx, callback_value, Some(timer), Values(args))?;
+        self.invoke(ctx, callback, callback_value, Some(timer), Values(args))?;
         self.jump(ctx, if schedule.repeats { wait } else { done });
         self.catch_exception(ctx, handler);
         self.jump(ctx, done);

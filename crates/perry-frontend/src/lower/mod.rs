@@ -77,7 +77,7 @@ use shapes::{BindingType, Shapes, identifier};
 use std::collections::{HashMap, HashSet};
 
 use crate::shapes::Imported;
-use builder::{CellLayout, EXIT_STATUS, FunctionBuilder, LocalBinding};
+use builder::{CellLayout, EXIT_STATUS, LocalBinding};
 use coerce::{Kind, Side, is_integer64, kind};
 use frame::{Control, Handler, Jump, This};
 use perry_mir::void_type;
@@ -103,6 +103,26 @@ fn missing_type_annotation() -> Diagnostic {
         "the value type cannot be inferred",
     )
     .with_help("Add a concrete type annotation to this binding, parameter, or function return.")
+}
+
+struct FunctionBuilder<'s, 'm> {
+    region: Ptr<pliron::region::Region>,
+    /// The region's entry block, where slots are allocated so they dominate every use.
+    entry: Ptr<BasicBlock>,
+    ins: IRInserter<DummyListener>,
+    block: Ptr<BasicBlock>,
+    frame: frame::Frame<'s>,
+    handler: Option<Handler>,
+    unbound: bindings::Scope,
+    inline_functions: Vec<FuncId>,
+    signatures: &'s Functions<'s>,
+    shapes: &'m mut Shapes<'s>,
+    result: Option<BindingType>,
+    is_async: bool,
+    labels: usize,
+    /// The built-in or guest arm currently selected by dynamic dispatch.
+    runtime_arm: Option<crate::engine::types::InstanceId>,
+    runtime_site: Option<crate::engine::types::ExprIdx>,
 }
 
 pub enum ExportTarget<'r> {

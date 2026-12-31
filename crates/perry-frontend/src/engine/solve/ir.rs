@@ -42,15 +42,6 @@ impl CaptureOwner {
     }
 }
 
-impl Receiver {
-    pub(crate) fn class(self) -> Option<ClassInstId> {
-        match self {
-            Self::Class(id) => Some(id),
-            Self::Object(_) => None,
-        }
-    }
-}
-
 pub(crate) struct Instance {
     pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,

@@ -3,29 +3,6 @@ use super::calls::CallOrigin;
 use super::*;
 use crate::engine::boundary::TemplateView;
 
-impl TemplateView<'_> {
-    fn variadic(&self) -> bool {
-        self.arguments.is_some() || self.source_params().any(|p| p.is_rest)
-    }
-
-    pub(super) fn accepted_inputs<'i, T>(&self, inputs: &'i [T]) -> &'i [T] {
-        if self.variadic() {
-            inputs
-        } else {
-            &inputs[..inputs.len().min(self.fixed_params())]
-        }
-    }
-
-    pub(super) fn fixed_params(&self) -> usize {
-        if matches!(self.kind, TemplateKind::Settler { .. }) {
-            return self.input_arity();
-        }
-        self.source_params()
-            .take_while(|param| !param.is_rest)
-            .count()
-    }
-}
-
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_stringify(
         &mut self,

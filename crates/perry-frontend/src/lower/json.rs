@@ -109,7 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if op == perry_mir::Intrinsic::NewCollectionEntry {
             let collection = self.defined_operand(ctx, &args[0])?;
-            if let Some(layout) = self.shapes.collection_box(ctx, collection.get_type(ctx)) {
+            if let Some(layout) = collections::CollectionLayout::of(ctx, collection.get_type(ctx)) {
                 let [key_ty, value_ty] = layout.fields.key_value();
                 let key = self.expression_with(ctx, &args[1], Some(key_ty))?;
                 let key = self.fit(ctx, key, key_ty)?;

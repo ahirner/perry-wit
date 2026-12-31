@@ -583,15 +583,3 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 }
-
-impl Facts {
-    fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
-        let template = identity.template;
-        if identity.zero_sized(&index.capture_free_templates)
-            || !self.escaping.insert(template.index())
-        {
-            return;
-        }
-        self.mark(Fact::Flag(Flag::Escape(template)));
-    }
-}

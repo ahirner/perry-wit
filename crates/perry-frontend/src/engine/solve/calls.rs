@@ -20,29 +20,6 @@ impl CallOrigin<'_> {
     }
 }
 
-impl TemplateView<'_> {
-    /// Array built-ins infer each argument independently. A bound on its type parameter
-    /// relates it to the receiver element, including the list alternative of `T | T[]`.
-    fn argument_bound(&self, position: usize) -> Option<&HirType> {
-        let (_, param) = self
-            .source_params()
-            .enumerate()
-            .find(|(i, param)| param.is_rest || *i == position)?;
-        let ty = match &param.ty {
-            HirType::Array(item) if param.is_rest => item.as_ref(),
-            ty => ty,
-        };
-        let (HirType::TypeVar(name) | HirType::Named(name)) = ty else {
-            return None;
-        };
-        self.type_params
-            .iter()
-            .find(|var| var.name == *name)?
-            .constraint
-            .as_deref()
-    }
-}
-
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
         match self.types.kind(ty) {

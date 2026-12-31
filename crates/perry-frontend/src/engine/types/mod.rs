@@ -18,7 +18,6 @@ pub(super) use records::Read;
 pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use objects::Access;
-use perry_mir::join::Monotone;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
@@ -65,21 +64,6 @@ impl std::ops::Index<TypeItem> for TypeTable {
     type Output = Ty;
     fn index(&self, TypeItem(list, i): TypeItem) -> &Ty {
         &self.members[list][i]
-    }
-}
-
-impl Ty {
-    pub(crate) fn excluding(
-        excluded: Absence,
-        removed: &mut Option<Absence>,
-    ) -> impl FnMut(&Ty) -> bool {
-        move |member| match member.absence_in(excluded) {
-            Some(state) => {
-                removed.advance(Some(state));
-                false
-            }
-            _ => true,
-        }
     }
 }
 

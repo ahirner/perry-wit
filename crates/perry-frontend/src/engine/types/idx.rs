@@ -68,14 +68,6 @@ impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Int
     }
 }
 
-impl TemplateId {
-    pub(crate) const INIT: Self = Self(0);
-    #[cfg(test)]
-    pub(crate) fn test_id(n: u32) -> Self {
-        Self(n)
-    }
-}
-
 /// Append-only slice pool whose typed spans have private fields and are minted only by [`Pool`].
 pub(crate) type Pool<S, T> = dense::Table<S, Vec<T>>;
 
@@ -152,6 +144,15 @@ pub(crate) enum Receiver<T = Ty> {
     Object(T),
 }
 
+impl Receiver {
+    pub(crate) fn class(self) -> Option<ClassInstId> {
+        match self {
+            Self::Class(id) => Some(id),
+            Self::Object(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum CaptureOwner {
     None,
@@ -180,12 +181,9 @@ pub(crate) struct FuncIdentity {
     pub(crate) capture_owner: CaptureOwner,
 }
 
-impl TemplateId {
-    pub(crate) fn uncaptured(self) -> FuncIdentity {
-        FuncIdentity {
-            template: self,
-            capture_owner: CaptureOwner::None,
-        }
+impl FuncIdentity {
+    pub(in crate::engine) fn zero_sized(self, capture_free: &Bitmap) -> bool {
+        self.capture_owner.is_none() && capture_free.contains(self.template.index())
     }
 }
 
@@ -278,24 +276,6 @@ impl TyKind {
     }
 }
 
-impl Ty {
-    pub(crate) fn primitive(ty: &perry_hir::types::Type) -> Option<Self> {
-        use perry_hir::types::Type;
-        Some(match ty {
-            Type::Never => Self::NEVER,
-            Type::Void => Self::VOID,
-            Type::Null => Self::NULL,
-            Type::Boolean => Self::BOOLEAN,
-            Type::Number => Self::NUMBER,
-            Type::Int32 => Self::INT32,
-            Type::BigInt => Self::BIGINT,
-            Type::String => Self::STRING,
-            Type::Symbol => Self::SYMBOL,
-            _ => return None,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct LocalFlags(u16);
 
@@ -352,6 +332,11 @@ pub(crate) enum Rebinding {
     External,
 }
 
+pub(in crate::engine) enum LocalAccess {
+    Read(LocalFlags),
+    Assign,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Capture {
     None,
@@ -396,6 +381,15 @@ pub(crate) struct LocalInfo<'h> {
 }
 
 impl LocalInfo<'_> {
+    pub(in crate::engine) fn record_access(&mut self, template: TemplateId, access: LocalAccess) {
+        match access {
+            LocalAccess::Read(flags) => self.flags.insert(flags),
+            LocalAccess::Assign if self.owner != template => self.rebinding = Rebinding::External,
+            LocalAccess::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
+            LocalAccess::Assign => {}
+        }
+    }
+
     pub(in crate::engine) fn share(&mut self) {
         if self.sharing == Sharing::Direct {
             self.sharing = Sharing::Shared;

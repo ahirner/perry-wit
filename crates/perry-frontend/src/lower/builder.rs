@@ -43,26 +43,6 @@ impl<S> LocalBinding<S> {
     }
 }
 
-pub(super) struct FunctionBuilder<'s, 'm> {
-    pub(super) region: Ptr<pliron::region::Region>,
-    /// The region's entry block, where slots are allocated so they dominate every use.
-    entry: Ptr<BasicBlock>,
-    pub(super) ins: IRInserter<DummyListener>,
-    pub(super) block: Ptr<BasicBlock>,
-    pub(super) frame: frame::Frame<'s>,
-    pub(super) handler: Option<Handler>,
-    unbound: bindings::Scope,
-    pub(super) inline_functions: Vec<FuncId>,
-    pub(super) signatures: &'s Functions<'s>,
-    pub(super) shapes: &'m mut Shapes<'s>,
-    pub(super) result: Option<BindingType>,
-    pub(super) is_async: bool,
-    pub(super) labels: usize,
-    /// The built-in or guest arm currently selected by dynamic dispatch.
-    pub(super) runtime_arm: Option<crate::engine::types::InstanceId>,
-    pub(super) runtime_site: Option<crate::engine::types::ExprIdx>,
-}
-
 impl Drop for FunctionBuilder<'_, '_> {
     fn drop(&mut self) {
         self.shapes.bindings.restore(self.unbound);

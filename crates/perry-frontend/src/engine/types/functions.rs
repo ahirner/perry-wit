@@ -7,12 +7,6 @@ pub(in crate::engine) enum Fitting {
     Any,
 }
 
-impl FuncIdentity {
-    pub(in crate::engine) fn zero_sized(self, capture_free: &BitSet) -> bool {
-        self.capture_owner.is_none() && capture_free.contains(self.template.index())
-    }
-}
-
 impl TypeTable {
     pub(crate) fn is_zero_sized_func(&self, ty: Ty, capture_free: &BitSet) -> bool {
         self.kind(ty)

@@ -4,8 +4,8 @@ use super::plans::ExprIdx;
 use super::solve::{Property, PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
-    BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
-    LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
+    BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalAccess,
+    LocalIdx, LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
@@ -154,6 +154,48 @@ impl<'h> TemplateView<'h> {
     pub(crate) fn source_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> {
         self.call_params()
             .filter(|param| param.arguments_object.is_none())
+    }
+
+    pub(super) fn variadic(&self) -> bool {
+        self.arguments.is_some() || self.source_params().any(|p| p.is_rest)
+    }
+
+    pub(super) fn accepted_inputs<'i, T>(&self, inputs: &'i [T]) -> &'i [T] {
+        if self.variadic() {
+            inputs
+        } else {
+            &inputs[..inputs.len().min(self.fixed_params())]
+        }
+    }
+
+    pub(super) fn fixed_params(&self) -> usize {
+        if matches!(self.kind, TemplateKind::Settler { .. }) {
+            return self.input_arity();
+        }
+        self.source_params()
+            .take_while(|param| !param.is_rest)
+            .count()
+    }
+
+    /// Array built-ins infer each argument independently. A bound on its type parameter
+    /// relates it to the receiver element, including the list alternative of `T | T[]`.
+    pub(super) fn argument_bound(&self, position: usize) -> Option<&HirType> {
+        let (_, param) = self
+            .source_params()
+            .enumerate()
+            .find(|(i, param)| param.is_rest || *i == position)?;
+        let ty = match &param.ty {
+            HirType::Array(item) if param.is_rest => item.as_ref(),
+            ty => ty,
+        };
+        let (HirType::TypeVar(name) | HirType::Named(name)) = ty else {
+            return None;
+        };
+        self.type_params
+            .iter()
+            .find(|var| var.name == *name)?
+            .constraint
+            .as_deref()
     }
 
     pub(crate) fn class_capture(&self, position: usize) -> Option<u32> {
@@ -611,22 +653,6 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
-enum Access {
-    Read(LocalFlags),
-    Assign,
-}
-
-impl LocalInfo<'_> {
-    fn record_access(&mut self, template: TemplateId, access: Access) {
-        match access {
-            Access::Read(flags) => self.flags.insert(flags),
-            Access::Assign if self.owner != template => self.rebinding = Rebinding::External,
-            Access::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
-            Access::Assign => {}
-        }
-    }
-}
-
 struct ScanCtx<'h, 'a> {
     globals: scan::GlobalReceivers<'h>,
     locations: &'a hir_compat::Locations<'a>,
@@ -644,5 +670,5 @@ struct ScanCtx<'h, 'a> {
     types: &'a mut TypeTable,
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
-    external_uses: Vec<(TemplateId, LocalId, Access, bool)>,
+    external_uses: Vec<(TemplateId, LocalId, LocalAccess, bool)>,
 }

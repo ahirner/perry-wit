@@ -131,7 +131,7 @@ impl<'h> ModuleIndex<'h> {
                     if existing.is_some() && !lexical {
                         // Only a repeated var initializer writes the existing binding.
                         if init.is_some() {
-                            self.record_local_use(scan, *id, owner, Access::Assign);
+                            self.record_local_use(scan, *id, owner, LocalAccess::Assign);
                         }
                     } else {
                         // A generator reserves the slot in its outer activation. The
@@ -156,7 +156,7 @@ impl<'h> ModuleIndex<'h> {
                                 scan,
                                 *id,
                                 owner,
-                                Access::Read(LocalFlags::default()),
+                                LocalAccess::Read(LocalFlags::default()),
                             );
                         }
                     }
@@ -268,7 +268,12 @@ impl<'h> ModuleIndex<'h> {
                 }
                 Stmt::ReleaseBoxes(ids) => {
                     for &id in ids {
-                        self.record_local_use(scan, id, owner, Access::Read(LocalFlags::default()));
+                        self.record_local_use(
+                            scan,
+                            id,
+                            owner,
+                            LocalAccess::Read(LocalFlags::default()),
+                        );
                     }
                 }
                 other => {
@@ -354,8 +359,8 @@ impl<'h> ModuleIndex<'h> {
         }
         if let Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } = expr {
             let access = match expr {
-                Expr::LocalSet(..) | Expr::Update { .. } => Access::Assign,
-                _ => Access::Read(use_kind),
+                Expr::LocalSet(..) | Expr::Update { .. } => LocalAccess::Assign,
+                _ => LocalAccess::Read(use_kind),
             };
             self.record_local_use(scan, *id, owner, access);
         }
@@ -503,7 +508,7 @@ impl<'h> ModuleIndex<'h> {
                     let controls = [state, done, sent, executing];
                     self.views[tid].generator_controls = Some(controls);
                     for id in controls {
-                        self.record_local_use(scan, id, tid, Access::Assign);
+                        self.record_local_use(scan, id, tid, LocalAccess::Assign);
                     }
                 }
                 return;
@@ -656,7 +661,7 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         id: LocalId,
         owner: TemplateId,
-        access: Access,
+        access: LocalAccess,
     ) {
         if let Some(local) = self.local_idx(id)
             && self.locals.rows[local].owner == owner

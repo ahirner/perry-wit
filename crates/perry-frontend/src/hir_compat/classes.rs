@@ -4,35 +4,6 @@ use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
 use swc_common::util::take::Take;
 
-impl Locals<'_> {
-    pub(crate) fn checked_class_capture(
-        &self,
-        id: LocalId,
-    ) -> Option<crate::engine::types::NameId> {
-        if let Some(Binding::ClassCell(name)) = self.binding(id) {
-            return Some(name);
-        }
-        self.row(id)?.cell_guard()
-    }
-
-    /// HIR represents a mutable class capture with a synthetic one-element array.
-    /// Its generated store is PutValue on the binding, so the TDZ check follows the RHS.
-    pub(crate) fn checked_class_write<'a>(
-        &self,
-        reference: Reference<'a>,
-    ) -> Option<(LocalId, &'a Expr)> {
-        let Reference {
-            object: Expr::LocalGet(id),
-            key: MemberKey::Computed(Expr::Integer(0), 0),
-            access: Access::Assign(value),
-        } = reference
-        else {
-            return None;
-        };
-        self.checked_class_capture(*id).map(|_| (*id, value))
-    }
-}
-
 /// HIR gives each class member a fresh parameter or prologue local for
 /// the same capture. Connect these by the environment slot, independent of
 /// whether the definition or its method bodies were indexed first.

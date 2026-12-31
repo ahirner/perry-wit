@@ -1,6 +1,7 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
 use crate::engine::types::{Layout, Ty, TyKind, UnionFamily, VariantCase, known};
+use crate::lower::collections::CollectionLayout;
 
 impl Shapes<'_, Preparing<'_>> {
     pub(super) fn solved_union(
@@ -87,7 +88,7 @@ impl Shapes<'_, Preparing<'_>> {
             if carriers.iter().all(|&ty| {
                 ty.deref(ctx).is::<ArrayType>()
                     || ty.deref(ctx).is::<PromiseType>()
-                    || self.collection_box(ctx, ty).is_some()
+                    || CollectionLayout::of(ctx, ty).is_some()
             }) {
                 return Ok(perry_mir::JsonType::get(ctx).into());
             }

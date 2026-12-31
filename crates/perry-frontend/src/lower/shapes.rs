@@ -6,6 +6,7 @@ use crate::lower::{
 };
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
+    VariantType,
 };
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
@@ -16,9 +17,10 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{Callee, Layout, ObjectProp, PropertiesId, Ty};
+use crate::engine::types::{Callee, Layout, ObjectProp, PropertiesId, Ty, WitView};
 use crate::shapes::Declarations;
 use crate::source::InstanceClass;
+use crate::wit::WitResult;
 
 mod representation;
 mod resolved;
@@ -255,6 +257,32 @@ impl<'h, T> Shapes<'h, T> {
 impl<'h> Shapes<'h> {
     pub(super) fn resolved_binding(&self, ty: Ty) -> Result<BindingType> {
         self.types.bindings[ty].clone()
+    }
+
+    pub(super) fn wit_carrier(
+        &self,
+        value: crate::wit::WitValue<'_>,
+        view: WitView,
+    ) -> Result<TypeHandle> {
+        Ok(self
+            .resolved_binding(self.types.source.imported_type(value, view)?)?
+            .carrier)
+    }
+
+    pub(super) fn resource_result_type(
+        &self,
+        ctx: &Context,
+        result: WitResult<'_>,
+    ) -> Result<TypeHandle> {
+        let mut payload = |wit| self.wit_carrier(wit, WitView::Boundary);
+        Ok(VariantType::get(
+            ctx,
+            vec![
+                ("ok".into(), result.ok.map(&mut payload).transpose()?),
+                ("err".into(), result.err.map(payload).transpose()?),
+            ],
+        )
+        .into())
     }
 
     pub(super) fn storage_binding(

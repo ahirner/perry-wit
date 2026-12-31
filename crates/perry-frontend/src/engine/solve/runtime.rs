@@ -17,43 +17,6 @@ impl Iteration {
     }
 }
 
-impl Runtime {
-    fn uses_primitive_conversion(self) -> bool {
-        matches!(
-            self,
-            Self::ToPrimitive
-                | Self::Join
-                | Self::DefineProperty
-                | Self::ReflectDefineProperty
-                | Self::DefineProperties
-                | Self::ErrorToString
-        )
-    }
-
-    pub(crate) const fn implementation(op: perry_mir::Intrinsic) -> Option<Self> {
-        use perry_mir::Intrinsic::*;
-        match op {
-            JsonHasProperty => Some(Self::HasProperty),
-            JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
-            JsonDefineProperty => Some(Self::DefineProperty),
-            JsonReflectDefineProperty => Some(Self::ReflectDefineProperty),
-            JsonDefineProperties => Some(Self::DefineProperties),
-            JsonCreateWith => Some(Self::Create),
-            JsonArrayJoin => Some(Self::Join),
-            JsonErrorToString => Some(Self::ErrorToString),
-            _ => None,
-        }
-    }
-
-    pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
-        use perry_mir::Intrinsic::*;
-        match op {
-            JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
-            _ => Self::implementation(op),
-        }
-    }
-}
-
 use super::protocol::{Sites, at};
 use crate::engine::types::{ChildPairs, ExprIdx};
 use std::collections::BTreeMap;

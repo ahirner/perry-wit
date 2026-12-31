@@ -154,6 +154,16 @@ impl Facts {
         }
     }
 
+    pub(super) fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
+        let template = identity.template;
+        if identity.zero_sized(&index.capture_free_templates)
+            || !self.escaping.insert(template.index())
+        {
+            return;
+        }
+        self.mark(Fact::Flag(Flag::Escape(template)));
+    }
+
     pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
         for ancestor in index.ancestry(id) {
             if self.escaped_constructors.insert(ancestor.0 as usize) {

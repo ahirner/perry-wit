@@ -1,5 +1,6 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
+use crate::engine::BodyOwner;
 use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, SiteResolution};
 use crate::source::CallerKind;
 
@@ -94,11 +95,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     rows.push((index, site));
                 }
             }
-            self.plans.decisions.record_body(
-                self.solved.body_owner(instance),
-                rows.drain(..),
-                instance,
-            );
+            let owner = if instance == self.solved.init_inst {
+                BodyOwner::Initializer
+            } else {
+                BodyOwner::Function(self.solved.instances[instance].emitted_func_id)
+            };
+            self.plans
+                .decisions
+                .record_body(owner, rows.drain(..), instance);
         }
         Ok(())
     }

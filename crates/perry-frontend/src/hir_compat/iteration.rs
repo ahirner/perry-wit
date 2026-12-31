@@ -102,11 +102,9 @@ pub(crate) fn is_destructured_literal(expr: &Expr) -> bool {
     matches!(runtime(expr), Some(("arrayRecordLiteral", _)))
 }
 
-impl MemberKey<'_> {
-    /// Perry emits indexed reads for both [x] = iterator and iterator[0].
-    pub(crate) fn iterated(self) -> bool {
-        matches!(self, Self::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
-    }
+/// Perry emits indexed reads for both [x] = iterator and iterator[0].
+pub(crate) fn is_iterated(key: MemberKey<'_>) -> bool {
+    matches!(key, MemberKey::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
 }
 
 pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
@@ -277,6 +275,33 @@ impl<'h> Locals<'h> {
 
     pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
         self.row(id)?.role
+    }
+
+    pub(crate) fn checked_class_capture(
+        &self,
+        id: LocalId,
+    ) -> Option<crate::engine::types::NameId> {
+        if let Some(Binding::ClassCell(name)) = self.binding(id) {
+            return Some(name);
+        }
+        self.row(id)?.cell_guard()
+    }
+
+    /// HIR represents a mutable class capture with a synthetic one-element array.
+    /// Its generated store is PutValue on the binding, so the TDZ check follows the RHS.
+    pub(crate) fn checked_class_write<'a>(
+        &self,
+        reference: Reference<'a>,
+    ) -> Option<(LocalId, &'a Expr)> {
+        let Reference {
+            object: Expr::LocalGet(id),
+            key: MemberKey::Computed(Expr::Integer(0), 0),
+            access: Access::Assign(value),
+        } = reference
+        else {
+            return None;
+        };
+        self.checked_class_capture(*id).map(|_| (*id, value))
     }
 
     pub(crate) fn iterator_result<'a>(&self, stmts: &'a [Stmt]) -> Option<(&'a Expr, bool)> {

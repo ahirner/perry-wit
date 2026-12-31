@@ -57,16 +57,8 @@ pub(super) struct CollectionLayout {
     pub(super) fields: Yield<TypeHandle>,
 }
 
-pub(super) fn iterable_record(ctx: &Context, ty: TypeHandle) -> Option<IterableRecord> {
-    let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
-    match record.deref(ctx).kind() {
-        RecordKind::Iterable(role) => Some(role),
-        _ => None,
-    }
-}
-
-impl<T> Shapes<'_, T> {
-    pub(super) fn collection_box(&self, ctx: &Context, ty: TypeHandle) -> Option<CollectionLayout> {
+impl CollectionLayout {
+    pub(super) fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
         let boxed = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
         let RecordKind::Iterable(IterableRecord::Collection(kind)) = boxed.deref(ctx).kind() else {
             return None;
@@ -78,21 +70,19 @@ impl<T> Shapes<'_, T> {
             CollectionKind::Map => Yield::Pair(key, entry.deref(ctx).field("_1")?.1),
             CollectionKind::Set => Yield::Item(key),
         };
-        Some(CollectionLayout {
+        Some(Self {
             boxed,
             entry,
             fields,
         })
     }
+}
 
-    pub(super) fn boxed_collection(
-        &self,
-        ctx: &Context,
-        ty: TypeHandle,
-        kind: CollectionKind,
-    ) -> Option<CollectionLayout> {
-        self.collection_box(ctx, ty)
-            .filter(|layout| layout.fields.entry_kind() == kind)
+pub(super) fn iterable_record(ctx: &Context, ty: TypeHandle) -> Option<IterableRecord> {
+    let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
+    match record.deref(ctx).kind() {
+        RecordKind::Iterable(role) => Some(role),
+        _ => None,
     }
 }
 

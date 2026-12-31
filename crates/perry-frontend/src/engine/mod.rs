@@ -11,7 +11,10 @@ pub(crate) mod types;
 
 use crate::source::SourceModule;
 use boundary::ModuleIndex;
-use perry_hir::types::{FuncId, LocalId};
+use perry_hir::{
+    ir::Expr,
+    types::{FuncId, LocalId},
+};
 use perry_wit_diagnostics::Result;
 pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
@@ -89,7 +92,7 @@ pub(crate) struct NativeFunction {
 #[derive(Clone, Copy)]
 pub(crate) enum EnvironmentField {
     Capture {
-        local: perry_hir::types::LocalId,
+        local: LocalId,
         ty: types::Ty,
         cell: bool,
     },
@@ -339,11 +342,7 @@ impl<'s> InstancePlans<'s> {
         &self.decisions.expressions
     }
 
-    pub(crate) fn storage(
-        &self,
-        owner: BodyOwner,
-        id: perry_hir::types::LocalId,
-    ) -> Option<Storage> {
+    pub(crate) fn storage(&self, owner: BodyOwner, id: LocalId) -> Option<Storage> {
         let local = self.locals.index(id)?;
         self.variables.storage(
             self.decisions.instance(owner),
@@ -351,7 +350,18 @@ impl<'s> InstancePlans<'s> {
         )
     }
 
-    pub(crate) fn static_fields(&self) -> impl Iterator<Item = perry_hir::types::LocalId> {
+    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
+        match *expr {
+            Expr::LocalGet(id) => match self.storage(owner, id) {
+                Some(Storage::ErasedFunction { passed, .. }) => passed,
+                _ => None,
+            },
+            Expr::FuncRef(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn static_fields(&self) -> impl Iterator<Item = LocalId> {
         self.locals
             .rows
             .iter()
@@ -359,13 +369,13 @@ impl<'s> InstancePlans<'s> {
             .map(|local| local.id)
     }
 
-    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'_>> {
+    pub(crate) fn local(&self, id: LocalId) -> Result<&types::LocalInfo<'_>> {
         self.locals
             .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
     }
 
-    pub(crate) fn selected(&self, owner: BodyOwner, expr: &perry_hir::ir::Expr) -> Option<usize> {
+    pub(crate) fn selected(&self, owner: BodyOwner, expr: &Expr) -> Option<usize> {
         let expressions = &self.decisions.expressions;
         let control = expressions.controls.get(expressions.index(expr)?)?;
         match self.decisions.site_at(owner, *control)?.resolution {
@@ -393,11 +403,7 @@ impl<'s> InstancePlans<'s> {
         arm.or_else(|| self.decisions.instance(owner))
     }
 
-    pub(crate) fn site(
-        &self,
-        owner: BodyOwner,
-        expr: &perry_hir::ir::Expr,
-    ) -> Result<solve::SiteEntry> {
+    pub(crate) fn site(&self, owner: BodyOwner, expr: &Expr) -> Result<solve::SiteEntry> {
         self.decisions
             .site(owner, expr)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed HIR expression {expr:?}"))

@@ -164,7 +164,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let handler = self.catch_handler(ctx);
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
-            executor.invoke(b, ctx, value, None, Values(&inputs))
+            b.invoke(ctx, executor, value, None, Values(&inputs))
         })?;
         let done = self.new_block(ctx, "executor_done");
         self.jump(ctx, done);

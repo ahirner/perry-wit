@@ -4,7 +4,7 @@ use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
 use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
-use crate::engine::solve::{ArmLink, CallTarget, Runtime};
+use crate::engine::solve::{ArmLink, Runtime};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
 
 #[derive(Clone, Copy)]
@@ -30,19 +30,6 @@ impl IteratorCall {
             }
             _ => None,
         }
-    }
-}
-
-impl CallTarget {
-    pub(super) fn take_operand(self, args: &mut &[Value]) -> Result<Option<Value>> {
-        if !self.needs_value() {
-            return Ok(None);
-        }
-        let (&value, rest) = args
-            .split_first()
-            .ok_or_else(|| internal!("missing callback argument"))?;
-        *args = rest;
-        Ok(Some(value))
     }
 }
 

@@ -555,9 +555,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
             ) => {
                 let receiver = self.defined_operand(ctx, object)?;
-                return target.invoke(
-                    self,
+                return self.invoke(
                     ctx,
+                    target,
                     None,
                     Some(receiver),
                     crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
@@ -608,24 +608,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ),
                     CollectionStorage::Entries(ty) => {
                         let carrier = self.shapes.resolved_binding(ty)?.carrier;
-                        let layout = self
-                            .shapes
-                            .collection_box(ctx, carrier)
+                        let layout = collections::CollectionLayout::of(ctx, carrier)
                             .ok_or_else(|| internal!("expected a collection layout"))?;
                         let layout = expected
                             .filter(|_| matches!(init, CollectionInit::Contextual))
-                            .and_then(|ty| {
-                                self.shapes
-                                    .boxed_collection(ctx, ty, layout.fields.entry_kind())
-                            })
+                            .and_then(|ty| collections::CollectionLayout::of(ctx, ty))
+                            .filter(|known| known.fields.entry_kind() == layout.fields.entry_kind())
                             .unwrap_or(layout);
                         self.alloc_collection_box(ctx, layout)
                     }
                 };
                 if let CollectionInit::Populate(target) = init {
-                    CallTarget::Method(FunctionTarget::Direct(target)).invoke(
-                        self,
+                    self.invoke(
                         ctx,
+                        CallTarget::Method(FunctionTarget::Direct(target)),
                         None,
                         Some(out),
                         crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),

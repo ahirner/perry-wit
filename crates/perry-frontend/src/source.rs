@@ -47,16 +47,13 @@ impl NamedMember<'_> {
     pub(crate) fn private(self) -> bool {
         self.name.starts_with('#')
     }
+    pub(crate) fn environment_slot(self) -> String {
+        format!("{:?}{}", self.kind, self.name)
+    }
 }
 
 pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
     class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
-}
-
-impl ClassId {
-    pub(crate) fn of(class: &perry_hir::ir::Class) -> Option<Self> {
-        (!crate::hir_compat::is_object_literal(&class.name)).then_some(Self(class.id))
-    }
 }
 
 /// Lexical facts about one binding name or pattern, keyed by its start offset.
