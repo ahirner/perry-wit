@@ -56,7 +56,9 @@ impl Probe {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types, self, edit) ==> out))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        decides(types, self, edit) ==> out,
+        self.precise(edit, out)))]
     pub(super) fn answered_by(self, edit: Edit, types: &TypeTable) -> bool {
         let (change, key) = edit;
         match (self, change) {
@@ -167,6 +169,7 @@ impl Edits {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Property {
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
     pub(super) fn bucket(self) -> Option<NameId> {
@@ -184,14 +187,39 @@ impl Property {
         self.names_element() || self == length
     }
 
-    pub(super) fn item(i: usize) -> Self {
-        if i < u32::MAX as usize {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out == if i < u32::MAX { Property::Item(i as u32) } else { Property::Any }))]
+    pub(super) fn item(i: usize, sequence: bool) -> Self {
+        if sequence {
+            Self::Element
+        } else if i < u32::MAX as usize {
             Self::Item(i as u32)
         } else {
             Self::Any
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && other.names(types, k) ==> out))]
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        self is Item && change is Value ==> !out,
+        !(self is Item) && self.names(types, Name::Text(types.spelling(length)))
+            && (change is Value || change is Descriptor || change is Accessor) ==> out))]
+    pub(super) fn may_remove_elements(
+        self,
+        types: &TypeTable,
+        change: Change,
+        length: NameId,
+    ) -> bool {
+        matches!(
+            change,
+            Change::Value | Change::Descriptor | Change::Accessor
+        ) && (self.overlaps(Property::Field(length), types)
+            || self.overlaps(Property::Element, types))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        forall |k: Name| #[trigger] self.names(types, k) && other.names(types, k) ==> out,
+        (self, other) matches (Property::Item(i), Property::Item(j)) ==> out == (i == j),
+        self == other ==> out))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {

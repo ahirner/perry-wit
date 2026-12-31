@@ -141,6 +141,24 @@ fn witness_instances_preserve_function_identity_and_internal_results() -> Result
 }
 
 #[test]
+fn tuple_guards_survive_writes_to_other_indexes() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:rows; world boundary { export run: func() -> f64; }",
+        r#"
+        const pair: [string | number | null, number] = ["ok", 1];
+        if (false) pair[1] = 3;
+        function put(other: typeof pair) { other[1] = 5; }
+        export function run(): number {
+          if (typeof pair[0] !== "string") return -1;
+          put(pair);
+          return pair["0"].length;
+        }
+        "#,
+    )?;
+    guest.check("run", (), &2.0f64)
+}
+
+#[test]
 fn structural_arguments_preserve_mutable_tuple_rows() -> Result<()> {
     for argument in ["", "<Array<[number | null, string]>>"] {
         let mut guest = Instance::compile(

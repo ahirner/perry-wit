@@ -529,7 +529,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let position = key
                     .expression()
                     .and_then(crate::engine::iteration::tuple_position);
-                let key = position.map_or(Property::Text, Property::item);
+                let key = position.map_or(Property::Text, |i| Property::item(i, false));
                 let needs = property::Needs::of((Change::Value, key), self.types);
                 self.reshape(receiver, needs)
             }

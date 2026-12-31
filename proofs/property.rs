@@ -57,6 +57,16 @@ impl Observed {
 }
 pub(super) closed spec fn decides(t: &TypeTable, probe: Probe, edit: Edit) -> bool { exists |a: Observed, b: Observed| #![trigger a.becomes(t, edit, b)] #![trigger a.tells(t, probe, b)] a.becomes(t, edit, b) && a.tells(t, probe, b) }
 
+impl Probe {
+    pub(super) closed spec fn precise(self, edit: Edit, answer: bool) -> bool {
+        edit matches (Change::Value, Property::Item(n)) ==> match self {
+            Self::Overwritten(Property::Item(m)) => answer == (m == n),
+            Self::Holes => answer == (n > 0),
+            _ => true,
+        }
+    }
+}
+
 impl Needs {
     pub(super) closed spec fn indirect(self, t: &TypeTable, edit: Edit) -> bool {
         self.suffices(t, edit) && (edit.0 is Value ==> self.length == u32::MAX)

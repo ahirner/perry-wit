@@ -453,6 +453,13 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
     for body in [
         "return size(message);",
         "return size('ok', message.length);",
+        r#"
+          const pair: [string | null, number] = [message, 1];
+          function reset(other: typeof pair) { other[0] = null; }
+          if (typeof pair[0] !== "string") return 0;
+          reset(pair);
+          return pair["0"].length;
+        "#,
         "if (message !== null) { message = null; return size(message); } return 0;",
         "if (message === null) { return 0; } else { message = null; } return size(message);",
         "const reset = (): void => { message = null; }; if (message !== null) { reset(); return size(message); } return 0;",

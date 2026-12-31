@@ -253,12 +253,10 @@ impl<'h> Solver<'h, '_> {
                 }
             }
         };
-        Some(if sequence {
-            Property::Element
-        } else if named {
+        Some(if named {
             Property::Field(self.types.intern_name(&position.to_string()))
         } else {
-            Property::item(position)
+            Property::item(position, sequence)
         })
     }
 
@@ -392,11 +390,8 @@ impl<'h> Solver<'h, '_> {
         value: Option<(&Expr, Ty)>,
     ) {
         self.edit(at, target, (change, key), value);
-        let length = Property::Field(self.types.intern_name("length"));
-        if matches!(
-            change,
-            Change::Value | Change::Descriptor | Change::Accessor
-        ) && (key.overlaps(length, self.types) || key.overlaps(Property::Element, self.types))
+        let length = self.types.intern_name("length");
+        if key.may_remove_elements(self.types, change, length)
             && (self.type_may_be_array(target.1) || self.is_boxed(target.1))
         {
             let holes = (Change::Absent, Property::Element);
