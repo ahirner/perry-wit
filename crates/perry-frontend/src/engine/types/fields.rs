@@ -16,14 +16,16 @@ impl Ty {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), (out == Ty::BOTTOM) == (ty == Ty::BOTTOM), out != Ty::BOTTOM ==> forall |v: Content| lacking(states, v) ==> #[trigger] admits(out, v)))]
-pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
-    match states {
-        None => ty,
-        _ if ty == Ty::BOTTOM => ty,
-        Some(Absence::Undefined) => t.union(&[ty, Ty::VOID]),
-        Some(Absence::Null) => t.union(&[ty, Ty::NULL]),
-        Some(Absence::Both) => t.union(&[ty, Ty::VOID, Ty::NULL]),
+impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), (out == Ty::BOTTOM) == (ty == Ty::BOTTOM), out != Ty::BOTTOM ==> forall |v: Content| lacking(states, v) ==> #[trigger] admits(out, v)))]
+    pub(super) fn add_absences(&mut self, ty: Ty, states: Option<Absence>) -> Ty {
+        match states {
+            None => ty,
+            _ if ty == Ty::BOTTOM => ty,
+            Some(Absence::Undefined) => self.union(&[ty, Ty::VOID]),
+            Some(Absence::Null) => self.union(&[ty, Ty::NULL]),
+            Some(Absence::Both) => self.union(&[ty, Ty::VOID, Ty::NULL]),
+        }
     }
 }
 
@@ -44,7 +46,7 @@ impl TypeTable {
         if held == Ty::BOTTOM {
             Ty::VOID
         } else {
-            with_absences(self, held, Some(Absence::Undefined))
+            self.add_absences(held, Some(Absence::Undefined))
         }
     }
 
@@ -90,7 +92,7 @@ impl TypeTable {
             }
         }
         let present = if removed.is_some() {
-            unions::intern(self, &kept)
+            self.intern_union(&kept)
         } else {
             ty
         };

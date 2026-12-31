@@ -1,25 +1,27 @@
 use super::{Ty, TyKind, TypeTable};
 use perry_mir::ValueClass;
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types.now(a), types.now(b), out), out matches Some(j) ==> joins(a, b, j)))]
-pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
-    use TyKind::{Boolean, BooleanLiteral, Int32, Literal, Number, NumberLiteral, String};
-    let ((&a, left), (&b, right)) = (types.choices(a), types.choices(b));
-    match (left, right) {
-        _ if a == b => Some(a),
-        (TyKind::Bottom, _) => Some(b),
-        (_, TyKind::Bottom) => Some(a),
-        (TyKind::Never, _) => Some(b),
-        (_, TyKind::Never) => Some(a),
-        (String, Literal(_)) | (Literal(_), String) => Some(Ty::STRING),
-        (Boolean | BooleanLiteral(_), Boolean | BooleanLiteral(_)) => Some(Ty::BOOLEAN),
-        _ if left.fits_int32() && right.fits_int32() => Some(Ty::INT32),
-        (Number | Int32 | NumberLiteral(_), Number | Int32 | NumberLiteral(_)) => Some(Ty::NUMBER),
-        _ => None,
-    }
-}
-
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(self.now(a), self.now(b), out), out matches Some(j) ==> joins(a, b, j)))]
+    pub(super) fn immediate_join(&self, a: Ty, b: Ty) -> Option<Ty> {
+        use TyKind::{Boolean, BooleanLiteral, Int32, Literal, Number, NumberLiteral, String};
+        let ((&a, left), (&b, right)) = (self.choices(a), self.choices(b));
+        match (left, right) {
+            _ if a == b => Some(a),
+            (TyKind::Bottom, _) => Some(b),
+            (_, TyKind::Bottom) => Some(a),
+            (TyKind::Never, _) => Some(b),
+            (_, TyKind::Never) => Some(a),
+            (String, Literal(_)) | (Literal(_), String) => Some(Ty::STRING),
+            (Boolean | BooleanLiteral(_), Boolean | BooleanLiteral(_)) => Some(Ty::BOOLEAN),
+            _ if left.fits_int32() && right.fits_int32() => Some(Ty::INT32),
+            (Number | Int32 | NumberLiteral(_), Number | Int32 | NumberLiteral(_)) => {
+                Some(Ty::NUMBER)
+            }
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns nullish(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(

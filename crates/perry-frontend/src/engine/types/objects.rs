@@ -1,6 +1,6 @@
 use super::{
     BitSet, Callee, ChildPairs, ClassInstId, Idx, IdxVec, Layout, ObjectId, ObjectProp,
-    PropertiesId, Ty, TyKind, TypeContext, TypeTable,
+    PropertiesId, Ty, TyKind, TypeTable,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};
@@ -344,7 +344,7 @@ impl TypeTable {
                     }
                     (TyKind::Layout(a), TyKind::Layout(b)) => {
                         if let Some(mut slots) = ChildPairs::new(a, b) {
-                            while let Some((a, b)) = slots.next_match(self) {
+                            while let Some((a, b)) = slots.next_match(&self.members) {
                                 merged |= self.connect_slots(a, b);
                             }
                         }
@@ -470,7 +470,7 @@ impl TypeTable {
 
     fn current_layout(&mut self, object: ObjectId) -> Option<Layout> {
         let layout = self.objects.rows[object].layout?;
-        let current = self.map_layout(layout, |types, slot| types.canonical(slot));
+        let current = TypeTable::map_layout(self, layout, |types, slot| types.canonical(slot));
         self.objects.rows[object].layout = Some(current);
         Some(current)
     }

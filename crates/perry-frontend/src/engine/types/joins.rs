@@ -1,4 +1,4 @@
-use super::{Layout, Ty, TyKind, TypeListId, TypeTable, algebra::immediate};
+use super::{Layout, Ty, TyKind, TypeListId, TypeTable};
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out)))]
 pub(super) fn boxed_reason(ty: Ty) -> Ty {
@@ -12,7 +12,7 @@ pub(super) fn boxed_reason(ty: Ty) -> Ty {
 impl TypeTable {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out)))]
     pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        match immediate(self, a, b) {
+        match self.immediate_join(a, b) {
             Some(joined) => joined,
             None => self.union(&[a, b]),
         }

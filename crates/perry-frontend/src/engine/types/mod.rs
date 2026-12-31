@@ -13,13 +13,13 @@ mod literals;
 mod objects;
 mod records;
 mod slots;
-pub(super) use arguments::{element, parameters};
+pub(super) use arguments::parameters;
 pub(super) use records::Read;
 pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use objects::Access;
 mod rewrite;
-pub(super) use rewrite::{ChildPairs, TypeContext};
+pub(super) use rewrite::ChildPairs;
 mod wit;
 use super::BitSet;
 pub(crate) use crate::narrowing::comparison;
@@ -30,7 +30,6 @@ use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
 pub(in crate::engine) use unions::Item;
 pub(crate) use wit::WitView;
-pub(super) use wit::host_input;
 
 struct TypeInfo {
     kind: TyKind,
@@ -43,13 +42,19 @@ struct TypeInfo {
     holders: Vec<Ty>,
 }
 
+/// Interned sequences never change, even when a type is redirected to a new layout.
+#[derive(Default)]
+pub(super) struct Members {
+    lists: Interned<TypeListId, Box<[Ty]>>,
+    properties: Interned<PropertiesId, Box<[ObjectProp]>>,
+}
+
 #[derive(Default)]
 pub(crate) struct TypeTable {
     entries: IdxVec<Ty, TypeInfo>,
     kind_index: HashMap<TyKind, Ty>,
     objects: objects::Objects,
-    members: Interned<TypeListId, Box<[Ty]>>,
-    properties: Interned<PropertiesId, Box<[ObjectProp]>>,
+    pub(super) members: Members,
     cases: Interned<CasesId, Box<[VariantCase]>>,
     names: Interned<NameId, Box<str>>,
     scratch: Vec<Ty>,
@@ -63,7 +68,7 @@ pub(super) struct TypeItem(TypeListId, usize);
 impl std::ops::Index<TypeItem> for TypeTable {
     type Output = Ty;
     fn index(&self, TypeItem(list, i): TypeItem) -> &Ty {
-        &self.members[list][i]
+        &self.members.lists[list][i]
     }
 }
 
@@ -131,10 +136,10 @@ impl TypeTable {
         }
         let current = match self.entries[ty].kind {
             TyKind::Union(members) => {
-                let members = self.members[members].to_vec();
+                let members = self.members.lists[members].to_vec();
                 self.union(&members)
             }
-            _ => self.map_children(ty, |types, slot| types.canonical(slot)),
+            _ => TypeTable::map_children(self, ty, |types, slot| types.canonical(slot)),
         };
         let current = self.canonical(current);
         if current != ty && self.canonical(ty) == ty {
@@ -197,7 +202,7 @@ impl TypeTable {
         &self,
         list: TypeListId,
     ) -> impl ExactSizeIterator<Item = TypeItem> + Clone + use<> {
-        (0..self.members[list].len()).map(move |i| TypeItem(list, i))
+        (0..self.members.lists[list].len()).map(move |i| TypeItem(list, i))
     }
     pub(crate) fn tuple_slice(&self, ty: Ty) -> &[Ty] {
         match self.layout(ty) {
@@ -209,7 +214,7 @@ impl TypeTable {
         &self.cases[id]
     }
     pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
-        &self.properties[id]
+        &self.members.properties[id]
     }
 
     pub(crate) fn named_field(
@@ -298,7 +303,7 @@ impl TypeTable {
     }
 
     pub(crate) fn type_list(&mut self, items: &[Ty]) -> TypeListId {
-        self.members.intern(items)
+        self.members.lists.intern(items)
     }
 
     pub(crate) fn tuple(&mut self, items: &[Ty]) -> Ty {
@@ -335,17 +340,25 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
-        let mut props = props.to_vec();
-        for field in props.iter_mut().filter(|field| field.optional) {
-            let present = self
-                .partition_absences(field.ty, perry_mir::Absence::Undefined)
-                .0;
+    fn normalize_field(&mut self, mut field: ObjectProp) -> ObjectProp {
+        if field.optional {
+            let present = self.partition_absences(field.ty, Absence::Undefined).0;
             if present != Ty::NEVER {
                 field.ty = present;
             }
         }
-        self.properties.intern(&props)
+        field
+    }
+
+    pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
+        let mut normalized = std::borrow::Cow::Borrowed(props);
+        for (i, &old) in props.iter().enumerate() {
+            let field = self.normalize_field(old);
+            if old != field {
+                normalized.to_mut()[i] = field;
+            }
+        }
+        self.members.properties.intern(&*normalized)
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {
@@ -395,7 +408,7 @@ impl TypeTable {
     }
 
     pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
-        &self.members[span]
+        &self.members.lists[span]
     }
 
     pub(crate) fn integer_domain(&self, ty: Ty) -> Option<perry_mir::Integer> {
@@ -426,7 +439,7 @@ impl TypeTable {
         for &m in self.ty_slice(span) {
             unions::add(&mut flat, self.normalize_atom(m));
         }
-        let res = unions::intern(self, &flat);
+        let res = self.intern_union(&flat);
         self.scratch = flat;
         res
     }
@@ -436,7 +449,7 @@ impl TypeTable {
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
-        fields::with_absences(self, ty, states.into())
+        self.add_absences(ty, states.into())
     }
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
@@ -445,7 +458,7 @@ impl TypeTable {
 
     pub(crate) fn children(&self, kind: impl Into<TyKind>) -> impl Iterator<Item = Ty> {
         let kind = kind.into();
-        let (items, properties, last) = kind.components(self);
+        let (items, properties, last) = kind.components(&self.members);
         let cases = match kind {
             TyKind::Variant(id) => self.variant_cases(id),
             _ => &[],

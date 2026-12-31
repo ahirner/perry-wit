@@ -38,33 +38,35 @@ impl WitKey {
     }
 }
 
-pub(in crate::engine) fn host_input<C: TypeContext + ?Sized>(
-    types: &mut C,
-    ctx: &Context,
-    ty: Ty,
-    slot: &mut impl FnMut(&mut C, Ty) -> Ty,
-) -> Ty {
-    match types.types().form(ty) {
-        TyKind::Native(BuiltinHome::Uint8ArrayPrototype) => types.types().union(&[Ty::STRING, ty]),
-        TyKind::WitCarrier(handle) if handle.deref(ctx).is::<perry_mir::BytesType>() => {
-            types.types().host_bytes(ctx)
-        }
-        TyKind::Layout(Layout::Promise(value, _)) => {
-            let value = slot(types, value);
-            types.types().promise(value)
-        }
-        _ => {
-            let input = types.map_children(ty, slot);
-            let absent = types.types().strip_nullish(input).1;
-            let null = absent.filter(|states| states.admits(perry_mir::Absent::Null));
-            types
-                .types()
-                .with_absences(input, null.map(|_| Absence::Undefined))
+impl TypeTable {
+    pub(in crate::engine) fn host_input<C: AsMut<TypeTable>>(
+        types: &mut C,
+        ctx: &Context,
+        ty: Ty,
+        slot: &mut impl FnMut(&mut C, Ty) -> Ty,
+    ) -> Ty {
+        match types.as_mut().form(ty) {
+            TyKind::Native(BuiltinHome::Uint8ArrayPrototype) => {
+                types.as_mut().union(&[Ty::STRING, ty])
+            }
+            TyKind::WitCarrier(handle) if handle.deref(ctx).is::<perry_mir::BytesType>() => {
+                types.as_mut().host_bytes(ctx)
+            }
+            TyKind::Layout(Layout::Promise(value, _)) => {
+                let value = slot(types, value);
+                types.as_mut().promise(value)
+            }
+            _ => {
+                let input = Self::map_children(types, ty, slot);
+                let absent = types.as_mut().strip_nullish(input).1;
+                let null = absent.filter(|states| states.admits(perry_mir::Absent::Null));
+                types
+                    .as_mut()
+                    .with_absences(input, null.map(|_| Absence::Undefined))
+            }
         }
     }
-}
 
-impl TypeTable {
     fn runtime_properties(
         &self,
         props: PropertiesId,
@@ -255,7 +257,7 @@ impl TypeTable {
     }
 
     fn boundary_input(&mut self, ctx: &Context, ty: Ty) -> Ty {
-        host_input(self, ctx, ty, &mut |types, slot| {
+        Self::host_input(self, ctx, ty, &mut |types, slot| {
             types.boundary_input(ctx, slot)
         })
     }

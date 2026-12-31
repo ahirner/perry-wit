@@ -227,13 +227,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             (TyKind::String | TyKind::Literal(_), TyKind::Native(Home::Uint8ArrayPrototype)) => ty,
             _ if boxed || !self.admits(host, ty) => {
-                self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
+                TypeTable::map_children(self, host, |solver, part| {
+                    solver.outbound(Ty::DYNAMIC, part)
+                })
             }
-            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(ty, |solver, arm| {
-                let choices = solver.types.alternatives(host).iter().copied();
-                let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
-                peer.map_or(arm, |peer| solver.outbound(arm, peer))
-            }),
+            (TyKind::Union(_), TyKind::Union(_)) => {
+                TypeTable::map_children(self, ty, |solver, arm| {
+                    let choices = solver.types.alternatives(host).iter().copied();
+                    let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
+                    peer.map_or(arm, |peer| solver.outbound(arm, peer))
+                })
+            }
             _ => self.map_pairs(host, ty, |solver, host, ty| solver.outbound(ty, host)),
         }
     }
@@ -301,42 +305,50 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 let mut optional = optional.into_iter();
                 let mapped = self.declared_slots(ty, layout);
-                let mapped = self.map_slots(mapped, Some(other), |solver, slot, part| {
-                    let optional = optional.next() == Some(true);
-                    let Some(part) = part else {
-                        return slot;
-                    };
-                    if !optional {
-                        return map(solver, slot, part);
-                    }
-                    let (present, absence) = solver.types.strip_nullish(slot);
-                    let wanted = solver.types.strip_nullish(part).0;
-                    let present = map(solver, present, wanted);
-                    solver.types.with_absences(present, absence)
-                });
+                let mapped =
+                    TypeTable::map_slots(self, mapped, Some(other), |solver, slot, part| {
+                        let optional = optional.next() == Some(true);
+                        let Some(part) = part else {
+                            return slot;
+                        };
+                        if !optional {
+                            return map(solver, slot, part);
+                        }
+                        let (present, absence) = solver.types.strip_nullish(slot);
+                        let wanted = solver.types.strip_nullish(part).0;
+                        let present = map(solver, present, wanted);
+                        solver.types.with_absences(present, absence)
+                    });
                 if mapped == layout {
                     ty
                 } else {
                     self.types.describe(mapped)
                 }
             }
-            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(ty, |solver, arm| {
-                let choices = solver.types.alternatives(host).iter().copied();
-                let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
-                peer.map_or(arm, |peer| map(solver, arm, peer))
-            }),
+            (TyKind::Union(_), TyKind::Union(_)) => {
+                TypeTable::map_children(self, ty, |solver, arm| {
+                    let choices = solver.types.alternatives(host).iter().copied();
+                    let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
+                    peer.map_or(arm, |peer| map(solver, arm, peer))
+                })
+            }
             _ => ty,
         }
     }
 
     fn declared_slots(&mut self, ty: Ty, layout: Layout) -> Layout {
         let declared = self.types.layout(self.types.annotation(ty));
-        self.map_slots(layout, declared, |solver, slot, declared| match declared {
-            Some(ty) if !solver.types.may_be_absent(ty, Absence::Both) => {
-                solver.types.exclude_absences(slot, Absence::Both)
-            }
-            _ => slot,
-        })
+        TypeTable::map_slots(
+            self,
+            layout,
+            declared,
+            |solver, slot, declared| match declared {
+                Some(ty) if !solver.types.may_be_absent(ty, Absence::Both) => {
+                    solver.types.exclude_absences(slot, Absence::Both)
+                }
+                _ => slot,
+            },
+        )
     }
 
     fn exported_class(

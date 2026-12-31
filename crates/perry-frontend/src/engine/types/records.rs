@@ -1,6 +1,4 @@
-use super::{
-    Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable, arguments::element, fields,
-};
+use super::{Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 use perry_mir::Absence;
 
 pub(in crate::engine) enum Read {
@@ -65,9 +63,9 @@ impl TypeTable {
         if values.is_empty() {
             return if added { Read::Supplied } else { Read::Absent };
         }
-        let read = element(self, &values);
+        let read = self.join_all(&values);
         let read = if missing {
-            fields::with_absences(self, read, Some(Absence::Undefined))
+            self.add_absences(read, Some(Absence::Undefined))
         } else {
             read
         };

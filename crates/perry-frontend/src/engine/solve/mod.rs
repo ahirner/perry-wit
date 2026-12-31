@@ -40,8 +40,7 @@ use super::builtins;
 use super::types::{
     Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
     FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx, LocationSpan, ObjectProp,
-    Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable, element, parameters,
-    placed,
+    Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeTable, parameters, placed,
 };
 use crate::{
     Absence, hir_compat,
@@ -342,8 +341,8 @@ fn bump_count(counts: &mut IdxVec<TemplateId, u16>, template: TemplateId) {
     *count = count.saturating_add(1);
 }
 
-impl TypeContext for Solver<'_, '_> {
-    fn types(&mut self) -> &mut TypeTable {
+impl AsMut<TypeTable> for Solver<'_, '_> {
+    fn as_mut(&mut self) -> &mut TypeTable {
         self.types
     }
 }

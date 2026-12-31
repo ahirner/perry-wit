@@ -468,12 +468,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn awaited_type(&mut self, ty: Ty) -> Ty {
         match self.types.kind(ty) {
             TyKind::Layout(Layout::Promise(value, _)) => self.awaited_type(value),
-            TyKind::Union(_) => self
-                .try_map_children(ty, |solver, child| {
-                    let value = solver.awaited_type(child);
-                    (value != Ty::BOTTOM).then_some(value).ok_or(())
-                })
-                .unwrap_or(Ty::BOTTOM),
+            TyKind::Union(_) => TypeTable::try_map_children(self, ty, |solver, child| {
+                let value = solver.awaited_type(child);
+                (value != Ty::BOTTOM).then_some(value).ok_or(())
+            })
+            .unwrap_or(Ty::BOTTOM),
             _ => ty,
         }
     }

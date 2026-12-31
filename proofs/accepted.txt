@@ -78,9 +78,9 @@ crates/perry-frontend/src/engine/types/records.rs: replace TypeTable::closed_rec
 crates/perry-frontend/src/engine/types/records.rs: replace TypeTable::writes -> bool with true #1
 crates/perry-frontend/src/engine/types/storage.rs: replace match guard !scalar with false in TypeTable::shared_storage #1
 crates/perry-frontend/src/engine/types/unions.rs: delete match arm TyKind::Layout(Layout::Tuple(span)) in TypeTable::element #1
-crates/perry-frontend/src/engine/types/unions.rs: replace && with || in reduce #1
-crates/perry-frontend/src/engine/types/unions.rs: replace += with *= in reduce #1
-crates/perry-frontend/src/engine/types/unions.rs: replace reduce with () #1
+crates/perry-frontend/src/engine/types/unions.rs: replace && with || in TypeTable::reduce #1
+crates/perry-frontend/src/engine/types/unions.rs: replace += with *= in TypeTable::reduce #1
+crates/perry-frontend/src/engine/types/unions.rs: replace TypeTable::reduce with () #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard a == b with false in Fact::joined #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard held.fits(common) with false in Fact::joined #1
 crates/perry-mir/src/facts/carriers.rs: replace match guard matches!(self, Self::Truncated(_)) with true in Demand::register #1

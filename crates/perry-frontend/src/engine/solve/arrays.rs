@@ -33,7 +33,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn declared_type(&mut self, ty: Ty) -> Ty {
         match self.types.form(ty) {
             TyKind::At(_) => self.types.annotation(ty),
-            TyKind::Union(_) => self.map_children(ty, Self::declared_type),
+            TyKind::Union(_) => TypeTable::map_children(self, ty, Self::declared_type),
             _ => ty,
         }
     }

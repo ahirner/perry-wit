@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::types::TypeContext;
+
 use perry_mir::iteration::IterableRecord;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,17 @@ struct Outer {
 }
 
 impl<'h> Solver<'h, '_> {
+    pub(super) fn map_object(&mut self, object: Ty, map: impl FnMut(&mut Self, Ty) -> Ty) -> bool {
+        let Some(layout) = self.types.layout(object) else {
+            return false;
+        };
+        let mapped = TypeTable::map_layout(self, layout, map);
+        if mapped != layout {
+            self.types.store(object, mapped);
+        }
+        mapped != layout
+    }
+
     pub(super) fn realize(&mut self, current: Ty, ty: Ty) -> Ty {
         let outer = self.types.enter_write(true);
         let realized = self.realize_within(current, ty, &mut Vec::new());
@@ -64,7 +75,7 @@ impl<'h> Solver<'h, '_> {
         self.types.annotate(object, ty);
         within.push((ty, object));
         let held = self.types.layout(object);
-        let layout = self.map_slots(layout, held, |solver, slot, held| {
+        let layout = TypeTable::map_slots(self, layout, held, |solver, slot, held| {
             solver.realize_within(held.unwrap_or(Ty::BOTTOM), slot, within)
         });
         within.pop();
@@ -166,7 +177,7 @@ impl<'h> Solver<'h, '_> {
         self.types.annotate(object, declared);
         if let Some(layout) = self.types.layout(declared) {
             let held = self.types.layout(object);
-            let layout = self.map_slots(layout, held, |solver, slot, held| {
+            let layout = TypeTable::map_slots(self, layout, held, |solver, slot, held| {
                 let held = held.unwrap_or(Ty::BOTTOM);
                 if slot == Ty::DYNAMIC {
                     held
@@ -518,7 +529,9 @@ impl<'h> Solver<'h, '_> {
                 }
                 let met_before = std::mem::replace(&mut outer.met_cycle, false);
                 outer.objects.push(ty);
-                let layout = self.map_layout(layout, |solver, slot| solver.described(slot, outer));
+                let layout = TypeTable::map_layout(self, layout, |solver, slot| {
+                    solver.described(slot, outer)
+                });
                 outer.objects.pop();
                 let description = self.types.describe(layout);
                 if !outer.met_cycle {
@@ -527,7 +540,7 @@ impl<'h> Solver<'h, '_> {
                 outer.met_cycle |= met_before;
                 description
             }
-            _ => self.map_children(ty, |solver, slot| solver.described(slot, outer)),
+            _ => TypeTable::map_children(self, ty, |solver, slot| solver.described(slot, outer)),
         }
     }
 

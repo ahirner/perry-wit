@@ -126,7 +126,7 @@ impl<'h> Solver<'h, '_> {
                         }
                     }
                     if let Some(mut pairs) = ChildPairs::new(own, wanted) {
-                        while let Some(pair) = pairs.next_match(self.types) {
+                        while let Some(pair) = pairs.next_match(&self.types.members) {
                             pending.push(pair);
                         }
                     }
@@ -238,7 +238,7 @@ impl<'h> Solver<'h, '_> {
             && self.facts.observed(caller, Observation::SparseArrays);
         let read = match self.types.layout(source) {
             Some(layout) if sparse => {
-                let layout = (self.types).map_layout(layout, |types, item| {
+                let layout = TypeTable::map_layout(self.types, layout, |types, item| {
                     types.with_absences(item, Absence::Undefined)
                 });
                 self.types.describe(layout)

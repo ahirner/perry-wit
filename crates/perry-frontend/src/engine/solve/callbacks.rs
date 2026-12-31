@@ -182,7 +182,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .split_at_checked(at)
                     .ok_or_else(|| Diagnostic::internal("a spread starts after the arguments"))?;
                 let mut arguments = known.to_vec();
-                let element = element(self.types, repeated);
+                let element = self.types.join_all(repeated);
                 arguments.push(self.types.array(element));
                 self.types.tuple(&arguments)
             }

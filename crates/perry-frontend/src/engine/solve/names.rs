@@ -1,6 +1,6 @@
 use super::declared::Arguments;
 use super::*;
-use crate::engine::types::{PropertiesId, TypeContext};
+use crate::engine::types::PropertiesId;
 use crate::shapes::{Declaration, TypeName};
 use perry_hir::{
     ir::Interface,
@@ -474,7 +474,9 @@ impl<'h> Solver<'h, '_> {
                 _ => self.types.declare(declared, object),
             }
         }
-        let layout = self.map_layout(layout, |solver, slot| solver.realize(Ty::BOTTOM, slot));
+        let layout = TypeTable::map_layout(self, layout, |solver, slot| {
+            solver.realize(Ty::BOTTOM, slot)
+        });
         self.types.store(object, layout);
     }
 
@@ -645,7 +647,7 @@ impl<'h> Solver<'h, '_> {
             return ty;
         }
         if self.types.object_of(ty).is_none() {
-            return crate::engine::types::host_input(self, self.ctx, ty, &mut Self::host_input);
+            return TypeTable::host_input(self, self.ctx, ty, &mut Self::host_input);
         }
         let id = TypeName::new(self.ctx, "WitInput".to_owned());
         let application = self.application(id, std::iter::once(ty));
@@ -716,7 +718,7 @@ impl<'h> Solver<'h, '_> {
                 let (props, index) = self.declared_fields(ty)?;
                 let fields = self.types.object_slice(props).to_vec();
                 let record = self.types.object(&fields, index);
-                Some(self.map_children(record, Self::host_input))
+                Some(TypeTable::map_children(self, record, Self::host_input))
             }
             ("Record", &[key, value]) => {
                 let keys = self.types.alternatives(key).to_vec();

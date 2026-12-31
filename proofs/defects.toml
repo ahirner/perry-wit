@@ -90,7 +90,7 @@ defective = 'CaptureOwner::None'
 
 ["a read before the first write finds the declared type only"]
 file = "crates/perry-frontend/src/engine/types/fields.rs"
-correct = 'with_absences(self, held, Some(Absence::Undefined))'
+correct = 'self.add_absences(held, Some(Absence::Undefined))'
 defective = 'held'
 
 ["an object as an operand never becomes a bigint"]

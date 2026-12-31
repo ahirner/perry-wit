@@ -180,17 +180,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return;
         }
-        let entry = self.map_slots(
-            declared,
-            Some(layout),
-            |solver, declared, slot| match slot {
-                Some(Ty::BOTTOM | Ty::NEVER) => match solver.realize(Ty::BOTTOM, declared) {
-                    Ty::BOTTOM => Ty::DYNAMIC,
-                    entry => entry,
+        let entry =
+            TypeTable::map_slots(
+                self,
+                declared,
+                Some(layout),
+                |solver, declared, slot| match slot {
+                    Some(Ty::BOTTOM | Ty::NEVER) => match solver.realize(Ty::BOTTOM, declared) {
+                        Ty::BOTTOM => Ty::DYNAMIC,
+                        entry => entry,
+                    },
+                    _ => slot.unwrap_or(Ty::BOTTOM),
                 },
-                _ => slot.unwrap_or(Ty::BOTTOM),
-            },
-        );
+            );
         self.types.store(collection, entry);
     }
 
