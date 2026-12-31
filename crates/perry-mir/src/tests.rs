@@ -12,7 +12,6 @@ use crate::{
         FactLimits, ProgramFacts, constrain_signature, specialize, specialized_implementation,
     },
     intrinsics::{Combinator, IntrinsicOp, PromiseCombinatorOp},
-    liveness::LiveValues,
     pipeline::{canonicalize, pass},
     scalar::{BinaryOp, CompareOp},
 };
@@ -47,6 +46,7 @@ use pliron::{
     utils::apint::{APInt, bw},
     value::Value,
 };
+use pliron_control::liveness::LiveValues;
 use std::{collections::BTreeSet, fmt::Write};
 
 /// The temporary-record workload of `wasi.execution.scaling.temporary_records` as emitted
@@ -91,7 +91,7 @@ fn print(ctx: &Context, op: Ptr<Operation>) -> String {
 
 /// The function called `name` in `module`.
 fn function(ctx: &Context, module: Ptr<Operation>, name: &str) -> FuncOp {
-    crate::aggregates::functions(module, ctx)
+    crate::functions(module, ctx)
         .into_iter()
         .find(|f| f.get_symbol_name(ctx).as_ref() == name)
         .unwrap_or_else(|| panic!("no function {name}"))
@@ -166,17 +166,6 @@ fn temporary_record_loop_round_trips_and_verifies() -> Result<()> {
     let run = function(ctx, module, "run");
     let alloc =
         Operation::get_op::<crate::AllocOp>(first::<crate::AllocOp>(ctx, &run), ctx).unwrap();
-    crate::set_caller_notes(
-        ctx,
-        &run,
-        &[
-            perry_wit_diagnostics::Note::spanned(
-                crate::SourceSpan::new("main.ts", "run()", 0, 5),
-                "called from here",
-            ),
-            perry_wit_diagnostics::Note::new("while compiling"),
-        ],
-    );
     let span = crate::SourceSpan::new("lib.ts", "call()", 0, 6);
     crate::set_caller_frames(
         ctx,
@@ -211,17 +200,12 @@ fn temporary_record_loop_round_trips_and_verifies() -> Result<()> {
         .collect();
     assert_eq!(
         messages,
-        [
-            "called from here",
-            "while compiling",
-            "while instantiating 'run'",
-            "called from here ('entry')"
-        ]
+        ["while instantiating 'run'", "called from here ('entry')"]
     );
     alloc.set_attr_perry_field_order(ctx, crate::FieldOrder(vec![1, 0]));
     let printed = round_trip(ctx, module)?;
     for expected in [
-        "perry.caller_notes",
+        "perry.caller_frames",
         "perry.alloc Unassigned (",
         "perry.record <Point { x: builtin.fp64",
         "perry.field_get",

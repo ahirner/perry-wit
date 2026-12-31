@@ -103,7 +103,7 @@ impl Mutation {
 
 /// Whether an operation allocates, and whether its implementation can observe caller roots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Allocation {
+pub(crate) enum Allocation {
     None,
     /// Single-step allocation where collection may occur at the compiled safe point preceding
     /// the operation.
@@ -113,7 +113,7 @@ pub enum Allocation {
 }
 
 /// Allocation includes hidden temporaries and exception construction inside helpers.
-pub fn allocation(ctx: &Context, op: Ptr<Operation>) -> Allocation {
+pub(crate) fn allocation(ctx: &Context, op: Ptr<Operation>) -> Allocation {
     op_cast::<dyn PrimitiveSemantics>(Operation::get_op_dyn(op, ctx).as_ref())
         .map_or(Allocation::None, |semantics| semantics.allocation(ctx))
 }

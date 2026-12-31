@@ -72,8 +72,6 @@ mod shape;
 pub use shape::RegexShape;
 
 impl RegexShape {
-    pub const UNKNOWN_FLAGS: &'static str = "regex flags must be statically known; use a regex literal or a local assigned only literals with the same g flag";
-
     pub(crate) fn split(self) -> crate::Intrinsic {
         match self.captures {
             Some((0, _)) => crate::Intrinsic::RegexSplitStrings,

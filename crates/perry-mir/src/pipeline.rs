@@ -140,7 +140,7 @@ impl IrPotential {
             return Self::default();
         }
         let mut p = Self::default();
-        for f in crate::aggregates::functions(root, ctx) {
+        for f in crate::functions(root, ctx) {
             for b in f.get_region(ctx).deref(ctx).iter(ctx) {
                 p.blocks += 1;
                 p.block_args += b.deref(ctx).arguments().count();
@@ -340,7 +340,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         let mut result = PassResult::default();
         result.ir_changed = crate::lifetimes::assign(root, ctx, &effects);
         result.set_preserved::<crate::facts::ProgramFacts>();
-        result.set_preserved::<crate::liveness::LiveValues>();
+        result.set_preserved::<pliron_control::liveness::LiveValues>();
         result.set_preserved::<pliron::graph::dominance::DomInfo>();
         Ok(result)
     }));

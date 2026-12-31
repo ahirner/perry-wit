@@ -229,10 +229,9 @@ impl Solver {
                         };
                         let storage = VariantType::of(ctx, allocated)?;
                         for ((tag, _), slot) in storage.payloads().zip(fields.iter()) {
-                            if view
-                                .case(tag)
-                                .is_some_and(|payload| crate::admits_payload(ctx, ty, payload))
-                            {
+                            if view.case(tag).is_some_and(|payload| {
+                                crate::variants::admits_payload(ctx, ty, payload)
+                            }) {
                                 self.copy_aliases(ctx, slot, to, reader)?;
                             }
                         }

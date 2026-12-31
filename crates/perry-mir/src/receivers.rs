@@ -1,5 +1,5 @@
 //! Prove receiver presence and regex layout requirements on the completed control-flow graph.
-use crate::{aggregates::functions, facts::guards::GuardedFacts, optional::UnwrapOp};
+use crate::{facts::guards::GuardedFacts, functions, optional::UnwrapOp};
 use perry_wit_diagnostics::{Diagnostic, codes};
 use pliron::{
     builtin::{attributes::UnitAttr, op_interfaces::OneOpdInterface, ops::FuncOp},

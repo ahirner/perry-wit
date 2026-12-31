@@ -814,7 +814,7 @@ impl ProgramFacts {
             .get::<FactLimits>(&FACT_LIMITS)
             .copied()
             .unwrap_or_default();
-        let functions = crate::aggregates::functions(root, ctx);
+        let functions = crate::functions(root, ctx);
         let mut operations = vec![Vec::new(); functions.len()];
         let effects = crate::effects::prepare(ctx, &functions, |id, op, kind, target| {
             operations[id].push((op, kind, target))

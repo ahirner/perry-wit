@@ -1,9 +1,9 @@
 //! Shared final-use analysis for owned strings and mutable dense arrays.
 use crate::{
-    aggregates::functions,
     collections::{ConcatOp, StringConstOp},
     control::ReturnOp,
     effects::Mutation,
+    functions,
     intrinsics::Intrinsic,
     semantics::{OperationKind, Projection},
     types::{ArrayType, StringType},
@@ -79,7 +79,7 @@ impl OperationKind {
 fn reuse_candidates(
     root: Ptr<Operation>,
     ctx: &Context,
-    live: &crate::liveness::LiveValues,
+    live: &pliron_control::liveness::LiveValues,
 ) -> Vec<(Ptr<Operation>, crate::attrs::ReuseOperands)> {
     let functions = functions(root, ctx);
     let mut graph = crate::calls::CallGraph::new(ctx, &functions);
@@ -304,7 +304,7 @@ pub(crate) fn reuse(
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    let live = analyses.get_analysis::<crate::liveness::LiveValues>(root, ctx)?;
+    let live = analyses.get_analysis::<pliron_control::liveness::LiveValues>(root, ctx)?;
     let candidates = reuse_candidates(root, ctx, &live);
     let mut result = PassResult::default();
     result.ir_changed = (!candidates.is_empty()).into();

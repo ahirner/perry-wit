@@ -121,7 +121,11 @@ pub fn common_carrier(
     )
 }
 
-pub fn admits_payload(ctx: &Context, result: TypeHandle, payload: Option<TypeHandle>) -> bool {
+pub(crate) fn admits_payload(
+    ctx: &Context,
+    result: TypeHandle,
+    payload: Option<TypeHandle>,
+) -> bool {
     Carrier::of(ctx, result).admits_payload(payload.map(|ty| Carrier::of(ctx, ty)))
 }
 

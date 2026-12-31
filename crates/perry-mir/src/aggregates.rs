@@ -10,6 +10,7 @@ use crate::{
     calls::{CallOp, is_async, is_exported},
     control::{BrOp, ReturnOp},
     exceptions::{CaughtOp, caught},
+    functions,
     heap::{AllocOp, FieldGetOp, FieldSetOp},
     locals::{LoadOp, LocalOp, StoreOp},
     semantics::OperationKind,
@@ -50,8 +51,6 @@ use std::collections::BTreeMap;
 const SMALL: usize = 25;
 /// No callee above this size is inlined.
 const LIMIT: usize = 64;
-
-pub use pliron_control::functions;
 
 /// Functions reachable from the selected implementation names, in declaration order.
 pub fn reachable_functions(

@@ -198,7 +198,7 @@ pub(crate) struct ModuleState<'e> {
     /// Whether allocations use precise collectible storage.
     pub(crate) collectible: bool,
     pub(crate) program_facts: &'e perry_mir::ProgramFacts,
-    pub(crate) live: &'e perry_mir::LiveValues,
+    pub(crate) live: &'e pliron_control::liveness::LiveValues,
     /// Whether to count reserved root slots at [DATA_BASE] for [Exports::RawChecked].
     pub(crate) count_roots: bool,
     pub(crate) memory_checks: bool,
@@ -312,13 +312,13 @@ pub(crate) fn lower(
         .compute_analysis::<perry_mir::ProgramFacts>(root, ctx)
         .to_diag(ctx)?;
     analyses
-        .compute_analysis::<perry_mir::LiveValues>(root, ctx)
+        .compute_analysis::<pliron_control::liveness::LiveValues>(root, ctx)
         .to_diag(ctx)?;
     let effects = analyses
         .try_get_analysis::<perry_mir::ProgramFacts>(root)
         .ok_or_else(|| Diagnostic::internal("computed program facts are missing"))?;
     let live = analyses
-        .try_get_analysis::<perry_mir::LiveValues>(root)
+        .try_get_analysis::<pliron_control::liveness::LiveValues>(root)
         .ok_or_else(|| Diagnostic::internal("computed liveness is missing"))?;
     let layouts = RecordLayouts::prepare(ctx, &functions)?;
     let resources = match exports {

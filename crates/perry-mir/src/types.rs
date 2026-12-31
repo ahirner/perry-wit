@@ -85,7 +85,7 @@ pub enum RecordKind {
 }
 
 impl RecordKind {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Object => "object",
             Self::Callable => "callable",

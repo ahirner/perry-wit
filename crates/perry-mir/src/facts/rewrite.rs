@@ -266,7 +266,7 @@ fn rewrite(
 /// their symbol, signature, and `perry_specialization` attribute as minimal stubs so export
 /// finalization can still resolve them without pinning dead unspecialized callees.
 fn prune_unreachable_originals(root: Ptr<Operation>, ctx: &mut Context) {
-    let all = crate::aggregates::functions(root, ctx);
+    let all = crate::functions(root, ctx);
     let mut entry_roots = ISet::default();
     for &f in &all {
         let name = f.get_symbol_name(ctx);

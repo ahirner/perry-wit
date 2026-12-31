@@ -16,10 +16,11 @@
 //! leaves both functions with its status as before; inside a `try`, its edges to a handler that
 //! takes only the status rethrow it instead, and the call observes it to branch there.
 use crate::{
-    aggregates::{block_operations, functions},
+    block_operations,
     calls::{CallOp, is_atomic_construction},
     control::{BrOp, BrTableOp, ReturnOp},
     exceptions::{CaughtOp, RaiseOp, RethrowOp, branch_on_throw},
+    functions,
     locals::LocalOp,
     semantics::OperationKind,
 };
