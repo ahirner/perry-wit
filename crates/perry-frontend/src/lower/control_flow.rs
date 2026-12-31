@@ -524,14 +524,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(output)
     }
 
-    pub(crate) fn index_loop<T>(
+    pub(crate) fn index_loop(
         &mut self,
         ctx: &mut Context,
         label: &str,
         start: Value,
         limit: Value,
-        body: impl FnOnce(&mut Self, &mut Context, Value, Ptr<BasicBlock>, Ptr<BasicBlock>) -> Result<T>,
-    ) -> Result<T> {
+        body: impl FnOnce(
+            &mut Self,
+            &mut Context,
+            Value,
+            Ptr<BasicBlock>,
+            Ptr<BasicBlock>,
+        ) -> Result<()>,
+    ) -> Result<()> {
         let index = self.entry_slot(ctx, start.get_type(ctx));
         self.store(ctx, index, start);
         self.repeat(

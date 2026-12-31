@@ -316,9 +316,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Bool(value) => self.boolean(ctx, *value),
             Expr::String(text) => self.string(ctx, text),
             Expr::ScopedTemp { id, value, body } => {
-                return self.with_temp(ctx, *id, value, |this, ctx| {
-                    this.instance_operand(ctx, body, expected, demand)
-                });
+                let value = self.expression(ctx, value)?;
+                let binding = self.initialized_local(ctx, value);
+                let scope = self.shapes.bindings.scope();
+                self.shapes.bindings.insert(*id, binding)?;
+                let result = self.instance_operand(ctx, body, expected, demand);
+                self.shapes.bindings.restore(scope);
+                return result;
             }
             Expr::Void(operand) => {
                 self.effect(ctx, operand)?;
@@ -599,22 +603,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => return Err(unsupported_expression(expr)),
         };
         Ok(Some(value))
-    }
-
-    pub(super) fn with_temp<T>(
-        &mut self,
-        ctx: &mut Context,
-        id: LocalId,
-        expr: &'s Expr,
-        body: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
-    ) -> Result<T> {
-        let value = self.expression(ctx, expr)?;
-        let binding = self.initialized_local(ctx, value);
-        let scope = self.shapes.bindings.scope();
-        self.shapes.bindings.insert(id, binding)?;
-        let result = body(self, ctx);
-        self.shapes.bindings.restore(scope);
-        result
     }
 
     /// Raises the integrity level of `value` to the one the node flag `level` records.

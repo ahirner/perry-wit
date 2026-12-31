@@ -145,12 +145,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let identity = match handle {
                 FunctionValue::Typed(identity) => identity,
                 FunctionValue::Boxed(arm) => {
-                    self.shapes
-                        .specialization
-                        .instances
-                        .boxed_arm(arm)?
-                        .1
-                        .identity
+                    let (_, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
+                    dispatch.identity
                 }
             };
             let record = self.shapes.environment(identity)?.record;

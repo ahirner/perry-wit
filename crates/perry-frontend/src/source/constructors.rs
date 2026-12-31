@@ -64,7 +64,8 @@ pub(crate) fn regexp(expr: &Expr) -> Option<RegExpArguments<'_>> {
         Expr::Call {
             args, type_args, ..
         } => {
-            let construct = match constructor_marker(type_args)?.0 {
+            let (marker, _) = constructor_marker(type_args)?;
+            let construct = match marker {
                 "perry:RegExp" => false,
                 "perry:new RegExp" => true,
                 _ => return None,

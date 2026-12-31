@@ -199,7 +199,7 @@ pub(crate) fn declared_source(mut read: &Expr) -> Option<&Expr> {
         read = match read {
             Expr::LocalGet(_) | Expr::FuncRef(_) => return Some(read),
             Expr::Call { callee, .. } => callee,
-            _ => member(read)?.0,
+            _ => member(read).map(|(object, _)| object)?,
         };
     }
 }

@@ -138,11 +138,6 @@ pub(super) struct Decisions<'h> {
     sites: Pool<PlanSpan, (ExprIdx, SiteEntry)>,
 }
 
-pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
-    let pos = rows.binary_search_by(|r| r.0.cmp(&key)).ok()?;
-    rows.get(pos).map(|r| &r.1)
-}
-
 /// The storage of each location, and what leads a body to the locations that it names.
 #[derive(Default)]
 pub(super) struct Variables {
@@ -188,8 +183,10 @@ impl Decisions<'_> {
     pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> Option<SiteEntry> {
         let source = self.expressions.source_resolution(index);
         let body = self.bodies.get(&owner)?;
-        Some(match lookup(&self.sites[body.sites], index) {
-            Some(entry) => SiteEntry {
+        let sites = &self.sites[body.sites];
+        let planned = sites.binary_search_by_key(&index, |&(site, _)| site).ok();
+        Some(match planned.and_then(|position| sites.get(position)) {
+            Some((_, entry)) => SiteEntry {
                 resolution: entry.resolution.or(source),
                 ..*entry
             },

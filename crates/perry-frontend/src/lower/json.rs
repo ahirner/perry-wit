@@ -113,12 +113,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let collection = self.defined_operand(ctx, collection)?;
             if let Some(layout) = collections::CollectionLayout::of(ctx, collection.get_type(ctx)) {
                 let [key_ty, value_ty] = layout.fields.key_value();
-                let key = self.expression_with(ctx, key, Some(key_ty))?;
-                let key = self.fit(ctx, key, key_ty)?;
-                let mut fields = vec![key];
+                let mut fields = vec![self.coerced_operand(ctx, key, key_ty)?];
                 if matches!(layout.fields, perry_mir::iteration::Yield::Pair(..)) {
-                    let value = self.expression_with(ctx, value, Some(value_ty))?;
-                    fields.push(self.fit(ctx, value, value_ty)?);
+                    fields.push(self.coerced_operand(ctx, value, value_ty)?);
                 } else {
                     self.expression(ctx, value)?;
                 }
@@ -165,8 +162,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .deref(ctx)
                     .field(&name)
                     .ok_or_else(|| internal!("missing collection slot {slot}"))?;
-                let value = self.expression_with(ctx, value, Some(ty))?;
-                let value = self.fit(ctx, value, ty)?;
+                let value = self.coerced_operand(ctx, value, ty)?;
                 self.emit_unchecked(FieldSetOp::new(ctx, receiver, name, value), ctx);
                 return Ok(None);
             }

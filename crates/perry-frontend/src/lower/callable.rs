@@ -112,8 +112,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             same,
             |b, ctx| match call {
                 IteratorCall::Open => {
-                    let target = spec.instances.boxed_arm(id)?.1.target;
-                    b.call_instance(ctx, target, &[receiver])?
+                    let (_, arm) = spec.instances.boxed_arm(id)?;
+                    b.call_instance(ctx, arm.target, &[receiver])?
                         .ok_or_else(|| internal!("missing iterator receiver"))
                 }
                 IteratorCall::Next => {
@@ -153,7 +153,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
         let kind = if builtin.home == Home::Global {
-            let call = match spec.instances.boxed_arm(id)?.1.link {
+            let (_, arm) = spec.instances.boxed_arm(id)?;
+            let call = match arm.link {
                 ArmLink::Call(body) => spec.instances.boxed.get_index_of(&body),
                 _ => None,
             };

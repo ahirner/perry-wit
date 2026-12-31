@@ -229,13 +229,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_with(s, expr, expected, |_, value| Ok(value))
     }
 
-    pub(super) fn eval_with<R>(
+    pub(super) fn eval_with(
         &mut self,
         s: &mut EvalState,
         expr: &'h Expr,
         expected: Option<Ty>,
-        consume: impl FnOnce(&mut Self, Ty) -> Result<R>,
-    ) -> Result<R> {
+        consume: impl FnOnce(&mut Self, Ty) -> Result<Ty>,
+    ) -> Result<Ty> {
         let site = self.index.expressions.index(expr);
         let previous_site = (self.facts.subscriptions.active).replace((s.inst, site));
         if let Some(site) = site

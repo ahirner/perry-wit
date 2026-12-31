@@ -212,8 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if !hir_compat::hidden_field(field) {
                     order.push(index as u32);
                 }
-                let value = self.expression_with(ctx, assigned, Some(ty))?;
-                self.fit(ctx, value, ty)?
+                self.coerced_operand(ctx, assigned, ty)?
             } else {
                 self.emit_value(OmittedOp::with_type(ctx, ty), ctx)
             };

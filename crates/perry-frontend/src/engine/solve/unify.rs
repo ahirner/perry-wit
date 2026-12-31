@@ -27,7 +27,6 @@ struct Matcher<'h, 'b> {
     parameters: &'h [TypeParam],
     bindings: &'b mut [Ty],
     outer: &'b [(&'h str, Ty)],
-    /// The scope of the parameters that the call binds.
     root: PatternScope,
     scopes: IdxVec<PatternScope, Scope<'h>>,
     pending: VecDeque<(Pattern<'h>, Ty)>,
@@ -192,7 +191,7 @@ impl<'h> Solver<'h, '_> {
                 _ => {}
             },
             HirType::Tuple(items) => {
-                let slots = self.types.tuple_slice(actual).to_vec();
+                let slots = self.types.tuple_slice(actual);
                 for (position, item) in items.iter().enumerate() {
                     if let Some(&slot) = slots.get(position).or(dynamic.then_some(&actual)) {
                         matcher.push(item, scope, slot);

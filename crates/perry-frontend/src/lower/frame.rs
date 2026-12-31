@@ -94,12 +94,12 @@ impl<'s> Frame<'s> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn with_inline_scope<T>(
+    pub(super) fn with_inline_scope(
         &mut self,
         ctx: &mut Context,
         owner: FuncId,
-        lower: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
-    ) -> Result<T> {
+        lower: impl FnOnce(&mut Self, &mut Context) -> Result<Option<Value>>,
+    ) -> Result<Option<Value>> {
         let callee = Frame::new(BodyOwner::Function(owner), self.frame.this);
         let caller = std::mem::replace(&mut self.frame, callee);
         let bindings = self.shapes.bindings.scope();

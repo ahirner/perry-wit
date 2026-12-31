@@ -491,7 +491,8 @@ impl<'h> Locals<'h> {
         let [previous, Stmt::If { condition, .. }, rest @ ..] = statements else {
             return None;
         };
-        let element = self.bound_element(definition(previous)?.0)?;
+        let (id, _) = definition(previous)?;
+        let element = self.bound_element(id)?;
         std::ptr::eq(condition, element.condition).then_some((*element, rest))
     }
 
@@ -519,7 +520,8 @@ impl<'h> Locals<'h> {
         }
         let indexed = pull
             .iter()
-            .find_map(|stmt| self.dense_branch(definition(stmt)?.1))?;
+            .filter_map(definition)
+            .find_map(|(_, value)| self.dense_branch(value))?;
         let (success, test) = match indexed {
             Expr::Conditional {
                 condition,
