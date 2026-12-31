@@ -1,7 +1,7 @@
 // node inventory.mjs [--accept-regressions] REPORT...
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { parseArgs } from "node:util"
-import { casesOf, compare, inventoryOf, merge } from "./ratchet.mjs"
+import { casesOf, compare, inventoryOf, merge, sizesOf } from "./ratchet.mjs"
 
 const { values: options, positionals: reports } = parseArgs({ allowPositionals: true, options: { "accept-regressions": { type: "boolean", default: false } } })
 const file = name => new URL(`inventory/${name}`, import.meta.url)
@@ -24,7 +24,13 @@ const list = (title, cases, line) => cases.length === 0 ? [] : [
   "</details>",
 ]
 const passed = run.judged.filter(({ outcome }) => outcome === "pass")
-const [header, ...areas] = after["areas.csv"].trimEnd().split("\n").map(row => `| ${row.replaceAll(",", " | ")} |`)
+const sizes = sizesOf(run)
+const [header, ...areas] = after["areas.csv"].trimEnd().split("\n")
+const table = [
+  `${header},compiled,wasm_bytes`,
+  header.replaceAll(/\w+/g, "---") + ",---,---",
+  ...areas.map(row => [row, ...Object.values(sizes.get(row.split(",")[0]))].join(",")),
+].map(row => `| ${row.replaceAll(",", " | ")} |`)
 const summary = [
   "## Test262",
   "",
@@ -32,9 +38,7 @@ const summary = [
   `Test262 \`${run.test262_pinned.slice(0, 9)}\` as strict code, judged against Node.js ${run.node_runtime} with frozen intrinsics.`,
   ...(run.node_runtime === before.node_runtime ? [] : [`The inventory was made with Node.js ${before.node_runtime}, which may apply other cases.`]),
   "",
-  header,
-  header.replaceAll(/\w+/g, "---"),
-  ...areas,
+  ...table,
   ...list("Regressed", regressed, ({ case: path, outcome, reason }) => `- \`${path}\` ${outcome}: ${reason}`),
   ...list("Gained", gained, ({ case: path }) => `- \`${path}\``),
   ...list("Passed with another diagnostic", passed.filter(({ reason }) => reason), ({ case: path, reason }) => `- \`${path}\` ${reason}`),

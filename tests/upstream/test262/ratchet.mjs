@@ -1,7 +1,7 @@
 import { posix } from "node:path"
 import { area } from "./areas.mjs"
 
-const COUNTS = ["judged", "pass", "mismatch", "compile_fail", "runtime_fail", "missed_error", "timeout", "compiled", "wasm_bytes"]
+const COUNTS = ["judged", "pass", "mismatch", "compile_fail", "runtime_fail", "missed_error", "timeout"]
 const sorted = map => [...map].sort(([a], [b]) => (a < b ? -1 : 1))
 const json = value => JSON.stringify(value, null, 2) + "\n"
 
@@ -33,19 +33,26 @@ export function compare(known, run) {
   return { gained, regressed }
 }
 
+/** The number of components per area and their total size. They change with every compiler, so the inventory leaves them out. */
+export function sizesOf({ judged }) {
+  const sizes = new Map()
+  for (const { case: path, wasm_bytes } of judged) {
+    const size = sizes.getOrInsertComputed(area(path), () => ({ compiled: 0, wasm_bytes: 0 }))
+    size.compiled += Number(wasm_bytes !== undefined)
+    size.wasm_bytes += wasm_bytes ?? 0
+  }
+  return sizes
+}
+
 /** The files of the inventory of a run. They leave out failures that are not in `known`, if that is given. */
 export function inventoryOf({ judged, ...run }, known) {
   const areas = new Map(), failures = new Map()
-  for (const { case: path, outcome, reason, wasm_bytes } of judged) {
+  for (const { case: path, outcome, reason } of judged) {
     const name = area(path)
     const count = areas.getOrInsertComputed(name, () => Object.fromEntries(COUNTS.map(key => [key, 0])))
     count.judged++
     count[outcome]++
     if (outcome === "pass" && reason) count.mismatch++
-    if (wasm_bytes !== undefined) {
-      count.compiled++
-      count.wasm_bytes += wasm_bytes
-    }
     if (outcome !== "pass" && (known?.has(path) ?? true)) {
       failures.getOrInsertComputed(name, () => new Map()).getOrInsertComputed(posix.dirname(path), () => []).push(posix.basename(path))
     }
