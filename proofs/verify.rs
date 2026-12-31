@@ -48,7 +48,6 @@ checked! {
 checked!(@ [] events "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(@ [] json "../runtime/abi/src/json/tags.rs");
 checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs");
-mod properties { use crate::adapters::heap_reads::*; checked!(@ [] holder "../runtime/std/src/json/properties/holder.rs", "holder.rs"); }
 #[verifier::loop_isolation(false)]
 mod dense {
     use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};

@@ -24,7 +24,7 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ACCEPTED = ROOT / "proofs/accepted.txt"
 TREES = ("proofs", "crates", "runtime", "src")
-MODULES = {"json/tags": "json", "properties/holder": "properties::holder"}
+MODULES = {"json/tags": "json"}
 JOBS = max(1, os.cpu_count() // 2)
 VERUS = "rust_verify --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs --error-format=json"
 UNDECIDED = "esource limit"

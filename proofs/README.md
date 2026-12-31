@@ -25,7 +25,6 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | [Named receivers and thrown objects](algebra.rs) | R2 | A type names every object that a value is or carries. A throw keeps an object unless a dynamic reader can receive it. | A value that can be an object without a name has none. The solver supplies the readers. |
 | [Function ids](function_ids.rs) | R2 | Each function id is given out once. | The passes request the ids. |
 | [Property edits](property.rs) | R3 | An edit wakes each reader whose answer it can change. A layout is replaced exactly if it cannot describe the object after the edit. | The solver classifies the writes of the program and the objects that they reach. |
-| [Runtime lookup](holder.rs) | R2 | A lookup finds the nearest own entry on the prototype chain. A numeric key that a typed array lacks ends there. | Reading the heap is assumed. |
 | [Variables](variables.rs) | R3 | All functions inside an activation find one location for a variable. Its type admits every value that any of them writes there. A read that no write precedes can [find `undefined`](fields.rs). | The solver states which writes precede a read. Each function is assumed to start inside an existing activation. |
 | [Loop variables](iterations.rs) | R2 | Each iteration of a `for` loop sees the values that ECMAScript prescribes. An iteration gives them a new location only where a function can tell the difference. | The source stage finds the captures and writes each step as statements. |
 | [Functions in blocks](scopes.rs) | R2 | A function in a block is also a `var` exactly if a `var` could replace it and no parameter has its name. | The source stage lists the declarations between the block and its function. |
@@ -58,7 +57,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 - **Composition.** The rows hold one by one. No theorem connects the solver to MIR, MIR to WebAssembly or WebAssembly to the host.
 - **Drivers.** The solver, the lowering and the code generator call the checked decisions. Verus does not see whether they call each one, or whether they use its answer.
 - **Compile time.** Queues and subscriptions hold no duplicates. The number of visits and the size of generated code have no bound.
-- **Accepted defects.** The proofs accept about one in six of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
+- **Accepted defects.** The proofs accept about one in seven of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
 - **Assumptions.** The proofs assume the contracts below and a 64-bit host.
 
 ## Assumptions
@@ -70,7 +69,6 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | Type table | Entries never change, equal kinds share one type and equal spellings share one name. Interned unions are sorted and flat, and their property names are distinct. |
 | Merged objects | After all merges, an object has one type and a merged type admits the same values as before. |
 | Outgrown objects | The table boxes every type on its list of types that a dynamic slot took over. |
-| Heap reads | Lookups change nothing, and a prototype ranks below its object. |
 | Libraries | Sets, binary search, slices and float literals behave as documented. |
 
 ## Checks

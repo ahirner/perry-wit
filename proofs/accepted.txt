@@ -46,12 +46,10 @@ crates/perry-frontend/src/engine/types/fields.rs: replace Ty::is_nullish_or_neve
 crates/perry-frontend/src/engine/types/fields.rs: replace Ty::is_nullish_or_never -> bool with true #1
 crates/perry-frontend/src/engine/types/fields.rs: replace TypeTable::may_be_absent -> bool with true #1
 crates/perry-frontend/src/engine/types/fields.rs: replace || with && in Ty::is_nullish_or_never #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::as_mut_slice -> &mut[T] with Vec::leak(Vec::new()) #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::filled -> IdxVec<I, U> with Default::default() #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::get -> Option<&T> with None #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::is_empty -> bool with false #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::is_empty -> bool with true #1
-crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::iter_enumerated -> impl Iterator<Item =(I, &T)> with ::std::iter::empty() #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::len -> usize with 0 #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::len -> usize with 1 #1
 crates/perry-frontend/src/engine/types/idx/dense.rs: replace IdxVec<I, T>::map -> IdxVec<I, U> with Default::default() #1
@@ -103,13 +101,6 @@ runtime/abi/src/json/tags.rs: delete match arm kind::UNDEFINED in Absent::from_j
 runtime/abi/src/json/tags.rs: replace Absent::from_json -> Option<Self> with None #1
 runtime/abi/src/json/tags.rs: replace Absent::text -> &'static str with "" #1
 runtime/abi/src/json/tags.rs: replace Absent::text -> &'static str with "xyzzy" #1
-runtime/abi/src/json/tags.rs: replace ValueClass::constant_truth -> Option<bool> with Some(false) #1
-runtime/abi/src/json/tags.rs: replace ValueClass::constant_truth -> Option<bool> with Some(true) #1
-runtime/abi/src/layout/range.rs: delete field lower from struct Interval expression in Operator::bits #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::And, false, false) in Operator::bits #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Or, false, false) in Operator::bits #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Or, false, true) in Operator::bits #1
-runtime/abi/src/layout/range.rs: delete match arm (Self::Or, true, false) in Operator::bits #1
 runtime/abi/src/layout/range.rs: delete match arm (_, Range::Bottom, _) |(_, _, Range::Bottom) in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #1
 runtime/abi/src/layout/range.rs: replace < with <= in Operator::corner #2
@@ -123,7 +114,6 @@ runtime/abi/src/layout/range.rs: replace < with <= in Range::widen #1
 runtime/abi/src/layout/range.rs: replace < with <= in product #1
 runtime/abi/src/layout/range.rs: replace < with <= in product #2
 runtime/abi/src/layout/range.rs: replace < with <= in sum #1
-runtime/abi/src/layout/range.rs: replace < with > in Operator::register #2
 runtime/abi/src/layout/range.rs: replace < with > in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace > with < in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace > with >= in Range::rounded_to_double #1
@@ -131,11 +121,8 @@ runtime/abi/src/layout/range.rs: replace > with >= in Range::rounded_to_double #
 runtime/abi/src/layout/range.rs: replace > with >= in Range::widen #1
 runtime/abi/src/layout/range.rs: replace Operator::rise -> Option<i128> with None #1
 runtime/abi/src/layout/range.rs: replace match guard added.upper < i128::MAX with false in Operator::rise #1
-runtime/abi/src/layout/range.rs: replace match guard domain.bits() < 64 with false in Operator::register #1
 runtime/abi/src/layout/range.rs: replace match guard held.lower >= 0 && (matches!(self, Self::Div | Self::Rem) && by.lower >= 1 || self == Self::Shr && by.lower >= 0) with false in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace match guard held.lower >= 0 with false in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace match guard taken.lower > i128::MIN with false in Operator::rise #1
 runtime/abi/src/layout/range.rs: replace match guard x != y with true in sum #1
 runtime/abi/src/layout/range.rs: replace || with && in Operator::rise #1
-runtime/std/src/json/properties/holder.rs: delete match arm Self::Found(_, entry) in Lookup::entry #1
-runtime/std/src/json/properties/holder.rs: replace Lookup::entry -> Option<Entry> with None #1
