@@ -35,6 +35,28 @@ export function views(): number {
     return words[0] === 23 && direct[0] === 23 && copy.view.getUint16(0, true) === 7 ? 0 : 4;
 }
 
+export function builtins(): number {
+    const cause = {n: 5};
+    const error: any = new Error("x", {cause});
+    error.code = 7;
+    const copy = structuredClone({error, cause, pattern: /a/g});
+    if (copy.error.cause !== copy.cause || copy.cause === cause || "code" in copy.error) return -1;
+    if (Object.keys(copy.error).length !== 0) return -2;
+    copy.pattern.test("ba");
+    return copy.pattern.lastIndex;
+}
+
+export function transfer(): number {
+    const buffer = new ArrayBuffer(4);
+    const bytes = new Uint8Array(buffer);
+    bytes[0] = 9;
+    try { structuredClone({bad: Symbol()}, {transfer: [buffer]}); }
+    catch (e: any) { if (e.name !== "DataCloneError" || buffer.byteLength !== 4) return -1; }
+    const copy = structuredClone({buffer, bytes}, {transfer: [buffer]});
+    if (buffer.byteLength !== 0 || bytes.length !== 0) return -2;
+    return copy.buffer === copy.bytes.buffer ? copy.bytes[0] : -3;
+}
+
 export function invalid(): number {
     try { structuredClone({x: Symbol()}); }
     catch (e: any) { return e.name === "DataCloneError" ? 1 : 0; }
@@ -46,6 +68,8 @@ export function invalid(): number {
             ("run", &[0.], 0.),
             ("shared", &[], 17.),
             ("views", &[], 0.),
+            ("builtins", &[], 2.),
+            ("transfer", &[], 9.),
             ("invalid", &[], 1.),
         ],
     )
@@ -1302,7 +1326,7 @@ export function references() {
 }
 
 #[test]
-fn a_converted_constant_index_can_exceed_dense_storage() -> anyhow::Result<()> {
+fn large_indices_use_sparse_storage() -> anyhow::Result<()> {
     assert_numbers(
         r#"
         const last = Number("4294967294");
@@ -1310,8 +1334,20 @@ fn a_converted_constant_index_can_exceed_dense_storage() -> anyhow::Result<()> {
             const values = [1];
             values[last] = 9;
             return values[last] === 9 && !(1 in values) ? values.length : 0;
+        }
+        export function growing(): number {
+            const values: number[] = [];
+            let k = 1;
+            for (let i = 0; i < 32; i++) {
+                k *= 2;
+                values[k - 2] = k;
+            }
+            return values[k - 2];
         }"#,
-        &[("run", &[], 4_294_967_295.)],
+        &[
+            ("run", &[], 4_294_967_295.),
+            ("growing", &[], 4_294_967_296.),
+        ],
     )
 }
 
