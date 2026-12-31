@@ -1,11 +1,11 @@
 //! Value-level ops of the `wasm` dialect: numerics, memory, calls and imports.
 use crate::{
     attrs::{Effect, MemKind, NumOpcode},
-    types::{I32_BITS, integer_attr, pliron_type, val_type},
+    types::{I32_BITS, ValType, integer_attr, is_i32, val_type},
 };
 use pliron::{
     builtin::{
-        attributes::{IdentifierAttr, IntegerAttr, StringAttr, TypeAttr, VecAttr},
+        attributes::{IdentifierAttr, IntegerAttr, StringAttr, TypeAttr},
         op_interfaces::{NOpdsInterface, NRegionsInterface, NResultsInterface, SymbolOpInterface},
         ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
@@ -13,7 +13,7 @@ use pliron::{
     },
     common_traits::Verify,
     context::{Context, Ptr},
-    derive::{op_interface_impl, pliron_op},
+    derive::{op_interface_impl, pliron_attr, pliron_op},
     identifier::Identifier,
     op::Op,
     operation::Operation,
@@ -28,24 +28,6 @@ use pliron_control::{
     op_schema,
     schema::{OutputContract, ResultType, Signature},
 };
-use wasm_encoder::ValType;
-
-#[derive(Clone, Copy)]
-struct Val(ValType);
-
-impl ResultType for Val {
-    fn get(self, ctx: &Context) -> TypeHandle {
-        pliron_type(ctx, self.0)
-    }
-
-    fn matches(self, ctx: &Context, ty: TypeHandle) -> bool {
-        val_type(ctx, ty) == Some(self.0)
-    }
-}
-
-fn holds(ctx: &Context, value: Value, ty: ValType) -> bool {
-    Val(ty).matches(ctx, value.get_type(ctx))
-}
 
 op_schema! {
     /// A numeric instruction (`i32.add`, `f64.lt`, `i64.extend_i32_u`, …) on SSA operands.
@@ -54,13 +36,13 @@ op_schema! {
     format = "attr($wasm_num, $NumOpcode) ` ` operands(CharSpace(`,`)) ` : ` type($0)";
     constructors {
         pub new(opcode: NumOpcode, operands: Vec<Value>) operands(operands)
-            => explicit(Val(opcode.signature().1).get(ctx));
+            => explicit(opcode.signature().1.get(ctx));
     }
     attribute(opcode: NumOpcode, wasm_num: NumOpcode, get_attr_wasm_num, set_attr_wasm_num) = opcode;
     prepare(_this) { let opcode = *opcode; }
     result(ctx, opcode: NumOpcode): impl OutputContract = {
         let (inputs, output) = opcode.signature();
-        Signature { inputs: inputs.iter().map(|&ty| Val(ty)), outputs: [Val(output)] }
+        Signature { inputs: inputs.iter().copied(), outputs: [output] }
     };
     error = format!("{opcode:?} operand or result types do not match its signature");
 }
@@ -81,7 +63,7 @@ op_schema! {
     result(ctx, then: Value): TypeHandle = then.get_type(ctx);
     check otherwise.get_type(ctx) == then.get_type(ctx) && val_type(ctx, then.get_type(ctx)).is_some()
         => "needs two values of one Wasm type";
-    check holds(ctx, condition, ValType::I32) => "condition must be a signless i32";
+    check is_i32(ctx, condition) => "condition must be a signless i32";
 }
 
 #[op_interface_impl]
@@ -100,8 +82,8 @@ op_schema! {
     attribute(kind: MemKind, wasm_load_kind: MemKind, get_attr_wasm_load_kind, set_attr_wasm_load_kind) = kind;
     attribute(offset: APInt, wasm_load_offset: IntegerAttr, get_attr_wasm_load_offset, set_attr_wasm_load_offset) = integer_attr(ctx, I32_BITS, offset.into());
     prepare(_this) { let kind = *kind; }
-    result(ctx, kind: MemKind): Val = Val(kind.value());
-    check holds(ctx, address, ValType::I32) => "address must be a signless i32";
+    result(ctx, kind: MemKind): ValType = kind.value();
+    check is_i32(ctx, address) => "address must be a signless i32";
 }
 
 op_schema! {
@@ -113,8 +95,8 @@ op_schema! {
     attribute(kind: MemKind, wasm_store_kind: MemKind, get_attr_wasm_store_kind, set_attr_wasm_store_kind) = kind;
     attribute(offset: APInt, wasm_store_offset: IntegerAttr, get_attr_wasm_store_offset, set_attr_wasm_store_offset) = integer_attr(ctx, I32_BITS, offset.into());
     result(ctx): () = ();
-    check holds(ctx, address, ValType::I32) => "address must be a signless i32";
-    check holds(ctx, value, kind.value()) => "value type differs from the stored type";
+    check is_i32(ctx, address) => "address must be a signless i32";
+    check val_type(ctx, value.get_type(ctx)) == Some(kind.value()) => "value type differs from the stored type";
 }
 
 /// A function imported from the host as `module`.`name` and callable with [CallOp].
@@ -193,42 +175,31 @@ op_schema! {
 
 pliron::dict_key!(EXPORT_KEY, "wasm_export");
 
+#[pliron_attr(
+    name = "wasm.export_names",
+    format = "`[` vec($0, CharSpace(`,`)) `]`",
+    verifier = "succ"
+)]
+#[derive(PartialEq, Eq, Clone, Debug, Hash)]
+struct ExportNames(Vec<StringAttr>);
+
 /// Add an export of `function` under `name`. Several exports may share one implementation.
 pub fn set_export(ctx: &mut Context, function: &FuncOp, name: &str) {
+    let name = StringAttr::new(name.to_owned());
     let mut op = function.get_operation().deref_mut(ctx);
-    if let Some(names) = op.attributes.get_mut::<VecAttr>(&EXPORT_KEY) {
-        if !names.0.iter().any(|attr| {
-            attr.downcast_ref::<StringAttr>()
-                .is_some_and(|existing| AsRef::<str>::as_ref(existing) == name)
-        }) {
-            names.0.push(Box::new(StringAttr::new(name.to_owned())));
-        }
-    } else {
-        op.attributes.set(
-            EXPORT_KEY.clone(),
-            VecAttr::new(vec![Box::new(StringAttr::new(name.to_owned()))]),
-        );
+    match op.attributes.get_mut::<ExportNames>(&EXPORT_KEY) {
+        Some(ExportNames(names)) if names.contains(&name) => {}
+        Some(ExportNames(names)) => names.push(name),
+        None => op
+            .attributes
+            .set(EXPORT_KEY.clone(), ExportNames(vec![name])),
     }
 }
 
 /// The export names of `function` in declaration order.
-pub(crate) fn export_names(ctx: &Context, function: &FuncOp) -> Vec<String> {
-    function
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<VecAttr>(&EXPORT_KEY)
-        .map(|names| {
-            names
-                .0
-                .iter()
-                .map(|name| {
-                    name.downcast_ref::<StringAttr>()
-                        .expect("export name")
-                        .clone()
-                        .into()
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn export_names(ctx: &Context, function: &FuncOp) -> Vec<StringAttr> {
+    let op = function.get_operation().deref(ctx);
+    op.attributes
+        .get::<ExportNames>(&EXPORT_KEY)
+        .map_or_else(Vec::new, |names| names.0.clone())
 }

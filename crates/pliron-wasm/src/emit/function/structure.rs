@@ -1,9 +1,6 @@
 //! Ramsey's dominator-tree structuring. Loop headers open a `loop`, merge nodes open an enclosing
 //! `block`, conditional branches open an `if`, and branches lower to `br` targeting the matching label.
-use super::{
-    EmitError, EmitResult,
-    function::{Frame, FunctionEmitter},
-};
+use super::{EmitResult, Frame, FunctionEmitter};
 use crate::control::{BrOp, BrTableOp, CondBrOp, ReturnOp, UnreachableOp};
 use pliron::{
     basic_block::BasicBlock, builtin::op_interfaces::BranchOpInterface, context::Ptr,
@@ -17,21 +14,21 @@ impl FunctionEmitter<'_> {
         let mut merges: Vec<_> = self
             .dom
             .children(&block)
-            .filter(|child| self.merge_nodes.contains(child) && self.order.contains_key(child))
+            .filter_map(|child| Some((*self.merge_nodes.get(&child)?, child)))
             .collect();
         // The merge child emitted last (highest reverse postorder) is the outermost block.
-        merges.sort_by_key(|child| std::cmp::Reverse(self.rpo(*child)));
+        merges.sort_by_key(|&(position, _)| std::cmp::Reverse(position));
         let is_loop = self.loop_headers.contains(&block);
         if is_loop {
             self.code.push(Instruction::Loop(BlockType::Empty));
             self.frames.push(Frame::LoopHeadedBy(block));
         }
-        for &follower in &merges {
+        for &(_, follower) in &merges {
             self.code.push(Instruction::Block(BlockType::Empty));
             self.frames.push(Frame::BlockFollowedBy(follower));
         }
         self.emit_block(block)?;
-        for follower in merges.into_iter().rev() {
+        for (_, follower) in merges.into_iter().rev() {
             self.frames.pop();
             self.code.push(Instruction::End);
             self.do_tree(follower)?;
@@ -55,7 +52,7 @@ impl FunctionEmitter<'_> {
         if let Some(br) = Operation::get_op::<BrOp>(terminator, ctx) {
             let dest = terminator.deref(ctx).get_successor(0);
             let args: Vec<_> = br.get_operation().deref(ctx).operands().collect();
-            self.edge(block, dest, &args)
+            self.edge(dest, &args)
         } else if let Some(cond_br) = Operation::get_op::<CondBrOp>(terminator, ctx) {
             let condition = terminator.deref(ctx).get_operand(0);
             self.value(condition)?;
@@ -67,7 +64,7 @@ impl FunctionEmitter<'_> {
                 }
                 let dest = terminator.deref(ctx).get_successor(succ);
                 let args = cond_br.successor_operands(ctx, succ);
-                self.edge(block, dest, &args)?;
+                self.edge(dest, &args)?;
             }
             self.frames.pop();
             self.code.push(Instruction::End);
@@ -78,7 +75,7 @@ impl FunctionEmitter<'_> {
             let mut labels = terminator
                 .deref(ctx)
                 .successors()
-                .map(|dest| self.label(block, dest))
+                .map(|dest| self.depth(self.destination(dest)))
                 .collect::<EmitResult<Vec<_>>>()?;
             let default = labels
                 .pop()
@@ -99,12 +96,7 @@ impl FunctionEmitter<'_> {
     }
 
     /// Move `args` into `dest`'s parameters, then transfer control.
-    fn edge(
-        &mut self,
-        from: Ptr<BasicBlock>,
-        dest: Ptr<BasicBlock>,
-        args: &[Value],
-    ) -> EmitResult<()> {
+    fn edge(&mut self, dest: Ptr<BasicBlock>, args: &[Value]) -> EmitResult<()> {
         let ctx = self.ctx;
         let moves: Vec<(Value, u32)> = dest
             .deref(ctx)
@@ -123,26 +115,22 @@ impl FunctionEmitter<'_> {
         for (_, local) in moves.iter().rev() {
             self.code.push(Instruction::LocalSet(*local));
         }
-        self.do_branch(from, dest)
+        self.do_branch(dest)
     }
 
     /// Branch to `dest`: `br` to its label, nothing when control falls through to it, or its
-    /// code inline when `from` is its only forward predecessor.
-    fn do_branch(&mut self, from: Ptr<BasicBlock>, dest: Ptr<BasicBlock>) -> EmitResult<()> {
-        let target = if self.rpo(dest) <= self.rpo(from) {
-            Frame::LoopHeadedBy(dest)
-        } else if self.merge_nodes.contains(&dest) {
-            Frame::BlockFollowedBy(dest)
-        } else {
+    /// code inline at its only forward predecessor.
+    fn do_branch(&mut self, dest: Ptr<BasicBlock>) -> EmitResult<()> {
+        let target = self.destination(dest);
+        let follows = target == Frame::BlockFollowedBy(dest);
+        if follows && !self.merge_nodes.contains_key(&dest) {
             return self.do_tree(dest);
-        };
-        let depth = self
-            .depth(target)
-            .ok_or_else(|| self.malformed("branch target is not an enclosing label"))?;
+        }
+        let depth = self.depth(target)?;
         // A branch is the last code of its construct, and an `if` the last code of its
         // own: when only `if`s lie between it and the block it ends, falling off the arms
         // reaches the same `end`.
-        let falls_through = matches!(target, Frame::BlockFollowedBy(_))
+        let falls_through = follows
             && self
                 .frames
                 .iter()
@@ -155,32 +143,23 @@ impl FunctionEmitter<'_> {
         Ok(())
     }
 
-    /// The label depth of a branch from `from` to `dest`, which must be an enclosing loop or
-    /// block (a `br_table` target).
-    fn label(&self, from: Ptr<BasicBlock>, dest: Ptr<BasicBlock>) -> EmitResult<u32> {
-        let target = if self.rpo(dest) <= self.rpo(from) {
-            Frame::LoopHeadedBy(dest)
+    /// The construct a branch to `dest` continues or leaves. A loop encloses its back edges.
+    fn destination(&self, dest: Ptr<BasicBlock>) -> Frame {
+        let header = Frame::LoopHeadedBy(dest);
+        if self.loop_headers.contains(&dest) && self.frames.contains(&header) {
+            header
         } else {
             Frame::BlockFollowedBy(dest)
-        };
-        self.depth(target)
-            .ok_or_else(|| self.malformed("br_table target is not an enclosing label"))
+        }
     }
 
     /// The label index of the innermost enclosing `target`.
-    fn depth(&self, target: Frame) -> Option<u32> {
+    fn depth(&self, target: Frame) -> EmitResult<u32> {
         self.frames
             .iter()
             .rev()
             .position(|frame| *frame == target)
             .map(|depth| depth as u32)
-    }
-
-    /// The error for an op outside the wasm dialect.
-    pub(super) fn unsupported(&self, op: Ptr<Operation>) -> EmitError {
-        EmitError::UnsupportedOp {
-            function: self.name.clone(),
-            op: Operation::get_op_dyn(op, self.ctx).get_opid().to_string(),
-        }
+            .ok_or_else(|| self.malformed("branch target is not an enclosing label"))
     }
 }

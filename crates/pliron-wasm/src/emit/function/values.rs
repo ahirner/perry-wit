@@ -1,8 +1,8 @@
 //! Instruction selection for statements and the value trees folded into them.
-use super::{EmitResult, function::FunctionEmitter, schedule::movable};
+use super::{EmitResult, FunctionEmitter, schedule::movable};
 use crate::{
     ops::{CallOp, LoadOp, NumOp, SelectOp, StoreOp},
-    types::val_type,
+    types::{ValType, val_type},
 };
 use pliron::{
     builtin::{
@@ -16,7 +16,7 @@ use pliron::{
     utils::apint::APInt,
     value::Value,
 };
-use wasm_encoder::{Instruction, MemArg, ValType};
+use wasm_encoder::{Instruction, MemArg};
 
 impl FunctionEmitter<'_> {
     /// Emit `op` as a statement: evaluate its tree and store or drop its results. Ops
