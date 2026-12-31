@@ -19,12 +19,12 @@ pub(crate) enum Step {
     Keep,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(steps => ensures conforms(steps@, captured, _statement_update)))]
-pub(crate) fn iteration(captured: Captured, _statement_update: bool) -> &'static [Step] {
+#[cfg_attr(verus_keep_ghost, verus_spec(steps => ensures conforms(steps@, captured, statement_update)))]
+pub(crate) fn iteration(captured: Captured, statement_update: bool) -> &'static [Step] {
     use Step::*;
-    match captured {
-        Captured::Never => &[Update, Test, Body],
-        Captured::BodyOnly => &[Update, Test, Copy, Body, Keep],
-        Captured::Anywhere => &[Copy, Update, Test, Body, Keep],
+    match (captured, statement_update) {
+        (Captured::Never, false) => &[Update, Test, Body],
+        (Captured::BodyOnly, false) => &[Update, Test, Copy, Body, Keep],
+        _ => &[Copy, Update, Test, Body, Keep],
     }
 }

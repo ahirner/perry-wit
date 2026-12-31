@@ -84,6 +84,11 @@ file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '&[Update, Test, Copy, Body, Keep]'
 defective = '&[Update, Test, Copy, Body]'
 
+["a generator leaves a destructuring update in the loop head"]
+file = "crates/perry-input/src/hir_compat/iterations.rs"
+correct = '(Captured::BodyOnly, false)'
+defective = '(Captured::BodyOnly, _)'
+
 ["a yield leaves all iterations of a loop one location"]
 file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '&[Copy, Update, Test, Body, Keep]'
