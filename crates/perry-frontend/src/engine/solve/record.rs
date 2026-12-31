@@ -1,5 +1,5 @@
-use super::effects::{Actual, Call, Place, Places, Stored};
-use super::property::{Change, Edit, Needs, Probe};
+use super::effects::{Actual, Call, Place, Places};
+use super::property::{Change, Edit, Probe};
 use super::writes::At;
 use super::*;
 use crate::engine::types::ExprIdx;
@@ -212,29 +212,9 @@ impl<'h> Solver<'h, '_> {
         edit: Edit,
         value: Option<(&Expr, Ty)>,
     ) {
-        let boxed = self.is_boxed(receiver);
-        let arms = self.types.alternatives(receiver).to_vec();
-        for &arm in &arms {
-            if let Some(named) = self.types.receivers(arm) {
-                let needs = if named == arm && !boxed {
-                    Needs::of(edit, self.types)
-                } else {
-                    Needs::of_dynamic(edit, self.types)
-                };
-                self.reshape(named, needs);
-            }
-            if !boxed && let Some((_, ty)) = value {
-                self.constrain_layout(arm, edit, ty);
-            }
-        }
-        let stored = match value {
-            Some((value, ty)) if ty == Ty::DYNAMIC => self.place_of(owner, value).stores(ty),
-            Some((_, ty)) => Stored::Type(ty),
-            None => Stored::Type(Ty::VOID),
-        };
-        let local = (!boxed).then_some(arms.as_slice());
+        let source = value.map(|(expr, ty)| (self.place_of(owner, expr), ty));
         for &place in Places::of(self.types, receiver, self.place_of(owner, expr)).all() {
-            self.record_write(at, place.edit(edit, stored, local));
+            self.record_write(at, place.edit(edit, source));
         }
     }
 

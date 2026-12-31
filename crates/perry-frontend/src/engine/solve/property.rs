@@ -263,11 +263,11 @@ impl Needs {
         Self { length, properties }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.indirect(types, edit)))]
     pub(super) fn of_dynamic(edit: Edit, types: &TypeTable) -> Self {
         let needs = Self::of(edit, types);
         match edit.0 {
-            Change::Value => needs.join(Self::of_list()),
+            Change::Value => needs.join(Self::LIST),
             _ => needs,
         }
     }
@@ -281,12 +281,10 @@ pub(super) struct Needs {
 }
 
 impl Needs {
-    pub(super) fn of_list() -> Self {
-        Self {
-            length: u32::MAX,
-            properties: false,
-        }
-    }
+    pub(super) const LIST: Self = Self {
+        length: u32::MAX,
+        properties: false,
+    };
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.within(out), other.within(out)))]
     pub(super) fn join(self, other: Self) -> Self {

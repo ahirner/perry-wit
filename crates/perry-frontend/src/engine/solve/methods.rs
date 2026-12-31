@@ -53,7 +53,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
-        self.reshape(ty, property::Needs::of_list())
+        self.reshape(ty, property::Needs::LIST)
     }
 
     pub(super) fn reshape(&mut self, ty: Ty, needs: property::Needs) -> Ty {

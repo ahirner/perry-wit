@@ -1,5 +1,5 @@
 verus! {
-use crate::{algebra::named, adapters::Idx, form::{Content, admits, alternatives, refers}, property::Name};
+use crate::{algebra::named, adapters::Idx, form::{Content, admits, alternatives, refers}, property::{Change, Name}};
 broadcast use { crate::law::pushed, crate::form::laws::lists, crate::law::popped, crate::law::push_keeps, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_take_len, vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push };
 impl Actual {
     pub(super) closed spec fn projects(self, types: &TypeTable, ty: Ty, origin: Place, computed: Property) -> bool {
@@ -31,18 +31,18 @@ pub(super) closed spec fn names(places: Seq<Place>, t: &TypeTable, s: Seq<Ty>, f
 }
 spec fn later(a: When, b: When) -> When { if a is BeforeReturn && b is BeforeReturn { When::BeforeReturn } else { When::InLaterJob } }
 
-pub(super) ghost enum Hit { Object(nat, Change, Name, Content, bool), Local(LocalId) }
-pub(super) ghost struct Given { places: spec_fn(nat) -> bool, keys: spec_fn(Name) -> bool, values: spec_fn(Content, bool) -> bool }
+pub(super) ghost enum Hit { Object(nat, Change, Name, Content), Local(LocalId) }
+pub(super) ghost struct Given { places: spec_fn(nat) -> bool, keys: spec_fn(Name) -> bool, values: spec_fn(Content) -> bool }
 pub(super) ghost struct Frame { recorded: spec_fn(nat) -> bool, receiver: spec_fn(nat) -> bool, parameter: spec_fn(u32) -> Given }
 impl Frame {
     spec fn place(self, place: Place, r: nat) -> bool {
         match place { Place::Object(ty) => (self.recorded)(r) && admits(ty, Content::Object(r)), Place::Dynamic => (self.recorded)(r), Place::Fresh => false, Place::Receiver => (self.receiver)(r), Place::Parameter(i) => ((self.parameter)(i).places)(r) }
     }
     spec fn key(self, t: &TypeTable, key: Property, k: Name) -> bool { match key { Property::Argument(i) => ((self.parameter)(i).keys)(k), _ => key.names(t, k) } }
-    spec fn value(self, stored: Stored, v: Content, placed: bool) -> bool { match stored { Stored::Parameter(i) => ((self.parameter)(i).values)(v, placed), Stored::Type(ty) => !placed && admits(ty, v), Stored::Placed => placed } }
+    pub(super) closed spec fn value(self, stored: Stored, v: Content) -> bool { match stored { Stored::Parameter(i) => ((self.parameter)(i).values)(v), Stored::Type(ty) => admits(ty, v) } }
     pub(super) closed spec fn does(self, t: &TypeTable, effect: (Write, When), hit: Hit, when: When) -> bool {
         effect.1 == when && match (effect.0, hit) {
-            (Write::Edit(place, (change, key), stored), Hit::Object(r, c, k, v, placed)) => c == change && self.place(place, r) && self.key(t, key, k) && self.value(stored, v, placed),
+            (Write::Edit(place, (change, key), stored), Hit::Object(r, c, k, v)) => c == change && self.place(place, r) && self.key(t, key, k) && self.value(stored, v),
             (Write::Local(a), Hit::Local(b)) => a == b,
             (Write::Reentry, Hit::Object(r, ..)) => (self.recorded)(r),
             (Write::Reentry, Hit::Local(_)) => true,
@@ -59,7 +59,7 @@ impl Frame {
             parameter: |i: u32| Given {
                 places: |r: nat| self.selects(call.passed(i).places@, r),
                 keys: |k: Name| self.key(t, call.passed(i).key, k),
-                values: |v: Content, p: bool| self.value(call.passed(i).stored, v, p),
+                values: |v: Content| self.value(call.passed(i).stored, v),
             },
         }
     }

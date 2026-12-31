@@ -104,3 +104,13 @@ defective = ''
 file = "crates/perry-mir/src/types/kinds/catalog.rs"
 correct = '_ => CloneMethod::Graph,'
 defective = '_ => CloneMethod::Retain,'
+
+["an edit to a resolved object loses its payload"]
+file = "crates/perry-frontend/src/engine/solve/effects.rs"
+correct = 'Write::Edit(self, edit, stored)'
+defective = 'Write::Edit(self, edit, if matches!(self, Self::Object(_)) { Stored::Type(Ty::BOTTOM) } else { stored })'
+
+["an indirect write assumes fixed tuple storage"]
+file = "crates/perry-frontend/src/engine/solve/effects.rs"
+correct = '(ty, Needs::of_dynamic(edit, types))'
+defective = '(ty, Needs::of(edit, types))'

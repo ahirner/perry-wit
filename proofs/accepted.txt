@@ -3,7 +3,6 @@ crates/perry-frontend/src/engine/function_ids.rs: replace match guard !self.give
 crates/perry-frontend/src/engine/solve/events.rs: replace conversion_key -> bool with false #1
 crates/perry-frontend/src/engine/solve/events.rs: replace conversion_key -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm (Entry(_), _) |(_, Entry(_)) in Property::overlaps #1
-crates/perry-frontend/src/engine/solve/property.rs: delete match arm Change::Value in Needs::of_dynamic #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Entry(_) in Property::extent #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Field(id) | Self::Symbol(id) in Property::bucket #1
 crates/perry-frontend/src/engine/solve/property.rs: delete match arm Self::Field(name) in Property::extent #1
@@ -21,7 +20,6 @@ crates/perry-frontend/src/engine/solve/property.rs: replace Edits::all -> bool w
 crates/perry-frontend/src/engine/solve/property.rs: replace Edits::all -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Edits::answer -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Edits::touches -> bool with true #1
-crates/perry-frontend/src/engine/solve/property.rs: replace Needs::of_list -> Self with Default::default() #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Probe::answered_by -> bool with true #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::bucket -> Option<NameId> with None #1
 crates/perry-frontend/src/engine/solve/property.rs: replace Property::is_of_list -> bool with false #1

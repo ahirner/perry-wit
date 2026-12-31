@@ -58,6 +58,9 @@ impl Observed {
 pub(super) closed spec fn decides(t: &TypeTable, probe: Probe, edit: Edit) -> bool { exists |a: Observed, b: Observed| #![trigger a.becomes(t, edit, b)] #![trigger a.tells(t, probe, b)] a.becomes(t, edit, b) && a.tells(t, probe, b) }
 
 impl Needs {
+    pub(super) closed spec fn indirect(self, t: &TypeTable, edit: Edit) -> bool {
+        self.suffices(t, edit) && (edit.0 is Value ==> self.length == u32::MAX)
+    }
     pub(super) closed spec fn suffices(self, t: &TypeTable, edit: Edit) -> bool {
         forall |a: Observed, b: Observed| #[trigger] a.becomes(t, edit, b) ==>
             (forall |n: nat| self.length <= n < u32::MAX && #[trigger] a.tuple(n) && !(edit.0 is Undeclared) ==> b.tuple(n)) && (a.dictionary() && !self.properties ==> b.dictionary() && b.inherited == a.inherited)

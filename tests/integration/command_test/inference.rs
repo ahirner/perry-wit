@@ -7,13 +7,28 @@ async fn caught_writes_reach_the_thrown_object() -> Result<()> {
     let run = execute(
         r#"
 const a = [1];
+const other = [2];
 try { throw a; } catch (e: any) { e[0] = undefined; }
-console.log(a[0] === undefined);
+console.log(a[0] === undefined, other[0]);
+
+const record = { x: 1 };
+function fail() { throw record; }
+function replace(target: any, value: any) { target.x = value; }
+try { fail(); } catch (e: any) { replace(e, "changed"); }
+console.log(record.x);
+
+function capture(f: () => void) {
+  try { f(); } catch (e) { return { error: e }; }
+}
+const pair: [number, string] = [1, "a"];
+const caught: any = capture(() => { throw pair; });
+caught.error[0] = 5;
+console.log(pair[0], caught.error === pair);
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "true\n");
+    assert_eq!(run.stdout, "true 2\nchanged\n5 true\n");
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-use super::property::{Change, Edit, Property};
+use super::property::{Edit, Needs, Property};
 use super::{IdxVec, InstanceId, LocalId, Ty};
 use crate::engine::types::{TyKind, TypeTable};
 use std::rc::Rc;
@@ -16,22 +16,21 @@ pub(super) enum Place {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Stored {
-    Placed,
     Type(Ty),
     Parameter(u32),
 }
 
 impl Place {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out == Write::Edit(self, edit, stored) || (self matches Place::Object(target)
-            && local matches Some(receivers) && receivers@.contains(target)
-            && edit.0 is Value && out == Write::Edit(self, edit, Stored::Placed))))]
-    pub(super) fn edit(self, edit: Edit, stored: Stored, local: Option<&[Ty]>) -> Write {
-        let payload = match self {
-            Self::Object(_) if local.is_some() && edit.0 == Change::Value => Stored::Placed,
-            _ => stored,
+        out == Write::Edit(self, edit, match value {
+            Some((place, ty)) => place.supplies(ty), None => Stored::Type(Ty::VOID),
+        })))]
+    pub(super) fn edit(self, edit: Edit, value: Option<(Place, Ty)>) -> Write {
+        let stored = match value {
+            Some((place, ty)) => place.stores(ty),
+            None => Stored::Type(Ty::VOID),
         };
-        Write::Edit(self, edit, payload)
+        Write::Edit(self, edit, stored)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.supplies(ty)))]
@@ -44,11 +43,16 @@ impl Place {
 }
 
 impl Stored {
-    pub(super) fn ty(self) -> Ty {
-        match self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        self matches Stored::Type(ty) ==> out.0 == ty,
+        forall |f: Frame, v: Content| #[trigger] f.value(self, v) ==> admits(out.0, v),
+        out.1.indirect(types, edit)))]
+    pub(super) fn storage(self, edit: Edit, types: &TypeTable) -> (Ty, Needs) {
+        let ty = match self {
             Self::Type(ty) => ty,
-            Self::Placed | Self::Parameter(_) => Ty::DYNAMIC,
-        }
+            Self::Parameter(_) => Ty::DYNAMIC,
+        };
+        (ty, Needs::of_dynamic(edit, types))
     }
 }
 

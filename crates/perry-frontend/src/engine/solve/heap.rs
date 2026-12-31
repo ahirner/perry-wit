@@ -1,5 +1,5 @@
 use super::effects::{Added, Place, Stored};
-use super::property::{Change, Edit, Needs, Probe, Reach};
+use super::property::{Change, Edit, Probe, Reach};
 use super::*;
 
 #[derive(Default)]
@@ -72,7 +72,12 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         match place {
-            Place::Object(object) => self.edit_object(object, edit, stored),
+            Place::Object(object) => {
+                let (ty, needs) = stored.storage(edit, self.types);
+                let object = self.reshape(object, needs);
+                self.note_edit(object, edit);
+                self.constrain_layout(object, edit, ty);
+            }
             Place::Fresh => self.facts.publish(Reach::Named, edit),
             Place::Dynamic => self.edit_any(edit, stored),
             Place::Parameter(_) | Place::Receiver if self.instances[function].detached => {
@@ -96,8 +101,9 @@ impl<'h> Solver<'h, '_> {
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {
         let edit = property::filed((change, key));
         self.facts.publish(Reach::Dynamic, edit);
-        self.reshape_dynamic(Needs::of_dynamic(edit, self.types));
-        let store = (edit, stored.ty());
+        let (ty, needs) = stored.storage(edit, self.types);
+        self.reshape_dynamic(needs);
+        let store = (edit, ty);
         if self.heap.stores.contains(&store) {
             return;
         }
@@ -107,7 +113,7 @@ impl<'h> Solver<'h, '_> {
             .map(|(&object, _)| object)
             .collect();
         for object in exposed {
-            self.constrain_layout(object, edit, store.1);
+            self.constrain_layout(object, edit, ty);
         }
     }
 
@@ -119,7 +125,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(super) fn edit_object(&mut self, object: Ty, edit: Edit, stored: Stored) {
+    pub(super) fn note_edit(&mut self, object: Ty, edit: Edit) {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
         let (change, key) = edit;
@@ -135,13 +141,9 @@ impl<'h> Solver<'h, '_> {
                 self.facts.reach(self.direct_homes(self.types.kind(object)));
             }
         }
-        if stored != Stored::Placed {
-            self.reshape(object, Needs::of_dynamic(edit, self.types));
-            self.constrain_layout(object, edit, stored.ty());
-        }
     }
 
-    pub(super) fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
+    fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
         let value = match change {
             Change::Value => value,
             Change::Absent => {
@@ -287,7 +289,7 @@ impl<'h> Solver<'h, '_> {
             false
         });
         for part in parts {
-            self.edit_object(part, (Change::Undeclared, Property::Any), Stored::Placed);
+            self.note_edit(part, (Change::Undeclared, Property::Any));
         }
     }
 

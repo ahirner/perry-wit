@@ -228,7 +228,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             }
             for edit in edits {
-                self.edit_object(object, edit, super::effects::Stored::Placed);
+                self.note_edit(object, edit);
             }
         }
     }
