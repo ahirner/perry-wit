@@ -22,14 +22,17 @@ impl LocationSpan {
     }
 }
 
-impl<T> IdxVec<LocId, T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(span => requires old(self)@.len() + values@.len() <= u32::MAX,
-        ensures final(self)@ == old(self)@ + values@, span.fresh(old(self)@.len(), values@.len())))]
-    pub(in crate::engine) fn append_locations(&mut self, mut values: Vec<T>) -> LocationSpan {
+impl<T: Copy> IdxVec<LocId, T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(span => requires old(self)@.len() + count <= u32::MAX, vstd::pervasive::obeys_clone_eq::<T>(),
+        ensures final(self)@ =~= old(self)@ + Seq::new(count as nat, |_| initial), span.fresh(old(self)@.len(), count as nat)))]
+    pub(in crate::engine) fn append_locations(&mut self, count: usize, initial: T) -> LocationSpan {
         let start = self.data.len();
-        self.data.append(&mut values);
-        let end = self.data.len();
-        assert!(end <= u32::MAX as usize, "location table overflow");
+        assert!(
+            count <= u32::MAX as usize - start,
+            "location table overflow"
+        );
+        let end = start + count;
+        self.data.resize(end, initial);
         LocationSpan {
             start: start as u32,
             end: end as u32,

@@ -518,24 +518,24 @@ fn export_wrapper(
     let (params, results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
-    let mut b = Body::glue(state, ctx, &wrapper);
-    let args = numeric::host_parameters(&mut b, ctx);
+    let mut b = Body::new(state, ctx, wrapper);
+    let args = numeric::host_parameters(&mut b);
     let scope = boundary::Scope::for_function(b.state, name);
     if scope == boundary::Scope::Task {
-        crate::boundary::resources::task_enter(&mut b, ctx);
+        crate::boundary::resources::task_enter(&mut b);
     }
-    memory::initialize_module(&mut b, ctx);
-    let call = CallOp::new(ctx, name.clone(), args, results).get_operation();
-    b.cursor.insert(ctx, call);
-    let values: Vec<_> = call.deref(ctx).results().collect();
+    memory::initialize_module(&mut b);
+    let call = CallOp::new(b.ctx, name.clone(), args, results).get_operation();
+    b.insert(call);
+    let values: Vec<_> = call.deref(b.ctx).results().collect();
     if scope == boundary::Scope::Task {
-        jobs::finish_sync_jobs(&mut b, ctx, name);
-        memory::task_free(&mut b, ctx);
+        jobs::finish_sync_jobs(&mut b, name);
+        memory::task_free(&mut b);
     }
-    b.cursor.ret(ctx, values);
+    b.ret(values);
     for param in params {
         ensure_unsupported!(
-            !is_traced(ctx, param)?,
+            !is_traced(b.ctx, param)?,
             "export {name} takes a reference; reference arguments need the component boundary (P6.1)"
         );
     }
@@ -563,50 +563,31 @@ fn async_export_wrapper(
     let fn_ty = FunctionType::get(ctx, wasm_params, vec![value_wasm, i32]);
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), fn_ty);
     set_export(ctx, &wrapper, name.as_ref());
-    let mut b = Body::glue(state, ctx, &wrapper);
-    let args = numeric::host_parameters(&mut b, ctx);
-    crate::boundary::resources::task_enter(&mut b, ctx);
-    memory::initialize_module(&mut b, ctx);
-    let call = CallOp::new(ctx, name.clone(), args, vec![i32]).get_operation();
-    b.cursor.insert(ctx, call);
-    let promise = call.deref(ctx).get_result(0);
-    b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
-    jobs::finish_sync_jobs(&mut b, ctx, name);
-    let settled = b.cursor.load(
-        ctx,
-        MemKind::I32,
-        promise,
-        perry_abi::layout::promise::STATE,
-    );
-    let fulfilled_state = b
-        .cursor
-        .i32_const(ctx, perry_abi::layout::promise::FULFILLED as i32);
-    let rejected_state = b
-        .cursor
-        .i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
-    let fulfilled = b
-        .cursor
-        .num(ctx, NumOpcode::I32Eq, vec![settled, fulfilled_state]);
-    let rejected = b
-        .cursor
-        .num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
-    let reason = b.cursor.load(
-        ctx,
-        MemKind::I32,
-        promise,
-        perry_abi::layout::promise::STATUS,
-    );
-    let pending = b.cursor.i32_const(ctx, 99);
-    let failure = b.cursor.select(ctx, rejected, reason, pending);
-    let zero = b.cursor.i32_const(ctx, 0);
-    let status = b.cursor.select(ctx, fulfilled, zero, failure);
-    let value = b.cursor.load(
-        ctx,
-        slot_kind(ctx, value_ty)?,
+    let mut b = Body::new(state, ctx, wrapper);
+    let args = numeric::host_parameters(&mut b);
+    crate::boundary::resources::task_enter(&mut b);
+    memory::initialize_module(&mut b);
+    let call = CallOp::new(b.ctx, name.clone(), args, vec![i32]).get_operation();
+    b.insert(call);
+    let promise = call.deref(b.ctx).get_result(0);
+    b.runtime_void(Runtime::TaskSetResult, vec![promise]);
+    jobs::finish_sync_jobs(&mut b, name);
+    let settled = b.load(MemKind::I32, promise, perry_abi::layout::promise::STATE);
+    let fulfilled_state = b.i32_const(perry_abi::layout::promise::FULFILLED as i32);
+    let rejected_state = b.i32_const(perry_abi::layout::promise::REJECTED as i32);
+    let fulfilled = b.num(NumOpcode::I32Eq, vec![settled, fulfilled_state]);
+    let rejected = b.num(NumOpcode::I32Eq, vec![settled, rejected_state]);
+    let reason = b.load(MemKind::I32, promise, perry_abi::layout::promise::STATUS);
+    let pending = b.i32_const(99);
+    let failure = b.select(rejected, reason, pending);
+    let zero = b.i32_const(0);
+    let status = b.select(fulfilled, zero, failure);
+    let value = b.load(
+        slot_kind(b.ctx, value_ty)?,
         promise,
         perry_abi::layout::promise::VALUE,
     );
-    memory::task_free(&mut b, ctx);
-    b.cursor.ret(ctx, vec![value, status]);
+    memory::task_free(&mut b);
+    b.ret(vec![value, status]);
     Ok(wrapper)
 }

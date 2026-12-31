@@ -1,6 +1,5 @@
 //! Physical storage used by the canonical ABI conversion traversal.
 use super::*;
-use crate::emit::builder;
 use perry_wit_diagnostics::Diagnostic;
 
 pub(super) enum Canonical<F> {
@@ -20,8 +19,7 @@ impl<F: std::ops::DerefMut> Canonical<F> {
 impl Canonical<&mut &[Value]> {
     pub(super) fn read(
         &mut self,
-        builder: &mut builder::Cursor,
-        ctx: &mut Context,
+        builder: &mut Body<'_, '_>,
         kind: MemKind,
         offset: u32,
     ) -> Result<Value> {
@@ -30,7 +28,7 @@ impl Canonical<&mut &[Value]> {
                 .split_off_first()
                 .copied()
                 .ok_or_else(|| Diagnostic::internal("too few flat values")),
-            Self::Memory(address, base) => Ok(builder.load(ctx, kind, *address, *base + offset)),
+            Self::Memory(address, base) => Ok(builder.load(kind, *address, *base + offset)),
         }
     }
 }
@@ -58,8 +56,7 @@ impl<'a> Canonical<&'a [Value]> {
 
     pub(super) fn case<'s>(
         &self,
-        b: &mut builder::Cursor,
-        ctx: &mut Context,
+        b: &mut Body<'_, '_>,
         field: &AbiField,
         slots: &'s mut Vec<Value>,
     ) -> Result<Canonical<&'s [Value]>> {
@@ -73,7 +70,7 @@ impl<'a> Canonical<&'a [Value]> {
                         .get(..layout.len())
                         .ok_or_else(|| internal!("too few joined flat values"))?,
                 );
-                coerce_slots(b, ctx, slots, layout)?;
+                coerce_slots(b, slots, layout)?;
                 Canonical::Flat(slots)
             }
         })
@@ -83,17 +80,14 @@ impl<'a> Canonical<&'a [Value]> {
 impl Canonical<&mut Vec<Value>> {
     pub(super) fn write(
         &mut self,
-        builder: &mut builder::Cursor,
-        ctx: &mut Context,
+        builder: &mut Body<'_, '_>,
         kind: MemKind,
         offset: u32,
         value: Value,
     ) {
         match self {
             Self::Flat(values) => values.push(value),
-            Self::Memory(address, base) => {
-                builder.store(ctx, kind, *address, *base + offset, value)
-            }
+            Self::Memory(address, base) => builder.store(kind, *address, *base + offset, value),
         }
     }
 }
@@ -157,14 +151,13 @@ pub(super) fn constant_memory(abi: &AbiType, ctx: &Context, value: Value) -> Opt
 }
 
 pub(super) fn coerce_slots(
-    cursor: &mut builder::Cursor,
-    ctx: &mut Context,
+    cursor: &mut Body<'_, '_>,
     values: &mut [Value],
     to: &[WasmType],
 ) -> Result<()> {
     ensure_internal!(values.len() <= to.len(), "invalid joined payload layout");
     for (value, &ty) in values.iter_mut().zip(to) {
-        *value = cursor.repack_bits(ctx, *value, flat_type(ctx, ty));
+        *value = cursor.repack_bits(*value, flat_type(cursor.ctx, ty));
     }
     Ok(())
 }

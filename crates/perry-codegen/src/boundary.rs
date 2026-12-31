@@ -127,29 +127,28 @@ enum WebHandles {
 /// The object layout of `ty`, which a WIT `kind` ("record needs") converts from or to.
 fn boundary_record<'e>(
     body: &Body<'_, 'e>,
-    ctx: &Context,
     ty: TypeHandle,
     kind: &str,
 ) -> Result<&'e RecordLayout> {
-    let Some(record) = RecordType::data_record(ctx, ty) else {
+    let Some(record) = RecordType::data_record(body.ctx, ty) else {
         bail_diag!(
             codes::CONTRACT_MISMATCH,
             "WIT {kind} a TypeScript object type"
         )
     };
-    body.state.record_layouts.get(ctx, record)
+    body.state.record_layouts.get(body.ctx, record)
 }
 
-fn close_web_handles(body: &mut Body<'_, '_>, ctx: &mut Context, handles: WebHandles) {
+fn close_web_handles(body: &mut Body<'_, '_>, handles: WebHandles) {
     if body.state.uses_future_readers {
-        body.cursor.call_void(ctx, READ_CLOSE, vec![]);
+        body.call_void(READ_CLOSE, vec![]);
     }
     if handles == WebHandles::All {
         if body.state.uses_future_writers {
-            body.cursor.call_void(ctx, WRITE_CLOSE, vec![]);
+            body.call_void(WRITE_CLOSE, vec![]);
         }
         if body.state.uses_outbound_streams {
-            body.runtime_void(ctx, Runtime::WebStreamWriteClose, vec![]);
+            body.runtime_void(Runtime::WebStreamWriteClose, vec![]);
         }
     }
     for (used, function) in [
@@ -157,44 +156,42 @@ fn close_web_handles(body: &mut Body<'_, '_>, ctx: &mut Context, handles: WebHan
         (body.state.uses_streams, Runtime::WebStreamsClose),
     ] {
         if used {
-            body.runtime_void(ctx, function, vec![]);
+            body.runtime_void(function, vec![]);
         }
     }
 }
 
-fn trap_unless(body: &mut Body<'_, '_>, ctx: &mut Context, condition: Value) {
-    let valid = body.cursor.enter_unless(ctx, condition);
-    body.cursor.trap(ctx);
-    body.cursor.block = valid;
+fn trap_unless(body: &mut Body<'_, '_>, condition: Value) {
+    let valid = body.enter_unless(condition);
+    body.trap();
+    body.block = valid;
 }
 
-fn free_task_and_trap_unless(body: &mut Body<'_, '_>, ctx: &mut Context, condition: Value) {
-    let valid = body.cursor.enter_unless(ctx, condition);
-    memory::task_free(body, ctx);
-    body.cursor.trap(ctx);
-    body.cursor.block = valid;
+fn free_task_and_trap_unless(body: &mut Body<'_, '_>, condition: Value) {
+    let valid = body.enter_unless(condition);
+    memory::task_free(body);
+    body.trap();
+    body.block = valid;
 }
 
 fn list_elements<'s, 'e>(
     body: &mut Body<'s, 'e>,
-    ctx: &mut Context,
     element: &AbiType,
     buffer: Value,
     len: Value,
-    visit: impl FnOnce(&mut Body<'s, 'e>, &mut Context, Value, Value) -> Result<()>,
+    visit: impl FnOnce(&mut Body<'s, 'e>, Value, Value) -> Result<()>,
 ) -> Result<()> {
-    body.counted_loop(ctx, len, |b, ctx, index| {
-        let stride = b.cursor.i32_const(ctx, element.size as i32);
-        let offset = b.cursor.num(ctx, NumOpcode::I32Mul, vec![index, stride]);
-        let address = b.cursor.num(ctx, NumOpcode::I32Add, vec![buffer, offset]);
-        visit(b, ctx, index, address)
+    body.counted_loop(len, |b, index| {
+        let stride = b.i32_const(element.size as i32);
+        let offset = b.num(NumOpcode::I32Mul, vec![index, stride]);
+        let address = b.num(NumOpcode::I32Add, vec![buffer, offset]);
+        visit(b, index, address)
     })
 }
 
 /// Store fields in native slots and preserve their incoming insertion order.
 fn build_record(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     layout: &RecordLayout,
     values: Vec<(RecordField, Value)>,
 ) -> Result<Value> {
@@ -204,17 +201,16 @@ fn build_record(
         codes::CONTRACT_MISMATCH,
         "the WIT record has {} fields but the TypeScript type {} has {field_count}",
         values.len(),
-        layout.record.deref(ctx).name()
+        layout.record.deref(body.ctx).name()
     );
-    let object = memory::record_storage(body, ctx, layout)?;
-    let order = slots::record_order(
-        body,
-        field_count,
-        values.iter().map(|(field, _)| field.index),
-    );
-    slots::record_header(body, ctx, object, order);
+    let object = memory::record_storage(body, layout)?;
+    let order = body
+        .state
+        .data
+        .record_order(field_count, values.iter().map(|(field, _)| field.index));
+    slots::record_header(body, object, order);
     for (field, value) in values {
-        slots::store_slot_value(body, ctx, object, field.offset, field.ty, value)?;
+        slots::store_slot_value(body, object, field.offset, field.ty, value)?;
     }
     Ok(object)
 }

@@ -55,29 +55,27 @@ pub(super) fn write_done_name(id: usize) -> Identifier {
 /// Lift a readable `future<T>` handle into a guest `Promise<T>`.
 pub(super) fn lift_future(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     payload: &Option<Arc<AbiType>>,
     anchor: &CanonicalAnchor,
     mir_ty: TypeHandle,
     handle: Value,
 ) -> Result<Value> {
-    let Some(promise_ty) = perry_mir::typed::<perry_mir::PromiseType>(ctx, mir_ty) else {
+    let Some(promise_ty) = perry_mir::typed::<perry_mir::PromiseType>(body.ctx, mir_ty) else {
         bail_diag!(
             codes::CONTRACT_MISMATCH,
             "WIT future requires a TypeScript Promise"
         );
     };
-    let mir_payload = promise_ty.deref(ctx).value();
+    let mir_payload = promise_ty.deref(body.ctx).value();
     body.state.uses_future_readers = true;
     let id = FutureSpec::intern(&mut body.state.future_readers, anchor, payload, mir_payload);
-    let i32 = i32_type(ctx);
-    let call = CallOp::new(ctx, lift_name(id), vec![handle], vec![i32]);
-    Ok(body.cursor.result(ctx, call.get_operation()))
+    let i32 = i32_type(body.ctx);
+    let call = CallOp::new(body.ctx, lift_name(id), vec![handle], vec![i32]);
+    Ok(body.result(call.get_operation()))
 }
 
 pub(super) fn lower_fulfilled_future(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     payload: &Option<Arc<AbiType>>,
     anchor: &CanonicalAnchor,
     mir: Value,
@@ -86,23 +84,19 @@ pub(super) fn lower_fulfilled_future(
     use pliron::r#type::Typed;
     let constant = match payload {
         None => Some(0),
-        Some(abi) => canonical::constant_memory(abi, ctx, mir)
+        Some(abi) => canonical::constant_memory(abi, body.ctx, mir)
             .map(|bytes| body.state.data.constant(abi.align, bytes)),
     };
     let (source, value) = match constant {
-        Some(address) => (
-            FutureSource::Canonical,
-            body.cursor.i32_const(ctx, address as i32),
-        ),
-        None => (FutureSource::Fulfilled(mir.get_type(ctx)), value),
+        Some(address) => (FutureSource::Canonical, body.i32_const(address as i32)),
+        None => (FutureSource::Fulfilled(mir.get_type(body.ctx)), value),
     };
-    lower_future(body, ctx, payload, anchor, source, value)
+    lower_future(body, payload, anchor, source, value)
 }
 
 /// Transfer the specified source as a readable WIT future.
 pub(super) fn lower_future(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     payload: &Option<Arc<AbiType>>,
     anchor: &CanonicalAnchor,
     source: FutureSource,
@@ -110,8 +104,8 @@ pub(super) fn lower_future(
 ) -> Value {
     body.state.uses_future_writers = true;
     let id = FutureSpec::intern(&mut body.state.future_writers, anchor, payload, source);
-    let i32 = i32_type(ctx);
+    let i32 = i32_type(body.ctx);
     let args = vec![value];
-    let call = CallOp::new(ctx, lower_name(id), args, vec![i32]);
-    body.cursor.result(ctx, call.get_operation())
+    let call = CallOp::new(body.ctx, lower_name(id), args, vec![i32]);
+    body.result(call.get_operation())
 }

@@ -24,43 +24,41 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
     let native = state.runtime.contains(&runtime::Helper::PromiseCombine);
     let ty = FunctionType::get(ctx, vec![], vec![]);
     let function = FuncOp::new(ctx, DRAIN, ty);
-    let mut b = Body::glue(state, ctx, &function);
-    let (next, job) = b.drain_loop(ctx, Runtime::PromiseNext, vec![]);
-    let frame = b
-        .cursor
-        .load(ctx, MemKind::I32, job, promises::OBSERVER_FRAME);
-    let kind = b.cursor.load(ctx, MemKind::I32, frame, KIND);
+    let mut b = Body::new(state, ctx, function);
+    let (next, job) = b.drain_loop(Runtime::PromiseNext, vec![]);
+    let frame = b.load(MemKind::I32, job, promises::OBSERVER_FRAME);
+    let kind = b.load(MemKind::I32, frame, KIND);
     if native {
-        let native = b.cursor.i32_const(ctx, promises::COMBINATOR_KIND as i32);
-        let matches = b.cursor.num(ctx, NumOpcode::I32Eq, vec![kind, native]);
-        let guest = b.cursor.enter_if(ctx, matches);
-        b.runtime_void(ctx, Runtime::CombinatorStep, vec![job]);
-        b.cursor.br(ctx, next, vec![]);
-        b.cursor.block = guest;
+        let native = b.i32_const(promises::COMBINATOR_KIND as i32);
+        let matches = b.num(NumOpcode::I32Eq, vec![kind, native]);
+        let guest = b.enter_if(matches);
+        b.runtime_void(Runtime::CombinatorStep, vec![job]);
+        b.br(next, vec![]);
+        b.block = guest;
     }
     let steps: Vec<_> = b.state.async_functions.iter().map(step_name).collect();
     let mut calls = Vec::with_capacity(steps.len());
     for step in steps {
-        let call_block = b.cursor.new_block(ctx, vec![]);
+        let call_block = b.new_block(vec![]);
         b.in_block(call_block, |b| {
-            b.cursor.call_void(ctx, step, vec![frame]);
-            b.cursor.br(ctx, next, vec![]);
+            b.call_void(step, vec![frame]);
+            b.br(next, vec![]);
         });
         calls.push(call_block);
     }
-    let invalid = b.cursor.new_block(ctx, vec![]);
-    b.cursor.br_table(ctx, kind, calls, invalid);
-    b.cursor.block = invalid;
-    b.cursor.trap(ctx);
-    b.attach(ctx);
+    let invalid = b.new_block(vec![]);
+    b.br_table(kind, calls, invalid);
+    b.block = invalid;
+    b.trap();
+    b.attach();
 }
 
-pub(crate) fn drain_jobs(body: &mut Body<'_, '_>, ctx: &mut Context) {
+pub(crate) fn drain_jobs(body: &mut Body<'_, '_>) {
     body.state.drains_jobs = true;
-    body.cursor.call_void(ctx, DRAIN, vec![]);
+    body.call_void(DRAIN, vec![]);
 }
 
-pub(crate) fn finish_sync_jobs(body: &mut Body<'_, '_>, ctx: &mut Context, name: &Identifier) {
+pub(crate) fn finish_sync_jobs(body: &mut Body<'_, '_>, name: &Identifier) {
     if [name, &Identifier::new(perry_mir::INITIALIZER)]
         .into_iter()
         .any(|id| {
@@ -70,7 +68,7 @@ pub(crate) fn finish_sync_jobs(body: &mut Body<'_, '_>, ctx: &mut Context, name:
                 .is_some_and(|f| f.effects.may_suspend)
         })
     {
-        drain_jobs(body, ctx);
-        body.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
+        drain_jobs(body);
+        body.runtime_void(Runtime::TaskCloseSet, vec![]);
     }
 }

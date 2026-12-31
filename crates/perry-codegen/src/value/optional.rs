@@ -11,99 +11,90 @@ use perry_mir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
-    context::{Context, Ptr},
+    context::Ptr,
     operation::Operation,
     r#type::{TypeHandle, Typed},
     value::Value,
 };
 
 /// Lower an optional-value operation, returning `false` for other operations.
-pub(crate) fn optional_op(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-) -> Result<bool> {
-    if let Some(kind) = stored_absence(ctx, op) {
-        let ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let value = sentinel::absent_value(body, ctx, ty, kind)?;
-        body.define(ctx, op, value);
+pub(crate) fn optional_op(body: &mut Body<'_, '_>, op: Ptr<Operation>) -> Result<bool> {
+    if let Some(kind) = stored_absence(body.ctx, op) {
+        let ty = op.deref(body.ctx).get_result(0).get_type(body.ctx);
+        let value = sentinel::absent_value(body, ty, kind)?;
+        body.define(op, value);
         return Ok(true);
     }
-    if perry_mir::is_any::<(WrapOp, AggregateViewOp, OptionalCastOp, UnwrapOp)>(ctx, op) {
-        let mir = op.deref(ctx).get_operand(0);
-        let value = body.mapped(ctx, mir)?;
-        if Operation::is_op::<OptionalCastOp>(op, ctx) {
-            let target = op.deref(ctx).get_result(0).get_type(ctx);
-            check_optional_cast(body, ctx, value, mir.get_type(ctx), target)?;
-        } else if Operation::is_op::<UnwrapOp>(op, ctx) && perry_mir::may_throw(ctx, op) {
+    if perry_mir::is_any::<(WrapOp, AggregateViewOp, OptionalCastOp, UnwrapOp)>(body.ctx, op) {
+        let mir = op.deref(body.ctx).get_operand(0);
+        let value = body.mapped(mir)?;
+        if Operation::is_op::<OptionalCastOp>(op, body.ctx) {
+            let target = op.deref(body.ctx).get_result(0).get_type(body.ctx);
+            check_optional_cast(body, value, mir.get_type(body.ctx), target)?;
+        } else if Operation::is_op::<UnwrapOp>(op, body.ctx) && perry_mir::may_throw(body.ctx, op) {
             let absent =
-                sentinel::absence_test(body, ctx, value, mir.get_type(ctx), Absence::Both)?;
-            exceptions::throw_if(body, ctx, absent, ErrorKind::TypeError);
+                sentinel::absence_test(body, value, mir.get_type(body.ctx), Absence::Both)?;
+            exceptions::throw_if(body, absent, ErrorKind::TypeError);
         }
-        body.define(ctx, op, value);
+        body.define(op, value);
         return Ok(true);
     }
-    if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) {
-        let mir = op.deref(ctx).get_operand(0);
-        let value = body.mapped(ctx, mir)?;
-        let result = sentinel::absence_test(body, ctx, value, mir.get_type(ctx), test.states(ctx))?;
-        body.define(ctx, op, result);
+    if let Some(test) = Operation::get_op::<IsAbsentOp>(op, body.ctx) {
+        let mir = op.deref(body.ctx).get_operand(0);
+        let value = body.mapped(mir)?;
+        let result =
+            sentinel::absence_test(body, value, mir.get_type(body.ctx), test.states(body.ctx))?;
+        body.define(op, result);
         return Ok(true);
     }
-    let text = Operation::is_op::<ToStringOp>(op, ctx);
-    if text || Operation::is_op::<ToNumberOp>(op, ctx) {
-        let mir = op.deref(ctx).get_operand(0);
-        let value = body.mapped(ctx, mir)?;
-        let ty = mir.get_type(ctx);
+    let text = Operation::is_op::<ToStringOp>(op, body.ctx);
+    if text || Operation::is_op::<ToNumberOp>(op, body.ctx) {
+        let mir = op.deref(body.ctx).get_operand(0);
+        let value = body.mapped(mir)?;
+        let ty = mir.get_type(body.ctx);
         let mut result = value;
-        if let Some(states) = absence(ctx, ty) {
+        if let Some(states) = absence(body.ctx, ty) {
             for &marker in states.sentinels() {
-                let matched = sentinel::is_sentinel(body, ctx, value, ty, marker)?;
+                let matched = sentinel::is_sentinel(body, value, ty, marker)?;
                 let converted = if text {
                     let address = body.state.data.string(marker.text());
-                    body.cursor.i32_const(ctx, address as i32)
+                    body.i32_const(address as i32)
                 } else {
-                    body.cursor.f64_const(ctx, marker.number())
+                    body.f64_const(marker.number())
                 };
-                result = body.cursor.select(ctx, matched, converted, result);
+                result = body.select(matched, converted, result);
             }
         }
-        body.define(ctx, op, result);
+        body.define(op, result);
         return Ok(true);
     }
     Ok(false)
 }
 
-pub(crate) fn read_slot(
-    body: &mut Body<'_, '_>,
-    ctx: &mut Context,
-    ty: TypeHandle,
-    value: Value,
-) -> Result<Value> {
-    if !perry_mir::admits_undefined(ctx, ty) {
+pub(crate) fn read_slot(body: &mut Body<'_, '_>, ty: TypeHandle, value: Value) -> Result<Value> {
+    if !perry_mir::admits_undefined(body.ctx, ty) {
         return Ok(value);
     }
-    let omitted = sentinel::is_sentinel(body, ctx, value, ty, Absent::Omitted)?;
-    let undefined = sentinel::absent_value(body, ctx, ty, Absent::Undefined)?;
-    Ok(body.cursor.select(ctx, omitted, undefined, value))
+    let omitted = sentinel::is_sentinel(body, value, ty, Absent::Omitted)?;
+    let undefined = sentinel::absent_value(body, ty, Absent::Undefined)?;
+    Ok(body.select(omitted, undefined, value))
 }
 
 /// Throw a `TypeError` when `value` holds an absence `source` admits but `target` does
 /// not. Both types share a representation, so the value itself is reused unchanged.
 pub(crate) fn check_optional_cast(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     value: Value,
     source: TypeHandle,
     target: TypeHandle,
 ) -> Result<()> {
-    let from = absence(ctx, source)
+    let from = absence(body.ctx, source)
         .ok_or_else(|| Diagnostic::internal("optional cast from a non-optional type"))?;
-    let to = absence(ctx, target)
+    let to = absence(body.ctx, target)
         .ok_or_else(|| Diagnostic::internal("optional cast to a non-optional type"))?;
     if let Some(rejected) = from.refine(to, false) {
-        let test = sentinel::absence_test(body, ctx, value, source, rejected)?;
-        exceptions::throw_if(body, ctx, test, ErrorKind::TypeError);
+        let test = sentinel::absence_test(body, value, source, rejected)?;
+        exceptions::throw_if(body, test, ErrorKind::TypeError);
     }
     Ok(())
 }

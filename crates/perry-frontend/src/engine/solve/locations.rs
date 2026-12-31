@@ -1,23 +1,41 @@
 use super::{Fact, Facts, LocId, TemplateId, Ty, TypeTable};
-use crate::engine::types::{LocalAddress, LocalStorage};
-
-impl LocalAddress {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-        ok == (self.owner == owner && self.storage == LocalStorage::Activation(i as u32) && i <= u32::MAX && i < old(slots).len()),
-        final(slots)@ == if ok { old(slots)@.update(i as int, ty) } else { old(slots)@ }))]
-    pub(super) fn initialize(self, owner: TemplateId, i: usize, slots: &mut [Ty], ty: Ty) -> bool {
-        if self.owner != owner
-            || !matches!(self.storage, LocalStorage::Activation(n) if n as usize == i)
-            || i >= slots.len()
-        {
-            return false;
-        }
-        slots[i] = ty;
-        true
-    }
-}
+use crate::engine::types::{LocalAddress, LocalStorage, LocationSpan};
 
 impl Facts {
+    #[cfg_attr(verus_keep_ghost, verus_spec(span => requires old(self).values@.len() + slots <= u32::MAX,
+        ensures span.fresh(old(self).values@.len(), slots as nat), final(self).values@ =~= old(self).values@ + Seq::new(slots as nat, |_| Ty::BOTTOM)))]
+    pub(super) fn activate(&mut self, slots: usize) -> LocationSpan {
+        self.values.append_locations(slots, Ty::BOTTOM)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+        requires forall |n: u32| #[trigger] span.address(n) matches Some(loc) ==> old(self).has(loc),
+        ensures ok == (address.storage matches LocalStorage::Activation(n) && address.owner == owner && n == i && span.address(n) is Some),
+            match span.address(i as u32) {
+                Some(loc) if ok => final(self).changes_only(old(self), loc) && final(self).held(loc) == ty,
+                _ => final(self).values@ == old(self).values@,
+            }))]
+    pub(super) fn bind(
+        &mut self,
+        span: LocationSpan,
+        owner: TemplateId,
+        i: usize,
+        address: LocalAddress,
+        ty: Ty,
+    ) -> bool {
+        let LocalStorage::Activation(n) = address.storage else {
+            return false;
+        };
+        let Some(loc) = span.slot(n) else {
+            return false;
+        };
+        if address.owner != owner || n as usize != i {
+            return false;
+        }
+        self.values[loc] = ty;
+        true
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).has(loc), ensures final(self).grows(old(self), loc, value), final(self).tells(old(self), final(types), loc)))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) -> bool {
         let changed = self.join(types, loc, value);

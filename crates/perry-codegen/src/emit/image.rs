@@ -47,6 +47,20 @@ pub(crate) struct Data {
 }
 
 impl Data {
+    /// Encode static insertion order before emitting operations into the context.
+    pub(crate) fn record_order(
+        &mut self,
+        count: usize,
+        order: impl ExactSizeIterator<Item = u32>,
+    ) -> u32 {
+        if count <= perry_abi::json::PACKED_FIELDS {
+            order.fold(0, perry_abi::json::append_field)
+        } else {
+            let length = order.len() as u32;
+            self.words(std::iter::once(length).chain(order))
+        }
+    }
+
     pub(crate) fn new(count_roots: bool) -> Self {
         Self {
             bytes: if count_roots { vec![0; 8] } else { Vec::new() },

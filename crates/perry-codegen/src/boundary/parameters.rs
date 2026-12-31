@@ -5,7 +5,6 @@ use perry_wit_diagnostics::Diagnostic;
 
 pub(super) fn lift_parameters(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     export: &Export,
     mir: &[TypeHandle],
     mut flat: &[Value],
@@ -25,14 +24,14 @@ pub(super) fn lift_parameters(
     let mut args = Vec::with_capacity(export.params.len());
     for (i, (ty, &mir)) in export.params.iter().zip(mir).enumerate() {
         args.push(
-            lift::lift_abi(body, ctx, &ty.ty, mir, source.at(ty.offset))
+            lift::lift_abi(body, &ty.ty, mir, source.at(ty.offset))
                 .map_err(|e| e.with_fallback_span(export.annotation(i)))?,
         );
     }
     if body.state.collectible
         && let Some(area) = area
     {
-        body.runtime_void(ctx, Runtime::CabiRelease, vec![area]);
+        body.runtime_void(Runtime::CabiRelease, vec![area]);
     }
     Ok(args)
 }

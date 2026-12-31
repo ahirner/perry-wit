@@ -102,31 +102,31 @@ pub(crate) fn lower_async(
     let ramp_ty = FunctionType::get(ctx, wasm_params.clone(), vec![i32]);
     let ramp = FuncOp::new(ctx, name.clone(), ramp_ty);
     {
-        let mut b = Body::glue(state, ctx, &ramp);
-        let args = b.parameters(ctx);
+        let mut b = Body::new(state, ctx, ramp);
+        let args = b.parameters();
         debug_assert_eq!(args.len(), param_slots.len());
-        let size = b.cursor.i32_const(ctx, frame_size as i32);
+        let size = b.i32_const(frame_size as i32);
         let frame = if let Some(offsets) = pointers {
             let shape = b.state.data.pointer_shape(&offsets);
-            let shape = b.cursor.i32_const(ctx, shape as i32);
-            let frame = b.runtime(ctx, Runtime::GcAlloc, vec![size, shape]);
-            let pin = b.runtime(ctx, Runtime::GcPin, vec![frame]);
-            b.cursor.store(ctx, MemKind::I32, frame, PIN, pin);
+            let shape = b.i32_const(shape as i32);
+            let frame = b.runtime(Runtime::GcAlloc, vec![size, shape]);
+            let pin = b.runtime(Runtime::GcPin, vec![frame]);
+            b.store(MemKind::I32, frame, PIN, pin);
             frame
         } else {
-            memory::alloc(&mut b, ctx, size)
+            memory::alloc(&mut b, size)
         };
-        let kind_value = b.cursor.i32_const(ctx, kind);
-        b.cursor.store(ctx, MemKind::I32, frame, KIND, kind_value);
-        let zero = b.cursor.i32_const(ctx, 0);
-        b.cursor.store(ctx, MemKind::I32, frame, STATE, zero);
-        let promise = memory::new_promise(&mut b, ctx, result_ty)?;
-        b.cursor.store(ctx, MemKind::I32, frame, PROMISE, promise);
+        let kind_value = b.i32_const(kind);
+        b.store(MemKind::I32, frame, KIND, kind_value);
+        let zero = b.i32_const(0);
+        b.store(MemKind::I32, frame, STATE, zero);
+        let promise = memory::new_promise(&mut b, result_ty)?;
+        b.store(MemKind::I32, frame, PROMISE, promise);
         for (&(at, access), arg) in param_slots.iter().zip(args) {
-            b.cursor.store(ctx, access, frame, at, arg);
+            b.store(access, frame, at, arg);
         }
-        b.cursor.call_void(ctx, step_name(&name), vec![frame]);
-        b.finish(ctx, vec![promise]);
+        b.call_void(step_name(&name), vec![frame]);
+        b.finish(vec![promise]);
     }
 
     // Step: the body, entered through a dispatch on the frame's state.
@@ -143,46 +143,46 @@ pub(crate) fn lower_async(
     };
     // Reserving the root frame can branch; dispatch continues where it ends.
     let (start, dispatch) = {
-        let mut b = Body::glue(state, ctx, &step);
+        let mut b = Body::new(state, ctx, step);
         b.exits.throws = true;
         b.exits.results = results;
         b.frame = Some(&mut step_frame);
-        memory::enter_roots(&mut b, ctx, mir)?;
-        memory::keep_root_mark(&mut b, ctx);
-        let dispatch = b.cursor.block;
-        let start = b.cursor.new_block(ctx, wasm_params);
-        crate::function::map_blocks(&mut b, ctx, mir, start)?;
-        crate::function::translate(&mut b, ctx, mir)?;
+        memory::enter_roots(&mut b, mir)?;
+        memory::keep_root_mark(&mut b);
+        let dispatch = b.block;
+        let start = b.new_block(wasm_params);
+        crate::function::map_blocks(&mut b, mir, start)?;
+        crate::function::translate(&mut b, mir)?;
         (start, dispatch)
     };
 
     // Dispatch: state 0 starts with the parameters from the frame; state k resumes await k.
-    let mut b = Body::glue(state, ctx, &step);
-    b.cursor.block = dispatch;
-    let current = b.cursor.load(ctx, MemKind::I32, frame, STATE);
+    let mut b = Body::new(state, ctx, step);
+    b.block = dispatch;
+    let current = b.load(MemKind::I32, frame, STATE);
     let mut resumes = Vec::with_capacity(step_frame.resumes.len());
     for &take in &step_frame.resumes {
-        let resume = b.cursor.new_block(ctx, vec![]);
+        let resume = b.new_block(vec![]);
         b.in_block(resume, |b| {
-            let awaited = b.cursor.load(ctx, MemKind::I32, frame, AWAITED);
-            b.cursor.br(ctx, take, vec![awaited]);
+            let awaited = b.load(MemKind::I32, frame, AWAITED);
+            b.br(take, vec![awaited]);
         });
         resumes.push(resume);
     }
     // State 0 enters the body with the parameters loaded from the frame.
-    let begin = b.cursor.new_block(ctx, vec![]);
+    let begin = b.new_block(vec![]);
     b.in_block(begin, |b| {
         let loaded = param_slots
             .iter()
-            .map(|&(at, access)| b.cursor.load(ctx, access, frame, at))
+            .map(|&(at, access)| b.load(access, frame, at))
             .collect();
-        b.cursor.br(ctx, start, loaded);
+        b.br(start, loaded);
     });
-    let invalid = b.cursor.new_block(ctx, vec![]);
+    let invalid = b.new_block(vec![]);
     let targets = std::iter::once(begin).chain(resumes).collect();
-    b.cursor.br_table(ctx, current, targets, invalid);
-    b.cursor.block = invalid;
-    b.cursor.trap(ctx);
-    b.attach(ctx);
+    b.br_table(current, targets, invalid);
+    b.block = invalid;
+    b.trap();
+    b.attach();
     Ok(ramp)
 }

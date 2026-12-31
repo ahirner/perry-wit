@@ -5,53 +5,48 @@ use crate::value::slots;
 /// Set each field of the `mir_ty` object to its flag's bit of the canonical word.
 pub(super) fn lift_flags(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     flags: &AbiFlags,
     mir_ty: TypeHandle,
     mut source: Canonical<&mut &[Value]>,
 ) -> Result<Value> {
-    let word = source.read(&mut body.cursor, ctx, flags.word, 0)?;
-    let layout = boundary_record(body, ctx, mir_ty, "flags need")?;
+    let word = source.read(body, flags.word, 0)?;
+    let layout = boundary_record(body, mir_ty, "flags need")?;
     let mut values = Vec::with_capacity(flags.names.len());
     for (bit, name) in flags.names.iter().enumerate() {
-        let field = layout.field(ctx, name)?;
-        expect_flag(ctx, name, field)?;
-        let shift = body.cursor.i32_const(ctx, bit as i32);
-        let shifted = body.cursor.num(ctx, NumOpcode::I32ShrU, vec![word, shift]);
-        let one = body.cursor.i32_const(ctx, 1);
-        values.push((
-            field,
-            body.cursor.num(ctx, NumOpcode::I32And, vec![shifted, one]),
-        ));
+        let field = layout.field(body.ctx, name)?;
+        expect_flag(body.ctx, name, field)?;
+        let shift = body.i32_const(bit as i32);
+        let shifted = body.num(NumOpcode::I32ShrU, vec![word, shift]);
+        let one = body.i32_const(1);
+        values.push((field, body.num(NumOpcode::I32And, vec![shifted, one])));
     }
-    build_record(body, ctx, layout, values)
+    build_record(body, layout, values)
 }
 
 /// OR the bit of each `true` field of the `mir_ty` object into one canonical word.
 pub(super) fn lower_flags(
     body: &mut Body<'_, '_>,
-    ctx: &mut Context,
     flags: &AbiFlags,
     mir_ty: TypeHandle,
     object: Value,
     mut target: Canonical<&mut Vec<Value>>,
 ) -> Result<()> {
-    let layout = boundary_record(body, ctx, mir_ty, "flags need")?;
-    let mut word = body.cursor.i32_const(ctx, 0);
+    let layout = boundary_record(body, mir_ty, "flags need")?;
+    let mut word = body.i32_const(0);
     for (bit, name) in flags.names.iter().enumerate() {
         // Flags are optional booleans, so a field the object type lacks leaves its bit unset.
         let Some(&field) = layout.fields.get(name.as_str()) else {
             continue;
         };
-        expect_flag(ctx, name, field)?;
-        let value = slots::load_slot_value(body, ctx, object, field.offset, field.ty)?;
-        let one = body.cursor.i32_const(ctx, 1);
-        let set = body.cursor.num(ctx, NumOpcode::I32Eq, vec![value, one]);
-        let shift = body.cursor.i32_const(ctx, bit as i32);
-        let mask = body.cursor.num(ctx, NumOpcode::I32Shl, vec![set, shift]);
-        word = body.cursor.num(ctx, NumOpcode::I32Or, vec![word, mask]);
+        expect_flag(body.ctx, name, field)?;
+        let value = slots::load_slot_value(body, object, field.offset, field.ty)?;
+        let one = body.i32_const(1);
+        let set = body.num(NumOpcode::I32Eq, vec![value, one]);
+        let shift = body.i32_const(bit as i32);
+        let mask = body.num(NumOpcode::I32Shl, vec![set, shift]);
+        word = body.num(NumOpcode::I32Or, vec![word, mask]);
     }
-    target.write(&mut body.cursor, ctx, flags.word, 0, word);
+    target.write(body, flags.word, 0, word);
     Ok(())
 }
 

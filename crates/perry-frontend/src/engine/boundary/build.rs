@@ -307,9 +307,7 @@ impl<'h> ModuleIndex<'h> {
                 .static_fields
                 .iter()
                 .filter(|f| f.key_expr.is_none());
-            class.static_fields = idx
-                .locations
-                .append_locations(vec![(); fields.clone().count()]);
+            class.static_fields = idx.locations.append_locations(fields.clone().count(), ());
             for (field, loc) in fields.zip(class.static_fields.locations()) {
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
