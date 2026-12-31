@@ -141,7 +141,7 @@ pub fn compile(
         while cleanup.run(op, ctx, &mut local).to_diag(ctx)?.ir_changed == IRStatus::Changed {}
         // Resuming an `await` inside a loop enters the loop at a second block.
         pliron_wasm::reducible::make_reducible(ctx, &function)
-            .map_err(perry_wit_diagnostics::Diagnostic::internal)?;
+            .map_err(|error| perry_wit_diagnostics::Diagnostic::internal(error.to_string()))?;
     }
     if cfg!(any(test, debug_assertions)) {
         verify_operation(wasm.get_operation(), ctx)
