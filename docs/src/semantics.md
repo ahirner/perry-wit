@@ -19,7 +19,7 @@ Functions specialize on argument types at their call sites, up to 256 specializa
 - In an intersection of closed records, a field is required if any operand requires it. For a `Point` with coordinates `x` and `y`, both `Partial<Point> & Pick<Point, "x">` and the reverse order require `x`. An omitted `y` reads as `undefined`. Shared fields need compatible types.
 - Records keep their declared fields. Dynamic objects support string and symbol keys, data and accessor descriptors, and mutable prototype chains. Reflective classes use the same chain for inherited properties and `instanceof`. `Record<string, V>` dictionaries accept new keys, and `delete` removes dictionary keys and optional properties. An object type with an index signature is a dictionary even if it also names members. A dictionary that gets a symbol key, an accessor, attributes, another prototype or an integrity level is a dynamic object from its creation.
 - Programs run as under `node --frozen-intrinsics`. Adding, changing or deleting a property of a built-in prototype, constructor or function, or changing its prototype, throws `TypeError`. Every object except a promise can still shadow an inherited method with an own property, including a built-in object such as a `Map` or `WeakRef`. A function can have its own `call` or `apply`. Iteration over a built-in iterator or a generator always calls the built-in `next`.
-- `Iterator` provides `from`, `concat` and the methods `map`, `filter`, `take`, `drop`, `flatMap`, `reduce`, `toArray`, `forEach`, `some`, `every` and `find`, but not `zip` or `zipKeyed`. A helper such as `map` returns a generator, so `Object.prototype.toString` reports `[object Generator]` and the helper has a `throw` method.
+- `Iterator` provides `from` and `concat`, but not `zip` or `zipKeyed`. The [Standard Library](stdlib.md) lists its methods. A helper such as `map` returns a generator, so `Object.prototype.toString` reports `[object Generator]` and the helper has a `throw` method.
 - `__defineGetter__`, `__defineSetter__`, `__lookupGetter__` and `__lookupSetter__` need their name in the source. `object[key]` reads `undefined` when only the running program knows that `key` holds one of these names.
 - An empty literal in `const object = {}` or `const object: any = {}` creates a dynamic object. Aliases see later writes, including symbol keys. Use `Record<string, V>` for a typed dictionary or a declared interface for a fixed set of fields.
 - A JavaScript read of an unresolved name checks the global object when the expression runs. If the property is missing, the read throws a catchable `ReferenceError`. The expression `typeof missing` still returns `"undefined"`. TypeScript diagnoses the unresolved name at compile time. The same holds for a standard member without an implementation, such as `ArrayBuffer.prototype.resize`: JavaScript reads `undefined`, and TypeScript reports an error.
@@ -32,7 +32,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Arrays
 
-- Arrays (`T[]`) are growable and track element presence separately from `T`, allocating a hole bitset when the array first gets a hole. Elements share one type or a finite union of numbers, strings, booleans and one object alternative (a plain record or `Uint8Array`).
+- Arrays (`T[]`) are growable and track element presence separately from `T`, allocating a hole bitset when the array first gets a hole.
 - Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, while `Object.keys`, `Object.values`, `Object.entries`, and sparse-skipping array methods (such as `map`) skip holes and visit present `undefined` elements. Methods that visit every index in JavaScript (such as `find`) receive `undefined` at holes.
 - `map`, `slice`, `concat`, `reverse`, and casts of dynamic values (`error.cause as T[]`) preserve holes, while `sort` moves holes to the end. Spreads and iterable copies (`[...a]`, `Array.from`, `toReversed`, `toSorted`, `with`) materialize holes as `undefined`, throwing `TypeError` unless the target element type admits `undefined`.
 - Reading a hole or an index outside the array yields `undefined`. Storing or passing it where the declared type excludes `undefined` throws `TypeError`.
@@ -66,6 +66,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - `JSON.parse` decodes into the expected static target type (retaining extra object properties for serialization) or into a dynamic JSON value. Reviver callbacks are compile errors.
 - Only an expected type at the `JSON.parse` call validates the document, as in `const config: Config = JSON.parse(text)` or `JSON.parse(text) as Config`. A cast (`value as T`) or typed binding of an existing dynamic value keeps the object, so identity and mutations stay shared. A later read returns what the object holds, whatever `T` declares.
 - `JSON.stringify` accepts a synchronous replacer or an array of property names. The third argument sets indentation to at most ten spaces or the first ten UTF-16 code units of a string.
+- A field whose type names the generated alias `u64` or `s64` keeps every digit in `JSON.parse` and `JSON.stringify`. A field declared as `bigint`, as in the record types that `gen-types` writes, rejects a JSON number, and serializing it throws `TypeError` as in Node.js.
 
 ## Dates
 
@@ -164,7 +165,7 @@ Compiling this pair with `--core-only` emits:
 
 - **Incoming `u8`..`s16`**: The export adapter masks `u8` and `u16` arguments and sign-extends `s8` and `s16` arguments.
 - **Outgoing `u8`..`s32`**: Values convert with JavaScript typed-array semantics (`ToUint8` through `ToInt32`), truncating toward zero, mapping `NaN` and `±Infinity` to `0`, and wrapping modulo 2<sup>N</sup>. Integer and `f64` code paths produce identical results.
-- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, a `bigint` has arbitrary width. `JSON.parse` and `JSON.stringify` read and write record fields declared as `u64` or `s64` with all their digits, where Node throws `TypeError`.
+- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, a `bigint` has arbitrary width.
 
 ```wit check=boundaries
 package example:boundaries@0.1.0;
