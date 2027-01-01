@@ -1,20 +1,26 @@
-//! Module lowering: the state shared by all functions of a module, the order in which
-//! functions, drivers and boundary glue are emitted, and the raw (test) export wrappers.
+//! Schedule MIR functions, bind exports and assemble the Wasm module.
 use crate::{
-    BoxedElements, DATA_BASE, Exports, FunctionLowering, HELPER_MODULE, RuntimeFeatures,
-    aggregates::RecordLayouts,
+    BoxedElements, Exports, HELPER_MODULE, RuntimeFeatures, abi,
     analysis::reachable_functions,
-    async_split, boundary,
-    host::Host,
-    lease, memory,
+    boundary,
+    emit::{
+        Body,
+        export::append_export,
+        image::*,
+        jobs, memory,
+        runtime::{Helper, Runtime, ThrownNumber},
+    },
+    function::async_split,
+    lease,
+    records::RecordLayouts,
     repr::{i32_type, is_traced, slot_kind, wasm_type},
-    runtime::{Runtime, ThrownNumber},
+    value::numeric,
 };
-use perry_mir::{PlironResultExt as _, RecordType, RegexLiteral, is_exported};
+use perry_mir::{PlironResultExt as _, RecordType, is_exported};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, codes, diag, ensure_unsupported};
 use pliron::{
     builtin::{
-        op_interfaces::{OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface},
+        op_interfaces::{SingleBlockRegionInterface, SymbolOpInterface},
         ops::{FuncOp, ModuleOp},
         type_interfaces::FunctionTypeInterface,
         types::FunctionType,
@@ -22,288 +28,16 @@ use pliron::{
     context::{Context, Ptr},
     ident,
     identifier::Identifier,
-    linked_list::ContainsLinkedList,
     op::Op,
     operation::Operation,
     pass::AnalysisManager,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
 };
 use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
-    control::ReturnOp,
     ops::{CallOp, ImportFuncOp, set_export},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-
-/// The symbol of module initialization, checked to be an identifier at compile time.
-pub(crate) const INITIALIZER: Identifier = Identifier::new(perry_mir::INITIALIZER);
-
-/// Module initialization mode and the address of its state cell in static data.
-#[derive(Clone, Copy)]
-pub(crate) enum Initializer {
-    Fixed { flag: u32, allocate: bool },
-    Sync(u32),
-    Async(u32),
-}
-
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(super) enum StaticTable {
-    Regex(RegexLiteral),
-    FieldNames(TypedHandle<RecordType>),
-    PointerShape(TypedHandle<RecordType>, bool),
-}
-
-/// Static data placed at [DATA_BASE].
-#[derive(Default)]
-pub(crate) struct Data {
-    bytes: Vec<u8>,
-    strings: HashMap<String, u32>,
-    constants: HashMap<(usize, Vec<u8>), u32>,
-    tables: HashMap<StaticTable, u32>,
-}
-
-impl Data {
-    /// A static string object followed by its bytes (layout of [perry_abi::layout::string]).
-    /// Interned, so it is the module's one atom for its text when used as a property name.
-    pub(crate) fn string(&mut self, text: &str) -> u32 {
-        if let Some(&address) = self.strings.get(text) {
-            return address;
-        }
-        let address = self.align(8);
-        let scalars = text.chars().count() as u32;
-        for word in [
-            perry_abi::json::kind::STRING,
-            perry_abi::json::ATOM,
-            address + perry_abi::layout::string::SIZE,
-            text.len() as u32,
-            scalars,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ] {
-            self.bytes.extend_from_slice(&word.to_le_bytes());
-        }
-        self.bytes.extend_from_slice(text.as_bytes());
-        self.strings.insert(text.to_string(), address);
-        address
-    }
-
-    /// Intern immutable data at its required alignment.
-    pub(crate) fn constant(&mut self, alignment: usize, bytes: Vec<u8>) -> u32 {
-        let key = (alignment, bytes);
-        if let Some(&address) = self.constants.get(&key) {
-            return address;
-        }
-        let address = self.append(alignment, &key.1);
-        self.constants.insert(key, address);
-        address
-    }
-
-    pub(crate) fn words(&mut self, words: impl IntoIterator<Item = u32>) -> u32 {
-        self.constant(4, words.into_iter().flat_map(u32::to_le_bytes).collect())
-    }
-
-    pub(crate) fn pointer_shape(&mut self, offsets: &[u32]) -> u32 {
-        if offsets.is_empty() {
-            return 0;
-        }
-        self.words(
-            [0, offsets.len() as u32]
-                .into_iter()
-                .chain(offsets.iter().copied()),
-        )
-    }
-
-    pub(crate) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
-        let mut fields: Vec<_> = names.enumerate().collect();
-        fields.sort_unstable_by(|(_, a), (_, b)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        let words: Vec<_> = fields
-            .into_iter()
-            .flat_map(|(index, name)| [self.string(name), index as u32])
-            .collect();
-        self.words(words)
-    }
-
-    /// Pad the data to a multiple of `alignment` and return the address of its end.
-    fn align(&mut self, alignment: usize) -> u32 {
-        while !self.bytes.len().is_multiple_of(alignment) {
-            self.bytes.push(0);
-        }
-        DATA_BASE + self.bytes.len() as u32
-    }
-
-    /// Append `bytes` at the next multiple of `alignment` and return their address.
-    pub(crate) fn append(&mut self, alignment: usize, bytes: &[u8]) -> u32 {
-        let address = self.align(alignment);
-        self.bytes.extend_from_slice(bytes);
-        address
-    }
-
-    /// Overwrite data appended at the word-aligned `address`.
-    pub(crate) fn fill(&mut self, address: u32, words: Vec<u32>) {
-        let (data, _) = self.bytes.as_chunks_mut();
-        let start = (address - DATA_BASE) as usize / 4;
-        for (word, value) in data.iter_mut().skip(start).zip(words) {
-            *word = value.to_le_bytes();
-        }
-    }
-}
-
-/// What the lowering of a module accumulates across its functions. Configuration borrowed
-/// from the [Exports] lives as long as `'e`, so lowering can hold it while emitting.
-pub(crate) struct ModuleState<'e> {
-    pub(crate) data: Data,
-    pub(crate) wasm: ModuleOp,
-    pub(crate) runtime: BTreeSet<Runtime>,
-    pub(crate) host: BTreeSet<Host>,
-    /// Interfaces imported by the WIT world, or `None` when compiling a standalone core module.
-    imports: Option<&'e HashSet<String>>,
-    /// Statically bound WIT imports by binding name.
-    pub(crate) bindings: HashMap<&'e str, &'e boundary::Import>,
-    /// The WIT resources the reachable functions use, by key.
-    pub(crate) resources: &'e BTreeMap<u32, &'e perry_contract::ResourceDefinition>,
-    /// Async imports with an outstanding transfer, indexed by transfer kind.
-    pub(crate) foreign_transfers: Vec<&'e boundary::Import>,
-    /// Async functions in dispatch-kind order.
-    pub(crate) async_functions: Vec<Identifier>,
-    pub(crate) drains_jobs: bool,
-    /// Whether any function writes console output (finish and callbacks then drive it).
-    pub(crate) uses_io: bool,
-    /// Whether any async library export reports uncaught rejections to stderr.
-    pub(crate) reports_rejection: bool,
-    /// Whether any function starts a `node:fs` operation (callbacks pass it events).
-    pub(crate) uses_fs: bool,
-    /// Whether the module reads `stream<u8>` handles that receive callback events and close with the task.
-    pub(crate) uses_streams: bool,
-    /// Whether the module lowers `ReadableStream<Uint8Array>` into outbound `stream<u8>` handles.
-    pub(crate) uses_outbound_streams: bool,
-    /// Whether the module lifts `future<T>` handles into guest `Promise<T>` values.
-    pub(crate) uses_future_readers: bool,
-    /// Whether the module lowers guest `Promise<T>` values into outbound `future<T>` handles.
-    pub(crate) uses_future_writers: bool,
-    pub(crate) future_readers: Vec<boundary::FutureSpec>,
-    pub(crate) future_writers: Vec<boundary::FutureSpec<boundary::FutureSource>>,
-    /// Whether the module calls `fetch`, routing callback events and closing handles with the task.
-    pub(crate) uses_fetch: bool,
-    /// `json()` of a body: events also settle the bodies read to their end.
-    pub(crate) uses_json_bodies: bool,
-    /// Whether a BigInt can enter dynamic code directly through boxing or throwing.
-    pub(crate) bigint_values: bool,
-    pub(crate) error_views: bool,
-    pub(crate) boxed_elements: BoxedElements,
-    pub(crate) thrown_numbers: ThrownNumber,
-    pub(crate) thrown_bigints: bool,
-    /// Whether any safe point called the combined `perry_gc_poll` helper (`GcCheck` + `drain`).
-    pub(crate) uses_gc_poll: bool,
-    /// Shared canonical readers keyed by WIT layout and the consumer's representation.
-    pub(crate) sum_readers: Vec<(boundary::AbiType, boundary::SumRead)>,
-    /// Record fields read by `FieldGetOp` across reachable functions.
-    pub(crate) read_record_fields: HashSet<(TypeHandle, String)>,
-    /// Record types whose fields may be inspected without `FieldGetOp` (exports, imports, JSON,
-    /// aggregate widening, or intrinsics).
-    pub(crate) opaque_records: HashSet<TypeHandle>,
-    /// Operations whose previous results are dead whenever they run again (`lease`).
-    pub(crate) leased: HashSet<Ptr<Operation>>,
-    pub(crate) layout_descriptors: HashMap<TypeHandle, u32>,
-    exception_sites: HashMap<(u32, TypeHandle), u32>,
-    pub(crate) record_layouts: &'e RecordLayouts,
-    pub(crate) wit_slots: crate::boundary::WitSlots,
-    pub(crate) json_copy_plans: HashMap<(TypeHandle, TypeHandle), u32>,
-    pub(crate) json_results: [Option<u32>; 2],
-    pub(crate) retains_json: bool,
-    /// Whether allocations use precise collectible storage.
-    pub(crate) collectible: bool,
-    pub(crate) program_facts: &'e perry_mir::ProgramFacts,
-    pub(crate) live: &'e pliron_control::liveness::LiveValues,
-    /// Whether to count reserved root slots at [DATA_BASE] for [Exports::RawChecked].
-    pub(crate) count_roots: bool,
-    pub(crate) memory_checks: bool,
-    /// Address and slot type of each module binding.
-    pub(crate) globals: HashMap<Identifier, (u32, TypeHandle)>,
-    /// The initializer and the address of its state cell, if the module has one.
-    pub(crate) initializer: Option<Initializer>,
-    /// Static scratch cell for runtime calls returning a 64-bit numeric payload.
-    pub(crate) numeric_result: Option<u32>,
-}
-
-impl ModuleState<'_> {
-    fn runtime_features(&self) -> RuntimeFeatures {
-        let user_prototypes = self.runtime.iter().any(|entry| {
-            matches!(
-                entry,
-                Runtime::JsonSetPrototype
-                    | Runtime::JsonReflectSetPrototype
-                    | Runtime::JsonCreate
-                    | Runtime::JsonCreateWith
-                    | Runtime::JsonLinkPrototype
-                    | Runtime::JsonConstructResult
-                    | Runtime::JsonConstructReceiver
-            )
-        });
-        RuntimeFeatures {
-            error_views: self.error_views,
-            boxed_elements: self.boxed_elements,
-            bigints: self.bigint_values || self.boxed_elements == BoxedElements::All,
-            user_prototypes,
-            builtin_tags: self.runtime.contains(&Runtime::JsonInstallToStringTag),
-            unpaired_surrogates: self.runtime.contains(&Runtime::StringSurrogate),
-        }
-    }
-
-    pub(crate) fn exception_tag(&mut self, site: u32, layout: TypeHandle) -> u32 {
-        let next =
-            perry_abi::layout::exception::FIRST_TYPED_RECEIVER + self.exception_sites.len() as u32;
-        *self.exception_sites.entry((site, layout)).or_insert(next)
-    }
-
-    pub(super) fn static_table(&mut self, ctx: &Context, table: StaticTable) -> Result<u32> {
-        if let Some(&address) = self.data.tables.get(&table) {
-            return Ok(address);
-        }
-        let address = match table {
-            StaticTable::Regex(literal) => {
-                let bytes = literal.compile(ctx, |alphabet| self.data.constant(1, alphabet))?;
-                let program = self.data.append(4, &bytes);
-                let source = self.data.string(&literal.source(ctx));
-                let flags = self.data.string(&literal.parsed(ctx)?.flags());
-                let words = [program, source, flags, 0, 0, 0];
-                self.data.append(
-                    8,
-                    &words
-                        .into_iter()
-                        .flat_map(u32::to_le_bytes)
-                        .collect::<Vec<_>>(),
-                )
-            }
-            StaticTable::FieldNames(record) => {
-                let layout = self.record_layouts.get(ctx, record)?;
-                self.data
-                    .field_names(layout.fields.keys().map(String::as_str))
-            }
-            StaticTable::PointerShape(record, retains_json) => {
-                let layout = self.record_layouts.get(ctx, record)?;
-                let offsets: Vec<_> = layout.pointer_offsets(retains_json).collect();
-                self.data.pointer_shape(&offsets)
-            }
-        };
-        self.data.tables.insert(table, address);
-        Ok(address)
-    }
-
-    pub(crate) fn may_throw(&self, function: &Identifier) -> bool {
-        self.program_facts
-            .effects(function)
-            .is_none_or(|summary| summary.effects.failure.throws())
-    }
-
-    /// Whether the WIT world imports `interface` (always, without a world).
-    pub(crate) fn can_import(&self, interface: &str) -> bool {
-        self.imports
-            .is_none_or(|imports| imports.contains(interface))
-    }
-}
 
 /// Lower canonicalized MIR (after `perry_mir::canonicalize`) to the `wasm` dialect.
 pub(crate) fn lower(
@@ -322,13 +56,13 @@ pub(crate) fn lower(
         .collect();
     let root = mir.get_operation();
     analyses
-        .compute_analysis::<perry_mir::ProgramFacts>(root, ctx)
+        .compute_analysis::<perry_mir::Summaries>(root, ctx)
         .to_diag(ctx)?;
     analyses
         .compute_analysis::<pliron_control::liveness::LiveValues>(root, ctx)
         .to_diag(ctx)?;
     let effects = analyses
-        .try_get_analysis::<perry_mir::ProgramFacts>(root)
+        .try_get_analysis::<perry_mir::Summaries>(root)
         .ok_or_else(|| Diagnostic::internal("computed program facts are missing"))?;
     let live = analyses
         .try_get_analysis::<pliron_control::liveness::LiveValues>(root)
@@ -350,15 +84,9 @@ pub(crate) fn lower(
             ..
         }
     );
+    let count_roots = matches!(exports, Exports::RawChecked);
     let mut state = ModuleState {
-        data: Data {
-            bytes: if matches!(exports, Exports::RawChecked) {
-                vec![0; 8]
-            } else {
-                vec![]
-            },
-            ..Data::default()
-        },
+        data: Data::new(count_roots),
         wasm: ModuleOp::new(ctx, name),
         runtime: BTreeSet::new(),
         host: BTreeSet::new(),
@@ -429,13 +157,13 @@ pub(crate) fn lower(
         }),
         leased: HashSet::new(),
         collectible: !layouts.resources.is_empty()
-            || matches!(exports, Exports::RawChecked)
+            || count_roots
             || memory_checks
-            || memory::needs_collector(ctx, &functions, &effects)?,
+            || memory::needs_collector(ctx, &functions, &effects.facts)?,
         memory_checks,
-        program_facts: &effects,
+        program_facts: &effects.facts,
         live: &live,
-        count_roots: matches!(exports, Exports::RawChecked),
+        count_roots,
         record_layouts: &layouts,
         wit_slots: Default::default(),
         globals: HashMap::new(),
@@ -476,7 +204,7 @@ pub(crate) fn lower(
             perry_mir::attach_caller_notes(ctx, &function, err)
         };
         let wasm = if let Some(kind) = state.async_functions.iter().position(|f| *f == symbol) {
-            let ramp = FunctionLowering::lower_async(ctx, &mut state, &function, kind as i32)
+            let ramp = async_split::lower_async(ctx, &mut state, &function, kind as i32)
                 .map_err(|err| wrap_err(ctx, err, "async function"))?;
             if raw && is_exported(ctx, &function) {
                 let wrapper = async_export_wrapper(ctx, &mut state, &function, &symbol)?;
@@ -484,7 +212,7 @@ pub(crate) fn lower(
             }
             ramp
         } else {
-            let lowered = FunctionLowering::lower(ctx, &mut state, &function)
+            let lowered = crate::function::lower(ctx, &mut state, &function)
                 .map_err(|err| wrap_err(ctx, err, "function"))?;
             state.wasm.append_operation(ctx, lowered.get_operation(), 0);
             if raw && is_exported(ctx, &function) {
@@ -511,14 +239,14 @@ pub(crate) fn lower(
         )?;
     }
     boundary::emit_futures(ctx, &mut state)?;
-    async_split::emit_jobs(ctx, &mut state);
+    jobs::emit_jobs(ctx, &mut state);
     if matches!(exports, Exports::RawChecked) {
         memory::export_checks(ctx, &mut state);
     }
     boundary::emit_drain(ctx, &mut state);
     let memory = !state.data.bytes.is_empty()
         || !state.runtime.is_empty()
-        || perry_mir::functions(state.wasm.get_operation(), ctx)
+        || pliron_control::functions(state.wasm.get_operation(), ctx)
             .iter()
             .any(|function| {
                 perry_mir::block_operations(ctx, function).any(|(_, op)| {
@@ -528,7 +256,7 @@ pub(crate) fn lower(
                 })
             });
     // The imports come last: every function above may still add to them.
-    let scalar_throws = (!state.runtime.contains(&Runtime::StdJsonToException))
+    let scalar_throws = (!state.runtime.contains(&Helper::StdJsonToException))
         .then_some((state.thrown_numbers, state.thrown_bigints));
     let features = state.runtime_features();
     for runtime in std::mem::take(&mut state.runtime) {
@@ -605,7 +333,7 @@ fn bind_exports(
     mir: Ptr<Operation>,
     state: &mut ModuleState<'_>,
     lowered_functions: &HashMap<String, LoweredFunction>,
-    exports: &[boundary::Export],
+    exports: &[abi::Export],
 ) -> Result<()> {
     if state.uses_io
         && let Some(export) = exports.iter().find(|e| !e.is_async())
@@ -625,7 +353,7 @@ fn bind_exports(
         ));
     }
     // A command reports uncaught exceptions on stderr.
-    if exports.iter().any(boundary::Export::is_command) {
+    if exports.iter().any(abi::Export::is_command) {
         state.uses_io = true;
     }
     let mut inputs = exports
@@ -637,16 +365,16 @@ fn bind_exports(
                 .iter()
                 .filter_map(|s| s.payload.as_deref()),
         );
-    state.uses_streams |= inputs.clone().any(boundary::AbiType::has_stream);
-    state.uses_future_readers |= inputs.any(boundary::AbiType::has_future);
+    state.uses_streams |= inputs.clone().any(abi::AbiType::has_stream);
+    state.uses_future_readers |= inputs.any(abi::AbiType::has_future);
     let mut outputs = exports.iter().filter_map(|e| e.result.as_deref()).chain(
         state
             .future_writers
             .iter()
             .filter_map(|s| s.payload.as_deref()),
     );
-    state.uses_outbound_streams |= outputs.clone().any(boundary::AbiType::has_stream);
-    state.uses_future_writers |= outputs.any(boundary::AbiType::has_future);
+    state.uses_outbound_streams |= outputs.clone().any(abi::AbiType::has_stream);
+    state.uses_future_writers |= outputs.any(abi::AbiType::has_future);
     state.uses_streams |= state.uses_outbound_streams;
     let sync_future_or_stream = exports.iter().find(|e| {
         if e.is_async() {
@@ -688,7 +416,7 @@ fn bind_exports(
                             || import
                                 .result
                                 .as_deref()
-                                .is_some_and(boundary::AbiType::has_future)
+                                .is_some_and(abi::AbiType::has_future)
                     })
             })
         })
@@ -779,51 +507,6 @@ fn bind_exports(
     Ok(())
 }
 
-/// A generated export whose entire body forwards its arguments and results contributes
-/// only an export name. All marshalling, initialization and cleanup remain in real stubs.
-pub(crate) fn append_export(
-    ctx: &mut Context,
-    state: &mut ModuleState,
-    wrapper: &FuncOp,
-    inner: &FuncOp,
-    name: &str,
-) {
-    let transparent = (|| {
-        let region = wrapper.get_region(ctx);
-        let region = region.deref(ctx);
-        let mut blocks = region.iter(ctx);
-        let block = blocks.next()?;
-        if blocks.next().is_some() || wrapper.get_type(ctx) != inner.get_type(ctx) {
-            return None;
-        }
-        let block = block.deref(ctx);
-        let mut ops = block.iter(ctx);
-        let call = Operation::get_op::<CallOp>(ops.next()?, ctx)?;
-        let ret = Operation::get_op::<ReturnOp>(ops.next()?, ctx)?;
-        (ops.next().is_none()
-            && call.get_attr_wasm_callee(ctx)?.as_ref() == &inner.get_symbol_name(ctx)
-            && call
-                .get_operation()
-                .deref(ctx)
-                .operands()
-                .eq(block.arguments())
-            && ret
-                .get_operation()
-                .deref(ctx)
-                .operands()
-                .eq(call.get_operation().deref(ctx).results()))
-        .then_some(())
-    })()
-    .is_some();
-    if transparent {
-        set_export(ctx, inner, name);
-        Operation::erase(wrapper.get_operation(), ctx);
-    } else {
-        set_export(ctx, wrapper, name);
-        state.wasm.append_operation(ctx, wrapper.get_operation(), 0);
-    }
-}
-
 /// `export_<name>`, exported as `<name>`: runs the function as one task.
 fn export_wrapper(
     ctx: &mut Context,
@@ -835,24 +518,24 @@ fn export_wrapper(
     let (params, results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
-    let mut b = FunctionLowering::glue(state, ctx, &wrapper);
-    let args = b.host_parameters(ctx);
+    let mut b = Body::new(state, ctx, wrapper);
+    let args = numeric::host_parameters(&mut b);
     let scope = boundary::Scope::for_function(b.state, name);
     if scope == boundary::Scope::Task {
-        b.task_enter(ctx);
+        crate::boundary::resources::task_enter(&mut b);
     }
-    b.initialize_module(ctx);
-    let call = CallOp::new(ctx, name.clone(), args, results).get_operation();
-    b.insert(ctx, call);
-    let values: Vec<_> = call.deref(ctx).results().collect();
+    memory::initialize_module(&mut b);
+    let call = CallOp::new(b.ctx, name.clone(), args, results).get_operation();
+    b.insert(call);
+    let values: Vec<_> = call.deref(b.ctx).results().collect();
     if scope == boundary::Scope::Task {
-        b.finish_sync_jobs(ctx, name);
-        b.task_free(ctx);
+        jobs::finish_sync_jobs(&mut b, name);
+        memory::task_free(&mut b);
     }
-    b.ret(ctx, values);
+    b.ret(values);
     for param in params {
         ensure_unsupported!(
-            !is_traced(ctx, param)?,
+            !is_traced(b.ctx, param)?,
             "export {name} takes a reference; reference arguments need the component boundary (P6.1)"
         );
     }
@@ -880,42 +563,31 @@ fn async_export_wrapper(
     let fn_ty = FunctionType::get(ctx, wasm_params, vec![value_wasm, i32]);
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), fn_ty);
     set_export(ctx, &wrapper, name.as_ref());
-    let mut b = FunctionLowering::glue(state, ctx, &wrapper);
-    let args = b.host_parameters(ctx);
-    b.task_enter(ctx);
-    b.initialize_module(ctx);
-    let call = CallOp::new(ctx, name.clone(), args, vec![i32]).get_operation();
-    b.insert(ctx, call);
-    let promise = call.deref(ctx).get_result(0);
-    b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
-    b.finish_sync_jobs(ctx, name);
-    let settled = b.load(
-        ctx,
-        MemKind::I32,
-        promise,
-        perry_abi::layout::promise::STATE,
-    );
-    let fulfilled_state = b.i32_const(ctx, perry_abi::layout::promise::FULFILLED as i32);
-    let rejected_state = b.i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
-    let fulfilled = b.num(ctx, NumOpcode::I32Eq, vec![settled, fulfilled_state]);
-    let rejected = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
-    let reason = b.load(
-        ctx,
-        MemKind::I32,
-        promise,
-        perry_abi::layout::promise::STATUS,
-    );
-    let pending = b.i32_const(ctx, 99);
-    let failure = b.select(ctx, rejected, reason, pending);
-    let zero = b.i32_const(ctx, 0);
-    let status = b.select(ctx, fulfilled, zero, failure);
+    let mut b = Body::new(state, ctx, wrapper);
+    let args = numeric::host_parameters(&mut b);
+    crate::boundary::resources::task_enter(&mut b);
+    memory::initialize_module(&mut b);
+    let call = CallOp::new(b.ctx, name.clone(), args, vec![i32]).get_operation();
+    b.insert(call);
+    let promise = call.deref(b.ctx).get_result(0);
+    b.runtime_void(Runtime::TaskSetResult, vec![promise]);
+    jobs::finish_sync_jobs(&mut b, name);
+    let settled = b.load(MemKind::I32, promise, perry_abi::layout::promise::STATE);
+    let fulfilled_state = b.i32_const(perry_abi::layout::promise::FULFILLED as i32);
+    let rejected_state = b.i32_const(perry_abi::layout::promise::REJECTED as i32);
+    let fulfilled = b.num(NumOpcode::I32Eq, vec![settled, fulfilled_state]);
+    let rejected = b.num(NumOpcode::I32Eq, vec![settled, rejected_state]);
+    let reason = b.load(MemKind::I32, promise, perry_abi::layout::promise::STATUS);
+    let pending = b.i32_const(99);
+    let failure = b.select(rejected, reason, pending);
+    let zero = b.i32_const(0);
+    let status = b.select(fulfilled, zero, failure);
     let value = b.load(
-        ctx,
-        slot_kind(ctx, value_ty)?,
+        slot_kind(b.ctx, value_ty)?,
         promise,
         perry_abi::layout::promise::VALUE,
     );
-    b.task_free(ctx);
-    b.ret(ctx, vec![value, status]);
+    memory::task_free(&mut b);
+    b.ret(vec![value, status]);
     Ok(wrapper)
 }

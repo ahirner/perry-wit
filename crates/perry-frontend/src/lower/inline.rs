@@ -1,71 +1,83 @@
 //! Return frames for inline callbacks and class callables.
 use super::*;
-
-/// The result of an inlined call. The frontend types every inline callable's result, so
-/// lowering never infers one from the returned values.
-#[derive(Clone, Copy)]
-pub(super) enum InlineResult {
-    Void,
-    Declared(TypeHandle),
-}
+use signature::InlineResult;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn inline_body(
         &mut self,
-        ctx: &mut Context,
         body: &'s [Stmt],
         result_type: InlineResult,
     ) -> Result<Option<Value>> {
         let done = match result_type {
-            InlineResult::Declared(ty) => self.result_block(ctx, ty),
-            InlineResult::Void => self.new_block(ctx, "inline_done"),
+            InlineResult::Declared(ty) => self.mir.result_block(self.ctx, ty),
+            InlineResult::Void => self.mir.new_block(self.ctx, "inline_done"),
         };
         self.frame.return_to = Some(done);
-        self.statements(ctx, body)?;
-        if self.reachable(ctx, self.block) {
-            let value = self.inline_result(ctx, done, None)?;
-            self.emit(BrOp::new(ctx, done, value.into_iter().collect()), ctx);
+        self.statements(body)?;
+        if self.reachable(self.mir.block) {
+            let value = self.inline_result(done, None)?;
+            self.mir.emit(
+                BrOp::new(self.ctx, done, value.into_iter().collect()),
+                self.ctx,
+            );
         }
-        self.switch_to(done);
-        Ok(done.deref(ctx).arguments().next())
+        self.mir.switch_to(done);
+        Ok(done.deref(self.ctx).arguments().next())
     }
 
     pub(super) fn inline_return(
         &mut self,
-        ctx: &mut Context,
         done: Ptr<BasicBlock>,
         expression: Option<&'s Expr>,
     ) -> Result<()> {
-        let value = self.inline_result(ctx, done, expression)?;
-        self.run_finallies(ctx, 0)?;
-        if !self.terminated(ctx) {
-            self.emit(BrOp::new(ctx, done, value.into_iter().collect()), ctx);
+        let value = self.inline_result(done, expression)?;
+        self.run_finallies(0)?;
+        if !self.mir.terminated(self.ctx) {
+            self.mir.emit(
+                BrOp::new(self.ctx, done, value.into_iter().collect()),
+                self.ctx,
+            );
         }
-        self.after_terminator(ctx);
+        self.mir.after_terminator(self.ctx);
         Ok(())
     }
 
     fn inline_result(
         &mut self,
-        ctx: &mut Context,
         done: Ptr<BasicBlock>,
         expression: Option<&'s Expr>,
     ) -> Result<Option<Value>> {
-        let Some(result) = done.deref(ctx).arguments().next() else {
+        let Some(result) = done.deref(self.ctx).arguments().next() else {
             if let Some(expr) = expression {
-                self.effect(ctx, expr)?;
+                self.effect(expr)?;
             }
             return Ok(None);
         };
-        let ty = result.get_type(ctx);
+        let ty = result.get_type(self.ctx);
         let value = match expression
-            .map(|expr| self.optional_operand(ctx, expr, Some(ty)))
+            .map(|expr| self.optional_operand(expr, Some(ty)))
             .transpose()?
             .flatten()
         {
             Some(value) => value,
-            None => self.absent_literal(ctx, Absent::Undefined, Some(ty))?,
+            None => self.absent_literal(Absent::Undefined, Some(ty))?,
         };
-        self.fit(ctx, value, ty).map(Some)
+        self.fit(value, ty).map(Some)
+    }
+}
+
+impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn with_inline_scope(
+        &mut self,
+        owner: FuncId,
+        lower: impl FnOnce(&mut Self) -> Result<Option<Value>>,
+    ) -> Result<Option<Value>> {
+        let callee = frame::Frame::new(BodyOwner::Function(owner), self.frame.this);
+        let caller = std::mem::replace(&mut self.frame, callee);
+        let bindings = self.bindings.scope();
+        let result = lower(self);
+        self.bindings.restore(bindings);
+        self.frame = caller;
+        result
     }
 }

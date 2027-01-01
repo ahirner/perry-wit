@@ -33,7 +33,7 @@ pub enum Collection { Native(BuiltinHome), Iterator(IteratorView), Iterable, Unk
 
 #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
 pub enum CaptureOwner { None, Instance(InstanceId), Template(TemplateId, Option<Ty>) }
-pub struct Instance { pub template: TemplateId, pub capture_owner: CaptureOwner }
+
 
 #[allow(non_upper_case_globals)]
 impl BuiltinHome { pub const Uint8ArrayPrototype: Self = Self(0); }
@@ -137,7 +137,7 @@ trusted! { impl<K: Kind> Table<K>;
     (pub fn ty_slice(&self, list: TypeListId) -> (out: &[Ty]) ensures out@ == items(list))
     (pub fn object_slice(&self, list: PropertiesId) -> (out: &[ObjectProp]) ensures out@ == props(list))
     (pub fn type_list(&mut self, members: &[Ty]) -> (out: TypeListId) ensures items(out) == members@)
-    (pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@)
+    (pub fn intern_normalized(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@)
     (pub fn intern_kind(&mut self, kind: K) -> (out: Ty)
         requires kind.sound(),
         ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty))
@@ -157,11 +157,10 @@ pub struct ObjectProp { pub name: NameId, pub ty: Ty, pub optional: bool, pub re
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
 pub struct TypeHandle(u32);
 #[derive(Clone, Copy)]
-pub struct RecordType;
+pub struct RecordType(u64);
 #[derive(Clone, Copy)]
 pub struct TypedHandle<T>(pub T);
 }
-pub type TypePair = (TypeHandle, TypeHandle);
 pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }
 verus! {
 pub uninterp spec fn float(bits: u64) -> f64;

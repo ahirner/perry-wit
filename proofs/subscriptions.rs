@@ -1,11 +1,15 @@
 verus! {
 use crate::ordered;
 broadcast use { crate::law::inserts, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
+impl Paused { pub(super) closed spec fn saved(self, s: Subscriptions) -> bool { self.0 == s.active } }
 impl Subscriptions {
     spec fn order(self, k: (usize, usize)) -> Seq<InstanceId> {
         let rows = self.rows@[k.0 as int]@;
         if k.1 < rows.len() { rows[k.1 as int].readers@ } else { seq![] }
     }
+    pub(super) closed spec fn context(self) -> Active { self.active }
+    pub(super) closed spec fn dirty(self) -> bool { self.changed }
+    pub(super) closed spec fn retains(self, before: Self) -> bool { self.rows == before.rows }
     pub(crate) closed spec fn runs(self, r: InstanceId) -> bool { self.active matches Some((x, _)) && x == r }
     pub(crate) closed spec fn resumes(self, before: Self) -> bool { self.active == before.active }
     pub(crate) closed spec fn reads(self, r: InstanceId, f: Fact) -> bool { self.order(f.key()).to_set().contains(r) }

@@ -85,11 +85,39 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .is_some_and(|reference| self.calls_accessor(inst, reference.object))
     }
 
+    fn guard_member(&mut self, inst: InstanceId, site: &'h Expr, ty: Ty) -> Result<Ty> {
+        if !self.guards.is_empty()
+            && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
+            && !self.calls_accessor(inst, site)
+            && let Some(path) = crate::narrowing::path(site)
+        {
+            let narrowed = self.guarded_read(&path, ty);
+            let narrowed = self.narrowed_storage(ty, narrowed);
+            if narrowed != ty && !matches!(narrowed, Ty::BOTTOM | Ty::VOID | Ty::NULL) {
+                self.narrow_read(inst, site, narrowed)?;
+                return Ok(narrowed);
+            }
+        }
+        Ok(ty)
+    }
+
     fn guarded_read(&mut self, path: &crate::narrowing::Path<'h>, mut ty: Ty) -> Ty {
         if let Some(excluded) = self.guards.excluded(path) {
             ty = self.types.exclude_absences(ty, excluded);
         }
         self.narrow_typeof(ty, path)
+    }
+
+    fn narrowed_storage(&self, stored: Ty, narrowed: Ty) -> Ty {
+        // A class check cannot establish the slot layout behind a boxed reference.
+        if stored != narrowed
+            && self.types.kind(narrowed).list_or_dictionary()
+            && self.is_boxed(stored)
+        {
+            Ty::DYNAMIC
+        } else {
+            narrowed
+        }
     }
 
     fn narrow_read(&mut self, inst: InstanceId, expr: &Expr, narrowed: Ty) -> Result<()> {
@@ -123,14 +151,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         lidx: LocalIdx,
         read: Option<&Expr>,
     ) -> Result<Ty> {
-        let local = self.index.locals.rows[lidx];
+        let local = self.index.local(lidx);
         let id = local.id;
         if matches!(
             self.index.view(self.instances[s.inst].template).kind,
             TemplateKind::FieldInitializers(_)
         ) && let Some(Receiver::Class(class)) = s.receiver
             && let Some(ctor) = self.class_insts[class].ctor_inst
-            && local.owner == self.instances[ctor].template
+            && local.address.owner == self.instances[ctor].template
             && let Some(loc) = self.local_location(ctor, lidx)
         {
             return Ok(self.read_slot(s.inst, loc));
@@ -152,6 +180,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(truth) = self.guards.array(&path) {
                 ty = self.narrow_array(ty, truth);
             }
+            ty = self.narrowed_storage(stored, ty);
             if let Some(expr) = read
                 && stored != ty
             {
@@ -350,7 +379,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || self.iterable_record(kind).is_some()
             || kind.home().is_some_and(|home| {
                 perry_mir::ValueKind::of_home(home).is_some_and(|kind| {
-                    kind.typed_array().is_some()
+                    perry_mir::TypedArrayOps::of(kind).is_some()
                         || matches!(
                             kind,
                             Date | ByteBuffer | DataView | Url | WeakCollection | WeakRef
@@ -376,6 +405,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_timer_member(obj_def, byte_offset)?;
         let key = hir_compat::MemberKey::Computed(index, byte_offset);
         let idx_ty = self.eval_key(s, key)?;
+        // Boxing can erase the function's prototype before a computed key settles.
+        let original = self.operand(object);
+        if self.types.has_func(original) && idx_ty != Ty::NEVER {
+            let possible = if idx_ty == Ty::BOTTOM {
+                Ty::DYNAMIC
+            } else {
+                idx_ty
+            };
+            self.record_key(s.inst, original, (key, possible), MemberRead::Exact);
+        }
         if idx_ty == Ty::NEVER {
             self.record_site(s.inst, site, SiteResolution::DynamicMember);
             return Ok(Ty::NEVER);
@@ -397,7 +436,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
-        let position = hir_compat::tuple_position(index);
+        let position = self.index.locals.tuple_position(index);
         let property = self.indexed_property(receiver, position, idx_ty);
         if let Some(field) = property
             && field != Ty::DYNAMIC
@@ -463,13 +502,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             Item::Boxed => Ty::DYNAMIC,
             Item::Builtin | Item::Unknown => Ty::OPEN,
         };
-        Ok(
-            if position.is_some() && matches!(self.types.layout(receiver), Some(Layout::Tuple(_))) {
-                result
-            } else {
-                self.types.with_absences(result, Absence::Undefined)
-            },
-        )
+        let result = if position.is_some()
+            && matches!(self.types.layout(receiver), Some(Layout::Tuple(_)))
+        {
+            result
+        } else {
+            self.types.with_absences(result, Absence::Undefined)
+        };
+        self.guard_member(s.inst, site, result)
     }
 
     pub(super) fn eval_member(
@@ -487,8 +527,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = reference;
         if let (Read, Named(property, _)) = (access, key) {
             // A built-in constructor's `prototype` reaches the homes of its instances only.
-            if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
-                self.facts.flags.reads_prototype = true;
+            if let Some(class) = perry_input::builtin::builtin_prototype(site) {
+                self.facts.observe(Observation::Prototype);
                 self.facts.reach(Homes::instance(class));
                 return Ok(Ty::DYNAMIC);
             }
@@ -526,9 +566,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             Read => receiver,
             Delete => self.as_list(receiver),
             Assign(_) | Update { .. } => {
-                let position = key.expression().and_then(hir_compat::tuple_position);
+                let position = key
+                    .expression()
+                    .and_then(|index| self.index.locals.tuple_position(index));
                 let key = position.map_or(Property::Text, Property::item);
-                let needs = property::Needs::of((Change::Value, key), self.types);
+                let needs =
+                    property::Needs::of(property::Reach::Named, (Change::Value, key), self.types);
                 self.reshape(receiver, needs)
             }
         };
@@ -542,7 +585,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = match key {
             Named(name, offset) => self.read_property(s, site, object, receiver, name, offset)?,
             Computed(index, offset) => {
-                let element = if hir_compat::is_iterated(key) {
+                let element = if crate::engine::iteration::is_iterated(key) {
                     let resolved = self.settled(receiver);
                     self.iteration_of(s.inst, resolved, object)?.element()
                 } else {
@@ -620,18 +663,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, site, SiteResolution::DynamicMember);
                 return Ok(Ty::DYNAMIC);
             }
-            if !self.guards.is_empty()
-                && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
-                && !self.calls_accessor(s.inst, site)
-                && let Some(path) = crate::narrowing::path(site)
-            {
-                let narrowed = self.guarded_read(&path, ty);
-                if narrowed != ty && narrowed != Ty::BOTTOM && !narrowed.is_nullish_or_never() {
-                    self.narrow_read(s.inst, site, narrowed)?;
-                    return Ok(narrowed);
-                }
-            }
-            return Ok(ty);
+            return self.guard_member(s.inst, site, ty);
         }
         if self.own_error_property(stripped, property) || self.native_properties(stripped) {
             self.box_receiver(s.inst, stripped, property);
@@ -662,7 +694,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let homes = self.prototypes(self.types.kind(receiver));
         let missing = (homes.iter())
             .flat_map(|home| home.chain().iter().chain(&[Home::ObjectPrototype]))
-            .find(|&&home| crate::engine::boundary::lacks(home, property));
+            .find(|&&home| perry_input::builtin::lacks(home, property));
         match missing {
             Some(home)
                 if !self.may_be_object(receiver)

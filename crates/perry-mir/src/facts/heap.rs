@@ -5,14 +5,14 @@ use crate::join::Monotone;
 use crate::{
     heap::FieldGetOp,
     intrinsics::Combinator,
-    optional::present_type,
+    types::present_type,
     types::{ArrayType, RecordType, VariantType},
 };
 
 mod operations;
 mod queries;
 
-use crate::semantics::OperationKind;
+use crate::contracts::OperationKind;
 
 crate::rows::row_ids!(CellId, ObjectId);
 
@@ -23,7 +23,7 @@ struct Slots {
 }
 
 impl Slots {
-    fn at(self, slot: crate::semantics::Slot) -> CellId {
+    fn at(self, slot: crate::contracts::Slot) -> CellId {
         let field = CellId(self.start.0 + slot.index());
         debug_assert!(field < self.end);
         field

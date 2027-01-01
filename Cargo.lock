@@ -1293,6 +1293,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pastey"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b867cad97c0791bbd3aaa6472142568c6c9e8f71937e98379f584cfb0cf35bec"
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1381,20 +1387,14 @@ dependencies = [
  "indexmap",
  "perry-contract",
  "perry-hir",
+ "perry-input",
  "perry-mir",
- "perry-parser",
- "perry-transform",
  "perry-wit-diagnostics",
  "pliron",
+ "pliron-control",
  "rustc-hash",
- "serde_json",
  "smallvec",
- "swc_atoms",
  "swc_common",
- "swc_ecma_parser",
- "swc_ecma_transforms_base",
- "swc_ecma_utils",
- "swc_ecma_visit",
  "wit-parser 0.264.0",
 ]
 
@@ -1423,6 +1423,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "perry-input"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "perry-contract",
+ "perry-hir",
+ "perry-mir",
+ "perry-parser",
+ "perry-transform",
+ "perry-wit-diagnostics",
+ "rustc-hash",
+ "serde_json",
+ "swc_atoms",
+ "swc_common",
+ "swc_ecma_parser",
+ "swc_ecma_transforms_base",
+ "swc_ecma_utils",
+ "swc_ecma_visit",
+ "wit-parser 0.264.0",
+]
+
+[[package]]
 name = "perry-math"
 version = "0.5.1663"
 source = "git+https://github.com/PerryTS/perry?rev=4e79645595e0be1a29b476090f5f1ba56be190d5#4e79645595e0be1a29b476090f5f1ba56be190d5"
@@ -1434,6 +1456,7 @@ dependencies = [
 name = "perry-mir"
 version = "0.1.0"
 dependencies = [
+ "pastey",
  "perry-abi 0.1.0",
  "perry-regex",
  "perry-wit-diagnostics",
@@ -1515,6 +1538,7 @@ dependencies = [
  "perry-codegen",
  "perry-contract",
  "perry-frontend",
+ "perry-input",
  "perry-mir",
  "perry-rt-build",
  "perry-wit-diagnostics",

@@ -18,13 +18,13 @@
 use crate::{
     block_operations,
     calls::{CallOp, is_atomic_construction},
+    contracts::OperationKind,
     control::{BrOp, BrTableOp, ReturnOp},
     diagnostics::internal,
     exceptions::{CaughtOp, RaiseOp, RethrowOp, branch_on_throw},
     functions,
     locals::LocalOp,
     rows::Rows,
-    semantics::OperationKind,
 };
 use pliron::{
     basic_block::BasicBlock,

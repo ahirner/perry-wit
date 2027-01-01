@@ -1,13 +1,34 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-use crate::{Absence, engine::types::comparison};
+use crate::Absence;
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
 };
+use perry_mir::CompareKind;
+
+pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
+    use CompareKind::*;
+    match op {
+        CompareOp::Eq => (Eq, false),
+        CompareOp::Ne => (Ne, false),
+        CompareOp::LooseEq => (Eq, true),
+        CompareOp::LooseNe => (Ne, true),
+        CompareOp::Lt => (Lt, false),
+        CompareOp::Le => (Le, false),
+        CompareOp::Gt => (Gt, false),
+        CompareOp::Ge => (Ge, false),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Segment<'s> {
+    Field(&'s str),
+    Item(u32),
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub(crate) struct Path<'s>(Option<LocalId>, Vec<&'s str>);
+pub(crate) struct Path<'s>(Option<LocalId>, Vec<Segment<'s>>);
 
 impl<'s> Path<'s> {
     /// The path of the local itself.
@@ -16,7 +37,12 @@ impl<'s> Path<'s> {
     }
 
     pub(crate) fn field(mut self, name: &'s str) -> Self {
-        self.1.push(name);
+        self.1.push(Segment::Field(name));
+        self
+    }
+
+    pub(crate) fn item(mut self, index: u32) -> Self {
+        self.1.push(Segment::Item(index));
         self
     }
 
@@ -33,6 +59,10 @@ pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
         Expr::PropertyGet {
             object, property, ..
         } => Some(path(object)?.field(property)),
+        Expr::IndexGet { object, index, .. } => {
+            let item = crate::hir_compat::literal_index(index)?;
+            Some(path(object)?.item(item))
+        }
         _ => None,
     }
 }
@@ -132,7 +162,7 @@ impl Arm<'_> {
 /// Branches remember both the guards in scope and the invalidations before entry.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
-    pub(crate) suspended: bool,
+    suspended: bool,
     stack: Vec<Guard<'s>>,
     /// Short-circuit tests whose right operand invalidated a fact from the left.
     invalidated: Vec<&'s Expr>,
@@ -141,6 +171,12 @@ pub(crate) struct Guards<'s> {
 }
 
 impl<'s> Guards<'s> {
+    pub(crate) fn suspended(&self) -> bool {
+        self.suspended
+    }
+    pub(crate) fn suspend(&mut self) {
+        self.suspended = true;
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.kills.len() == self.stack.len()
     }
@@ -293,7 +329,8 @@ impl<'s> Guards<'s> {
             Expr::Call { callee, args, .. }
                 if truth
                     && let Expr::ExternFuncRef { name, .. } = callee.as_ref()
-                    && crate::modules::runtime_member(name) == Some("json_enumerable_property")
+                    && perry_input::names::runtime_member(name)
+                        == Some("json_enumerable_property")
                     && let [Expr::LocalGet(base), Expr::LocalGet(key)] = args.as_slice() =>
             {
                 self.push(Path::local(*base), Fact::Present(*key, Presence::Own));
@@ -409,13 +446,13 @@ impl<'s> Guards<'s> {
 
     pub(crate) fn invalidate_writes(
         &mut self,
-        mut affected: impl FnMut(Option<LocalId>, &[&str], Option<&str>) -> bool,
+        mut affected: impl FnMut(Option<LocalId>, &[Segment<'_>], Option<Segment<'_>>) -> bool,
     ) {
         self.invalidate(|guard| {
             let tag = match guard.fact {
                 Fact::Assigned => return false,
                 Fact::Present(..) => return true,
-                Fact::Tag(Discriminant::Property(name), ..) => Some(name),
+                Fact::Tag(Discriminant::Property(name), ..) => Some(Segment::Field(name)),
                 _ => None,
             };
             affected(guard.path.root(), &guard.path.1, tag)

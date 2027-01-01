@@ -11,13 +11,16 @@ use perry_mir::{
 };
 use pliron::context::Context;
 
+mod bindings;
 mod dense;
+pub(crate) use bindings::{LocalAddress, LocalStorage};
 mod keys;
-pub(crate) use dense::IdxVec;
 pub(in crate::engine) use dense::materialize;
+pub(crate) use dense::{IdxVec, LocationSpan};
+pub(crate) use perry_input::binding::{ClassId, GeneratorKind, InitialValue, LocalFlags};
 mod bitmap;
+use crate::index::sealed;
 pub(crate) use bitmap::Bitmap;
-use keys::sealed;
 pub(crate) use keys::*;
 
 pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
@@ -117,25 +120,7 @@ span_type!(
     ExceptionSpan,
     EnvFieldSpan,
     CaptureSpan,
-    LocationSpan,
 );
-
-impl<T> IdxVec<LocId, T> {
-    pub(in crate::engine) fn append_locations(
-        &mut self,
-        values: impl ExactSizeIterator<Item = T>,
-    ) -> LocationSpan {
-        let span = sealed::MintSpan::from_range(self.data.len(), values.len());
-        self.data.extend(values);
-        span
-    }
-}
-
-impl LocationSpan {
-    pub(in crate::engine) fn locations(self) -> impl ExactSizeIterator<Item = LocId> {
-        sealed::MintSpan::range(self).map(sealed::MintIdx::from_usize)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Receiver<T = Ty> {
@@ -221,27 +206,13 @@ impl Collection {
 }
 
 mod form;
-pub(crate) use form::{Callee, INITIAL_KINDS, Layout, ScalarEquality, TyKind, scalar_equality};
+pub(crate) use form::{
+    Callee, INITIAL_KINDS, Layout, Property, ScalarEquality, TyKind, scalar_equality,
+};
 
 impl From<Layout> for TyKind {
     fn from(layout: Layout) -> Self {
         Self::Layout(layout)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GeneratorKind {
-    Sync,
-    Async,
-}
-
-impl GeneratorKind {
-    pub(crate) fn of_home(home: BuiltinHome) -> Option<Self> {
-        match home {
-            BuiltinHome::GeneratorPrototype => Some(Self::Sync),
-            BuiltinHome::AsyncGeneratorPrototype => Some(Self::Async),
-            _ => None,
-        }
     }
 }
 
@@ -287,55 +258,8 @@ impl TyKind {
     }
 
     pub(crate) fn typed_array(self) -> Option<&'static perry_mir::TypedArrayOps> {
-        self.native()?.typed_array()
+        perry_mir::TypedArrayOps::of(self.native()?)
     }
-}
-
-#[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct LocalFlags(u16);
-
-impl LocalFlags {
-    pub(crate) const INFERRED: Self = Self(1 << 0);
-    pub(crate) const ASSERTED: Self = Self(1 << 1);
-    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 2);
-    pub(crate) const GENERATED: Self = Self(1 << 3);
-    pub(crate) const PARAM: Self = Self(1 << 4);
-    pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 5);
-    pub(crate) const MODULE: Self = Self(1 << 6);
-    pub(in crate::engine) const STATIC_FIELD: Self =
-        Self((1 << 8) | Self::INFERRED.0 | Self::GENERATED.0 | Self::MODULE.0);
-    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 9);
-    pub(in crate::engine) const INSPECT: Self = Self(1 << 10);
-    pub(in crate::engine) const TYPED_USE: Self = Self(1 << 11);
-    pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 12);
-    pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
-    pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 13);
-    pub(crate) fn is_explicit(self) -> bool {
-        !self.intersects(Self(Self::GENERATED.0 | Self::INFERRED.0))
-    }
-    pub(crate) const MODULE_OR_PARAM: Self = Self(Self::MODULE.0 | Self::PARAM.0);
-    pub(crate) fn insert(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
-    pub(crate) fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0
-    }
-    pub(crate) fn intersects(self, other: Self) -> bool {
-        (self.0 & other.0) != 0
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum LocalStorage {
-    Module(LocId),
-    Activation(u32),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum InitialValue {
-    #[default]
-    Supplied,
-    Undefined,
 }
 
 /// HIR rewrites illegal const assignments to throws. Property writes never
@@ -350,6 +274,7 @@ pub(crate) enum Rebinding {
 pub(in crate::engine) enum LocalAccess {
     Read(LocalFlags),
     Assign,
+    Scale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,14 +309,13 @@ pub(crate) struct LocalInfo<'h> {
     pub(crate) rebinding: Rebinding,
     pub(crate) capture: Capture,
     pub(crate) initial: InitialValue,
-    pub(crate) role: Option<crate::hir_compat::Binding>,
+    pub(crate) role: Option<crate::engine::iteration::Binding>,
     pub(crate) element: Option<usize>,
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,
-    pub(crate) owner: TemplateId,
+    pub(crate) address: LocalAddress,
     pub(crate) written: &'h perry_hir::types::Type,
-    pub(in crate::engine) source: Option<&'h perry_hir::ir::Expr>,
-    pub(crate) storage: LocalStorage,
+    pub(in crate::engine) initializer: Option<&'h perry_hir::ir::Expr>,
     pub(crate) flags: LocalFlags,
 }
 
@@ -399,9 +323,16 @@ impl LocalInfo<'_> {
     pub(in crate::engine) fn record_access(&mut self, template: TemplateId, access: LocalAccess) {
         match access {
             LocalAccess::Read(flags) => self.flags.insert(flags),
-            LocalAccess::Assign if self.owner != template => self.rebinding = Rebinding::External,
-            LocalAccess::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
-            LocalAccess::Assign => {}
+            LocalAccess::Assign | LocalAccess::Scale => {
+                if matches!(access, LocalAccess::Scale) {
+                    self.flags.insert(LocalFlags::SCALED);
+                }
+                if self.address.owner != template {
+                    self.rebinding = Rebinding::External;
+                } else if !self.reassigned() {
+                    self.rebinding = Rebinding::Owner;
+                }
+            }
         }
     }
 
@@ -412,11 +343,12 @@ impl LocalInfo<'_> {
     }
 
     pub(crate) fn global(&self) -> bool {
-        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Module(_))
+        self.sharing != Sharing::Direct && matches!(self.address.storage, LocalStorage::Module(_))
     }
 
     pub(crate) fn cell(&self) -> bool {
-        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Activation(_))
+        self.sharing != Sharing::Direct
+            && matches!(self.address.storage, LocalStorage::Activation(_))
     }
 
     pub(crate) fn cell_guard(&self) -> Option<NameId> {
@@ -442,7 +374,7 @@ impl LocalInfo<'_> {
     }
 
     pub(in crate::engine) fn can_change_during_reentry(&self, reader: TemplateId) -> bool {
-        self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
+        self.rebinding == Rebinding::External || self.address.owner != reader && self.reassigned()
     }
 
     pub(in crate::engine) fn annotated(&self) -> bool {

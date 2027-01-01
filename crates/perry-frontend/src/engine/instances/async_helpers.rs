@@ -1,6 +1,6 @@
 //! Signatures for promise handles and specialized runtime helpers.
 use super::InstancePlanner;
-use crate::engine::solve::{HelperId, Instance, Settler};
+use crate::engine::decisions::{HelperId, Instance, Settler};
 use crate::engine::types::Ty;
 use crate::engine::{NativeBody, NativeFunction, NativeParam};
 use perry_wit_diagnostics::Result;
@@ -28,7 +28,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
 
     pub(super) fn prepare_helper(&mut self, id: HelperId) -> Result<()> {
         let fid = self.function_ids.assign(None)?;
-        self.plans.targets.helpers.insert(id, fid);
+        self.targets.helpers.insert(id, fid);
         let helpers = &self.solved.helpers;
         let function = |label: &str, params, result, is_async, body| NativeFunction {
             name: format!("__{label}_{fid}"),

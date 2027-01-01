@@ -1,8 +1,22 @@
 use super::{
-    CasesId, ClassInstId, Collection, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId,
+    CasesId, ClassInstId, Collection, FuncIdentity, NameId, ObjectId, PropertiesId, Ty, TypeListId,
 };
 use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::{BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(crate) enum Property {
+    Field(NameId),
+    Argument(u32),
+    Symbol(NameId),
+    AnySymbol,
+    Item(u32),
+    Element,
+    Text,
+    Any,
+    Entry(u32),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScalarEquality {
@@ -43,6 +57,7 @@ pub(crate) enum Callee {
 pub(crate) enum Layout {
     Array(Ty),
     Tuple(TypeListId),
+    Sequence(TypeListId, perry_mir::sequence::Bounds),
     Record(PropertiesId),
     Dictionary(Ty),
     Collection {
@@ -59,8 +74,9 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Array || self is Tuple || self is Sequence))]
     pub(in crate::engine) fn lists(self) -> bool {
-        matches!(self, Self::Array(_) | Self::Tuple(_))
+        matches!(self, Self::Array(_) | Self::Tuple(_) | Self::Sequence(..))
     }
 }
 
@@ -94,15 +110,24 @@ pub(crate) enum TyKind {
     /// An exception owner carrying a source-level thrown value.
     Caught(Ty),
     Union(TypeListId),
+    JsonChoice(TypeListId),
+    JsonLiteral(TypeName),
 }
 
 impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns *self matches TyKind::Layout(Layout::Array(_))))]
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_)))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.positional()))]
     pub(in crate::engine) fn lists(self) -> bool {
-        matches!(self, Self::Layout(Layout::Array(_) | Layout::Tuple(_)))
+        matches!(self, Self::Layout(layout) if layout.lists())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.positional() || self matches TyKind::Layout(Layout::Dictionary(_))))]
+    pub(in crate::engine) fn list_or_dictionary(self) -> bool {
+        self.lists() || matches!(self, Self::Layout(Layout::Dictionary(_)))
     }
 
     pub(crate) fn function(self) -> Option<FuncIdentity> {
@@ -110,6 +135,11 @@ impl TyKind {
             Self::Layout(Layout::Function(Callee::Body(f))) => Some(f),
             _ => None,
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches TyKind::Integer(d) && d.bits() == 64))]
+    pub(in crate::engine) fn wide_integer(self) -> bool {
+        matches!(self, Self::Integer(d) if d.bits() == 64)
     }
 
     pub(in crate::engine) fn is_promise(&self) -> bool {

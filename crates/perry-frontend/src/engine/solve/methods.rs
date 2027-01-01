@@ -8,7 +8,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Option<TemplateId>> {
         self.types
             .common(receiver, |kind| {
-                crate::engine::boundary::script_member(self.prototypes(kind), key)
+                perry_input::builtin::script_member(self.prototypes(kind), key)
             })
             .map(|function| self.index.runtime_template(function))
             .transpose()
@@ -53,7 +53,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn as_list(&mut self, ty: Ty) -> Ty {
-        self.reshape(ty, property::Needs::of_list())
+        self.reshape(ty, property::Needs::LIST)
     }
 
     pub(super) fn reshape(&mut self, ty: Ty, needs: property::Needs) -> Ty {
@@ -317,8 +317,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Home::DataViewPrototype,
                 Home::TypedArrayPrototype,
             ]))
-            || !self.types.may_reference(stripped)
-                && crate::engine::boundary::prototype_method(name)
+            || !self.types.may_reference(stripped) && perry_input::builtin::prototype_method(name)
         {
             return self.eval_dynamic_method(s, call, stripped, name);
         }

@@ -154,6 +154,18 @@ pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
     member_value(unsafe { pointer(pair, if write { member::SETTER } else { member::VALUE }) })
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_has_own_data(value: Json, key: Json) -> bool {
+    matches!(tag(key), STRING | SYMBOL)
+        && own_entry(value, key_from(key)).is_some_and(Entry::is_data)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_stack_pending(error: Json) -> bool {
+    own_entry(error, Name::from_bytes(b"stack"))
+        .is_some_and(|entry| entry.is_error_stack() && entry.data().is_null())
+}
+
 /// A miss leaves key conversion, virtual properties and getter calls to ordinary lookup.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_own_data(value: Json, key: Json) -> Json {

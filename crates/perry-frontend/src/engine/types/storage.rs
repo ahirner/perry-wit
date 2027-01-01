@@ -34,7 +34,7 @@ impl TyKind {
             Self::Layout(Layout::Dictionary(Ty::DYNAMIC)) => Some(Storage::Dynamic),
             Self::Layout(Layout::Dictionary(_)) => Some(Storage::Dictionary),
             Self::Layout(Layout::Array(_)) => Some(Storage::Array),
-            Self::Layout(Layout::Tuple(_)) => Some(Storage::Tuple(ty)),
+            Self::Layout(Layout::Tuple(_) | Layout::Sequence(..)) => Some(Storage::Tuple(ty)),
             Self::Layout(Layout::Collection {
                 class: Collection::Iterator(_),
                 ..

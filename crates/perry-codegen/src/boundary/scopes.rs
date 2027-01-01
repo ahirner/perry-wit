@@ -1,5 +1,6 @@
 //! Boundary scopes are decided before lowering inserts stateful runtime calls.
 use super::*;
+use crate::emit::image;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -12,7 +13,7 @@ impl Scope {
         if state.initializer.is_some_and(|init| {
             !matches!(
                 init,
-                crate::module::Initializer::Fixed {
+                image::Initializer::Fixed {
                     allocate: false,
                     ..
                 }

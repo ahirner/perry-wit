@@ -1,6 +1,6 @@
 use super::declared::Arguments;
 use super::*;
-use crate::engine::types::{PropertiesId, TypeContext};
+use crate::engine::types::{PropertiesId, Slot};
 use crate::shapes::{Declaration, TypeName};
 use perry_hir::{
     ir::Interface,
@@ -64,6 +64,7 @@ struct Active {
 #[derive(Default)]
 pub(super) struct NamedTypes<'h> {
     applications: indexmap::IndexMap<Application, Ty>,
+    schemas: HashMap<Ty, Ty>,
     closed: HashMap<(*const HirType, Ty), Ty>,
     active: Vec<Active>,
     objects: Vec<(Ty, Body<'h>)>,
@@ -158,10 +159,7 @@ impl<'h> Solver<'h, '_> {
                 let value = self.resolve(scope, value, false);
                 self.types.promise(value)
             }
-            HirType::Tuple(items) => {
-                let items = self.resolve_each(scope, items, false);
-                self.types.tuple(&items)
-            }
+            HirType::Tuple(items) => self.resolve_tuple(scope, items),
             HirType::Union(arms) => {
                 let arms = self.resolve_each(scope, arms, placed);
                 self.types.union(&arms)
@@ -183,6 +181,57 @@ impl<'h> Solver<'h, '_> {
             }
             _ => Ty::OPEN,
         }
+    }
+
+    fn resolve_tuple(&mut self, scope: &Scope<'h>, members: &'h [HirType]) -> Ty {
+        use perry_mir::sequence::Bounds;
+        let mut slots = Vec::with_capacity(members.len());
+        let mut required = 0;
+        let mut rest = None;
+        for member in members {
+            if let HirType::Generic { base, type_args } = member
+                && matches!(base.as_str(), hir_compat::OPTIONAL | hir_compat::REST)
+                && let [value] = type_args.as_slice()
+            {
+                let ty = self.resolve(scope, value, false);
+                if base == hir_compat::OPTIONAL {
+                    slots.push(ty);
+                } else {
+                    let start = slots.len() as u32;
+                    match self.types.layout(ty) {
+                        Some(Layout::Tuple(items)) => {
+                            let fields = self.types.ty_slice(items);
+                            required += fields.len() as u32;
+                            slots.extend_from_slice(fields);
+                        }
+                        Some(Layout::Sequence(items, bounds)) => {
+                            let fields = self.types.ty_slice(items);
+                            required += bounds.required;
+                            if (bounds.rest as usize) < fields.len() {
+                                rest = Some(start + bounds.rest);
+                            }
+                            slots.extend_from_slice(fields);
+                        }
+                        _ => {
+                            rest = Some(start);
+                            slots.push(self.types.element(ty));
+                        }
+                    }
+                }
+            } else {
+                required += 1;
+                slots.push(self.resolve(scope, member, false));
+            }
+        }
+        if required == slots.len() as u32 {
+            return self.types.tuple(&slots);
+        }
+        let bounds = Bounds {
+            required,
+            rest: rest.unwrap_or(slots.len() as u32),
+        };
+        let span = self.types.type_list(&slots);
+        self.types.describe(Layout::Sequence(span, bounds))
     }
 
     fn resolve_each(&mut self, scope: &Scope<'h>, types: &'h [HirType], placed: bool) -> Vec<Ty> {
@@ -455,6 +504,110 @@ impl<'h> Solver<'h, '_> {
         self.declare_layout(object, declared);
     }
 
+    /// Follow the declaration also at recursive references. The live object may
+    /// already use array storage where the schema still requires a tuple prefix.
+    pub(super) fn json_schema(&mut self, ty: Ty) -> Ty {
+        let shape = self.json_shape(ty);
+        match self.types.layout(shape) {
+            Some(Layout::Dictionary(Ty::DYNAMIC)) => self.types.json_choice(&[shape]),
+            _ => shape,
+        }
+    }
+
+    fn json_shape(&mut self, ty: Ty) -> Ty {
+        if let Some(&known) = self.names.schemas.get(&ty) {
+            return known;
+        }
+        if let TyKind::Literal(name) = self.types.form(ty) {
+            return self.types.json_literal(name);
+        }
+        if let TyKind::Union(_) = self.types.form(ty) {
+            let (present, absence) = self.types.strip_nullish(ty);
+            let mut arms = self.types.alternatives(present).to_vec();
+            let present = if let [member] = arms.as_slice() {
+                self.json_slot(*member)
+            } else if let Some(record) = self.types.covering_record(&arms)
+                && !self
+                    .types
+                    .holds(record, &mut |types, ty| types.kind(ty).wide_integer())
+            {
+                self.json_schema(record)
+            } else {
+                let choice = self.json_alternatives(&arms);
+                for arm in &mut arms {
+                    *arm = self.json_shape(*arm);
+                }
+                if choice {
+                    self.types.json_choice(&arms)
+                } else {
+                    self.types.union(&arms)
+                }
+            };
+            let schema = self.types.with_absences(present, absence);
+            self.names.schemas.insert(ty, schema);
+            return schema;
+        }
+        let declared = self.declared_type(ty);
+        let Some(layout) = self.types.layout(declared) else {
+            return declared;
+        };
+        let schema = self.types.object_of(ty).map(|_| {
+            let schema = self.types.allocate(None, declared);
+            self.names.schemas.insert(ty, schema);
+            schema
+        });
+        let Ok(fields) = TypeTable::try_map_slots(self, layout, |s, slot, field| {
+            Ok::<_, std::convert::Infallible>(match (layout, slot) {
+                (Layout::Array(_) | Layout::Dictionary(_) | Layout::Sequence(..), _) => {
+                    s.json_slot(field)
+                }
+                (Layout::Record(_), Slot::Property(_, prop)) if prop.optional => s.json_slot(field),
+                _ => s.json_schema(field),
+            })
+        });
+        if let Some(schema) = schema {
+            self.types.store(schema, fields);
+            schema
+        } else if fields == layout {
+            declared
+        } else {
+            let schema = self.types.allocate(fields, declared);
+            self.names.schemas.insert(ty, schema);
+            schema
+        }
+    }
+
+    /// Missing slots need a marker. A full-width integer uses every bit pattern.
+    fn json_slot(&mut self, field: Ty) -> Ty {
+        if self.types.kind(field).wide_integer() {
+            self.types.json_choice(&[field])
+        } else {
+            self.json_schema(field)
+        }
+    }
+
+    fn json_alternatives(&self, arms: &[Ty]) -> bool {
+        if arms.iter().any(|&a| {
+            let kind = self.types.kind(a);
+            kind.list_or_dictionary() || kind.wide_integer() || matches!(kind, TyKind::Literal(_))
+        }) {
+            return true;
+        }
+        arms.iter()
+            .filter_map(|&a| self.types.closed_record(a))
+            .nth(1)
+            .is_some()
+            && self
+                .types
+                .tagged_cases(arms, &self.index.capture_free_templates)
+                .is_none_or(|cases| {
+                    cases
+                        .values()
+                        .flatten()
+                        .any(|&v| self.types.kind(v).wide_integer())
+                })
+    }
+
     pub(super) fn declare_layout(&mut self, object: Ty, declared: Ty) {
         if self.types.object_of(declared).is_some() {
             return self.types.unite(object, declared);
@@ -474,7 +627,10 @@ impl<'h> Solver<'h, '_> {
                 _ => self.types.declare(declared, object),
             }
         }
-        let layout = self.map_layout(layout, |solver, slot| solver.realize(Ty::BOTTOM, slot));
+        let layout = self.types.storage_layout(layout);
+        let layout = TypeTable::map_layout(self, layout, |solver, slot| {
+            solver.realize(Ty::BOTTOM, slot)
+        });
         self.types.store(object, layout);
     }
 
@@ -645,7 +801,7 @@ impl<'h> Solver<'h, '_> {
             return ty;
         }
         if self.types.object_of(ty).is_none() {
-            return crate::engine::types::host_input(self, self.ctx, ty, &mut Self::host_input);
+            return TypeTable::host_input(self, self.ctx, ty, &mut Self::host_input);
         }
         let id = TypeName::new(self.ctx, "WitInput".to_owned());
         let application = self.application(id, std::iter::once(ty));
@@ -716,7 +872,7 @@ impl<'h> Solver<'h, '_> {
                 let (props, index) = self.declared_fields(ty)?;
                 let fields = self.types.object_slice(props).to_vec();
                 let record = self.types.object(&fields, index);
-                Some(self.map_children(record, Self::host_input))
+                Some(TypeTable::map_children(self, record, Self::host_input))
             }
             ("Record", &[key, value]) => {
                 let keys = self.types.alternatives(key).to_vec();

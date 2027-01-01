@@ -1,5 +1,5 @@
-use super::effects::{Actual, Call, Place, Stored};
-use super::property::{Change, Edit, Needs, Probe};
+use super::effects::{Actual, Call, Place, Places};
+use super::property::{Change, Edit, Probe};
 use super::writes::At;
 use super::*;
 use crate::engine::types::ExprIdx;
@@ -36,10 +36,6 @@ impl<'e> Inputs<'e> {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn note_initializer(&mut self, local: LocalIdx, value: &'h Expr) {
-        self.heap.initializers.insert(local, value);
-    }
-
     fn place_of(&self, owner: InstanceId, expr: &Expr) -> Place {
         if self.types.receivers(self.operand(expr)).is_some() {
             return Place::Dynamic;
@@ -52,8 +48,8 @@ impl<'h> Solver<'h, '_> {
             | Expr::ObjectRest { .. }
             | Expr::Array(..)
             | Expr::ArraySpread(_)
-            | Expr::New { .. }
-            | Expr::JsonParse(_) => Place::Fresh,
+            | Expr::New { .. } => Place::Fresh,
+            _ if hir_compat::parses_json(expr) => Place::Fresh,
             Expr::LocalSet(_, value)
             | Expr::ScopedTemp { body: value, .. }
             | Expr::PrivateGuard { object: value, .. }
@@ -102,8 +98,8 @@ impl<'h> Solver<'h, '_> {
         let Some(local) = self.index.local_idx(id) else {
             return Place::Dynamic;
         };
-        let row = &self.index.locals.rows[local];
-        if row.reassigned() || row.owner != template {
+        let row = &self.index.local(local);
+        if row.reassigned() || row.address.owner != template {
             return Place::Dynamic;
         }
         let view = self.index.view(template);
@@ -115,54 +111,16 @@ impl<'h> Solver<'h, '_> {
                 Place::Parameter(position)
             };
         }
-        match self.heap.initializers.get(&local) {
+        match row.initializer {
             Some(value) => self.place_of(owner, value),
             None => Place::Dynamic,
         }
     }
 
-    fn places(&self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Vec<Place> {
-        let mut places = Vec::new();
-        for &arm in self.types.alternatives(ty) {
-            if !self.may_be_object(arm) {
-                continue;
-            }
-            match self.types.receivers(arm) {
-                Some(named) => places.extend(
-                    (self.types.alternatives(named).iter())
-                        .filter(|&&object| self.types.may_reference(object))
-                        .map(|&object| Place::Object(self.types.canonical(object))),
-                ),
-                None => places.push(expr.map_or(Place::Dynamic, |expr| self.place_of(owner, expr))),
-            }
-        }
-        places
-    }
-
-    fn supplied_parameter(&self, owner: InstanceId, expr: Option<&Expr>) -> Option<u32> {
-        match self.place_of(owner, expr?) {
-            Place::Parameter(position) => Some(position),
-            _ => None,
-        }
-    }
-
-    fn actuals(&mut self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Vec<Actual> {
-        let parameter = self.supplied_parameter(owner, expr);
-        let key = match (self.types.kind(ty), parameter) {
-            (TyKind::String | TyKind::Dynamic, Some(position)) => Property::Argument(position),
-            _ => Property::computed(self.types, self.ctx, ty).unwrap_or(Property::Any),
-        };
-        let stored = match parameter {
-            Some(position) if ty == Ty::DYNAMIC => Stored::Parameter(position),
-            _ => Stored::Type(ty),
-        };
-        let mut places = self.places(owner, expr, ty);
-        if places.is_empty() {
-            places.push(Place::Fresh);
-        }
-        (places.into_iter())
-            .map(|place| Actual { place, key, stored })
-            .collect()
+    fn actual(&mut self, owner: InstanceId, expr: Option<&Expr>, ty: Ty) -> Actual {
+        let origin = expr.map_or(Place::Dynamic, |expr| self.place_of(owner, expr));
+        let key = Property::computed(self.types, self.ctx, ty).unwrap_or(Property::Any);
+        Actual::project(self.types, ty, origin, key)
     }
 
     pub(super) fn inputs(&mut self, receiver: Option<&'h Expr>, args: Arguments<'h>) -> Inputs<'h> {
@@ -191,11 +149,9 @@ impl<'h> Solver<'h, '_> {
         inputs: &Inputs<'_>,
     ) {
         let view = self.index.view(self.instances[target].template);
+        let (prefix, known) = property::supplied(&inputs.args, inputs.spread);
         if matches!(view.property_call, Some(PropertyCall::Get)) {
-            let key = property::supplied(&inputs.args, inputs.spread)
-                .0
-                .get(1)
-                .map(|&(_, ty)| ty);
+            let key = prefix.get(1).map(|&(_, ty)| ty);
             self.record_typed_key(
                 owner,
                 Homes::ALL,
@@ -203,51 +159,36 @@ impl<'h> Solver<'h, '_> {
                 MemberRead::Exact,
             );
         }
-        let receivers = match inputs.receiver {
-            Some((expr, ty)) => self.places(owner, Some(expr), ty),
-            None => vec![Place::Fresh],
+        let receiver = match inputs.receiver {
+            Some((expr, ty)) => Places::of(self.types, ty, self.place_of(owner, expr)),
+            None => Places::One([Place::Fresh]),
         };
-        let fixed = inputs.spread.unwrap_or(inputs.args.len());
-        let mut arguments = Vec::new();
-        for &(expr, ty) in &inputs.args[..fixed] {
-            arguments.push(self.actuals(owner, expr, ty));
+        let fixed = if known.is_some() {
+            view.source_params().count() + usize::from(view.next_only())
+        } else {
+            prefix.len()
+        };
+        let args = prefix
+            .iter()
+            .map(|&(expr, ty)| self.actual(owner, expr, ty))
+            .collect();
+        let call = Call {
+            caller: owner,
+            when: self.job_of(site),
+            callee: target,
+            receiver,
+            args,
+            fixed,
+        };
+        let calls = &mut self.writes.entry(at).or_default().calls;
+        if calls.iter().any(|known| **known == call) {
+            return;
         }
-        if inputs.spread.is_none() {
-            let missing = Actual {
-                place: Place::Fresh,
-                key: Property::Any,
-                stored: Stored::Type(Ty::VOID),
-            };
-            let count = view.source_params().count() + usize::from(view.next_only());
-            arguments.resize(count.max(fixed), vec![missing]);
-        }
-        let arms = (arguments.iter().map(Vec::len))
-            .chain([receivers.len()])
-            .max()
-            .unwrap_or(1);
-        for arm in 0..arms {
-            let call = Rc::new(Call {
-                caller: owner,
-                site,
-                when: self.job_of(site),
-                callee: target,
-                receiver: receivers
-                    .get(arm)
-                    .or(receivers.last())
-                    .copied()
-                    .unwrap_or(Place::Fresh),
-                args: (arguments.iter())
-                    .filter_map(|arms| arms.get(arm).or(arms.last()).copied())
-                    .collect(),
-            });
-            let calls = &mut self.writes.entry(at).or_default().calls;
-            if !calls.contains(&call) {
-                calls.push(Rc::clone(&call));
-                let added = self.effects.link(call);
-                self.facts.mark(Fact::Writes(owner));
-                self.publish_effects(added);
-            }
-        }
+        let call = Rc::new(call);
+        calls.push(Rc::clone(&call));
+        let added = self.effects.link(call);
+        self.facts.mark(Fact::Writes(owner));
+        self.publish_effects(added);
     }
 
     pub(super) fn link_target(&mut self, at: At, target: CallTarget, inputs: &Inputs<'_>) {
@@ -256,7 +197,7 @@ impl<'h> Solver<'h, '_> {
             (),
             |solver, id| solver.link_call(at, id, inputs),
             |_, (), ()| (),
-            |solver| solver.record_write(at, Write::Reentry),
+            |solver| solver.record_write(at, None, Write::Reentry),
         );
     }
 
@@ -267,33 +208,14 @@ impl<'h> Solver<'h, '_> {
         edit: Edit,
         value: Option<(&Expr, Ty)>,
     ) {
-        let boxed = self.is_boxed(receiver);
-        for arm in self.types.alternatives(receiver).to_vec() {
-            if let Some(named) = self.types.receivers(arm) {
-                let needs = if named == arm && !boxed {
-                    Needs::of(edit, self.types)
-                } else {
-                    Needs::of_dynamic(edit, self.types)
-                };
-                self.reshape(named, needs);
-            }
-            if !boxed && let Some((_, ty)) = value {
-                self.constrain_layout(arm, edit, ty);
-            }
-        }
-        let stored = match value {
-            Some((value, ty)) => match self.supplied_parameter(owner, Some(value)) {
-                Some(position) if ty == Ty::DYNAMIC => Stored::Parameter(position),
-                _ => Stored::Type(ty),
-            },
-            None => Stored::Type(Ty::VOID),
+        let source = value.map(|(expr, ty)| (self.place_of(owner, expr), ty));
+        let root = match expr {
+            Expr::LocalGet(id) => Some(*id),
+            _ => None,
         };
-        for place in self.places(owner, Some(expr), receiver) {
-            let stored = match place {
-                Place::Object(_) if !boxed && edit.0 == Change::Value => Stored::Placed,
-                _ => stored,
-            };
-            self.record_write(at, Write::Edit(place, edit, stored));
+        let receiver = self.types.canonical(receiver);
+        for &place in Places::of(self.types, receiver, self.place_of(owner, expr)).all() {
+            self.record_write(at, root, place.edit(receiver, edit, source));
         }
     }
 
@@ -309,7 +231,6 @@ impl<'h> Solver<'h, '_> {
             kind,
             TyKind::Layout(Layout::Record(_) | Layout::Dictionary(_) | Layout::Instance { .. })
         );
-        let sequence = matches!(kind, TyKind::Layout(Layout::Array(_)));
         let position = match key {
             Named(name, _) => match perry_mir::array_index(name.as_bytes()) {
                 Some(i) => i as usize,
@@ -324,7 +245,7 @@ impl<'h> Solver<'h, '_> {
                     TyKind::Literal(name) => {
                         perry_mir::array_index(name.get(self.ctx).as_bytes()).map(|i| i as usize)
                     }
-                    _ => hir_compat::tuple_position(expr),
+                    _ => self.index.locals.tuple_position(expr),
                 };
                 match position {
                     Some(position) => position,
@@ -332,9 +253,7 @@ impl<'h> Solver<'h, '_> {
                 }
             }
         };
-        Some(if sequence {
-            Property::Element
-        } else if named {
+        Some(if named {
             Property::Field(self.types.intern_name(&position.to_string()))
         } else {
             Property::item(position)
@@ -350,7 +269,7 @@ impl<'h> Solver<'h, '_> {
         if let hir_compat::MemberKey::Computed(expr, _) = key {
             let ty = self.operand(expr);
             if ty == Ty::STRING
-                && let Some(position) = self.supplied_parameter(owner, Some(expr))
+                && let Place::Parameter(position) = self.place_of(owner, expr)
             {
                 return vec![Property::Argument(position)];
             }
@@ -407,9 +326,7 @@ impl<'h> Solver<'h, '_> {
             self.record_intrinsic(at, op.kind(), args);
         }
         match expr {
-            Expr::JsonParse(_) | Expr::JsonParseTyped { .. } | Expr::JsonParseWithReviver(..) => {
-                self.note_parsed(ty);
-            }
+            _ if hir_compat::parses_json(expr) => self.note_parsed(ty),
             Expr::ObjectAssign { target, sources } => {
                 for source in sources {
                     self.copy_properties(at, target, source, Change::Value);
@@ -432,30 +349,28 @@ impl<'h> Solver<'h, '_> {
                         if matches!(self.types.widened(self.operand(length)), Ty::NUMBER | Ty::INT32)) =>
             {
                 self.leave_holes(at, expr, ty);
-                self.outgrow_elements(at, (expr, ty), self.spelled_number(&args[0]));
+                self.check_extent(at, (expr, ty), &args[0], 0);
             }
             _ => {}
         }
     }
 
-    fn spelled_number(&self, expr: &'h Expr) -> Option<f64> {
-        let initializer = match expr {
-            Expr::LocalGet(id) => (self.index.local_idx(*id))
-                .filter(|&local| !self.index.locals.rows[local].reassigned())
-                .and_then(|local| self.heap.initializers.get(&local).copied()),
+    /// Repeated scaling can cross the dense limit even from a small initializer.
+    fn check_extent(&mut self, at: At, array: (&Expr, Ty), expr: &Expr, offset: u32) {
+        if !(self.type_may_be_array(array.1) || self.is_boxed(array.1)) {
+            return;
+        }
+        let value = match expr {
+            Expr::LocalGet(id) => self.index.locals.stable_value(*id).unwrap_or(expr),
+            _ => expr,
+        };
+        let length = match crate::engine::iteration::spelled_number(value) {
+            Some(n) if f64::from(n as u32) == n => (n as u32).checked_add(offset),
+            None if self.index.locals.scaled(value) => Some(u32::MAX),
             _ => None,
         };
-        hir_compat::spelled_number(initializer.unwrap_or(expr))
-    }
-
-    /// Compiled arrays end at the longest dense length. An array that is certain to get a longer
-    /// one is created as a dynamic array, which keeps its far elements as properties.
-    fn outgrow_elements(&mut self, at: At, array: (&Expr, Ty), length: Option<f64>) {
-        let dense = perry_mir::dense_lengths().upper as f64;
-        if length.is_some_and(|length| dense < length && length <= f64::from(u32::MAX))
-            && (self.type_may_be_array(array.1) || self.is_boxed(array.1))
-        {
-            self.edit(at, array, (Change::Descriptor, Property::Element), None);
+        if let Some(edit) = length.and_then(super::property::capacity) {
+            self.edit(at, array, edit, None);
         }
     }
 
@@ -471,11 +386,8 @@ impl<'h> Solver<'h, '_> {
         value: Option<(&Expr, Ty)>,
     ) {
         self.edit(at, target, (change, key), value);
-        let length = Property::Field(self.types.intern_name("length"));
-        if matches!(
-            change,
-            Change::Value | Change::Descriptor | Change::Accessor
-        ) && (key.overlaps(length, self.types) || key.overlaps(Property::Element, self.types))
+        let length = self.types.intern_name("length");
+        if key.may_remove_elements(self.types, change, length)
             && (self.type_may_be_array(target.1) || self.is_boxed(target.1))
         {
             let holes = (Change::Absent, Property::Element);
@@ -629,8 +541,8 @@ impl<'h> Solver<'h, '_> {
         let receiver = self.operand(object);
         let prototype = key.name() == Some("__proto__") && !self.runs_natively(owner);
         if prototype {
-            self.facts.flags.reads_prototype = true;
-            self.facts.add_source(DynamicSource::BoxedCall);
+            self.facts.observe(Observation::Prototype);
+            self.facts.observe(Observation::BoxedCall);
         }
         let value = match access {
             hir_compat::Access::Read => None,
@@ -647,17 +559,18 @@ impl<'h> Solver<'h, '_> {
         if matches!(resolution, Some(SiteResolution::DynamicMember))
             && (keys.iter()).any(|&key| self.runs_accessor(owner, receiver, key))
         {
-            self.record_write(at, Write::Reentry);
+            self.record_write(at, None, Write::Reentry);
         }
         let Some(value) = value else { return };
-        let length = match key {
+        match key {
             hir_compat::MemberKey::Computed(index, _) => {
-                self.spelled_number(index).map(|i| i + 1.0)
+                self.check_extent(at, (object, receiver), index, 1)
             }
-            hir_compat::MemberKey::Named("length", _) => self.spelled_number(value.0),
-            hir_compat::MemberKey::Named(..) => None,
-        };
-        self.outgrow_elements(at, (object, receiver), length);
+            hir_compat::MemberKey::Named("length", _) => {
+                self.check_extent(at, (object, receiver), value.0, 0)
+            }
+            _ => {}
+        }
         if matches!(resolution, Some(SiteResolution::Accessor(_))) {
             return;
         }
@@ -788,7 +701,7 @@ impl<'h> Solver<'h, '_> {
                 };
                 self.read_home(owner, home);
             }
-            Super(_) => self.record_write(at, Write::Reentry),
+            Super(_) => self.record_write(at, None, Write::Reentry),
             _ => {
                 for call in resolution.immediate_calls() {
                     self.link_target(at, call, &Inputs::unknown());

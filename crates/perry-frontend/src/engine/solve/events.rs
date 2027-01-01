@@ -1,18 +1,30 @@
 use super::{ClassId, Idx, InstanceId, LocId, TemplateId, Ty};
 use crate::engine::types::NameId;
 
-/// Dynamic values and writes that can change the protocol used by reflective reads.
+/// Observable operations that determine which runtime behaviors a program needs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum DynamicSource {
+pub(crate) enum Observation {
     CallableProperty,
     PrototypeConversion,
     DynamicIterable,
     BoxedCall,
     SparseArrays,
+    FunctionName,
+    FunctionLength,
+    Constructor,
+    Prototype,
+    ToStringTag,
+    ThrownSymbol,
+    GlobalThis,
+    DynamicWrite,
+    Descriptors,
+    IndexedCoercion,
+    DynamicObjectWrite,
+    Integrity,
 }
 
-impl DynamicSource {
+impl Observation {
     #[inline]
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
@@ -31,7 +43,7 @@ pub(super) fn conversion_key(name: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
-    Source(DynamicSource),
+    Source(Observation),
     Flag(Flag),
     Storage(LocId),
     Object(Ty),

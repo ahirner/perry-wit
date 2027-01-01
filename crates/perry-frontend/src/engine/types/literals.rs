@@ -6,19 +6,7 @@ use perry_mir::{BuiltinHome as Home, CompareKind};
 use pliron::context::Context;
 use std::collections::HashSet;
 
-pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
-    use CompareKind::*;
-    match op {
-        CompareOp::Eq => (Eq, false),
-        CompareOp::Ne => (Ne, false),
-        CompareOp::LooseEq => (Eq, true),
-        CompareOp::LooseNe => (Ne, true),
-        CompareOp::Lt => (Lt, false),
-        CompareOp::Le => (Le, false),
-        CompareOp::Gt => (Gt, false),
-        CompareOp::Ge => (Ge, false),
-    }
-}
+use crate::narrowing::comparison;
 
 impl TypeTable {
     pub(crate) fn literal_names<'c>(

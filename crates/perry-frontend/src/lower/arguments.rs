@@ -1,7 +1,7 @@
 //! Binding call arguments to a callee's parameters: fixed and rest parameters, spread tuples
 //! and spread arrays.
 use super::*;
-use crate::engine::solve::Runtime;
+use perry_input::services::Runtime;
 
 /// A dispatcher passes only live operands. An erased argument still has
 /// a source position and contributes to `arguments.length`.
@@ -25,48 +25,52 @@ pub(super) enum Operand<'s> {
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn call_spread_input(
         &mut self,
-        ctx: &mut Context,
         expr: &'s Expr,
         element: Option<TypeHandle>,
     ) -> Result<Operand<'s>> {
-        let source = self.spread_operand(ctx, expr, element)?;
-        let source = self.defined(ctx, source)?;
-        if let Some(record) = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
-            && record.deref(ctx).kind() == RecordKind::Tuple
+        let source = self.spread_operand(expr, element)?;
+        let source = self.defined(source)?;
+        if let Some(record) = perry_mir::typed::<RecordType>(self.ctx, source.get_type(self.ctx))
+            && record.deref(self.ctx).kind() == RecordKind::Tuple
         {
             return Ok(Operand::Tuple(
                 source,
-                record.deref(ctx).fields().to_diag(ctx)?.len(),
+                record.deref(self.ctx).fields().to_diag(self.ctx)?.len(),
             ));
         }
-        Ok(Operand::Items(self.spread_items(ctx, source, element)?))
+        Ok(Operand::Items(self.spread_items(source, element)?))
     }
 
-    pub(super) fn argument_object(&mut self, ctx: &mut Context, packed: Value) -> Result<Value> {
-        self.runtime_call(ctx, Runtime::ArgumentObject, &[packed])?
+    pub(super) fn argument_object(&mut self, packed: Value) -> Result<Value> {
+        self.runtime_call(Runtime::ArgumentObject, &[packed])?
             .ok_or_else(|| internal!("missing arguments object"))
     }
 
     pub(super) fn bind_arguments(
         &mut self,
-        ctx: &mut Context,
         signature: &'s Signature<'s>,
         reserved: usize,
         implicit: impl Iterator<Item = (usize, Value)>,
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
         mut forwarded: Option<Forwarded>,
     ) -> Result<Vec<Value>> {
-        let program::CallParameters {
+        let signature::CallParameters {
             fixed,
             rest,
             arguments,
             class_environment,
         } = signature.parameters();
         let argc = matches!(arguments, Some(ArgumentsUse::Count(_)));
-        let record = matches!(arguments, Some(ArgumentsUse::Object(_)))
-            .then(|| self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), vec![]), ctx));
+        let record = matches!(arguments, Some(ArgumentsUse::Object(_))).then(|| {
+            self.mir.emit_value(
+                ArrayNewOp::new(self.ctx, JsonType::get(self.ctx).into(), vec![]),
+                self.ctx,
+            )
+        });
         let rest = rest
-            .map(|p| Self::rest_element_type(ctx, p.binding.carrier).map(|element| (p, element)))
+            .map(|p| {
+                Self::rest_element_type(self.ctx, p.binding.carrier).map(|element| (p, element))
+            })
             .transpose()?;
         let mut values = Vec::with_capacity(signature.params.len());
         let mut fixed = fixed.iter().skip(reserved).peekable();
@@ -75,10 +79,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut variable_count = None;
         let mut implicit = implicit.fuse();
         while let Some(&param) = fixed.peek()
-            && !matches!(param.origin, program::Parameter::Source(_))
+            && !matches!(param.origin, signature::Parameter::Source(_))
             && let Some((_, value)) = implicit.next()
         {
-            values.push(self.fit(ctx, value, param.binding.carrier)?);
+            values.push(self.fit(value, param.binding.carrier)?);
             fixed.next();
         }
         let callee_name = self
@@ -98,7 +102,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Operand::Value(value)
             } else if let Some((expr, spread)) = args.next() {
                 if spread {
-                    self.call_spread_input(ctx, expr, hint)?
+                    self.call_spread_input(expr, hint)?
                 } else {
                     Operand::Expr(expr)
                 }
@@ -108,7 +112,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let Some(source) = tail.spread else {
                     break;
                 };
-                Operand::Items(self.spread_items(ctx, source, hint)?)
+                Operand::Items(self.spread_items(source, hint)?)
             } else {
                 break;
             };
@@ -119,13 +123,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let source = if fixed.len() > 0 && args.peek().is_some() {
                         let element = rest
                             .map(|(_, element)| element)
-                            .unwrap_or_else(|| JsonType::get(ctx).into());
-                        let packed = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
-                        let head = self.array_of(ctx, source, element)?;
-                        self.emit(perry_mir::ArrayExtendOp::new(ctx, packed, head), ctx);
+                            .unwrap_or_else(|| JsonType::get(self.ctx).into());
+                        let packed = self
+                            .mir
+                            .emit_value(ArrayNewOp::new(self.ctx, element, vec![]), self.ctx);
+                        let head = self.array_of(source, element)?;
+                        self.mir.emit(
+                            perry_mir::ArrayExtendOp::new(self.ctx, packed, head),
+                            self.ctx,
+                        );
                         for arg in args.by_ref() {
-                            self.array_argument(ctx, element, arg)?
-                                .append_to(self, ctx, packed);
+                            self.array_argument(element, arg)?.append_to(
+                                &mut self.mir,
+                                self.ctx,
+                                packed,
+                            );
                         }
                         packed
                     } else {
@@ -138,23 +150,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                             .position
                             .checked_sub(argument_index)
                             .ok_or_else(|| internal!("a parameter before its argument"))?;
-                        let index = self.number(ctx, offset as f64);
-                        let read = ArrayGetOp::new(ctx, source, index).to_diag(ctx)?;
-                        let item = self.emit_value(read, ctx);
-                        values.push(self.fit(ctx, item, param.binding.carrier).map_err(
-                            |error| {
-                                error.with_note(format!(
-                                    "in argument {} of '{callee_name}'",
-                                    param.position + 1
-                                ))
-                            },
-                        )?);
+                        let index = self.mir.number(self.ctx, offset as f64);
+                        let read = ArrayGetOp::new(self.ctx, source, index).to_diag(self.ctx)?;
+                        let item = self.mir.emit_value(read, self.ctx);
+                        values.push(self.fit(item, param.binding.carrier).map_err(|error| {
+                            error.with_note(format!(
+                                "in argument {} of '{callee_name}'",
+                                param.position + 1
+                            ))
+                        })?);
                     }
                     if let Some((rest, element)) = rest {
                         let array = *rest_array.get_or_insert_with(|| {
-                            self.emit_value(
-                                ArrayNewOp::new(ctx, element, std::mem::take(&mut rest_values)),
-                                ctx,
+                            self.mir.emit_value(
+                                ArrayNewOp::new(
+                                    self.ctx,
+                                    element,
+                                    std::mem::take(&mut rest_values),
+                                ),
+                                self.ctx,
                             )
                         });
                         // The elements the fixed parameters took.
@@ -162,22 +176,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let tail = if skipped == 0 {
                             source
                         } else {
-                            let len = self.array_length(ctx, source);
-                            let start = self.number(ctx, skipped as f64);
-                            let start = self.intrinsic(ctx, Intrinsic::MathMin, vec![start, len]);
-                            self.slice_between(ctx, source, start, len, Some(element))?
+                            let len = self.mir.array_length(self.ctx, source);
+                            let start = self.mir.number(self.ctx, skipped as f64);
+                            let start = self.intrinsic(Intrinsic::MathMin, vec![start, len]);
+                            self.slice_between(source, start, len, Some(element))?
                         };
-                        let tail = self.array_of(ctx, tail, element)?;
-                        self.emit(perry_mir::ArrayExtendOp::new(ctx, array, tail), ctx);
+                        let tail = self.array_of(tail, element)?;
+                        self.mir.emit(
+                            perry_mir::ArrayExtendOp::new(self.ctx, array, tail),
+                            self.ctx,
+                        );
                     }
                     if let Some(array) = record {
-                        let items = self.array_of(ctx, source, JsonType::get(ctx).into())?;
-                        self.emit(perry_mir::ArrayExtendOp::new(ctx, array, items), ctx);
+                        let items = self.array_of(source, JsonType::get(self.ctx).into())?;
+                        self.mir.emit(
+                            perry_mir::ArrayExtendOp::new(self.ctx, array, items),
+                            self.ctx,
+                        );
                     }
                     if argc {
-                        let len = self.array_length(ctx, source);
+                        let len = self.mir.array_length(self.ctx, source);
                         variable_count = Some(match variable_count {
-                            Some(prior) => self.binary(ctx, BinaryKind::Add, prior, len),
+                            Some(prior) => self.mir.binary(self.ctx, BinaryKind::Add, prior, len),
                             None => len,
                         });
                     }
@@ -196,35 +216,36 @@ impl<'s> FunctionBuilder<'s, '_> {
                         .is_none_or(|next| index < next.position)
                 {
                     if let Operand::Expr(expr) = operand {
-                        self.discard_function_operand(ctx, expr)?;
+                        self.discard_function_operand(expr)?;
                     }
                     continue;
                 }
                 let hint = param.map_or(rest.map(|(_, element)| element), |p| {
-                    (!p.binding.carrier.deref(ctx).is::<NeverType>()).then_some(p.binding.carrier)
+                    (!p.binding.carrier.deref(self.ctx).is::<NeverType>())
+                        .then_some(p.binding.carrier)
                 });
                 let value = match operand {
-                    Operand::Tuple(source, _) => {
-                        self.record_field(ctx, source, &format!("_{field}"))?
-                    }
-                    Operand::Expr(expr) => self.expression_with(ctx, expr, hint)?,
+                    Operand::Tuple(source, _) => self.record_field(source, &format!("_{field}"))?,
+                    Operand::Expr(expr) => self.expression_with(expr, hint)?,
                     Operand::Value(value) => value,
                     Operand::Items(_) => bail_internal!("spread elements bound one by one"),
                 };
                 if let Some(array) = record {
-                    let item = self.box_json(ctx, value)?;
-                    self.emit(ArrayPushOp::new(ctx, array, item), ctx);
+                    let item = self.box_json(value)?;
+                    self.mir
+                        .emit(ArrayPushOp::new(self.ctx, array, item), self.ctx);
                 }
                 let note = |error: Diagnostic| {
                     error.with_note(format!("in argument {} of '{callee_name}'", index + 1))
                 };
                 if let Some(param) = fixed.next() {
-                    values.push(self.fit(ctx, value, param.binding.carrier).map_err(note)?);
+                    values.push(self.fit(value, param.binding.carrier).map_err(note)?);
                 } else if let Some((_, element)) = rest {
-                    let value = self.fit(ctx, value, element).map_err(note)?;
+                    let value = self.fit(value, element).map_err(note)?;
                     match rest_array {
                         Some(array) => {
-                            self.emit(ArrayPushOp::new(ctx, array, value), ctx);
+                            self.mir
+                                .emit(ArrayPushOp::new(self.ctx, array, value), self.ctx);
                         }
                         None => rest_values.push(value),
                     }
@@ -233,28 +254,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         for param in fixed {
             let position = param.position + 1;
-            values.push(self.missing_argument(ctx, param).map_err(|error| {
+            values.push(self.missing_argument(param).map_err(|error| {
                 error.with_note(format!("in argument {position} of '{callee_name}'"))
             })?);
         }
         if let Some((rest, element)) = rest {
             let array = rest_array.unwrap_or_else(|| {
-                self.emit_value(ArrayNewOp::new(ctx, element, rest_values), ctx)
+                self.mir
+                    .emit_value(ArrayNewOp::new(self.ctx, element, rest_values), self.ctx)
             });
-            values.push(self.fit(ctx, array, rest.binding.carrier)?);
+            values.push(self.fit(array, rest.binding.carrier)?);
         }
         if argc {
-            let fixed = self.number(ctx, known_count as f64);
+            let fixed = self.mir.number(self.ctx, known_count as f64);
             values.push(match variable_count {
-                Some(extra) => self.binary(ctx, BinaryKind::Add, fixed, extra),
+                Some(extra) => self.mir.binary(self.ctx, BinaryKind::Add, fixed, extra),
                 None => fixed,
             });
         }
         if let Some(packed) = record {
-            values.push(self.argument_object(ctx, packed)?);
+            values.push(self.argument_object(packed)?);
         }
         if let Some(id) = class_environment {
-            values.push(self.shared_class_environment(ctx, id.0)?);
+            values.push(self.shared_class_environment(id.0)?);
         }
         Ok(values)
     }
@@ -273,14 +295,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(array.deref(ctx).element())
     }
 
-    fn missing_argument(
-        &mut self,
-        ctx: &mut Context,
-        param: &program::ParamSig<'s>,
-    ) -> Result<Value> {
+    fn missing_argument(&mut self, param: &signature::ParamSig<'s>) -> Result<Value> {
         let carrier = param.binding.carrier;
-        if admits_undefined(ctx, carrier) || carrier.deref(ctx).is::<JsonType>() {
-            return self.absent_literal(ctx, Absent::Undefined, Some(carrier));
+        if admits_undefined(self.ctx, carrier) || carrier.deref(self.ctx).is::<JsonType>() {
+            return self.absent_literal(Absent::Undefined, Some(carrier));
         }
         bail_diag!(codes::TYPE_MISMATCH, "missing required argument")
     }

@@ -29,7 +29,7 @@ impl Shapes<'_, Preparing<'_>> {
 impl Shapes<'_> {
     pub(in crate::lower) fn function_result(
         &self,
-        function: &crate::source::InstanceFunction<'_>,
+        function: &crate::engine::program::InstanceFunction<'_>,
     ) -> Result<Option<BindingType>> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {
@@ -161,14 +161,17 @@ impl Shapes<'_, Preparing<'_>> {
                 ArrayType::get(ctx, self.project_type(ctx, elem, visiting)?.carrier).into()
             }
             TyKind::Layout(Layout::Promise(inner, _)) => promise(self, inner, visiting)?,
-            TyKind::Layout(Layout::Tuple(span)) => {
+            TyKind::Layout(layout @ (Layout::Tuple(span) | Layout::Sequence(span, _))) => {
+                let kind = match layout {
+                    Layout::Sequence(_, length) => RecordKind::Sequence(length),
+                    _ => RecordKind::Tuple,
+                };
                 let elements = self.types.source.ty_slice(span).to_vec();
                 let fields = elements
                     .into_iter()
                     .map(|elem| Ok(self.project_type(ctx, elem, visiting)?.expected_type(ctx)))
                     .collect::<Result<Vec<_>>>()?;
-                self.positional_record(ctx, RecordKind::Tuple, fields)?
-                    .into()
+                self.positional_record(ctx, kind, fields)?.into()
             }
             TyKind::Layout(Layout::Record(props)) => {
                 let props = self.types.source.carrier(ty).unwrap_or(props);
@@ -180,6 +183,22 @@ impl Shapes<'_, Preparing<'_>> {
             TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
             TyKind::Layout(Layout::Collection { class, slots }) => {
                 self.collection_carrier(ctx, class, slots, visiting)?
+            }
+            TyKind::JsonLiteral(name) => perry_mir::JsonLiteralType::get(
+                ctx,
+                pliron::builtin::attributes::StringAttr::from(name.get(ctx).as_str()),
+            )
+            .into(),
+            TyKind::JsonChoice(span) => {
+                let arms = self.types.source.ty_slice(span).to_vec();
+                let members = arms
+                    .into_iter()
+                    .map(|arm| match self.types.source.layout(arm) {
+                        Some(Layout::Dictionary(item)) => dict(self, item, visiting),
+                        _ => Ok(self.project_type(ctx, arm, visiting)?.expected_type(ctx)),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                perry_mir::JsonChoiceType::get(ctx, members).into()
             }
             TyKind::Union(span) => {
                 let members = self.types.source.ty_slice(span).to_vec();

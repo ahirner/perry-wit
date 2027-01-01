@@ -1,4 +1,5 @@
 //! Reachable MIR functions and their signatures.
+
 use crate::Exports;
 use perry_mir::is_exported;
 use pliron::{

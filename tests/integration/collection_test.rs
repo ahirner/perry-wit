@@ -3,6 +3,81 @@ use crate::node_oracle::assert_numbers;
 use anyhow::Context;
 
 #[test]
+fn structured_clone_shares_storage_only_within_the_copy() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run(flag: number): number {
+    const source: {x: number} | Date = flag ? {x: 1} : new Date(0);
+    if (source instanceof Date) return 0;
+    const copy = structuredClone(source);
+    copy.x = 7;
+    return source.x;
+}
+
+export function shared(): number {
+    const leaf = {x: 1};
+    const copy = structuredClone({a: leaf, b: leaf});
+    copy.a.x = 7;
+    return leaf.x * 10 + copy.b.x;
+}
+
+export function views(): number {
+    const buffer = new ArrayBuffer(16);
+    const words = new Uint16Array(buffer, 4, 2);
+    const view = new DataView(buffer, 4, 4);
+    words[0] = 23;
+    const direct = structuredClone(words);
+    const copy = structuredClone({buffer, words, view});
+    if (copy.buffer === buffer || copy.buffer !== copy.words.buffer || copy.buffer !== copy.view.buffer) return 1;
+    if (direct.byteOffset !== 4 || direct.buffer.byteLength !== 16 || direct.length !== 2) return 2;
+    if (copy.words.byteOffset !== 4 || copy.view.byteOffset !== 4 || copy.view.byteLength !== 4) return 3;
+    copy.words[0] = 7;
+    return words[0] === 23 && direct[0] === 23 && copy.view.getUint16(0, true) === 7 ? 0 : 4;
+}
+
+export function builtins(): number {
+    const cause = {n: 5};
+    const error: any = new TypeError("x", {cause});
+    error.code = 7;
+    Object.defineProperty(error, "stack", { get() { return "original"; } });
+    const copy = structuredClone({error, cause, pattern: /a/g});
+    if (copy.error.cause !== copy.cause || copy.cause === cause || "code" in copy.error) return -1;
+    if (!(copy.error instanceof TypeError) || Object.hasOwn(copy.error, "name")) return -2;
+    if (Object.keys(copy.error).length !== 0 || copy.error.stack !== "original") return -3;
+    copy.pattern.test("ba");
+    return copy.pattern.lastIndex;
+}
+
+export function transfer(): number {
+    const buffer = new ArrayBuffer(4);
+    const bytes = new Uint8Array(buffer);
+    bytes[0] = 9;
+    try { structuredClone({bad: Symbol()}, {transfer: [buffer]}); }
+    catch (e: any) { if (e.name !== "DataCloneError" || buffer.byteLength !== 4) return -1; }
+    const copy = structuredClone({buffer, bytes}, {transfer: [buffer]});
+    if (buffer.byteLength !== 0 || bytes.length !== 0) return -2;
+    return copy.buffer === copy.bytes.buffer ? copy.bytes[0] : -3;
+}
+
+export function invalid(): number {
+    try { structuredClone({x: Symbol()}); }
+    catch (e: any) { return e.name === "DataCloneError" ? 1 : 0; }
+    return -1;
+}
+"#,
+        &[
+            ("run", &[1.], 1.),
+            ("run", &[0.], 0.),
+            ("shared", &[], 17.),
+            ("views", &[], 0.),
+            ("builtins", &[], 2.),
+            ("transfer", &[], 9.),
+            ("invalid", &[], 1.),
+        ],
+    )
+}
+
+#[test]
 fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow::Result<()> {
     assert_numbers(
         include_str!("../fixtures/observations/delegation.ts"),
@@ -1058,6 +1133,14 @@ fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
             delete values[1];
             return values.slice().concat([]);
         }
+        export function spliced() {
+            const values = sparse();
+            const copy = values.toSpliced(-1, 1, 4, 5);
+            if (1 in values || values.length !== 3 || values[2] !== 2) return -1;
+            if (!(1 in copy) || copy[1] !== undefined || copy.join() !== "3,,4,5") return 2;
+            if (copy.toSpliced().length !== 4 || copy.toSpliced(1, undefined).length !== 4) return -2;
+            return copy.toSpliced(1).length;
+        }
         export function sorted() {
             const values = sparse();
             if (!new Set(values).has(undefined)) return 1;
@@ -1067,7 +1150,7 @@ fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
             if (copy[0] !== 2 || copy[1] !== 3 || !(2 in copy) || copy[2] !== undefined) return 3;
             return 0;
         }"#,
-        &[("sorted", &[], 0.0)],
+        &[("sorted", &[], 0.0), ("spliced", &[], 1.0)],
     )?;
     assert_numbers(
         r#"
@@ -1245,6 +1328,32 @@ export function references() {
 }
 
 #[test]
+fn large_indices_use_sparse_storage() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        const last = Number("4294967294");
+        export function run(): number {
+            const values = [1];
+            values[last] = 9;
+            return values[last] === 9 && !(1 in values) ? values.length : 0;
+        }
+        export function growing(): number {
+            const values: number[] = [];
+            let k = 1;
+            for (let i = 0; i < 32; i++) {
+                k *= 2;
+                values[k - 2] = k;
+            }
+            return values[k - 2];
+        }"#,
+        &[
+            ("run", &[], 4_294_967_295.),
+            ("growing", &[], 4_294_967_296.),
+        ],
+    )
+}
+
+#[test]
 fn indexed_deletion_preserves_length_and_write_bounds() {
     let source = r#"
 type Values=number[];
@@ -1350,6 +1459,24 @@ export function rejected(): number {{
 
 #[test]
 fn every_write_to_a_tuple_reaches_its_typed_view() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function run(i: number) {
+            const pair: [string | null, number] = ["abc", 1];
+            function replace(k: number) { (pair as any)[k] = 3; }
+            const n = pair[0] !== null ? pair[0].length : 0;
+            replace(i);
+            return n * 10 + Number(pair[i]);
+        }
+        export function rows() {
+            const pairs: [string | null, number][] = [["abc", 2], [null, 3]];
+            for (const pair of pairs) pair[1] *= 2;
+            let total = 0;
+            for (const p of pairs) total += p[0] !== null ? p[0].length * p[1] : p[1];
+            return total;
+        }"#,
+        &[("run", &[0.], 33.), ("run", &[1.], 33.), ("rows", &[], 18.)],
+    )?;
     for view in ["pair.slots", "hidden(pair).slots"] {
         for (edit, expected) in [
             ("slots.push(5)", 313.0),

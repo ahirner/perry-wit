@@ -16,14 +16,16 @@ impl Ty {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), (out == Ty::BOTTOM) == (ty == Ty::BOTTOM), out != Ty::BOTTOM ==> forall |v: Content| lacking(states, v) ==> #[trigger] admits(out, v)))]
-pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) -> Ty {
-    match states {
-        None => ty,
-        _ if ty == Ty::BOTTOM => ty,
-        Some(Absence::Undefined) => t.union(&[ty, Ty::VOID]),
-        Some(Absence::Null) => t.union(&[ty, Ty::NULL]),
-        Some(Absence::Both) => t.union(&[ty, Ty::VOID, Ty::NULL]),
+impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), (out == Ty::BOTTOM) == (ty == Ty::BOTTOM), out != Ty::BOTTOM ==> forall |v: Content| lacking(states, v) ==> #[trigger] admits(out, v)))]
+    pub(super) fn add_absences(&mut self, ty: Ty, states: Option<Absence>) -> Ty {
+        match states {
+            None => ty,
+            _ if ty == Ty::BOTTOM => ty,
+            Some(Absence::Undefined) => self.union(&[ty, Ty::VOID]),
+            Some(Absence::Null) => self.union(&[ty, Ty::NULL]),
+            Some(Absence::Both) => self.union(&[ty, Ty::VOID, Ty::NULL]),
+        }
     }
 }
 
@@ -44,36 +46,32 @@ impl TypeTable {
         if held == Ty::BOTTOM {
             Ty::VOID
         } else {
-            with_absences(self, held, Some(Absence::Undefined))
+            self.add_absences(held, Some(Absence::Undefined))
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], Absence::Both, seq![out.0], out.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures partitions(ty, Absence::Both, out.0, out.1)))]
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> ty != Ty::BOTTOM && forall |v: Content| lacking(Some(states), v) ==> !#[trigger] admits(ty, v)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> self.look(ty).scalar() is None, !out ==> ty != Ty::BOTTOM && forall |v: Content| lacking(Some(states), v) ==> !#[trigger] admits(ty, v)))]
     pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && lacking(Some(states), v) ==> !#[trigger] fits(alternatives(self.now(ty))[i], v), it.index@ > 0 ==> ty != Ty::BOTTOM))]
-        for &member in self.alternatives(ty) {
-            let hides_absence = matches!(
-                self.kind(member),
-                TyKind::Dynamic
-                    | TyKind::Open
-                    | TyKind::Bottom
-                    | TyKind::Caught(_)
-                    | TyKind::BoxedReason
-                    | TyKind::WitCarrier(_)
-            );
-            if hides_absence || member.absence_in(states).is_some() {
+        let members = self.alternatives(ty);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && lacking(Some(states), v) ==> !#[trigger] fits(members@[i], v)))]
+        for &member in members {
+            let kind = self.kind(member);
+            if kind.unnamed()
+                || matches!(kind, TyKind::Bottom | TyKind::WitCarrier(_))
+                || member.absence_in(states).is_some()
+            {
                 return true;
             }
         }
-        false
+        ty == Ty::BOTTOM
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], excluded, seq![out.0], out.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures partitions(ty, excluded, out.0, out.1)))]
     pub(super) fn partition_absences(
         &mut self,
         ty: Ty,
@@ -90,7 +88,7 @@ impl TypeTable {
             }
         }
         let present = if removed.is_some() {
-            unions::intern(self, &kept)
+            self.intern_union(&kept)
         } else {
             ty
         };

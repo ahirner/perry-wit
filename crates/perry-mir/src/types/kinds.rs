@@ -10,7 +10,7 @@ use pliron::{
 
 macro_rules! value_types {
     (
-        opaque { $($(#[$doc:meta])* $variant:ident $($label:literal)? => $ty:ident($name:literal, [$($home:ident),*]) $(=> $descriptor:ident)?;)* }
+        opaque { $($(#[$doc:meta])* $variant:ident $($label:literal)? => $ty:ident($name:literal, [$($home:ident),*]) $(=> $descriptor:ident)? $([$($ops:tt)*])?;)* }
         internal { $($(#[$internal_doc:meta])* $internal:ident => $internal_name:literal;)* }
         structural { $($family:ident $description:literal => $structure:ident;)* }
     ) => {
@@ -31,6 +31,7 @@ macro_rules! value_types {
             pub fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
                 let ty = ty.deref(ctx);
                 if ty.is::<FP64Type>() { return Some(Self::Number); }
+                if ty.is::<crate::JsonLiteralType>() { return Some(Self::String); }
                 if let Some(integer) = ty.downcast_ref::<IntegerType>() {
                     return match integer.width() {
                         1 => Some(Self::Boolean),
@@ -105,5 +106,6 @@ macro_rules! value_types {
 }
 
 mod catalog;
-pub use catalog::ValueKind;
+pub(crate) use catalog::catalog as type_catalog;
+pub use catalog::{CloneMethod, ValueKind, ViewKind};
 catalog::catalog!(value_types);

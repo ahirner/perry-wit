@@ -37,6 +37,15 @@ enum Usage {
 }
 
 impl JsonSchema {
+    /// A declared 64-bit integer reads a number token but becomes a live BigInt.
+    pub fn input_head(ctx: &Context, member: TypeHandle) -> Option<u32> {
+        if crate::integer_domain(ctx, member).is_some() {
+            Some(perry_abi::layout::descriptor::NUMBER_HEAD)
+        } else {
+            crate::member_head(ctx, member)
+        }
+    }
+
     pub fn supports_descriptor(ctx: &Context, root: TypeHandle) -> bool {
         Self::supports_input(ctx, root, Usage::Graph)
     }
@@ -63,16 +72,7 @@ impl JsonSchema {
             Some(Self::Boolean) => d::BOOLEAN,
             Some(Self::Number) => d::NUMBER,
             Some(Self::Empty) => d::JSON_NEVER,
-            Some(Self::Integer(domain)) => {
-                return Some((
-                    if domain.signed() {
-                        d::SIGNED_INT
-                    } else {
-                        d::UNSIGNED_INT
-                    },
-                    domain.bits(),
-                ));
-            }
+            Some(Self::Integer(domain)) => return Some(d::integer(domain)),
             _ if ty.deref(ctx).is::<crate::PromiseType>() => {
                 crate::BuiltinHome::PromisePrototype.descriptor()
             }
@@ -82,45 +82,38 @@ impl JsonSchema {
     }
 
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {
+        let cursor = usage == Usage::Cursor;
         crate::nested_types(ctx, [root]).all(|ty| {
-            if usage == Usage::Graph
-                && crate::typed::<RecordType>(ctx, ty).is_some_and(|r| {
-                    matches!(
-                        r.deref(ctx).kind(),
-                        RecordKind::Iterable(_) | RecordKind::Callable
-                    )
-                })
-            {
-                return true;
+            let t = ty.deref(ctx);
+            if let Some(record) = t.downcast_ref::<RecordType>() {
+                return match (usage, record.kind()) {
+                    (Usage::Graph, RecordKind::Iterable(_) | RecordKind::Callable) => true,
+                    (Usage::Cursor, RecordKind::Sequence(bounds)) => record
+                        .fields()
+                        .is_ok_and(|fields| bounds.streaming(fields.len())),
+                    (
+                        Usage::Cursor,
+                        RecordKind::DictionaryEntry
+                        | RecordKind::Iterable(_)
+                        | RecordKind::Callable,
+                    ) => false,
+                    _ => record.fields().is_ok(),
+                };
             }
-            let schema = if usage == Usage::Box {
-                crate::typed::<RecordType>(ctx, ty)
-                    .map(Self::Record)
-                    .or_else(|| Self::of(ctx, ty))
-            } else {
-                Self::of(ctx, ty)
-            };
-            match schema {
-                Some(
-                    Self::Number
-                    | Self::Boolean
-                    | Self::String
-                    | Self::Array(_)
-                    | Self::Optional(_),
-                ) => true,
-                Some(Self::Value) => true,
-                Some(Self::Empty) => usage != Usage::Cursor,
+            if let Some(choice) = t.downcast_ref::<crate::JsonChoiceType>() {
+                let mut heads = std::collections::HashSet::new();
+                return usage == Usage::Graph
+                    || cursor
+                        && choice
+                            .members
+                            .iter()
+                            .all(|&m| Self::input_head(ctx, m).is_some_and(|h| heads.insert(h)));
+            }
+            match Self::of(ctx, ty) {
+                Some(Self::Empty | Self::Dictionary { .. }) => !cursor,
                 Some(Self::Integer(domain)) => usage == Usage::Box || domain.bits() == 64,
-                Some(Self::Dictionary { .. }) => usage != Usage::Cursor,
-                Some(Self::Record(record)) => {
-                    let record = record.deref(ctx);
-                    record.fields().is_ok()
-                        && (usage != Usage::Cursor
-                            || matches!(record.kind(), RecordKind::Object | RecordKind::Tuple))
-                }
-                Some(Self::ValueUnion(_) | Self::Variant(_)) => true,
-                None if usage == Usage::Cursor => false,
-                None => Self::scalar_descriptor(ctx, ty).is_some(),
+                Some(_) => true,
+                None => !cursor && Self::scalar_descriptor(ctx, ty).is_some(),
             }
         })
     }
@@ -138,7 +131,7 @@ impl JsonSchema {
             Self::Boolean
         } else if let Some(domain) = crate::integer_domain(ctx, ty) {
             Self::Integer(domain)
-        } else if definition.is::<StringType>() {
+        } else if definition.is::<StringType>() || definition.is::<crate::JsonLiteralType>() {
             Self::String
         } else if let Some(optional) = definition.downcast_ref::<OptionalType>() {
             Self::Optional(optional.value())
@@ -161,6 +154,11 @@ impl JsonSchema {
         } else {
             Self::Variant(crate::typed::<VariantType>(ctx, ty)?)
         })
+    }
+
+    pub fn has_wide_integers(ctx: &Context, root: TypeHandle) -> bool {
+        crate::nested_types(ctx, [root])
+            .any(|ty| crate::integer_domain(ctx, ty).is_some_and(|i| i.bits() == 64))
     }
 
     /// Whether every reachable type can be built directly from the JSON lexer.

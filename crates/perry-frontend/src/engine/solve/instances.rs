@@ -74,7 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
         let settle = view.kind.resolve_site().and_then(|site| {
-            let ty = *self.index.expressions.settled.get(&site)?;
+            let ty = self.index.expressions.promise_argument(site)?;
             let ty = self.written(capture_owner.instance()?, ty);
             Some(self.types.dynamic_any(ty))
         });
@@ -92,7 +92,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let receiver = if view.captures_this {
-            capture_owner.receiver(&self.instances)
+            captured_receiver(capture_owner, &self.instances)
         } else if let Some(Receiver::Object(ty)) = receiver
             && runtime
         {
@@ -177,7 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(declared) = self.annotated_argument(declared, value, inferred) {
                     return declared;
                 }
-                let flags = index.locals.rows[local].flags;
+                let flags = index.local(local).flags;
                 if wide != value && flags.contains(LocalFlags::SWITCH_PARAMETER) {
                     value
                 } else if !inferred
@@ -277,8 +277,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         bump_count(&mut self.template_counts, template);
 
-        let activation_slots = self.index.activation_slots(template);
-        let mut local_slots = Vec::with_capacity(activation_slots);
+        let activation = self.facts.activate(self.index.activation_slots(template));
         for (p_idx, param) in view.params.iter().enumerate() {
             let local = self.index.param_local(param)?;
             let declared = self.declared_in(&type_bindings, local);
@@ -320,7 +319,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let incoming = supplied.unwrap_or(Ty::VOID);
-                let incoming = if self.index.locals.rows[local].reassigned() {
+                let incoming = if self.index.local(local).reassigned() {
                     self.types.widened(incoming)
                 } else {
                     incoming
@@ -349,12 +348,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.realize(Ty::BOTTOM, bound_ty)
             };
             self.annotate_lists(declared, bound_ty);
-            local_slots.push(bound_ty);
+            let address = self.index.local(local).address;
+            if !self
+                .facts
+                .bind(activation, template, p_idx, address, bound_ty)
+            {
+                return Err(perry_wit_diagnostics::internal!(
+                    "invalid slot for parameter {}",
+                    param.name
+                ));
+            }
             if let Some(cloc) = self.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);
             }
         }
-        local_slots.resize(activation_slots, Ty::BOTTOM);
 
         let explicit_return = if invocation.boxed() && !view.is_async {
             Some(Ty::DYNAMIC)
@@ -399,7 +406,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
-        let activation = self.facts.alloc_locations(local_slots.into_iter());
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),

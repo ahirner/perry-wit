@@ -1,7 +1,5 @@
 //! Structured source control flow expressed as ordinary typed MIR blocks.
 use super::*;
-use crate::engine::solve::IteratorTargets;
-use crate::lower::collections::LiveCursor;
 
 mod traversal;
 pub(super) use traversal::{ArrayOutput, Holes, Input, Span};
@@ -14,39 +12,6 @@ pub(super) enum LoopCondition<'s> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RuntimeIterator {
-    state: Value,
-    targets: IteratorTargets,
-}
-
-impl RuntimeIterator {
-    pub(super) fn close(
-        self,
-        builder: &mut FunctionBuilder<'_, '_>,
-        ctx: &mut Context,
-        abrupt: bool,
-    ) -> Result<()> {
-        let abrupt = builder.boolean(ctx, abrupt);
-        builder.call_instance(ctx, self.targets.close, &[self.state, abrupt])?;
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum DynamicInput {
-    Runtime(RuntimeIterator),
-    Cursor {
-        cursor: LiveCursor,
-        output: Value,
-    },
-    Native {
-        source: Value,
-        output: Value,
-        bound: Value,
-    },
-}
-
-#[derive(Clone, Copy)]
 pub(super) enum LoopBound {
     Dynamic(DynamicInput),
     Fixed(Value),
@@ -56,28 +21,28 @@ pub(super) enum LoopBound {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn close_iterator(&mut self, iterator: RuntimeIterator, abrupt: bool) -> Result<()> {
+        let abrupt = self.mir.boolean(self.ctx, abrupt);
+        self.call_instance(iterator.targets.close, &[iterator.state, abrupt])?;
+        Ok(())
+    }
+
     /// The position after `position` in a dynamic iterable, `Infinity` once it is done.
-    pub(super) fn dynamic_step(
-        &mut self,
-        ctx: &mut Context,
-        input: DynamicInput,
-        position: Value,
-    ) -> Result<Value> {
+    pub(super) fn dynamic_step(&mut self, input: DynamicInput, position: Value) -> Result<Value> {
         match input {
             DynamicInput::Runtime(iterator) => {
                 let next = self
-                    .call_instance(ctx, iterator.targets.step, &[iterator.state, position])?
+                    .call_instance(iterator.targets.step, &[iterator.state, position])?
                     .ok_or_else(|| internal!("stepIterator returned no position"))?;
-                self.fit(ctx, next, position.get_type(ctx))
+                self.fit(next, position.get_type(self.ctx))
             }
             DynamicInput::Cursor { cursor, output } => self.find_item(
-                ctx,
-                Input::Cursor(cursor, Some(JsonType::get(ctx).into())),
-                |b, ctx| Ok(b.number(ctx, f64::INFINITY)),
-                |b, ctx, _, _| Ok(b.boolean(ctx, true)),
-                |b, ctx, item, index| {
-                    let item = b.box_json(ctx, item)?;
-                    b.store(ctx, output, item);
+                Input::Cursor(cursor, Some(JsonType::get(self.ctx).into())),
+                |b| Ok(b.mir.number(b.ctx, f64::INFINITY)),
+                |b, _, _| Ok(b.mir.boolean(b.ctx, true)),
+                |b, item, index| {
+                    let item = b.box_json(item)?;
+                    b.mir.store(b.ctx, output, item);
                     Ok(index)
                 },
             ),
@@ -87,38 +52,26 @@ impl<'s> FunctionBuilder<'s, '_> {
                 bound,
             } => {
                 let operands = vec![source, position, output, bound];
-                Ok(self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands))
+                Ok(self.intrinsic(Intrinsic::JsonIteratorNext, operands))
             }
         }
     }
 
-    pub(super) fn dynamic_value(
-        &mut self,
-        ctx: &mut Context,
-        input: DynamicInput,
-    ) -> Result<Value> {
+    pub(super) fn dynamic_value(&mut self, input: DynamicInput) -> Result<Value> {
         match input {
             DynamicInput::Runtime(iterator) => self
-                .call_instance(ctx, iterator.targets.value, &[iterator.state])?
+                .call_instance(iterator.targets.value, &[iterator.state])?
                 .ok_or_else(|| internal!("iteratorValue returned no value")),
-            DynamicInput::Cursor { output, .. } => self.load(ctx, output),
+            DynamicInput::Cursor { output, .. } => self.mir.load(self.ctx, output),
             DynamicInput::Native { output, .. } => {
-                let zero = self.number(ctx, 0.0);
-                self.element_at(ctx, output, zero)
+                let zero = self.mir.number(self.ctx, 0.0);
+                self.element_at(output, zero)
             }
         }
     }
 
-    pub(super) fn enter_case(&mut self, ctx: &mut Context, test: Value) -> Ptr<BasicBlock> {
-        let matched = self.new_block(ctx, "case");
-        let next = self.new_block(ctx, "next");
-        self.branch(ctx, test, matched, next);
-        self.switch_to(matched);
-        next
-    }
-
-    pub(super) fn reachable(&self, ctx: &Context, block: Ptr<BasicBlock>) -> bool {
-        let entry = self.entry_block();
+    pub(super) fn reachable(&self, block: Ptr<BasicBlock>) -> bool {
+        let entry = self.mir.entry_block();
         let mut seen = HashSet::new();
         let mut pending = vec![block];
         while let Some(block) = pending.pop() {
@@ -126,7 +79,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return true;
             }
             if seen.insert(block) {
-                pending.extend(block.preds(ctx));
+                pending.extend(block.preds(self.ctx));
             }
         }
         false
@@ -134,16 +87,15 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn switch(
         &mut self,
-        ctx: &mut Context,
         discriminant: &'s Expr,
         cases: &'s [perry_hir::ir::SwitchCase],
         label: Option<&'s str>,
     ) -> Result<()> {
-        let value = self.expression(ctx, discriminant)?;
-        let done = self.new_block(ctx, "switch_done");
+        let value = self.expression(discriminant)?;
+        let done = self.mir.new_block(self.ctx, "switch_done");
         let blocks: Vec<_> = cases
             .iter()
-            .map(|_| self.new_block(ctx, "switch_case"))
+            .map(|_| self.mir.new_block(self.ctx, "switch_case"))
             .collect();
         let default = cases
             .iter()
@@ -153,39 +105,40 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (case, &block) in cases.iter().zip(&blocks) {
             if let Some(test) = &case.test {
                 match self
-                    .shapes
-                    .specialization
+                    .definitions
+                    .plan
                     .instances
                     .selected(self.frame.owner, test)
                 {
                     Some(0) => continue,
                     Some(_) => {
-                        self.jump(ctx, block);
+                        self.mir.jump(self.ctx, block);
                         break;
                     }
                     None => {}
                 }
-                let test = self.expression(ctx, test)?;
-                let matches = self.comparison_values(ctx, &CompareOp::Eq, value, test)?;
-                let next = self.new_block(ctx, "switch_test");
-                self.branch(ctx, matches, block, next);
-                self.switch_to(next);
+                let test = self.expression(test)?;
+                let matches = self.comparison_values(&CompareOp::Eq, value, test)?;
+                let next = self.mir.new_block(self.ctx, "switch_test");
+                self.mir.branch(self.ctx, matches, block, next);
+                self.mir.switch_to(next);
             }
         }
-        self.jump(ctx, default);
+        self.mir.jump(self.ctx, default);
         self.frame.controls.push(Control::Switch {
             label,
             break_to: done,
         });
         for (index, (case, &block)) in cases.iter().zip(&blocks).enumerate() {
-            self.switch_to(block);
-            if self.reachable(ctx, block) {
-                self.statements(ctx, &case.body)?;
+            self.mir.switch_to(block);
+            if self.reachable(block) {
+                self.statements(&case.body)?;
             }
-            self.jump(ctx, blocks.get(index + 1).copied().unwrap_or(done));
+            self.mir
+                .jump(self.ctx, blocks.get(index + 1).copied().unwrap_or(done));
         }
         self.frame.controls.pop();
-        self.switch_to(done);
+        self.mir.switch_to(done);
         Ok(())
     }
 }
@@ -193,20 +146,21 @@ impl<'s> FunctionBuilder<'s, '_> {
 impl<'s> FunctionBuilder<'s, '_> {
     /// Leave with exception `status`: to the innermost handler, or out of the function. Ends
     /// the current block.
-    pub(super) fn propagate(&mut self, ctx: &mut Context, status: Value) {
-        match self.handler {
+    pub(super) fn propagate(&mut self, status: Value) {
+        match self.mir.handler {
             Some(handler) => {
-                self.emit(BrOp::new(ctx, handler, vec![status]), ctx);
+                self.mir
+                    .emit(BrOp::new(self.ctx, handler, vec![status]), self.ctx);
             }
             None => {
-                self.emit(RethrowOp::new(ctx, status), ctx);
+                self.mir.emit(RethrowOp::new(self.ctx, status), self.ctx);
             }
         }
     }
 
     /// Run the bodies of the `finally` blocks that a jump out of them leaves, innermost first,
     /// with only the handlers outside each `try` active.
-    pub(super) fn run_finallies(&mut self, ctx: &mut Context, depth: usize) -> Result<()> {
+    pub(super) fn run_finallies(&mut self, depth: usize) -> Result<()> {
         let cleanup = self
             .frame
             .controls
@@ -223,13 +177,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(());
         };
         let inner = self.frame.controls.split_off(index);
-        let result = self.with_handler(ctx, handler, None, |b, ctx| {
+        let result = self.with_handler(handler, None, |b| {
             match action {
-                Ok(body) => b.statements(ctx, body)?,
-                Err(iterator) => iterator.close(b, ctx, false)?,
+                Ok(body) => b.statements(body)?,
+                Err(iterator) => b.close_iterator(iterator, false)?,
             }
-            if !b.terminated(ctx) {
-                b.run_finallies(ctx, depth)?;
+            if !b.mir.terminated(b.ctx) {
+                b.run_finallies(depth)?;
             }
             Ok(())
         });
@@ -240,129 +194,127 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `try { body } catch (param) { handler } finally { cleanup }`.
     pub(super) fn try_(
         &mut self,
-        ctx: &mut Context,
         body: &'s [Stmt],
         catch: Option<&'s perry_hir::ir::CatchClause>,
         finally: Option<&'s [Stmt]>,
     ) -> Result<()> {
-        let join = self.new_block(ctx, "join");
+        let join = self.mir.new_block(self.ctx, "join");
         // The exceptional path of `finally`: run it, then throw the exception again.
-        let rethrow_block = finally.map(|_| self.catch_handler(ctx));
-        let catch_block = catch.map(|_| self.catch_handler(ctx));
+        let rethrow_block = finally.map(|_| self.catch_handler());
+        let catch_block = catch.map(|_| self.catch_handler());
         let first = catch_block
             .or(rethrow_block)
             .ok_or_else(|| Diagnostic::internal("try without catch or finally"))?;
 
-        self.with_handler(ctx, Some(first), finally, |b, ctx| b.statements(ctx, body))?;
-        if !self.terminated(ctx) {
-            self.statements(ctx, finally.unwrap_or_default())?;
-            self.jump(ctx, join);
+        self.with_handler(Some(first), finally, |b| b.statements(body))?;
+        if !self.mir.terminated(self.ctx) {
+            self.statements(finally.unwrap_or_default())?;
+            self.mir.jump(self.ctx, join);
         }
 
         if let (Some(clause), Some(block)) = (catch, catch_block) {
-            let exception = self.catch_exception(ctx, block);
+            let exception = self.catch_exception(block);
             if let Some((id, _)) = &clause.param {
                 let binding = match self.local_storage(*id) {
                     Some(crate::engine::Storage::Value(ty)) => self.shapes.resolved_binding(ty)?,
-                    _ => BindingType::plain(exception.get_type(ctx)),
+                    _ => BindingType::plain(exception.get_type(self.ctx)),
                 };
-                self.bind_value(ctx, *id, binding, exception)?;
+                self.bind_value(*id, binding, exception)?;
             }
-            let handler = rethrow_block.or(self.handler);
-            self.with_handler(ctx, handler, finally, |b, ctx| {
-                b.statements(ctx, &clause.body)
-            })?;
-            if !self.terminated(ctx) {
-                self.statements(ctx, finally.unwrap_or_default())?;
-                self.jump(ctx, join);
+            let handler = rethrow_block.or(self.mir.handler);
+            self.with_handler(handler, finally, |b| b.statements(&clause.body))?;
+            if !self.mir.terminated(self.ctx) {
+                self.statements(finally.unwrap_or_default())?;
+                self.mir.jump(self.ctx, join);
             }
         }
 
         if let Some(block) = rethrow_block {
-            let exception = self.catch_exception(ctx, block);
-            self.statements(ctx, finally.unwrap_or_default())?;
-            if !self.terminated(ctx) {
-                let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
-                self.propagate(ctx, again);
+            let exception = self.catch_exception(block);
+            self.statements(finally.unwrap_or_default())?;
+            if !self.mir.terminated(self.ctx) {
+                let again = self
+                    .mir
+                    .emit_value(RaiseOp::new(self.ctx, exception), self.ctx);
+                self.propagate(again);
             }
         }
-        self.switch_to(join);
+        self.mir.switch_to(join);
         Ok(())
     }
 
-    pub(super) fn catch_handler(&self, ctx: &mut Context) -> Handler {
-        let ty = IntegerType::get(ctx, 32, Signedness::Signless).into();
-        self.result_block(ctx, ty)
+    pub(super) fn catch_handler(&mut self) -> Handler {
+        let ty = IntegerType::get(self.ctx, 32, Signedness::Signless).into();
+        self.mir.result_block(self.ctx, ty)
     }
 
-    pub(super) fn catch_exception(&mut self, ctx: &mut Context, handler: Handler) -> Value {
-        self.switch_to(handler);
-        let caught = handler.deref(ctx).get_argument(0);
-        self.pass_exit(ctx, caught);
-        self.emit_value(CatchOp::new(ctx, caught), ctx)
+    pub(super) fn catch_exception(&mut self, handler: Handler) -> Value {
+        self.mir.switch_to(handler);
+        let caught = handler.deref(self.ctx).get_argument(0);
+        self.pass_exit(caught);
+        self.mir
+            .emit_value(CatchOp::new(self.ctx, caught), self.ctx)
     }
 
     /// `process.exit` unwinds through handlers without running them.
-    fn pass_exit(&mut self, ctx: &mut Context, status: Value) {
-        let exit = self.i32(ctx, EXIT_STATUS);
-        let exiting = self.compare(ctx, CompareKind::Eq, status, exit);
-        let leave = self.new_block(ctx, "exit");
-        let stay = self.new_block(ctx, "handle");
-        self.branch(ctx, exiting, leave, stay);
-        self.switch_to(leave);
-        if self.handler.is_none() {
-            let rethrow = RethrowOp::new(ctx, status);
-            perry_mir::set_exit_only(ctx, &rethrow);
-            self.emit(rethrow, ctx);
+    fn pass_exit(&mut self, status: Value) {
+        let exit = self.mir.i32(self.ctx, EXIT_STATUS);
+        let exiting = self.mir.compare(self.ctx, CompareKind::Eq, status, exit);
+        let leave = self.mir.new_block(self.ctx, "exit");
+        let stay = self.mir.new_block(self.ctx, "handle");
+        self.mir.branch(self.ctx, exiting, leave, stay);
+        self.mir.switch_to(leave);
+        if self.mir.handler.is_none() {
+            let rethrow = RethrowOp::new(self.ctx, status);
+            perry_mir::set_exit_only(self.ctx, &rethrow);
+            self.mir.emit(rethrow, self.ctx);
         } else {
-            self.propagate(ctx, status);
+            self.propagate(status);
         }
-        self.switch_to(stay);
+        self.mir.switch_to(stay);
     }
 
     /// `for (init; condition; update) body`, `while`, and `do … while`.
     pub(super) fn loop_(
         &mut self,
-        ctx: &mut Context,
         init: Option<&'s Stmt>,
         condition: LoopCondition<'s>,
         update: Option<&'s Expr>,
         body: &'s [Stmt],
         label: Option<&'s str>,
     ) -> Result<()> {
-        let source = match self.shapes.specialization.instances.locals.for_of(init) {
-            Some(iteration) => Some((iteration.binding, self.iteration_input(ctx, iteration)?)),
+        let source = match self.definitions.plan.instances.locals.for_of(init) {
+            Some(iteration) => Some((iteration.binding, self.iteration_input(iteration)?)),
             None => {
                 if let Some(init) = init {
-                    self.statements(ctx, std::slice::from_ref(init))?;
+                    self.statements(std::slice::from_ref(init))?;
                 }
                 None
             }
         };
-        let emit_body = |b: &mut Self, ctx: &mut Context, next, done| {
+        let emit_body = |b: &mut Self, next, done| {
             b.frame.controls.push(Control::Loop {
                 label,
                 continue_to: next,
                 break_to: done,
             });
-            let lowered = b.statements(ctx, body);
+            let lowered = b.statements(body);
             b.frame.controls.pop();
             lowered
         };
         match source {
-            Some((id, input)) => self.iterate(ctx, input, |b, ctx, item, _, next, done| {
-                let local = b.initialized_local(ctx, item);
-                b.shapes.bindings.insert(id, local)?;
-                emit_body(b, ctx, next, done)
+            Some((id, input)) => self.iterate(input, |b, item, _, next, done| {
+                let local = b.initialized_local(item);
+                b.bindings.insert(id, local)?;
+                emit_body(b, next, done)
             }),
-            None => self.repeat(ctx, "source", condition, update, emit_body),
+            None => self.repeat("source", condition, update, emit_body),
         }
     }
 
     fn iteration_input(
         &mut self,
-        ctx: &mut Context,
-        iteration: hir_compat::Iteration<'s>,
+        iteration: crate::engine::iteration::Iteration<'s>,
     ) -> Result<Input> {
         let source = iteration.source;
         if matches!(source, Expr::UrlSearchParamsNew(_)) {
@@ -370,36 +322,35 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported"
             );
         }
-        let value = self.defined_operand(ctx, source)?;
-        if matches!(source, Expr::Array(..)) && matches!(kind(ctx, value)?, Kind::Array) {
+        let value = self.defined_operand(source)?;
+        if matches!(source, Expr::Array(..)) && matches!(kind(self.ctx, value)?, Kind::Array) {
             return Ok(Input::Array(value, Holes::Present));
         }
         let id = iteration.binding;
         let item = match self.local_storage(id) {
             Some(crate::engine::Storage::ErasedFunction { .. }) => None,
-            storage => Some(self.declared_local(ctx, storage)?.carrier),
+            storage => Some(self.declared_local(storage)?.carrier),
         };
-        self.with_runtime_site(source, |b| b.iterable_input(ctx, value, item))
+        self.with_runtime_site(source, |b| b.iterable_input(value, item))
     }
 
-    pub(super) fn dynamic_input(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-    ) -> Result<DynamicInput> {
-        let array_like = self.boolean(ctx, false);
-        let plans = &self.shapes.specialization.instances;
+    pub(super) fn dynamic_input(&mut self, value: Value) -> Result<DynamicInput> {
+        let array_like = self.mir.boolean(self.ctx, false);
+        let plans = &self.definitions.plan.instances;
         if let Some(owner) = plans.runtime_owner(self.frame.owner, self.runtime_arm)
             && let Some(targets) = plans.generated_calls.iteration(owner, self.runtime_site)
         {
             let state = self
-                .call_instance(ctx, targets.open, &[value, array_like])?
+                .call_instance(targets.open, &[value, array_like])?
                 .ok_or_else(|| internal!("openIterator returned no state"))?;
             return Ok(DynamicInput::Runtime(RuntimeIterator { targets, state }));
         }
-        let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, array_like]);
-        let empty = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        let output = self.emit_value(ArrayNewOp::new(ctx, empty.get_type(ctx), vec![empty]), ctx);
+        let bound = self.intrinsic(Intrinsic::JsonIterationBound, vec![value, array_like]);
+        let empty = self.intrinsic(Intrinsic::JsonUndefined, vec![]);
+        let output = self.mir.emit_value(
+            ArrayNewOp::new(self.ctx, empty.get_type(self.ctx), vec![empty]),
+            self.ctx,
+        );
         Ok(DynamicInput::Native {
             source: value,
             output,
@@ -409,32 +360,34 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn iterable_input(
         &mut self,
-        ctx: &mut Context,
         value: Value,
         item: Option<TypeHandle>,
     ) -> Result<Input> {
-        let ty = value.get_type(ctx);
-        if ty.deref(ctx).is::<NeverType>() {
-            let items = ArrayType::get(ctx, ty).into();
-            return self.fit(ctx, value, items).map(Input::LiveArray);
+        let ty = value.get_type(self.ctx);
+        if ty.deref(self.ctx).is::<NeverType>() {
+            let items = ArrayType::get(self.ctx, ty).into();
+            return self.fit(value, items).map(Input::LiveArray);
         }
-        Ok(match kind(ctx, value)? {
+        Ok(match kind(self.ctx, value)? {
             Kind::Array => Input::LiveArray(value),
-            kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
-            Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value)?),
+            kind if let Some(ops) = perry_mir::TypedArrayOps::of(kind) => {
+                Input::TypedArray(value, ops)
+            }
+            Kind::Json => Input::Dynamic(self.dynamic_input(value)?),
             Kind::String => Input::String(value),
             Kind::Record
-                if let Some(record) = collections::iterable_record(ctx, value.get_type(ctx)) =>
+                if let Some(record) =
+                    shapes::iterable_record(self.ctx, value.get_type(self.ctx)) =>
             {
-                Input::Cursor(LiveCursor::open(self, ctx, value, record)?, item)
+                Input::Cursor(self.open_cursor(value, record)?, item)
             }
             kind if kind == Kind::Exception
-                || perry_mir::typed::<RecordType>(ctx, ty)
-                    .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple)
-                || crate::lower::value_unions::is_value_union(ctx, ty) =>
+                || perry_mir::typed::<RecordType>(self.ctx, ty)
+                    .is_some_and(|record| record.deref(self.ctx).kind() == RecordKind::Tuple)
+                || crate::lower::value_unions::is_value_union(self.ctx, ty) =>
             {
-                let boxed = self.box_json(ctx, value)?;
-                Input::Dynamic(self.dynamic_input(ctx, boxed)?)
+                let boxed = self.box_json(value)?;
+                Input::Dynamic(self.dynamic_input(boxed)?)
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"
@@ -446,109 +399,124 @@ impl<'s> FunctionBuilder<'s, '_> {
 impl<'s> FunctionBuilder<'s, '_> {
     fn repeat<T>(
         &mut self,
-        ctx: &mut Context,
         label: &str,
         condition: LoopCondition<'s>,
         update: Option<&'s Expr>,
-        body: impl FnOnce(&mut Self, &mut Context, Ptr<BasicBlock>, Ptr<BasicBlock>) -> Result<T>,
+        body: impl FnOnce(&mut Self, Ptr<BasicBlock>, Ptr<BasicBlock>) -> Result<T>,
     ) -> Result<T> {
-        let header = self.new_block(ctx, &format!("{label}_header"));
-        let entered = self.new_block(ctx, &format!("{label}_body"));
-        let next = self.new_block(ctx, &format!("{label}_next"));
-        let done = self.new_block(ctx, &format!("{label}_done"));
+        let header = self.mir.new_block(self.ctx, &format!("{label}_header"));
+        let entered = self.mir.new_block(self.ctx, &format!("{label}_body"));
+        let next = self.mir.new_block(self.ctx, &format!("{label}_next"));
+        let done = self.mir.new_block(self.ctx, &format!("{label}_done"));
         let shared = match condition {
             LoopCondition::Indices(_, LoopBound::Cursor(cursor)) if cursor.shared() => Some(cursor),
             _ => None,
         };
-        let exhausted = shared.map_or(done, |_| self.new_block(ctx, "loop_exhausted"));
+        let exhausted = shared.map_or(done, |_| self.mir.new_block(self.ctx, "loop_exhausted"));
         let body_first = matches!(condition, LoopCondition::After(_));
-        self.jump(ctx, if body_first { entered } else { header });
-        self.switch_to(header);
+        self.mir
+            .jump(self.ctx, if body_first { entered } else { header });
+        self.mir.switch_to(header);
         let test = match condition {
             LoopCondition::Before(None | Some(Expr::Bool(true)))
             | LoopCondition::After(Expr::Bool(true)) => None,
             LoopCondition::Before(Some(condition)) | LoopCondition::After(condition) => {
-                Some(self.condition(ctx, condition)?)
+                Some(self.condition(condition)?)
             }
             LoopCondition::Indices(index, bound) => {
                 let (current, limit) = match bound {
                     LoopBound::Cursor(cursor) => {
-                        let (position, limit) = cursor.bounds(self, ctx)?;
-                        self.store(ctx, index, position);
+                        let (position, limit) = self.cursor_bounds(cursor)?;
+                        self.mir.store(self.ctx, index, position);
                         (position, limit)
                     }
                     LoopBound::Dynamic(input) => {
-                        let position = self.load(ctx, index)?;
-                        let current = self.dynamic_step(ctx, input, position)?;
-                        self.store(ctx, index, current);
-                        (current, self.number(ctx, f64::INFINITY))
+                        let position = self.mir.load(self.ctx, index)?;
+                        let current = self.dynamic_step(input, position)?;
+                        self.mir.store(self.ctx, index, current);
+                        (current, self.mir.number(self.ctx, f64::INFINITY))
                     }
-                    LoopBound::Fixed(limit) => (self.load(ctx, index)?, limit),
+                    LoopBound::Fixed(limit) => (self.mir.load(self.ctx, index)?, limit),
                     LoopBound::TypedArray(view, checked_length) => (
-                        self.load(ctx, index)?,
-                        self.intrinsic(ctx, checked_length, vec![view]),
+                        self.mir.load(self.ctx, index)?,
+                        self.intrinsic(checked_length, vec![view]),
                     ),
-                    LoopBound::Array(array) => {
-                        (self.load(ctx, index)?, self.array_length(ctx, array))
-                    }
+                    LoopBound::Array(array) => (
+                        self.mir.load(self.ctx, index)?,
+                        self.mir.array_length(self.ctx, array),
+                    ),
                 };
-                Some(self.compare(ctx, CompareKind::Lt, current, limit))
+                Some(self.mir.compare(self.ctx, CompareKind::Lt, current, limit))
             }
         };
         match test {
-            Some(test) => self.branch(ctx, test, entered, exhausted),
-            None => self.jump(ctx, entered),
+            Some(test) => self.mir.branch(self.ctx, test, entered, exhausted),
+            None => self.mir.jump(self.ctx, entered),
         }
-        self.switch_to(entered);
-        let output = body(self, ctx, next, done)?;
-        self.jump(ctx, next);
-        self.switch_to(next);
+        self.mir.switch_to(entered);
+        let output = body(self, next, done)?;
+        self.mir.jump(self.ctx, next);
+        self.mir.switch_to(next);
         if let Some(update) = update {
-            self.effect(ctx, update)?;
+            self.effect(update)?;
         }
         if let LoopCondition::Indices(index, bound) = condition
             && !matches!(bound, LoopBound::Cursor(_))
         {
-            let current = self.load(ctx, index)?;
-            let one = self.number(ctx, 1.0);
-            let advanced = self.binary(ctx, BinaryKind::Add, current, one);
-            self.store(ctx, index, advanced);
+            let current = self.mir.load(self.ctx, index)?;
+            let one = self.mir.number(self.ctx, 1.0);
+            let advanced = self.mir.binary(self.ctx, BinaryKind::Add, current, one);
+            self.mir.store(self.ctx, index, advanced);
         }
-        self.jump(ctx, header);
+        self.mir.jump(self.ctx, header);
         if let Some(cursor) = shared {
-            self.switch_to(exhausted);
-            cursor.exhaust(self, ctx);
-            self.jump(ctx, done);
+            self.mir.switch_to(exhausted);
+            self.exhaust_cursor(cursor);
+            self.mir.jump(self.ctx, done);
         }
-        self.switch_to(done);
+        self.mir.switch_to(done);
         Ok(output)
     }
 
     pub(crate) fn index_loop(
         &mut self,
-        ctx: &mut Context,
         label: &str,
         start: Value,
         limit: Value,
-        body: impl FnOnce(
-            &mut Self,
-            &mut Context,
-            Value,
-            Ptr<BasicBlock>,
-            Ptr<BasicBlock>,
-        ) -> Result<()>,
+        body: impl FnOnce(&mut Self, Value, Ptr<BasicBlock>, Ptr<BasicBlock>) -> Result<()>,
     ) -> Result<()> {
-        let index = self.entry_slot(ctx, start.get_type(ctx));
-        self.store(ctx, index, start);
+        let index = self.mir.entry_slot(self.ctx, start.get_type(self.ctx));
+        self.mir.store(self.ctx, index, start);
         self.repeat(
-            ctx,
             label,
             LoopCondition::Indices(index, LoopBound::Fixed(limit)),
             None,
-            |b, ctx, next, done| {
-                let current = b.load(ctx, index)?;
-                body(b, ctx, current, next, done)
+            |b, next, done| {
+                let current = b.mir.load(b.ctx, index)?;
+                body(b, current, next, done)
             },
         )
+    }
+}
+
+impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn with_handler<T>(
+        &mut self,
+        handler: Option<Handler>,
+        finally: Option<&'s [Stmt]>,
+        lower: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let outer = self.mir.replace_handler(handler);
+        let depth = self.frame.controls.len();
+        if let Some(body) = finally {
+            self.frame.controls.push(Control::Finally {
+                body,
+                handler: outer,
+            });
+        }
+        let result = lower(self);
+        self.frame.controls.truncate(depth);
+        self.mir.replace_handler(outer);
+        result
     }
 }

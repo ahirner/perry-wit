@@ -1,11 +1,11 @@
 use crate::{adapters::{Kind, ObjectProp, PropertiesId, items, outgrown, props}, form::{Content, admits, held, identified, joins, kind_of, within}, records::carries};
 verus! {
-broadcast use crate::form::laws::lists;
+broadcast use {crate::form::laws::lists, crate::adapters::unique};
 pub(crate) use laws::{stores, stores_all, types};
 use laws::boxed;
 spec fn frame(l: Layout) -> Layout {
     match l {
-        Layout::Array(_) | Layout::Tuple(_) => Layout::Array(Ty::NEVER),
+        Layout::Array(_) | Layout::Tuple(_) | Layout::Sequence(..) => Layout::Array(Ty::NEVER),
         Layout::Record(_) | Layout::Dictionary(_) => Layout::Dictionary(Ty::NEVER),
         Layout::Collection { class, .. } => Layout::Collection { class, slots: TypeListId(0) },
         Layout::Instance { class, .. } => Layout::Instance { class, fields: PropertiesId(0) },
@@ -16,7 +16,7 @@ spec fn frame(l: Layout) -> Layout {
 spec fn slots(l: Layout) -> Seq<Ty> {
     match l {
         Layout::Array(ty) | Layout::Dictionary(ty) | Layout::Promise(ty, _) => seq![ty],
-        Layout::Tuple(list) | Layout::Collection { slots: list, .. } => items(list),
+        Layout::Tuple(list) | Layout::Sequence(list, _) | Layout::Collection { slots: list, .. } => items(list),
         Layout::Record(list) | Layout::Instance { fields: list, .. } => types(list),
         _ => seq![],
     }
@@ -39,7 +39,9 @@ pub(crate) mod laws {
     pub(crate) open spec fn boxed(ty: Ty) -> bool {
         ty == Ty::DYNAMIC || forall |v: Content| #[trigger] admits(ty, v) && identified(v) ==> exists |kept: Ty| #[trigger] outgrown(kept) && kept != Ty::DYNAMIC && admits(kept, v)
     }
-    pub(crate) open spec fn stores(x: Ty, y: Ty) -> bool { within(x, y) && (y == Ty::DYNAMIC ==> boxed(x)) }
+    pub(crate) open spec fn stores(x: Ty, y: Ty) -> bool {
+        within(x, y) && if y == Ty::DYNAMIC { boxed(x) } else { x == y || kind_of(x).widenable() }
+    }
     pub(crate) open spec fn stores_all(x: Seq<Ty>, y: Ty) -> bool { forall |i: int| 0 <= i < x.len() ==> stores(#[trigger] x[i], y) }
     pub(crate) open spec fn types(fields: PropertiesId) -> Seq<Ty> { props(fields).map_values(|field: ObjectProp| field.ty) }
 }

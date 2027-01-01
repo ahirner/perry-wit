@@ -126,6 +126,32 @@ pub fn json_float(bits: u64) -> Option<u64> {
 }
 
 impl Repr {
+    /// Pack a validated JSON element. A reference keeps the original node.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires self.can_store(tag, marker), node > 2,
+            tag == crate::json::kind::NUMBER ==> !is_nan(data),
+            tag == crate::json::kind::BOOLEAN ==> data as u32 <= 1,
+            tag == crate::json::kind::BIGINT ==> data as u32 > 2,
+        ensures self.reads_node(tag, marker, node, data, out)))]
+    pub fn json_element(self, tag: u32, marker: bool, node: u32, data: u64) -> u64 {
+        use crate::json::kind::*;
+        if tag == NULL && marker {
+            return Absent::Null.bits(self).unwrap().payload();
+        }
+        if matches!(self, Self::Ref) {
+            return node as u64;
+        }
+        let bits = match tag {
+            NUMBER => data,
+            BOOLEAN | BIGINT => data as u32 as u64,
+            _ => node as u64,
+        };
+        if matches!(self, Self::Boxed) {
+            boxed_word(UnionKey::Graph(tag).head().unwrap(), bits)
+        } else {
+            bits
+        }
+    }
     pub const VALUE_UNION: Self = Self::Boxed;
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self is Boxed || self is F64 && optional))]
@@ -150,6 +176,48 @@ impl Repr {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum UnionKey {
+    Token(u8),
+    Graph(u32),
+    Native(u32),
+}
+
+impl UnionKey {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.head()))]
+    #[inline(always)]
+    pub fn head(&self) -> Option<u32> {
+        use crate::json::ValueClass;
+        match *self {
+            Self::Native(head) => Some(head),
+            Self::Token(b) => match ValueClass::from_token(b) {
+                Some(c) => member_head(c),
+                None => None,
+            },
+            Self::Graph(t) => match ValueClass::from_tag(t) {
+                Some(c) => member_head(c),
+                None => None,
+            },
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(i => requires start <= members.len(), ensures first(members@, self.head(), start as int, i as int), visits(members@, self.head(), start as int) == visits(members@, self.head(), i as int)))]
+    #[inline(always)]
+    pub fn next_member(self, members: &[[u32; 2]], start: usize) -> usize {
+        let Some(head) = self.head() else {
+            return members.len();
+        };
+        let mut i = start;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant start <= i <= members.len(), visits(members@, self.head(), start as int) == visits(members@, self.head(), i as int),
+            forall |j:int| start <= j < i ==> (#[trigger] members@[j])[0] != head,
+            decreases members.len() - i))]
+        while i < members.len() && members[i][0] != head {
+            i += 1;
+        }
+        i
+    }
+}
+
 pub const NUMBER_HEAD: u32 = 0;
 pub const FIRST_HEAD: u32 = 0x7ff0_0001;
 pub const HEADS: u32 = 4;
@@ -167,14 +235,19 @@ pub fn member_head(class: crate::json::ValueClass) -> Option<u32> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(requires head == NUMBER_HEAD || payload <= u32::MAX, returns packed(head, payload)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires head == NUMBER_HEAD || payload <= u32::MAX, ensures out == packed(head, payload), if head == NUMBER_HEAD { out == payload } else { out / 0x1_0000_0000 == head && out % 0x1_0000_0000 == payload }))]
 pub fn boxed_word(head: u32, payload: u64) -> u64 {
     head as u64 * 0x1_0000_0000 + payload
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns word_head(word)))]
-pub fn word_head(word: u64) -> u32 {
-    (word / 0x1_0000_0000) as u32
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns unbox_word(word)))]
+pub fn unbox_word(word: u64) -> (u32, u64) {
+    let head = (word / 0x1_0000_0000) as u32;
+    if head.wrapping_sub(FIRST_HEAD) < HEADS {
+        (head, word % 0x1_0000_0000)
+    } else {
+        (NUMBER_HEAD, word)
+    }
 }
 
 pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;

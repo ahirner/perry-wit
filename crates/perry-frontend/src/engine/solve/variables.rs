@@ -1,18 +1,31 @@
-use super::{CaptureOwner, IdxVec, Instance, InstanceId, TemplateId};
+use super::{CaptureOwner, IdxVec, Instance, InstanceId, LocId};
+use crate::engine::types::{LocalAddress, LocalStorage};
 
-impl CaptureOwner {
-    /// The activation that declares the variables of `owner` for code that runs here.
-    #[cfg_attr(verus_keep_ghost, verus_spec(found => requires enclosed(instances@), depth(self) <= instances@.len(), ensures found == home(self, owner, instances@), decreases depth(self)))]
-    pub(in crate::engine) fn home(
-        self,
-        owner: TemplateId,
-        instances: &IdxVec<InstanceId, Instance>,
-    ) -> Self {
-        match self {
-            Self::Instance(id) if instances[id].template != owner => {
-                instances[id].capture_owner.home(owner, instances)
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires enclosed(instances@), depth(from) <= instances@.len(),
+    ensures out == resolve(address, from, instances@, collapsed),
+        from matches CaptureOwner::Instance(i) ==> instances@[i.0 as int].template != address.owner ==>
+            out == resolve(address, instances@[i.0 as int].capture_owner, instances@, collapsed),
+    decreases depth(from)))]
+pub(in crate::engine) fn location(
+    from: CaptureOwner,
+    instances: &IdxVec<InstanceId, Instance>,
+    address: LocalAddress,
+    collapsed: Option<LocId>,
+) -> Option<LocId> {
+    let slot = match address.storage {
+        LocalStorage::Module(loc) => return Some(loc),
+        LocalStorage::Activation(slot) => slot,
+    };
+    match from {
+        CaptureOwner::Instance(id) => {
+            let frame = &instances[id];
+            if frame.template == address.owner {
+                frame.activation.slot(slot)
+            } else {
+                location(frame.capture_owner, instances, address, collapsed)
             }
-            _ => self,
         }
+        CaptureOwner::Template(..) => collapsed,
+        CaptureOwner::None => None,
     }
 }

@@ -2,6 +2,37 @@ use super::*;
 use crate::engine::types::{IdxVec, LocalIdx};
 
 #[derive(Clone, Copy)]
+pub(super) struct LocalBinding<S = Value> {
+    pub(super) slot: S,
+    pub(super) writes: BindingType,
+    pub(super) cell: Option<CellLayout>,
+}
+
+impl<S> LocalBinding<S> {
+    pub(super) fn slot(slot: S, writes: BindingType) -> Self {
+        Self {
+            slot,
+            writes,
+            cell: None,
+        }
+    }
+    pub(super) fn at(self, slot: Value) -> LocalBinding {
+        LocalBinding {
+            slot,
+            writes: self.writes,
+            cell: self.cell,
+        }
+    }
+    pub(super) fn captured(self, (layout, payload): (CellLayout, TypeHandle)) -> Self {
+        Self {
+            writes: BindingType::plain(payload),
+            cell: Some(layout),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Binding {
     Module(LocalBinding<TypeHandle>),
     Local(LocalBinding),
@@ -10,7 +41,7 @@ pub(super) enum Binding {
 /// The initializer leaves each module binding's layout behind. Functions materialize
 /// its address on first use and restore the layout on exit.
 pub(super) struct Bindings<'s> {
-    locals: &'s hir_compat::Locals<'s>,
+    locals: &'s crate::engine::iteration::Locals<'s>,
     values: IdxVec<LocalIdx, Option<Binding>>,
     saved: Vec<(LocalIdx, Option<Binding>)>,
 }
@@ -19,10 +50,10 @@ pub(super) struct Bindings<'s> {
 pub(super) struct Scope(usize);
 
 impl<'s> Bindings<'s> {
-    pub(super) fn new(locals: &'s hir_compat::Locals<'s>) -> Self {
+    pub(super) fn new(locals: &'s crate::engine::iteration::Locals<'s>) -> Self {
         Self {
             locals,
-            values: locals.rows.filled(None),
+            values: locals.slots(),
             saved: Vec::new(),
         }
     }

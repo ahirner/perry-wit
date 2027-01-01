@@ -147,7 +147,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             match kind {
                 TemplateKind::Builtin(row) if row.data().is_none() => {
                     if usage.arm.is_none()
-                        || row.action == crate::engine::boundary::BoxedBuiltin::StringIterator
+                        || row.action == perry_input::builtin::BoxedBuiltin::StringIterator
                     {
                         self.pending_builtins.push(template);
                     }
@@ -179,12 +179,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut homes = Homes::default();
         for &alternative in self.types.alternatives(ty) {
-            let Some(Layout::Function(Callee::Constructor(class))) = self.types.layout(alternative)
-            else {
-                return Homes::ALL;
-            };
-            homes.insert(self.constructor_homes(class));
+            homes.insert(match self.types.layout(alternative) {
+                Some(Layout::Function(Callee::Constructor(class))) => self.constructor_homes(class),
+                Some(Layout::Function(Callee::Body(id))) => self.function_homes(id.template),
+                _ => return Homes::ALL,
+            });
         }
+        homes
+    }
+
+    pub(super) fn function_homes(&self, template: TemplateId) -> Homes {
+        let mut homes = Homes::instance(self.index.view(template).function_prototype());
+        homes.insert(Homes::instance("Function"));
         homes
     }
 
@@ -241,16 +247,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         let tag = Property::symbol(self.types, &Expr::WellKnownSymbol("toStringTag"));
         let guest = !self.runs_natively(reader);
         if homes.intersects(Homes::of(&[Home::FunctionPrototype])) {
-            self.facts.flags.reads_function_name |= name;
-            self.facts.flags.reads_function_length |= length;
+            if name {
+                self.facts.observe(Observation::FunctionName);
+            }
+            if length {
+                self.facts.observe(Observation::FunctionLength);
+            }
         }
-        self.facts.flags.reads_constructor |= constructor;
+        if constructor {
+            self.facts.observe(Observation::Constructor);
+        }
         // A computed key alone must not allocate the prototype registry. A wildcard
         // call that reaches a built-in installs its home with the method.
-        self.facts.flags.reads_prototype |=
-            guest && observed == MemberRead::Exact && (prototype || proto);
-        self.facts.flags.reads_to_string_tag |=
-            guest && source == KeySource::Named && key.overlaps(tag, self.types);
+        if guest && observed == MemberRead::Exact && (prototype || proto) {
+            self.facts.observe(Observation::Prototype);
+        }
+        if guest && source == KeySource::Named && key.overlaps(tag, self.types) {
+            self.facts.observe(Observation::ToStringTag);
+        }
         let entries = if to_string {
             &self.index.builtin_members
         } else {
@@ -383,7 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
     pub(super) fn note_dynamic_mutation(&mut self, reader: InstanceId) {
         if !self.runs_natively(reader) {
-            self.facts.flags.mutates_dynamic = true;
+            self.facts.observe(Observation::DynamicWrite);
         }
     }
 
@@ -504,10 +518,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             target.is_none_or(|target| self.types.alternatives(target).contains(&Ty::DYNAMIC));
         match op {
             JsonDescriptor | JsonDescriptors if dynamic_target => {
-                self.facts.flags.shows_descriptors = true;
+                self.facts.observe(Observation::Descriptors);
             }
             JsonIsExtensible | JsonIsSealed | JsonIsFrozen if dynamic_target => {
-                self.facts.flags.tests_integrity = true;
+                self.facts.observe(Observation::Integrity);
             }
             _ => {}
         }
@@ -522,7 +536,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.require_shared(Runtime::StackAccessors)?;
         }
         if op == JsonGetPrototype {
-            self.facts.flags.reads_prototype = true;
+            self.facts.observe(Observation::Prototype);
         }
         if matches!(
             op,
@@ -574,8 +588,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let (_, read) = usage.reader?;
                     let observable = match read {
                         MemberRead::Integrity => {
-                            flags.reads_prototype
-                                || flags.uses_global_this
+                            flags.observes(Observation::Prototype)
+                                || flags.observes(Observation::GlobalThis)
                                 || builtin.home.is_static()
                                 || builtin.key.is_getter()
                         }
@@ -600,9 +614,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn current_activation_state(&self) -> ActivationState {
         ActivationState {
             homes: self.facts.flags.homes,
-            boxed_call: self.facts.flags.observes(DynamicSource::BoxedCall),
-            reads_constructor: self.facts.flags.reads_constructor,
-            mutates_dynamic: self.facts.flags.mutates_dynamic,
+            boxed_call: self.facts.flags.observes(Observation::BoxedCall),
+            reads_constructor: self.facts.flags.observes(Observation::Constructor),
+            mutates_dynamic: self.facts.flags.observes(Observation::DynamicWrite),
             dynamic_epoch: self.facts.dynamic_epoch,
             observed_epoch: self.observed_epoch,
         }
@@ -620,8 +634,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let prev = self.activation_state;
             self.activation_state = current;
-            if self.facts.flags.reads_constructor
-                && self.facts.flags.mutates_dynamic
+            if self.facts.flags.observes(Observation::Constructor)
+                && self.facts.flags.observes(Observation::DynamicWrite)
                 && (!prev.reads_constructor
                     || !prev.mutates_dynamic
                     || current.dynamic_epoch != prev.dynamic_epoch)
@@ -630,7 +644,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if !self.facts.escaped_constructors.contains(cid.0 as usize)
                         && class
                             .identity_template()
-                            .is_some_and(|template| self.facts.dynamic.contains(template.index()))
+                            .is_some_and(|template| self.facts.is_dynamic(template))
                     {
                         self.facts.escape_constructor(self.index, cid);
                     }
@@ -638,7 +652,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.activation_state.dynamic_epoch = self.facts.dynamic_epoch;
             }
             let homes = self.facts.flags.homes;
-            let boxed_call = self.facts.flags.observes(DynamicSource::BoxedCall);
+            let boxed_call = self.facts.flags.observes(Observation::BoxedCall);
             let mut rows = Vec::new();
             let mut string_iter = None;
             let mut i = 0;
@@ -649,7 +663,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     continue;
                 };
                 let is_string_iter =
-                    row.action == crate::engine::boundary::BoxedBuiltin::StringIterator;
+                    row.action == perry_input::builtin::BoxedBuiltin::StringIterator;
                 let usage = self.template_uses[template];
                 if usage.arm.is_some()
                     && (!is_string_iter || self.string_iterator_home == Some(MemberRead::Exact))
@@ -685,11 +699,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let class = self.index.class(cid);
                 let dynamic = class
                     .identity_template()
-                    .is_some_and(|id| self.facts.dynamic.contains(id.index()));
+                    .is_some_and(|id| self.facts.is_dynamic(id));
                 let reachable = match home {
                     ClassHome::Constructor => {
                         self.facts.escaped_constructors.contains(cid.0 as usize)
-                            || self.facts.flags.reads_constructor && dynamic
+                            || self.facts.flags.observes(Observation::Constructor) && dynamic
                     }
                     ClassHome::Prototype => dynamic,
                 };

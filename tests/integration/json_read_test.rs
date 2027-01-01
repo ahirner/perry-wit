@@ -131,7 +131,7 @@ export function duplicates() {
  const duplicate:Envelope=JSON.parse('{"result":{"val":false,"tag":false,"tag":"ok","val":{"n":5}}}');
  if(duplicate.result.tag !== 'ok') return 2;
  if(duplicate.result.val.n !== 5) return 2;
- if(JSON.stringify(duplicate)!=='{"result":{"tag":"ok","val":{"n":5}}}')return 3;
+ if(JSON.stringify(duplicate)!=='{"result":{"val":{"n":5},"tag":"ok"}}')return 3;
  const overwritten:Envelope=JSON.parse('{"result":{"tag":"missing"},"result":{"tag":"err","val":"yes"}}');
  if(overwritten.result.tag !== 'err') return 4;
  if(overwritten.result.val !== 'yes') return 4;
@@ -157,6 +157,12 @@ export function duplicates() {
  const dictSpread:Record<string,string> = { ...base, ...update };
  const closedSpread:{y:string;a:string;b:string} = { ...base, ...update };
  if (dictLiteral.x !== 'hello' || closedLiteral.x !== 'hello' || dictSpread.y !== 'hello' || dictSpread.a !== '2' || dictSpread.b !== '3' || closedSpread.a !== '2') return 18;
+ type Rows = Record<string,{tag:"ok";val?:number}|{tag:"empty"}>;
+ try {const bad:Rows=JSON.parse('{"r":{}}');return 19;}catch(e){if(!(e instanceof TypeError))return 20;}
+ const rows:Rows=JSON.parse('{"r":{"tag":"ok"}}');
+ if(JSON.stringify(rows)!=='{"r":{"tag":"ok"}}') return 21;
+ try {const bad:[number,number]=JSON.parse('[1 2]');return bad.length+22;}
+ catch(e) {if(!(e instanceof SyntaxError))return 23;}
  return fixed.inner.n - 4;
 }
 "#;
@@ -220,6 +226,70 @@ export function limits() {{
     }
 }
 
+#[test]
+fn json_unions_accept_whole_members_in_either_order() {
+    let source = r#"
+type Pair = [number, string];
+type Numbers = number[];
+type Full = {a:number; b:string};
+type Base = {a:number};
+function read<T>(s:string) {
+ try { const x:T = JSON.parse(s); return JSON.stringify(x); }
+ catch (e) { if (e instanceof TypeError) return ""; throw e; }
+}
+function agrees<A,B>(s:string) {
+ const expected = read<A>(s) || read<B>(s) ? s : "";
+ return read<A|B>(s) === expected && read<B|A>(s) === expected;
+}
+export function lists() {
+ try { const invalid:number[]|string[]=JSON.parse('[true]'); return invalid.length+2; }
+ catch(e) { if(!(e instanceof TypeError) || e.message!=="JSON value does not match the declared schema")return 3; }
+ for (const s of ['[1,2,3]', '[1,"x"]', '["x",1]', '[1,"x",2]']) {
+  if (!agrees<Pair,Numbers>(s)) return 1;
+ }
+ const rows='[{"kind":"a","val":1},{"kind":"b","val":"s"}]';
+ if (!agrees<{kind:"a";val:number}[],{kind:"b";val:string}[]>(rows)) return 4;
+ return 0;
+}
+interface Branch { name:string; child?:Branch }
+export function objects() {
+ const nested='{"root":{"name":"a","child":{"name":"b"}}}';
+ if (read<{root?:Branch}|number[]>(nested)!==nested) return 2;
+ if (read<{k:"x"|null}>('{"k":"z"}') || read<["x",number]>('["z",1]') || read<"x"[]>('["z"]')) return 3;
+ if (read<"x"|"y">('"z"') || read<"x"|"y">('"y"')!=='"y"') return 4;
+ for (const s of ['{"a":1,"b":2}', '{"a":1}', '{"a":1,"b":"x"}', '{}']) {
+  if (!agrees<Full,Base>(s)) return 1;
+ }
+ return 0;
+}
+"#;
+    let mut program = Program::checked(source, "union.ts");
+    let results = ["lists", "objects"].map(|name| program.outcome(name, &[]));
+    assert_eq!(results, [(0.0, 0); 2]);
+}
+
+#[test]
+fn writes_to_parsed_objects_leave_recursive_schemas_intact() {
+    let source = r#"
+type Tree = {kids:Tree[]; attrs:Record<string,string>};
+type Link = {next:Link|null; items:({kind:"a"; n:number}|{kind:"b"; s:string})[]};
+export function run() {
+ const t:Tree=JSON.parse('{"kids":[],"attrs":{}}');
+ t.kids.push({kids:[],attrs:{x:"y"}});
+ if(t.kids[0].attrs.x!=="y")return 1;
+ const first:Link=JSON.parse('{"next":null,"items":[]}');
+ first.next={items:[{kind:"b",s:"x"}],next:null};
+ const input='{"next":{"next":null,"items":[{"kind":"a","n":1}]},"items":[]}';
+ const second:Link=JSON.parse(input);
+ if(JSON.stringify(second)!==input)return 2;
+ try { const bad:Link=JSON.parse('{"next":{"next":null,"items":"bad"},"items":[]}');return 3; }
+ catch(e) {return e instanceof TypeError ? 0 : 4;}
+}
+"#;
+    let mut program = Program::checked(source, "recursive.ts");
+    assert_eq!(program.outcome("run", &[]), (0.0, 0));
+}
+
 /// Typed values overlay current storage on retained members in their insertion order.
 #[test]
 fn typed_stringify_keeps_undeclared_members_and_mutations() {
@@ -253,22 +323,77 @@ export function members() {
  if(JSON.stringify([-0,Infinity,-Infinity,NaN,1e-7,1e21])!=='[0,null,null,null,1e-7,1e+21]')return 7;
  return 0;
 }
+function count(...args:unknown[]) {return args.length;}
+interface Link { row:[number,string|null|undefined]; next?:Link; }
+function nullable(s:string) {
+ const result:string|Link=JSON.parse(s);
+ return typeof result!=="string" && (1 in result.row) && result.row[1]===null;
+}
+function mark(_first:unknown, next:any, ...tail:unknown[]) {if(next)next.n=1;}
+interface Cells {kind:"row"; cells:[number,string?]; next?:Entry}
+type Entry = Cells | {kind:"end"; offset:number};
+function bump(input:string) {
+ const result:Result<number>=JSON.parse(input);
+ if(result.tag==="ok")result.val++;
+ return JSON.stringify(result);
+}
 export function tuples() {
- const tuple:[number,string|undefined]=JSON.parse('[1]');
- if(JSON.stringify(tuple)!=='[1]')return 1;
+ const entry:Entry=JSON.parse('{"kind":"row","cells":[1],"next":{"kind":"end","offset":2}}');
+ if(entry.kind!=="row" || entry.cells.length!==1 || entry.next?.kind!=="end")return 24;
+ try { const bad:Entry[]=JSON.parse('[{"kind":"row","cells":["bad"]}]'); return bad.length+25; }
+ catch(error) { if(!(error instanceof TypeError))return 25; }
+ try { const missing:Cells=JSON.parse('{"kind":"row"}'); return JSON.stringify(missing).length+26; }
+ catch(error) { if(!(error instanceof TypeError))return 26; }
+ try { const short:[number,string|undefined]=JSON.parse('[1]'); return short.length+20; }
+ catch(error) { if(!(error instanceof TypeError))return 20; }
+ try { const long:[number]=JSON.parse('[1,2]'); return long.length+21; }
+ catch(error) { if(!(error instanceof TypeError))return 21; }
+ const flags:[boolean,null?]=JSON.parse('[false,null]');
+ if(flags[1]!==null || JSON.stringify(flags)!=='[false,null]')return 27;
+ const records:[{kind:"a";a:number},...{kind:"b";b:string}[]]=JSON.parse('[{"kind":"a","a":1},{"kind":"b","b":"s"}]');
+ if(records[0].a!==1 || records[1].b!=="s")return 28;
+ const fixed:[{a:number},{b:string}]=JSON.parse('[{"a":1},{"b":"s"}]');
+ let i=0;
+ for(const item of fixed) if(item!==fixed[i++])return 31;
+ if(i!==2 || fixed[0].a!==1 || fixed[1].b!=="s")return 32;
+ const tuple:[number,string?]=JSON.parse('[1]');
+ const target={n:0};
+ mark(...tuple,target);
+ if(!nullable('{"row":[1,null]}'))return 17;
+ try { nullable('{"row":[1,null],"next":{"row":["bad",null]}}');return 18; }
+ catch(error) { if(!(error instanceof TypeError))return 19; }
+ if(target.n!==1 || count(...tuple)!==1 || tuple.length!==1 || 1 in tuple || JSON.stringify(tuple)!=='[1]')return 1;
  tuple[1]='added';
- if(JSON.stringify(tuple)!=='[1,"added"]')return 2;
- const extra:[number]=JSON.parse('[1,{"2":2,"1":1},-0]');
- if(JSON.stringify(extra)!=='[1,{"1":1,"2":2},0]')return 3;
- const copied = JSON.parse<[number]>(JSON.stringify(extra));
+ if(count(...tuple)!==2 || JSON.stringify(tuple)!=='[1,"added"]')return 2;
+ const extra:[number,...unknown[]]=JSON.parse('[1,{"2":2,"1":1},-0]');
+ if(count(...extra)!==3 || extra.length!==3 || JSON.stringify(extra)!=='[1,{"1":1,"2":2},0]')return 3;
+ const copied = JSON.parse<[number,...unknown[]]>(JSON.stringify(extra));
+ const words:[number,...string[]]=JSON.parse('[1,"a","b"]');
+ if(count(...words)!==3 || words[2]!=="b")return 22;
+ try { const invalid:[number,...string[]]=JSON.parse('[1,"a",2]'); return invalid.length+23; }
+ catch(error) { if(!(error instanceof TypeError))return 23; }
  if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
- const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');
- if(JSON.stringify(result)!=='{"tag":"ok","val":7,"extra":true}')return 4;
+ if(bump('{"extra":true,"val":7,"tag":"ok"}')!=='{"extra":true,"val":8,"tag":"ok"}')return 4;
+ for(const invalid of ['{"tag":"ok","val":"s"}','{"tag":"other","val":1}']) {
+  try { bump(invalid);return 29; } catch(e) { if(!(e instanceof TypeError))return 30; }
+ }
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
- if(JSON.stringify(empty)!=='{"tag":"empty","val":{"n":2},"extra":7}')return 5;
+ if(JSON.stringify(empty)!=='{"val":{"n":2},"tag":"empty","extra":7}')return 5;
+ const pair:[number,number|undefined]=[1,2];
+ delete pair[1];
+ if(pair.length!==2 || 1 in pair || count(...pair)!==2 || JSON.stringify(pair)!=='[1,null]')return 11;
+ try { const invalid:[number,string?]=JSON.parse('["x"]'); return 12; }
+ catch(error) { if(!(error instanceof TypeError))return 13; }
+ const rows:[string, number][]=JSON.parse('[["a",1],["b",2]]');
+ if(rows.map(r=>r.join("=")).join("&")!=="a=1&b=2")return 14;
+ rows[0].reverse();
+ if(JSON.stringify(rows[0])!=='[1,"a"]')return 15;
  const tupleError=new Error('tuple',{cause:tuple});
  if(!Array.isArray(tupleError.cause) || tupleError.cause[0]!==1 || tupleError.cause[1]!=='added' || tupleError.cause.length!==2)return 6;
  if(JSON.stringify(tupleError.cause)!=='[1,"added"]')return 7;
+ const scores:Partial<Record<string,number>>=JSON.parse('{"a":1}');
+ Object.assign(scores,{b:'two'});
+ if(JSON.stringify(scores)!=='{"a":1,"b":"two"}')return 16;
  const table:Record<string,string>={first:'one'};
  const tableError=new Error('dictionary',{cause:table});
  if(Array.isArray(tableError.cause) || tableError.cause.length!==undefined || tableError.cause.first!=='one')return 8;
@@ -801,23 +926,22 @@ export function retained() {
    const graph = JSON.parse(input);
    const held:Choice = graph;
    for(const choice of [cursor,held]) {
-     const text = choice===held ? expected : '{"tag":"ok","val":{"n":1},"extra":7}';
-     if(JSON.stringify(choice,(key,value) => value)!==text) return 1;
+     if(JSON.stringify(choice,(key,value) => value)!==expected) return 1;
      const boxed:Box = {value:choice};
-     if(JSON.stringify(Object.keys(boxed.value))!==(choice===held ? keys : '["tag","val","extra"]')) return 2;
+     if(JSON.stringify(Object.keys(boxed.value))!==keys) return 2;
      const same:Choice = boxed.value;
-     if(same!==choice || JSON.stringify(same)!==text) return 3;
+     if(same!==choice || JSON.stringify(same)!==expected) return 3;
    }
    if(held!==graph) return 9;
  }
  const empty:MaybeChoice = JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
- if(JSON.stringify(empty,(key,value) => value)!=='{"tag":"empty","val":{"n":2},"extra":7}') return 4;
+ if(JSON.stringify(empty,(key,value) => value)!=='{"val":{"n":2},"tag":"empty","extra":7}') return 4;
  const numeric:Choice = JSON.parse('{"tag":"ok","val":{"n":1},"2":2,"1":1,"extra":7}');
  const numericBox:Box = {value:numeric};
  if(JSON.stringify(Object.keys(numericBox.value))!=='["1","2","tag","val","extra"]') return 5;
- const tuple:[number] = JSON.parse('[1,2,3]');
+ const tuple:[number,...number[]] = JSON.parse('[1,2,3]');
  const graph = JSON.parse('[1,2,3]');
- const decoded:[number] = graph;
+ const decoded:[number,...number[]] = graph;
  for(const value of [tuple,decoded]) {
    let keys = "";
    const text = JSON.stringify(value,(key,item) => {
@@ -913,6 +1037,11 @@ export function identity() {
  alias.names[0] = undefined;
  typed.names.push("b");
  if(typed!==raw || typed.names!==names || names[0]!==undefined || names[1]!=="b") return 5;
+ const mixed:number[]|string = JSON.parse('[1,2]');
+ const other:any = mixed;
+ try { if(Array.isArray(mixed)) other[0] = "x"; }
+ catch(e) { if(e instanceof TypeError) return 6; throw e; }
+ if(mixed!==other || JSON.stringify(mixed)!=='["x",2]') return 7;
  return 0;
 }
 "#,

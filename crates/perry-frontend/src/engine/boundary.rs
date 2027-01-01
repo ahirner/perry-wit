@@ -1,14 +1,20 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
-use super::plans::{ExprIdx, Expressions};
-use super::solve::{Property, PropertyCall, SiteResolution};
+mod expressions;
+use super::types::ExprIdx;
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalAccess,
-    LocalIdx, LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
+    LocalAddress, LocalIdx, LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId,
+    TypeTable,
+};
+use super::{
+    decisions::{SiteResolution, SiteRows},
+    types::Property,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
+pub(crate) use expressions::Expressions;
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
     types::{FuncId, LocalId, Type as HirType},
@@ -18,9 +24,26 @@ use pliron::context::Context;
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-mod table;
-pub(crate) use table::*;
+use perry_input::builtin::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum PropertyCall {
+    Get,
+    Set,
+    Assign,
+    MapGet,
+    MapSet,
+    SetAdd,
+}
+
+impl Property {
+    pub(in crate::engine) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
+        match expr.known_symbol() {
+            Some(name) => Self::Symbol(types.intern_name(&name)),
+            None => Self::AnySymbol,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
     ModuleInit,
@@ -338,8 +361,8 @@ pub(crate) struct ModuleIndex<'h> {
     runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
-    pub(super) call_offsets: super::plans::SiteRows<u32>,
-    pub(super) settlers: super::plans::SiteRows<[TemplateId; 2]>,
+    pub(super) call_offsets: SiteRows<u32>,
+    pub(super) settlers: SiteRows<[TemplateId; 2]>,
     bindings: Pool<BindingSpan, (LocalIdx, Binding<'h>)>,
     capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
@@ -352,7 +375,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) all_public_class_methods: Vec<TemplateId>,
     pub(super) numeric_class_methods: Vec<TemplateId>,
     pub(super) class_member_activation: FxHashMap<TemplateId, (ClassId, ClassHome)>,
-    pub(crate) locals: hir_compat::Locals<'h>,
+    pub(crate) locals: crate::engine::iteration::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(super) locations: IdxVec<LocId, ()>,
     pub(super) receivers: BitSet,
@@ -363,6 +386,9 @@ mod build;
 mod scan;
 
 impl<'h> ModuleIndex<'h> {
+    pub(super) fn local(&self, id: LocalIdx) -> LocalInfo<'h> {
+        self.locals[id]
+    }
     pub(super) fn runtime_template(&self, name: &str) -> perry_wit_diagnostics::Result<TemplateId> {
         self.runtime_functions.get(name).copied().ok_or_else(|| {
             perry_wit_diagnostics::Diagnostic::internal(format!("runtime.ts has no {name}"))
@@ -454,7 +480,7 @@ impl<'h> ModuleIndex<'h> {
     }
 
     pub(crate) fn in_runtime(&self, template: TemplateId) -> bool {
-        crate::modules::runtime_member(&self.enclosing_function(template).name).is_some()
+        perry_input::names::runtime_member(&self.enclosing_function(template).name).is_some()
     }
 
     pub(super) fn captured_class(&self, template: TemplateId) -> Option<ClassId> {
@@ -472,9 +498,11 @@ impl<'h> ModuleIndex<'h> {
             && view.arguments.is_none()
             && let Some(local) = self.local_idx(param.id)
         {
-            let info = self.locals.rows[local];
+            let info = self.locals[local];
             let flags = info.flags;
-            if info.implicit_parameter()
+            if (info.implicit_parameter()
+                || flags.contains(LocalFlags::INPUT_ONLY_TYPE)
+                    && !flags.contains(LocalFlags::DYNAMIC_USE))
                 && !flags.contains(LocalFlags::TYPED_USE)
                 && !info.reassigned()
                 && !info.captured()
@@ -504,11 +532,11 @@ impl<'h> ModuleIndex<'h> {
     pub(super) fn share_bindings(&mut self, template: TemplateId, escapes: bool) {
         let layout = &self.layouts[template];
         for &local in &self.capture_pool[layout.module_references] {
-            self.locals.rows[local].share();
+            self.locals[local].share();
         }
         if escapes {
             for &local in &self.capture_pool[layout.captures] {
-                let binding = &mut self.locals.rows[local];
+                let binding = &mut self.locals[local];
                 if binding.capture == Capture::BeforeDeclaration || binding.reassigned() {
                     binding.share();
                 }
@@ -637,10 +665,9 @@ impl<'h> ModuleIndex<'h> {
             element: None,
             span: None,
             id,
-            owner,
+            address: LocalAddress { owner, storage },
             written,
-            source: None,
-            storage,
+            initializer: None,
             flags,
         })
     }
@@ -659,7 +686,7 @@ struct ScanCtx<'h, 'a> {
     static_home: Option<&'h str>,
     /// The classes that a function defines on each call.
     per_evaluation: Vec<&'h str>,
-    class_captures: hir_compat::ClassCaptures<'h>,
+    class_captures: crate::engine::iteration::ClassCaptures<'h>,
     /// Fields of object-literal classes by name, the only identity `new` has for them. These
     /// classes have no [`ClassId`]; each `new` site records its fields by site.
     literals: HashMap<&'h str, &'h [perry_hir::ir::ClassField]>,

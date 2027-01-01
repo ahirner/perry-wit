@@ -34,6 +34,16 @@ impl Elements {
         }
     }
 
+    /// # Safety
+    /// The caller roots the target buffer and the original view.
+    pub unsafe fn on_buffer(self, buffer: *mut ByteBuffer) -> *mut u8 {
+        if !attached(self.raw) {
+            return ptr::null_mut();
+        }
+        let offset = unsafe { (*self.raw.cast::<Bytes>()).offset() };
+        unsafe { std_typed_array_new(buffer, offset.into(), self.length().into(), self.kind) }
+    }
+
     /// `slice` captures the length before converting its arguments. Only a
     /// non-empty copy needs the source to stay attached after conversion.
     #[inline(always)]

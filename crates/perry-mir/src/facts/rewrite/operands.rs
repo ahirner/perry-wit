@@ -57,7 +57,7 @@ pub(super) fn rewrite_implementation(
         )?;
         coerce_operands(ctx, rewriter, op, &expected);
         if crate::exceptions::caught(ctx, op).is_some()
-            && crate::semantics::exception(ctx, op).is_none()
+            && crate::contracts::exception(ctx, op).is_none()
         {
             no_longer_throwing.push(op);
         }
@@ -114,7 +114,7 @@ fn replace_with_scalar(
         return true;
     }
     if intrinsic == Intrinsic::ParseInt
-        && let Some(parsed) = super::super::domains::const_parsed_int(ctx, original)
+        && let Some(parsed) = crate::literals::const_parsed_int(ctx, original)
     {
         let constant = ConstantOp::new(ctx, Box::new(FPDoubleAttr::from(parsed))).get_operation();
         rewriter.insert_operation(ctx, constant);

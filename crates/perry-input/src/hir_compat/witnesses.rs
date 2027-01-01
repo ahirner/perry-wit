@@ -1,0 +1,572 @@
+//! Entry-module declarations that implement the selected world's exports.
+use super::Locations;
+use crate::source::declared_key;
+use crate::wit::ResourceClasses;
+use crate::wit::{ResourceId, WitValue};
+use perry_contract::{WorldFunction, types::Input};
+use perry_hir::types::FuncId;
+use perry_parser::swc_ecma_ast as ast;
+use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use swc_common::{Span, Spanned};
+use wit_parser::{Resolve, WorldId, WorldKey};
+
+pub enum ExportDeclaration<'r> {
+    Source(String),
+    Function(WorldFunction<'r>, Vec<Option<Span>>),
+    Destructor(String),
+}
+
+pub type SourceWitness<'r> = Witness<'r, Target<FuncId>>;
+pub type Witnesses<'r, T> = Vec<Witness<'r, T>>;
+
+pub enum Witness<'r, T> {
+    Command(WorldFunction<'r>),
+    Export(ExportDeclaration<'r>, T),
+}
+
+impl<'r, T> Witness<'r, T> {
+    pub fn try_map<U>(
+        self,
+        f: impl FnOnce(&ExportDeclaration<'r>, T) -> Result<U>,
+    ) -> Result<Witness<'r, U>> {
+        Ok(match self {
+            Self::Command(entry) => Witness::Command(entry),
+            Self::Export(decl, target) => {
+                let target = f(&decl, target)?;
+                Witness::Export(decl, target)
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Declaration<'a> {
+    Function(Span, &'a ast::Function),
+    Arrow(&'a ast::ArrowExpr),
+    GeneratorMethod(Span),
+    Class(&'a ast::Class),
+    Value(&'a ast::Expr),
+}
+
+#[derive(Clone, Copy)]
+pub enum Target<F> {
+    Function(F),
+    Constructor(ResourceId),
+    Method(ResourceId, F),
+    Static(ResourceId, F),
+    Destructor(ResourceId, Option<F>),
+}
+
+impl<F> Target<F> {
+    pub fn result_function(self) -> Option<F> {
+        match self {
+            Self::Function(id) | Self::Method(_, id) | Self::Static(_, id) => Some(id),
+            Self::Constructor(_) | Self::Destructor(..) => None,
+        }
+    }
+
+    pub fn try_map<G>(self, mut f: impl FnMut(F) -> Result<G>) -> Result<Target<G>> {
+        Ok(match self {
+            Self::Function(id) => Target::Function(f(id)?),
+            Self::Constructor(owner) => Target::Constructor(owner),
+            Self::Method(owner, id) => Target::Method(owner, f(id)?),
+            Self::Static(owner, id) => Target::Static(owner, f(id)?),
+            Self::Destructor(owner, id) => Target::Destructor(owner, id.map(f).transpose()?),
+        })
+    }
+}
+
+pub(super) struct Exports<'r> {
+    pub functions: Vec<Witness<'r, Target<FuncId>>>,
+    pub resources: ResourceClasses<crate::source::ClassId>,
+}
+
+pub fn adapter_name(export: usize) -> String {
+    format!("export_adapter_{export}")
+}
+
+#[derive(Default)]
+pub(super) struct Roots<'r> {
+    namespaces: HashSet<u32>,
+    async_methods: HashMap<u32, Span>,
+    pub(super) witnesses: Vec<Witness<'r, Target<Span>>>,
+    classes: ResourceClasses<(Span, String)>,
+}
+
+impl Declaration<'_> {
+    fn function_span(self) -> Option<Span> {
+        match self {
+            Self::Function(s, _) => Some(s),
+            Self::Arrow(a) => Some(a.span),
+            _ => None,
+        }
+    }
+
+    fn annotations(self) -> Vec<Option<Span>> {
+        fn annotation(pat: &ast::Pat) -> Option<Span> {
+            let ty = match pat {
+                ast::Pat::Ident(i) => i.type_ann.as_ref(),
+                ast::Pat::Array(a) => a.type_ann.as_ref(),
+                ast::Pat::Object(o) => o.type_ann.as_ref(),
+                ast::Pat::Rest(r) => r.type_ann.as_ref(),
+                ast::Pat::Assign(a) => return annotation(&a.left),
+                _ => None,
+            };
+            ty.map(|t| t.type_ann.span())
+        }
+        let (mut params, result) = match self {
+            Self::Function(_, f) => (
+                f.params
+                    .iter()
+                    .map(|p| annotation(&p.pat))
+                    .collect::<Vec<_>>(),
+                &f.return_type,
+            ),
+            Self::Arrow(a) => (a.params.iter().map(annotation).collect(), &a.return_type),
+            _ => return Vec::new(),
+        };
+        params.push(result.as_ref().map(|t| t.type_ann.span()));
+        params
+    }
+}
+
+struct Scope<'a>(HashMap<ast::Id, (&'a ast::Ident, Declaration<'a>)>);
+
+impl<'a> Scope<'a> {
+    fn declaration(&self, mut d: Declaration<'a>) -> Option<Declaration<'a>> {
+        for _ in 0..=self.0.len() {
+            d = match d {
+                Declaration::Value(v) => match v.unwrap_parens() {
+                    ast::Expr::Fn(f) => Declaration::Function(f.function.span, &f.function),
+                    ast::Expr::Arrow(f) => Declaration::Arrow(f),
+                    ast::Expr::Ident(id) => self.0.get(&id.to_id())?.1,
+                    ast::Expr::Class(c) => Declaration::Class(&c.class),
+                    v => return Some(Declaration::Value(v)),
+                },
+                d => return Some(d),
+            };
+        }
+        None
+    }
+
+    fn members(&self, object: &'a ast::ObjectLit) -> HashMap<&'a str, Declaration<'a>> {
+        object
+            .props
+            .iter()
+            .filter_map(|p| {
+                let ast::PropOrSpread::Prop(p) = p else {
+                    return None;
+                };
+                let (name, decl) = match &**p {
+                    ast::Prop::Shorthand(id) => (id.sym.as_str(), self.0.get(&id.to_id())?.1),
+                    ast::Prop::KeyValue(kv) => {
+                        (declared_key(&kv.key)?, Declaration::Value(&kv.value))
+                    }
+                    ast::Prop::Method(m) => (
+                        declared_key(&m.key)?,
+                        if m.function.is_generator {
+                            Declaration::GeneratorMethod(m.span())
+                        } else {
+                            Declaration::Function(m.span(), &m.function)
+                        },
+                    ),
+                    _ => return None,
+                };
+                Some((name, self.declaration(decl)?))
+            })
+            .collect()
+    }
+}
+
+pub(super) fn resolve<'a, 'r>(
+    module: &'a ast::Module,
+    exports: &BTreeMap<String, ast::Ident>,
+    world: Option<(&'r Resolve, WorldId)>,
+    locations: &mut Locations<'_>,
+    unresolved: swc_common::SyntaxContext,
+) -> Result<Roots<'r>> {
+    use perry_contract::names::{to_camel_case, to_pascal_case};
+    let mut scope = Scope(HashMap::new());
+    let mut insert = |id: &'a ast::Ident, decl| {
+        scope.0.insert(id.to_id(), (id, decl));
+    };
+    for item in &module.body {
+        let d = match item {
+            ast::ModuleItem::Stmt(ast::Stmt::Decl(d)) => d,
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(d)) => &d.decl,
+            _ => continue,
+        };
+        match d {
+            ast::Decl::Fn(f) => insert(
+                &f.ident,
+                Declaration::Function(f.function.span, &f.function),
+            ),
+            ast::Decl::Class(c) => insert(&c.ident, Declaration::Class(&c.class)),
+            ast::Decl::Var(v) => {
+                for d in &v.decls {
+                    if let (ast::Pat::Ident(i), Some(e)) = (&d.name, &d.init) {
+                        insert(&i.id, Declaration::Value(e));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Flattening and SWC hygiene preserve declaration spans across resolver contexts.
+    let declarations: HashMap<_, _> = scope
+        .0
+        .values()
+        .map(|(id, decl)| (id.span, *decl))
+        .collect();
+    let exported = |name: &str| {
+        let span = exports.get(name)?.span;
+        Some((span, scope.declaration(*declarations.get(&span)?)?))
+    };
+    let mut roots = Roots::default();
+    let Some((r, w)) = world else {
+        for name in exports.keys() {
+            if let Some(span) = exported(name).and_then(|(_, d)| d.function_span()) {
+                roots.witnesses.push(Witness::Export(
+                    ExportDeclaration::Source(name.clone()),
+                    Target::Function(span),
+                ));
+            }
+        }
+        roots.witnesses.sort_by_key(|w| match w {
+            Witness::Export(_, Target::Function(span)) => Some(span.lo),
+            _ => None,
+        });
+        return Ok(roots);
+    };
+    let world = &r.worlds[w];
+    use swc_ecma_visit::{Visit, VisitWith};
+    struct Uses<'a>(&'a Scope<'a>, &'a mut HashSet<u32>);
+    impl Visit for Uses<'_> {
+        fn visit_ident(&mut self, id: &ast::Ident) {
+            if let Some((binding, _)) = self.0.0.get(&id.to_id())
+                && binding.span != id.span
+            {
+                self.1.remove(&binding.span.lo.0);
+            }
+        }
+    }
+    let mut disposals = Vec::new();
+    let mut namespaces = HashMap::new();
+    let mut methods = HashMap::new();
+    for (k, id) in perry_contract::world_interfaces(&world.exports) {
+        let Some((span, Declaration::Value(ast::Expr::Object(obj)))) =
+            interface_name(k, r, id).and_then(|name| exported(&to_camel_case(name)))
+        else {
+            continue;
+        };
+        let members = namespaces.entry(k).or_insert_with(|| scope.members(obj));
+        roots.namespaces.insert(span.lo.0);
+        for (name, resource) in perry_contract::interface_resources(r, id) {
+            let Some(Declaration::Class(class)) =
+                members.get(to_pascal_case(name).as_str()).copied()
+            else {
+                continue;
+            };
+            let module = r.name_world_key(k);
+            let source_name = perry_contract::names::NamedType::get(r, resource)
+                .map(|name| name.qualified())
+                .ok_or_else(|| Diagnostic::internal("unnamed exported resource"))?;
+            let owner = ResourceId::of(resource);
+            let destructor = format!("{source_name}::[Symbol.dispose]");
+            roots.classes.insert(owner, (class.span, source_name));
+            let mut member = None;
+            for m in &class.body {
+                let ast::ClassMember::Method(m) = m else {
+                    continue;
+                };
+                if let Some(name) = declared_key(&m.key) {
+                    methods.entry((owner, m.is_static, name)).or_insert(m.span);
+                    continue;
+                }
+                if let ast::PropName::Computed(k) = &m.key
+                    && let ast::Expr::Member(e) = k.expr.unwrap_parens()
+                    && matches!(&*e.obj,ast::Expr::Ident(id) if id.sym=="Symbol" && id.ctxt==unresolved)
+                    && matches!(&e.prop,ast::MemberProp::Ident(i) if i.sym=="dispose")
+                {
+                    member.get_or_insert(m.span);
+                }
+            }
+            disposals.push((
+                member.unwrap_or(class.span),
+                destructor,
+                Witness::Export(
+                    ExportDeclaration::Destructor(format!("{module}#[dtor]{name}")),
+                    Target::Destructor(owner, member),
+                ),
+            ));
+        }
+    }
+    module.visit_with(&mut Uses(&scope, &mut roots.namespaces));
+    let functions = perry_contract::export_names::implementations(r, world);
+    let mut claimed = perry_contract::export_names::ClaimedNames::default();
+    for item in &functions {
+        let entry = item.entry;
+        let f = entry.function;
+        let name = item.name.as_ref();
+        let mut target = None;
+        let mut annotations = Vec::new();
+        if let Some(owner) = f.kind.resource().map(ResourceId::of)
+            && let Some((span, name)) = roots.classes.get(&owner)
+        {
+            let member = to_camel_case(f.item_name());
+            let method = |is_static| methods.get(&(owner, is_static, member.as_str())).copied();
+            let declaration = match f.kind {
+                wit_parser::FunctionKind::Constructor(_) => {
+                    Some((*span, Target::Constructor(owner)))
+                }
+                wit_parser::FunctionKind::Static(_) | wit_parser::FunctionKind::AsyncStatic(_) => {
+                    method(true).map(|s| (s, Target::Static(owner, s)))
+                }
+                _ => method(false).map(|s| (s, Target::Method(owner, s))),
+            };
+            if let Some((span, selected)) = declaration {
+                target = Some(selected);
+                locations.register_generated(
+                    adapter_name(roots.witnesses.len()),
+                    span,
+                    format!("{name}::{member}"),
+                );
+            }
+        } else if let Some(decl) = namespaces
+            .get(entry.key)
+            .and_then(|members| members.get(to_camel_case(&f.name).as_str()))
+            .copied()
+        {
+            if let Declaration::GeneratorMethod(span) = decl {
+                let error = Diagnostic::unsupported(format!(
+                    "generator method syntax is unsupported for WIT export {}",
+                    entry.core_name()
+                ))
+                .with_help("Export a reference to a function declaration in the interface object.");
+                return Err(locations.annotate(error, span));
+            }
+            if let Declaration::Function(span, function) = decl
+                && function.is_async
+            {
+                roots.async_methods.insert(function.span.lo.0, span);
+            }
+            target = decl.function_span().map(Target::Function);
+            annotations = decl.annotations();
+        }
+        if target.is_none()
+            && let Some((_, decl)) = exported(name)
+            && let Some(span) = decl.function_span()
+        {
+            claimed.claim(item).map_err(|error| {
+                locations.annotate(
+                    Diagnostic::new(codes::CONTRACT_MISMATCH, error.to_string()),
+                    span,
+                )
+            })?;
+            target = Some(Target::Function(span));
+            annotations = decl.annotations();
+        }
+        if target.is_none() && !entry.is_command() {
+            let form = entry
+                .interface
+                .and_then(|id| interface_name(entry.key, r, id))
+                .map(|interface| {
+                    format!(
+                        "export const {} = {{ {} }}",
+                        to_camel_case(interface),
+                        to_camel_case(f.item_name())
+                    )
+                })
+                .unwrap_or_else(|| format!("export function {name}"));
+            let err = diag!(
+                codes::MISSING_EXPORT,
+                "WIT export {} needs a source implementation",
+                entry.core_name()
+            )
+            .with_help(format!("Implement the requirement with `{form}`."));
+            if let Some((id, _)) = scope
+                .0
+                .values()
+                .find(|(id, _)| super::display_name(&id.sym) == name)
+            {
+                return Err(locations.annotate(
+                    err.with_help(format!("Add the 'export' keyword to function '{name}'.")),
+                    id.span,
+                ));
+            }
+            let near = exports.iter().max_by_key(|(e, _)| {
+                e.bytes()
+                    .zip(name.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            });
+            return Err(match near {
+                Some((near, id)) => locations.annotate(
+                    err.with_note(format!("The entry module exports '{near}'.")),
+                    id.span,
+                ),
+                None => err.with_fallback_span(locations.offset_span(1, 1)),
+            });
+        }
+        for ty in f.params.iter().map(|p| p.ty).chain(f.result) {
+            let value = WitValue { resolve: r, ty }.canonical();
+            if !crate::wit::supported(r, Input::Reference(value.ty)) {
+                return Err(Diagnostic::unsupported(format!(
+                    "WIT export {} uses an unsupported type",
+                    entry.core_name()
+                )));
+            }
+        }
+        roots.witnesses.push(match target {
+            Some(target) => {
+                Witness::Export(ExportDeclaration::Function(entry, annotations), target)
+            }
+            None => Witness::Command(entry),
+        });
+    }
+    for (span, label, witness) in disposals {
+        locations.register_generated(adapter_name(roots.witnesses.len()), span, label);
+        roots.witnesses.push(witness);
+    }
+    Ok(roots)
+}
+
+fn interface_name<'a>(
+    key: &'a WorldKey,
+    r: &'a Resolve,
+    id: wit_parser::InterfaceId,
+) -> Option<&'a str> {
+    match key {
+        WorldKey::Name(n) => Some(n),
+        WorldKey::Interface(_) => r.interfaces[id].name.as_deref(),
+    }
+}
+
+impl<'r> Roots<'r> {
+    pub(super) fn in_hir(
+        self,
+        module: &mut perry_hir::ir::Module,
+        locations: &mut Locations,
+    ) -> Result<Exports<'r>> {
+        use perry_hir::ir::{Expr, Stmt};
+        let reference = |e: &Expr| matches!(e, Expr::FuncRef(_) | Expr::ClassRef(_));
+        module.init.retain(|stmt| match stmt {
+            Stmt::Let {
+                id,
+                mutable: false,
+                init: Some(init),
+                ..
+            } if module
+                .local_source_spans
+                .get(id)
+                .is_some_and(|s| self.namespaces.contains(&s.start)) =>
+            {
+                match init {
+                    Expr::Object(fields) => !fields.iter().all(|(_, e)| reference(e)),
+                    Expr::New {
+                        class_name, args, ..
+                    } if super::is_object_literal(class_name) => !args.iter().all(reference),
+                    _ => true,
+                }
+            }
+            _ => true,
+        });
+        let classes: HashMap<_, _> = module
+            .classes
+            .iter()
+            .filter_map(|class| {
+                let text = module.class_source_text.get(&class.id)?;
+                Some((text.source_range(), crate::source::ClassId::of(class)?))
+            })
+            .collect();
+        let mut resources = BTreeMap::new();
+        for (owner, (span, _)) in self.classes {
+            let range = span.lo.0.saturating_sub(1) as usize..span.hi.0.saturating_sub(1) as usize;
+            let &class = classes
+                .get(&range)
+                .ok_or_else(|| Diagnostic::internal("resource class has no HIR declaration"))?;
+            resources.insert(owner, class);
+        }
+
+        let mut declarations: HashMap<_, _> = module
+            .closure_source_text
+            .iter()
+            .filter_map(|(&id, text)| Some((text.source_span?, id)))
+            .collect();
+        // Object methods can become functions or closures. Async methods keep only the offset.
+        if !self.async_methods.is_empty() {
+            let mut method = |offset, id| {
+                if let Some(span) = self.async_methods.get(&offset) {
+                    declarations.insert((span.lo.0, span.hi.0), id);
+                }
+            };
+            for function in &module.functions {
+                method(function.byte_offset, function.id);
+            }
+            perry_hir::tdz_check::for_each_stmts_expr(&module.init, &mut |expr| {
+                if let Expr::Closure {
+                    byte_offset,
+                    func_id,
+                    ..
+                } = expr
+                {
+                    method(*byte_offset, *func_id);
+                }
+            });
+        }
+        let mut disposals = HashSet::new();
+        let mut exported_functions = HashMap::new();
+        let mut functions = Vec::with_capacity(self.witnesses.len());
+        for w in self.witnesses {
+            functions.push(w.try_map(|decl, target| {
+                let function = target.try_map(|span| {
+                    declarations
+                        .get(&(span.lo.0, span.hi.0))
+                        .copied()
+                        .ok_or_else(|| {
+                            let name = match decl {
+                                ExportDeclaration::Function(entry, _) => entry.core_name(),
+                                ExportDeclaration::Source(name)
+                                | ExportDeclaration::Destructor(name) => name.clone(),
+                            };
+                            Diagnostic::internal(format!("no HIR declaration for export '{name}'"))
+                        })
+                })?;
+                if let Target::Destructor(_, Some(id)) = function {
+                    disposals.insert(id);
+                }
+                if let (Target::Function(span), Target::Function(id)) = (target, function) {
+                    exported_functions.insert(id, span);
+                }
+                Ok(function)
+            })?);
+        }
+        for f in &module.functions {
+            if let Some(&span) = exported_functions.get(&f.id) {
+                locations.register_generated(
+                    f.name.clone(),
+                    span,
+                    super::display_name(&f.name).to_owned(),
+                );
+            }
+        }
+        for class in &module.classes {
+            for member in &class.computed_members {
+                if !disposals.remove(&member.function.id) && !super::dispose_method(member) {
+                    continue;
+                }
+                let method = &member.function;
+                module.init.retain(|stmt| !matches!(stmt, Stmt::Expr(Expr::RegisterClassComputedMethod {class_name,method_name,..})
+                    if class_name==&class.name && method_name==&method.name));
+            }
+        }
+        if !disposals.is_empty() {
+            return Err(Diagnostic::internal("missing disposal method"));
+        }
+        Ok(Exports {
+            functions,
+            resources,
+        })
+    }
+}

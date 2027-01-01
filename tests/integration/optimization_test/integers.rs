@@ -304,6 +304,36 @@ function makeArith(x: number): ArithRec { return { v: x * 2, opt: x * 3 }; }
 export function run(rawId: u64, delta: s64, u: number) {
     const input: Packet = { id: id(rawId), delta };
     const parsed = JSON.parse<Packet>(JSON.stringify(input));
+    const text = '{"id":9007199254740993,"delta":-9007199254740993}';
+    try {
+        const union = JSON.parse<Packet | { other: boolean }>(text);
+        const view: any = union;
+        if (view.id !== rawId || view.delta !== delta || JSON.stringify(union) !== text) return -2;
+        const overlap: any = JSON.parse<{ id: u64 } | Packet>(text);
+        if (overlap.delta !== delta) return -3;
+        const quoted: any = JSON.parse<{"a.b": u64} | {a: {b: u64}}>('{"a.b":7,"a":{"b":9}}');
+        if (quoted.a.b !== 9n || quoted["a.b"] !== 7) return -4;
+        const rows: [number[], [number, u64]?] = JSON.parse('[[],[1,9007199254740993]]');
+        if (rows[1]?.[1] !== rawId) return -5;
+        const result: { tag: "ok"; val: u64 } | { tag: "err"; val: string } =
+            JSON.parse('{"tag":"ok","val":9007199254740992}');
+        if (result.tag !== "ok" || ++result.val !== rawId) return -6;
+        const ids: [u64, u64] = JSON.parse('[9007199254740993,9007199254740993]');
+        let matches = 0;
+        for (const value of ids) if (value === rawId) matches++;
+        if (matches !== 2) return -7;
+        const parts: [[string, number], [number, u64]] = JSON.parse('[["a",3],[1,9007199254740993]]');
+        const together: any[] = [];
+        together.push(parts[0], parts[1]);
+        if (together[1][1] !== rawId) return -8;
+        const fields: [{k: number}, {a: u64}] = JSON.parse('[{"k":3},{"a":9007199254740993}]');
+        const records: any[] = [];
+        records.push(fields[0], fields[1]);
+        if (records[1] !== fields[1] || records[1].a !== rawId) return -9;
+    } catch (e) {
+        if (e instanceof TypeError) return -1;
+        throw e;
+    }
     const rec: ArithRec = { v: u * 2, opt: u * 3 };
     const arr: number[] = [u * 2];
     const viaHelper = makeArith(u);

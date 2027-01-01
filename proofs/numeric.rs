@@ -15,6 +15,19 @@ mod laws {
     {}
 }
 pub open spec fn doubles() -> Interval { Interval { lower: -0x20_0000_0000_0000i128, upper: 0x20_0000_0000_0000 } }
+impl IntegerToken {
+    pub open spec fn decoded(self, signed: bool, out: Option<u64>) -> bool {
+        match self {
+            Self::Exact { negative, magnitude } => {
+                let v = if negative { -(magnitude as int) } else { magnitude as int };
+                let limits = (if signed { Integer::I64 } else { Integer::U64 }).limits();
+                &&& out is Some <==> limits.lower <= v <= limits.upper
+                &&& out matches Some(bits) ==> bits == if v < 0 { v + 0x1_0000_0000_0000_0000 } else { v }
+            }
+            _ => out is None,
+        }
+    }
+}
 impl Integer {
     pub open spec fn patterns(self) -> int { self.limits().upper - self.limits().lower + 1 }
     #[verifier::opaque]

@@ -26,4 +26,28 @@ impl TypeTable {
             self.shared_storage(members)
         }
     }
+
+    pub(in crate::engine) fn json_storage(&mut self, span: TypeListId) -> Ty {
+        let arms = self.ty_slice(span);
+        if arms.iter().all(|&arm| self.kind(arm).lists()) {
+            let mut items = arms.to_vec();
+            for arm in &mut items {
+                *arm = self.element(*arm);
+                if !self.scalar_or_absent(*arm) {
+                    return self.array(Ty::DYNAMIC);
+                }
+            }
+            let item = self.union(&items);
+            return self.array(item);
+        }
+        let objects = arms.iter().filter(|&&arm| !self.scalar_or_absent(arm));
+        if arms.len() > 1
+            && objects.count() == 1
+            && !arms.iter().any(|&a| self.kind(a).wide_integer())
+        {
+            let members = arms.to_vec();
+            return self.union(&members);
+        }
+        Ty::DYNAMIC
+    }
 }

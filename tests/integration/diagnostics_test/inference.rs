@@ -416,7 +416,8 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     }
     // Both alias patterns share the 256th body. Only a new logical shape exceeds the budget.
     finite.push_str("const a=[inc], b=[inc]; n += count({x:a,y:a}) + count({x:a,y:b});");
-    let at_limit = format!("{finite} return n;}}");
+    let observed = |src: &str| src.replace("return 1;", "return Object.keys(v).length;");
+    let at_limit = observed(&format!("{finite} return n;}}"));
     api::compile_core(&program_with("alias-patterns.ts", &at_limit, &[]))?;
     finite.push_str("return n + count({field255: 1});}");
     let ignored = finite.replace("count<T>(v:T)", "count(v)");
@@ -427,7 +428,21 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
          function count(v):number {return consume(v);}",
     );
     api::compile_core(&program_with("dynamic-parameter.ts", &forwarded, &[]))?;
-    let error = api::compile_core(&program_with("budget.ts", &finite, &[]))
+    api::compile_core(&program_with("unused-generic.ts", &finite, &[]))?;
+    let mut typed = crate::core_program::Program::new(
+        r#"
+        function ignore<T>(unused:T):number { return 1; }
+        function typed<T>(unused:T):number {
+            try { const decoded:T = JSON.parse('"text"'); return typeof decoded === "string" ? 2 : 3; }
+            catch { return 0; }
+        }
+        export function run():number {
+            let n = 0;
+            return ignore(++n) + n + typed("key") + typed(1);
+        }"#,
+    );
+    assert_eq!(typed.outcome("run", &[]), (4.0, 0));
+    let error = api::compile_core(&program_with("budget.ts", &observed(&finite), &[]))
         .err()
         .context("expected the per-function specialization budget to be exhausted")?;
     assert_eq!(error.primary().code(), codes::UNSUPPORTED_CONSTRUCT);
@@ -448,11 +463,61 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
 }
 
 #[test]
+fn guards_follow_identity_across_shared_layouts() -> anyhow::Result<()> {
+    use anyhow::Context;
+    for (definition, create) in [
+        (
+            "class Link { next: Link | null = null; n = 7; }",
+            "new Link()",
+        ),
+        (
+            "interface Link { next: Link | null; n: number } function make(): Link { return {next:null, n:7}; }",
+            "make()",
+        ),
+    ] {
+        let source = format!(
+            r#"
+            {definition}
+            export function run(): number {{
+                const a = {create};
+                const b = {create};
+                a.next = b;
+                if (a.next === null) return 0;
+                b.next = null;
+                return a.next.n;
+            }}"#
+        );
+        crate::node_oracle::assert_numbers(&source, &[("run", &[], 7.)])?;
+        let alias = source.replace(&format!("const b = {create}"), "const b = a");
+        let nested = source
+            .replace(
+                "b.next = null;",
+                "if (a.next.next === null) return 0; b.next = null;",
+            )
+            .replace("return a.next.n;", "return a.next.next.n;");
+        for invalid in [alias, nested] {
+            let err = perry_wit::compile_core(&invalid, "alias.ts")
+                .err()
+                .context("a write through b must invalidate a guard on the same field")?;
+            assert_eq!(err.primary().code(), codes::POSSIBLY_NULL_RECEIVER);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> {
     use anyhow::Context;
     for body in [
         "return size(message);",
         "return size('ok', message.length);",
+        r#"
+          const pair: [string | null, number] = [message, 1];
+          function reset(other: typeof pair) { other[0] = null; }
+          if (typeof pair[0] !== "string") return 0;
+          reset(pair);
+          return pair["0"].length;
+        "#,
         "if (message !== null) { message = null; return size(message); } return 0;",
         "if (message === null) { return 0; } else { message = null; } return size(message);",
         "const reset = (): void => { message = null; }; if (message !== null) { reset(); return size(message); } return 0;",

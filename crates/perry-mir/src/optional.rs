@@ -5,11 +5,8 @@
 //! concatenation as `"undefined"`, strict equality compares definedness first. A boundary that
 //! is typed `T` (parameter, return, field, element) unwraps and throws a catchable `TypeError`
 //! on `undefined`, as does property access on `undefined`.
-mod carrier;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
-use crate::{attrs::Absence, types::OptionalType};
-pub(crate) use carrier::Carrier;
-pub use carrier::Holder;
+use crate::{Absence, absence, optional_value, types::OptionalType};
 use perry_abi::layout::descriptor::Absent;
 use pliron::{
     builtin::attributes::UnitAttr,
@@ -23,62 +20,6 @@ use pliron::{
     verify_error_noloc,
 };
 use pliron_control::op_schema;
-
-/// A void result carries only `undefined`.
-pub fn void_type(ctx: &Context) -> TypeHandle {
-    OptionalType::get(ctx, crate::NeverType::get(ctx).into()).into()
-}
-
-/// The `T` of an optional type, if `ty` is one.
-pub fn optional_value(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    optional_parts(ctx, ty).map(|(value, _)| value)
-}
-
-/// The payload of an optional type, or `ty` when it has no absence states.
-pub fn present_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
-    Carrier::of(ctx, ty).present
-}
-
-/// The absence states (`null`, `undefined` or both) of an optional type, if `ty` is one.
-pub fn absence(ctx: &Context, ty: TypeHandle) -> Option<Absence> {
-    Carrier::of(ctx, ty).absent
-}
-
-pub fn absence_holder(ctx: &Context, ty: TypeHandle, value: Absent) -> Option<Holder> {
-    let carrier = Carrier::of(ctx, ty);
-    let boxed = carrier.present.deref(ctx).is::<crate::JsonType>();
-    carrier.holder(boxed, value)
-}
-
-/// Whether `ty` accepts an absent property or an explicit `undefined` value.
-pub fn admits_undefined(ctx: &Context, ty: TypeHandle) -> bool {
-    absence(ctx, ty).is_some_and(|states| states.admits(Absent::Undefined))
-}
-
-/// Whether a field write can change property presence or insertion order.
-pub(crate) fn field_order_may_change(ctx: &Context, ty: TypeHandle) -> bool {
-    let carrier = Carrier::of(ctx, ty);
-    carrier
-        .absent
-        .is_some_and(|states| states.admits(Absent::Undefined))
-        || carrier.present.deref(ctx).is::<crate::JsonType>()
-}
-
-/// The value type and absence states of an optional type, in one lookup.
-pub fn optional_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Absence)> {
-    crate::typed::<OptionalType>(ctx, ty).map(|optional| {
-        let optional = optional.deref(ctx);
-        (optional.value(), optional.absence())
-    })
-}
-
-impl Carrier<TypeHandle> {
-    pub(crate) fn of(ctx: &Context, ty: TypeHandle) -> Self {
-        let (present, absent) =
-            optional_parts(ctx, ty).map_or((ty, None), |(inner, states)| (inner, Some(states)));
-        Self { present, absent }
-    }
-}
 
 fn inner(ctx: &Context, value: Value) -> Result<TypeHandle> {
     optional_value(ctx, value.get_type(ctx))

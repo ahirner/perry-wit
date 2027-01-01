@@ -1,49 +1,7 @@
 //! Numeric domains and range operations used by the compositional solver.
 use super::{ContextId, Fact, Integer, Precision, Range, Solver, State};
-use crate::{
-    attrs::{BinaryKind, Integral},
-    integers::{BigIntConstOp, MirInteger},
-    join::Monotone,
-    types::BigIntType,
-};
-use pliron::{
-    builtin::{
-        attributes::{FPDoubleAttr, IntegerAttr},
-        ops::ConstantOp,
-        types::FP64Type,
-    },
-    context::{Context, Ptr},
-    operation::Operation,
-    r#type::Typed,
-    value::Value,
-};
-
-pub(super) fn const_parsed_int(ctx: &Context, op: Ptr<Operation>) -> Option<f64> {
-    use perry_abi::number::parse_integer;
-    if crate::intrinsics::intrinsic_of(ctx, op) != Some(crate::intrinsics::Intrinsic::ParseInt) {
-        return None;
-    }
-    let operation = op.deref(ctx);
-    let string = operation.get_operand(0).defining_op()?;
-    let string = Operation::get_op::<crate::collections::StringConstOp>(string, ctx)?;
-    let text = string.get_attr_perry_string_value(ctx)?;
-    let radix = number_literal(ctx, operation.get_operand(1).defining_op()?)?;
-    Some(parse_integer(text.as_ref(), radix))
-}
-
-pub(super) fn integral(ctx: &Context, op: Ptr<Operation>) -> Option<Integral> {
-    if let Some(parsed) = const_parsed_int(ctx, op) {
-        return Integral::of_number(parsed);
-    }
-    if let Some(constant) = Operation::get_op::<BigIntConstOp>(op, ctx) {
-        return Some(Integral::Literal(constant.magnitude(ctx)? as i128));
-    }
-    let attr = Operation::get_op::<ConstantOp>(op, ctx)?.get_attr_builtin_constant_value(ctx)?;
-    match Integral::of(ctx, &**attr)? {
-        Integral::Literal(value) if attr.is::<IntegerAttr>() => Some(Integral::Bound(value)),
-        integral => Some(integral),
-    }
-}
+use crate::{attrs::BinaryKind, integers::MirInteger, join::Monotone, types::BigIntType};
+use pliron::{builtin::types::FP64Type, context::Context, r#type::Typed, value::Value};
 
 pub(super) fn arithmetic_range(
     kind: BinaryKind,
@@ -75,21 +33,9 @@ pub(super) fn comparison_domain(
     inputs: &[Value; 2],
 ) -> Option<Integer> {
     let [a, b] = *inputs;
-    let optional = crate::optional::absence(ctx, a.get_type(ctx)).is_some()
-        || crate::optional::absence(ctx, b.get_type(ctx)).is_some();
+    let optional = crate::absence(ctx, a.get_type(ctx)).is_some()
+        || crate::absence(ctx, b.get_type(ctx)).is_some();
     state.value(a).comparison(state.value(b), optional)
-}
-
-pub(crate) fn literal(ctx: &Context, op: Ptr<Operation>) -> Option<u64> {
-    match integral(ctx, op)? {
-        Integral::Literal(value) => Some(value as u64),
-        Integral::Bound(_) => None,
-    }
-}
-
-pub(crate) fn number_literal(ctx: &Context, op: Ptr<Operation>) -> Option<f64> {
-    let attr = Operation::get_op::<ConstantOp>(op, ctx)?.get_attr_builtin_constant_value(ctx)?;
-    Some(f64::from(attr.downcast_ref::<FPDoubleAttr>()?.clone()))
 }
 
 impl Solver {

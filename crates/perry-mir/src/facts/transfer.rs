@@ -1,16 +1,16 @@
 use super::{
-    Argument, ArgumentDomain, Constraint, ContextId, Demand, Fact, Integer, Interval, MirInteger,
+    ArgumentDomain, Constraint, ContextId, Demand, Fact, Integer, Interval, MirInteger,
     ObservedBits, Operand, Operator, Outcomes, Precision, Presence, Range, Representation, Solver,
     ValueFacts, Width, Work, arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
+    contracts::{OperationKind, Projection},
     control::CondBrOp,
     diagnostics::internal,
     effects::Failure,
     intrinsics::{BuiltinContract, Intrinsic},
     join::Monotone,
-    semantics::{OperationKind, Projection},
     types::PromiseType,
 };
 use pliron::{
@@ -398,7 +398,7 @@ impl Solver {
                 }
             }
             if first && has_aggregate && next.is_none() {
-                self.work.wait(id.0, index);
+                self.work.insert(Work::Unreached(id.0, index));
             }
             if let Some(child) = next {
                 if has_aggregate {
@@ -468,7 +468,7 @@ impl Solver {
                 let (incoming, demand) = required.return_value(
                     self.analysis.states[id].value(value),
                     declared,
-                    Argument::of(ctx, value),
+                    super::ports::argument_kind(ctx, value),
                     body.external,
                 );
                 self.require(id, value, demand);

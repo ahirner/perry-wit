@@ -1,20 +1,16 @@
-//! TypeScript parsing, Perry HIR compatibility, specialization and source metadata.
+//! Specialization and MIR lowering of bound Perry HIR.
 use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::BTreeMap;
 
+mod index;
 mod lower;
 pub use lower::{ExportTarget, LoweredProgram, MAIN};
 mod completion;
 pub(crate) mod engine;
-mod hir_compat;
-mod modules;
+use perry_input::{hir_compat, source, wit};
 mod narrowing;
-pub mod sdk;
 mod shapes;
-mod source;
-pub mod source_files;
-pub mod wit;
 use perry_mir::Absence;
 pub fn lower_sources(
     ctx: &mut Context,
@@ -34,11 +30,10 @@ pub fn lower_world<'r>(
     types: &wit::WorldTypes,
     world: Option<(&'r wit_parser::Resolve, wit_parser::WorldId)>,
 ) -> Result<LoweredProgram<'r>> {
-    let loaded = modules::load(source, identity, sources, types.foreign())?;
-    let (source, exports) = hir_compat::lower(loaded, identity, world)?;
-    engine::lower_module(ctx, source, exports, types)
-}
-
-pub(crate) fn is_identifier(name: &str) -> bool {
-    perry_parser::swc_ecma_ast::Ident::verify_symbol(name).is_ok()
+    let perry_input::Program {
+        mut source,
+        exports,
+    } = perry_input::prepare(source, identity, sources, types, world)?;
+    let plan = engine::specialize(ctx, &mut source, exports, types)?;
+    lower::program::build_module(ctx, plan)
 }

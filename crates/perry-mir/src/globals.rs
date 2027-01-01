@@ -93,9 +93,9 @@ pub(super) fn prove_initialized(
         if crate::may_throw(ctx, op)
             || crate::calls::callee(ctx, op).is_some()
             || matches!(
-                crate::semantics::OperationKind::classify(ctx, op),
-                crate::semantics::OperationKind::Foreign(_)
-                    | crate::semantics::OperationKind::Await
+                crate::contracts::OperationKind::classify(ctx, op),
+                crate::contracts::OperationKind::Foreign(_)
+                    | crate::contracts::OperationKind::Await
             )
         {
             return Ok(result);
@@ -114,7 +114,7 @@ pub(super) fn prove_initialized(
         if f.get_symbol_name(ctx).as_ref() == INITIALIZER {
             continue;
         }
-        for op in crate::aggregates::operations(ctx, f).into_iter().rev() {
+        for op in crate::operations(ctx, f).into_iter().rev() {
             if let Some(load) = Operation::get_op::<GlobalLoadOp>(op, ctx)
                 && let Some(cell) = GlobalOp::of(ctx, load.get_operand(ctx))
                 && initialized.contains(&cell.name(ctx))

@@ -1,10 +1,5 @@
 //! Canonical result types and their accepted IR types, shared by signatures and projections.
-use crate::types::{
-    AbortControllerType, AbortSignalType, ArrayType, BytesType, DateType, ExceptionType,
-    HeadersType, InstantType, JsonType, OptionalType, PlainDateTimeType, PlainDateType,
-    PromiseType, ReadResultType, ReadableType, ReaderType, RequestType, ResponseType, StatsType,
-    StringType, WritableType, WriterType,
-};
+use crate::types::{ArrayType, OptionalType, PromiseType};
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
     context::Context,
@@ -16,38 +11,42 @@ pub(super) use pliron_control::schema::{
 };
 
 macro_rules! type_kinds {
-    ($ctx:ident, $ty:ident;
+    (
+        opaque { $($(#[$doc:meta])* $native:ident $($label:literal)? => $handle:ident $params:tt $(=> $descriptor:ident)? $([$($ops:tt)*])?;)* }
+        internal $internal:tt
+        structural $structural:tt
+        $ctx:ident, $ty:ident;
         $($(#[$meta:meta])* $kind:ident = $canonical:expr $(, accepts $accepts:expr)?;)*
     ) => {
         /// Operand and result kinds of intrinsic signatures.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        pub enum Ty { $($(#[$meta])* $kind),* }
+        pub enum Ty { $($native,)* $($(#[$meta])* $kind),* }
 
         impl Ty {
             pub fn canonical(self, $ctx: &Context) -> TypeHandle {
-                match self { $(Ty::$kind => $canonical),* }
+                match self {
+                    $(Ty::$native => crate::types::$handle::get($ctx).into(),)*
+                    $(Ty::$kind => $canonical,)*
+                }
             }
         }
 
         impl ResultType for Ty {
             fn get(self, ctx: &Context) -> TypeHandle { self.canonical(ctx) }
-            /// Whether `ty` is the canonical type or an explicitly accepted alternative:
-            /// indices and intrinsic booleans admit any signedness, readers include BYOB,
-            /// and optional numbers and bytes (including `Promise<void>`) admit any absence.
+
             fn matches(self, $ctx: &Context, $ty: TypeHandle) -> bool {
                 match self {
-                    $(Ty::$kind => type_kinds!(@accept self, $ctx, $ty $(, $accepts)?)),*
+                    Ty::Reader if $ty == Ty::ByobReader.get($ctx) => true,
+                    $($(Ty::$kind => $accepts,)?)*
+                    _ => self.get($ctx) == $ty,
                 }
             }
         }
     };
-    (@accept $kind:ident, $ctx:ident, $ty:ident, $accepts:expr) => { $accepts };
-    (@accept $kind:ident, $ctx:ident, $ty:ident) => { $ty == $kind.get($ctx) };
 }
 
-type_kinds! {
-    ctx, ty;
-    BigInt = crate::types::BigIntType::get(ctx).into();
+crate::types::type_catalog! {
+    type_kinds, ctx, ty;
     /// A signless `i32` index proven in bounds. Verification admits any 32-bit integer signedness.
     Index = IntegerType::get(ctx, 32, Signedness::Signless).into(),
         accepts integer_width(ctx, ty) == Some(32);
@@ -63,10 +62,7 @@ type_kinds! {
     Predicate = IntegerType::get(ctx, 1, Signedness::Signless).into();
     /// Signless 32-bit exception status code.
     Status = Ty::Index.get(ctx);
-    String = StringType::get(ctx).into();
     OptString = OptionalType::get(ctx, Ty::String.get(ctx)).into();
-    WeakCollection = crate::WeakCollectionType::get(ctx).into();
-    WeakRef = crate::WeakRefType::get(ctx).into();
     NullString = OptionalType::get_with(ctx, Ty::String.get(ctx), crate::attrs::Absence::Null).into();
     OptNumber = OptionalType::get(ctx, Ty::Number.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Number);
@@ -75,33 +71,9 @@ type_kinds! {
     JsonArray = ArrayType::get(ctx, Ty::Json.get(ctx)).into();
     StringArray = ArrayType::get(ctx, Ty::String.get(ctx)).into();
     NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into();
-    Bytes = BytesType::get(ctx).into();
-    Uint8ClampedArray = crate::types::Uint8ClampedArrayType::get(ctx).into();
-    Int8Array = crate::types::Int8ArrayType::get(ctx).into();
-    Uint16Array = crate::types::Uint16ArrayType::get(ctx).into();
-    Int16Array = crate::types::Int16ArrayType::get(ctx).into();
-    Uint32Array = crate::types::Uint32ArrayType::get(ctx).into();
-    Int32Array = crate::types::Int32ArrayType::get(ctx).into();
-    Float16Array = crate::types::Float16ArrayType::get(ctx).into();
-    Float32Array = crate::types::Float32ArrayType::get(ctx).into();
-    Float64Array = crate::types::Float64ArrayType::get(ctx).into();
-    BigInt64Array = crate::types::BigInt64ArrayType::get(ctx).into();
-    BigUint64Array = crate::types::BigUint64ArrayType::get(ctx).into();
     OptByteBuffer = OptionalType::get(ctx, Ty::ByteBuffer.get(ctx)).into();
     OptBigInt = OptionalType::get(ctx, Ty::BigInt.get(ctx)).into();
-    DataView = crate::types::DataViewType::get(ctx).into();
-    ByteBuffer = crate::types::ByteBufferType::get(ctx).into();
-    ByobReader = crate::types::ByobReaderType::get(ctx).into();
     ByteInput = crate::types::ByteInputType::get(ctx).into();
-    Url = crate::types::UrlType::get(ctx).into();
-    SearchParams = crate::types::SearchParamsType::get(ctx).into();
-    Json = JsonType::get(ctx).into();
-    Date = DateType::get(ctx).into();
-    Encoder = crate::types::EncoderType::get(ctx).into();
-    Decoder = crate::types::DecoderType::get(ctx).into();
-    Regex = crate::types::RegexType::get(ctx).into();
-    Exception = ExceptionType::get(ctx).into();
-    Stats = StatsType::get(ctx).into();
     PromiseString = PromiseType::get(ctx, Ty::String.get(ctx)).into();
     PromiseBytes = PromiseType::get(ctx, Ty::Bytes.get(ctx)).into();
     PromiseJson = PromiseType::get(ctx, Ty::Json.get(ctx)).into();
@@ -112,21 +84,7 @@ type_kinds! {
     OptPromiseVoid = OptionalType::get_with(ctx, Ty::PromiseVoid.get(ctx), crate::attrs::Absence::Undefined).into();
     OptBytes = OptionalType::get(ctx, Ty::Bytes.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Bytes);
-    Headers = HeadersType::get(ctx).into();
-    Response = ResponseType::get(ctx).into();
-    Request = RequestType::get(ctx).into();
-    Writable = WritableType::get(ctx).into();
-    Writer = WriterType::get(ctx).into();
-    Readable = ReadableType::get(ctx).into();
-    Reader = ReaderType::get(ctx).into(),
-        accepts ty == Ty::Reader.get(ctx) || ty == Ty::ByobReader.get(ctx);
-    ReadResult = ReadResultType::get(ctx).into();
     PromiseReadResult = PromiseType::get(ctx, Ty::ReadResult.get(ctx)).into();
-    AbortController = AbortControllerType::get(ctx).into();
-    AbortSignal = AbortSignalType::get(ctx).into();
-    Instant = InstantType::get(ctx).into();
-    PlainDate = PlainDateType::get(ctx).into();
-    PlainDateTime = PlainDateTimeType::get(ctx).into();
     NullReadable = OptionalType::get_with(ctx, Ty::Readable.get(ctx), crate::attrs::Absence::Null).into();
     PromiseResponse = PromiseType::get(ctx, Ty::Response.get(ctx)).into();
 }
@@ -138,7 +96,7 @@ fn integer_width(ctx: &Context, ty: TypeHandle) -> Option<u32> {
 }
 
 fn optional_of(ctx: &Context, ty: TypeHandle, value: Ty) -> bool {
-    crate::optional::optional_value(ctx, ty) == Some(value.get(ctx))
+    crate::types::optional_value(ctx, ty) == Some(value.get(ctx))
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +106,6 @@ impl ResultType for OptionalPayload {
         OptionalType::get(ctx, self.0).into()
     }
     fn matches(self, ctx: &Context, ty: TypeHandle) -> bool {
-        crate::optional::optional_value(ctx, ty) == Some(self.0)
+        crate::types::optional_value(ctx, ty) == Some(self.0)
     }
 }

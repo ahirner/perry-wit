@@ -174,7 +174,7 @@ impl TypeTable {
             }
             (TyKind::Layout(Layout::Record(required)), TyKind::Layout(Layout::Record(props))) => {
                 let mut fields = ChildPairs::fields(required, props);
-                while let Some((field, value)) = fields.next_left(self) {
+                while let Some((field, value)) = fields.next_left(&self.members) {
                     let fits = match value {
                         Some(value) if field.optional => {
                             let wanted =

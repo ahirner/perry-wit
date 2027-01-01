@@ -79,6 +79,8 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
             ("hole", &[], 3.),
             ("computedKey", &[1.], 4.),
             ("computedKey", &[0.], 1.),
+            ("throughCallback", &[0.], 181.),
+            ("throughCallback", &[1.], 828.),
             ("untypedCallee", &[0.], -1.),
             ("untypedCallee", &[1.], 2.),
             ("untypedCallee", &[2.], -1.),
@@ -164,8 +166,18 @@ export function run(n: number) {
     const token = scan(n);
     return token.kind === 'word' ? token.text.length : token.offset;
 }
+export function width(n: number) {
+    const value: string | { length: string } = n ? "abc" : { length: "x" };
+    const size = value.length;
+    return typeof size === "string" ? size.length : size;
+}
 "#,
-        &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
+        &[
+            ("run", &[0.0], 1.0),
+            ("run", &[5.0], 5.0),
+            ("width", &[0.0], 1.0),
+            ("width", &[1.0], 3.0),
+        ],
     )
 }
 
@@ -428,6 +440,16 @@ export function run(k: number): number {
 
 #[test]
 fn indexed_functions_preserve_truth_and_identity() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function inherited() {
+            const f = (x: number) => x;
+            const key = (name: string): string => JSON.parse(JSON.stringify(name));
+            const value = f as any;
+            return typeof value[key("call")] === "function" && value[key("length")] === 1 ? 1 : -1;
+        }"#,
+        &[("inherited", &[], 1.)],
+    )?;
     assert_numbers(
         r#"
 export function run() {

@@ -1,6 +1,7 @@
 use super::effects::{Added, Place, Stored};
-use super::property::{Change, Edit, Needs, Probe, Reach};
+use super::property::{Change, Edit, Probe, Reach};
 use super::*;
+use crate::narrowing::Segment;
 
 #[derive(Default)]
 struct History {
@@ -9,33 +10,25 @@ struct History {
 }
 
 #[derive(Default)]
-pub(super) struct Heap<'h> {
+pub(super) struct Heap {
     objects: HashMap<Ty, History>,
     stores: Vec<(Edit, Ty)>,
-    pub(super) initializers: HashMap<LocalIdx, &'h Expr>,
 }
 
 impl Property {
-    pub(in crate::engine) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
-        match expr.known_symbol() {
-            Some(name) => Self::Symbol(types.intern_name(&name)),
-            None => Self::AnySymbol,
-        }
-    }
-
     pub(super) fn computed(types: &mut TypeTable, ctx: &Context, ty: Ty) -> Option<Self> {
         match types.kind(ty) {
             TyKind::Bottom => None,
             TyKind::Literal(name) => Some(Self::Field(types.intern_symbol(ctx, name))),
             TyKind::Symbol => Some(Self::AnySymbol),
             TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => Some(Self::Element),
-            _ if types.converts_to_text(ty) => Some(Self::Text),
+            _ if types.scalar_or_absent(ty) => Some(Self::Text),
             _ => Some(Self::Any),
         }
     }
 }
 
-impl Heap<'_> {
+impl Heap {
     pub(super) fn hides(&self, object: Ty) -> bool {
         (self.objects.get(&object)).is_none_or(|history| !history.exposed)
     }
@@ -51,6 +44,12 @@ impl Heap<'_> {
             history.edits.iter().any(adds)
                 || history.exposed && self.stores.iter().any(|(edit, _)| adds(edit))
         })
+    }
+
+    pub(super) fn may_have_undeclared_fields(&self, object: Ty) -> bool {
+        self.objects
+            .get(&object)
+            .is_some_and(|history| history.edits.contains(&(Change::Undeclared, Property::Any)))
     }
 
     pub(super) fn may_redefine(&self, object: Ty) -> bool {
@@ -79,7 +78,12 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         match place {
-            Place::Object(object) => self.edit_object(object, edit, stored),
+            Place::Object(object, reach) => {
+                let (ty, needs) = stored.storage(reach, edit, self.types);
+                let object = self.reshape(object, needs);
+                self.note_edit(object, edit);
+                self.constrain_layout(object, edit, ty);
+            }
             Place::Fresh => self.facts.publish(Reach::Named, edit),
             Place::Dynamic => self.edit_any(edit, stored),
             Place::Parameter(_) | Place::Receiver if self.instances[function].detached => {
@@ -103,8 +107,9 @@ impl<'h> Solver<'h, '_> {
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {
         let edit = property::filed((change, key));
         self.facts.publish(Reach::Dynamic, edit);
-        self.reshape_dynamic(Needs::of_dynamic(edit, self.types));
-        let store = (edit, stored.ty());
+        let (ty, needs) = stored.storage(Reach::Dynamic, edit, self.types);
+        self.reshape_dynamic(needs);
+        let store = (edit, ty);
         if self.heap.stores.contains(&store) {
             return;
         }
@@ -114,7 +119,7 @@ impl<'h> Solver<'h, '_> {
             .map(|(&object, _)| object)
             .collect();
         for object in exposed {
-            self.constrain_layout(object, edit, store.1);
+            self.constrain_layout(object, edit, ty);
         }
     }
 
@@ -126,7 +131,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(super) fn edit_object(&mut self, object: Ty, edit: Edit, stored: Stored) {
+    pub(super) fn note_edit(&mut self, object: Ty, edit: Edit) {
         let object = self.types.canonical(object);
         let history = self.heap.objects.entry(object).or_default();
         let (change, key) = edit;
@@ -142,21 +147,15 @@ impl<'h> Solver<'h, '_> {
                 self.facts.reach(self.direct_homes(self.types.kind(object)));
             }
         }
-        if stored != Stored::Placed {
-            self.reshape(object, Needs::of_dynamic(edit, self.types));
-            self.constrain_layout(object, edit, stored.ty());
-        }
     }
 
-    pub(super) fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
+    fn constrain_layout(&mut self, object: Ty, (change, key): Edit, value: Ty) {
+        if Probe::Holes.answered_by((change, key), self.types) && self.type_may_be_array(object) {
+            self.facts.observe(Observation::SparseArrays);
+        }
         let value = match change {
             Change::Value => value,
-            Change::Absent => {
-                if self.type_may_be_array(object) && key.overlaps(Property::Element, self.types) {
-                    self.facts.add_source(DynamicSource::SparseArrays);
-                }
-                Ty::VOID
-            }
+            Change::Absent => Ty::VOID,
             _ => return,
         };
         if self.types.is_open(value) {
@@ -216,7 +215,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn is_exposed(&mut self, reader: InstanceId, object: Ty) -> bool {
-        self.facts.subscriptions.read(reader, Fact::Edits(object));
+        self.facts.listen(reader, Fact::Edits(object));
         (self.heap.objects.get(&object)).is_some_and(|history| history.exposed)
     }
 
@@ -294,7 +293,7 @@ impl<'h> Solver<'h, '_> {
             false
         });
         for part in parts {
-            self.edit_object(part, (Change::Undeclared, Property::Any), Stored::Placed);
+            self.note_edit(part, (Change::Undeclared, Property::Any));
         }
     }
 
@@ -309,43 +308,73 @@ impl<'h> Solver<'h, '_> {
             && (!exposed || self.facts.all_published(reader, test))
     }
 
-    pub(super) fn holds_itself_only(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        let length = Property::Field(self.types.intern_name("length"));
+    pub(super) fn can_clone_layout(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        use perry_mir::{CloneMethod, ValueKind};
+        let mut carrier = None;
         for arm in self.types.alternatives(ty).to_vec() {
-            let parts = match self.types.layout(arm) {
-                Some(Layout::Array(item)) => {
+            let kind = match self.types.kind(arm) {
+                TyKind::Layout(Layout::Array(item)) => {
                     let object = self.types.canonical(arm);
-                    let listed =
-                        |(change, key): Edit| change == Change::Absent || key.is_of_list(length);
-                    self.every_edit(reader, object, listed).then(|| vec![item])
+                    let length = Property::Field(self.types.intern_name("length"));
+                    if !self.types.scalar_or_absent(item)
+                        || !self.every_edit(reader, object, |(change, key)| {
+                            change == Change::Absent || key.is_of_list(length)
+                        })
+                    {
+                        return false;
+                    }
+                    ValueKind::Array
                 }
-                Some(Layout::Record(_)) => self
-                    .copy_shape(reader, arm)
-                    .map(|fields| fields.into_iter().map(|field| field.ty).collect()),
-                Some(_) => None,
-                None if self.is_boxed(arm) => None,
-                None => Some(Vec::new()),
+                TyKind::Layout(Layout::Record(_)) => {
+                    if self.copy_shape(reader, arm).is_none_or(|fields| {
+                        fields
+                            .iter()
+                            .any(|field| !self.types.scalar_or_absent(field.ty))
+                    }) {
+                        return false;
+                    }
+                    ValueKind::Record
+                }
+                TyKind::Void | TyKind::Null | TyKind::Bottom | TyKind::Never => continue,
+                other => {
+                    let Some(kind) = other.scalar().or_else(|| other.native()) else {
+                        return false;
+                    };
+                    if matches!(kind.clone_method(), CloneMethod::Graph) {
+                        return false;
+                    }
+                    kind
+                }
             };
-            if parts.is_none_or(|parts| parts.into_iter().any(|part| self.may_be_object(part))) {
+            if carrier.replace(kind).is_some_and(|held| held != kind) {
                 return false;
             }
         }
         true
     }
 
-    fn replaces(&mut self, reader: InstanceId, object: Ty, name: &str, write: Write) -> bool {
-        let field = Property::Field(self.types.intern_name(name));
-        let length = name == "length";
+    fn replaces(
+        &mut self,
+        reader: InstanceId,
+        object: Ty,
+        segment: Segment<'_>,
+        write: Write,
+    ) -> bool {
+        let field = match segment {
+            Segment::Field(name) => Property::Field(self.types.intern_name(name)),
+            Segment::Item(n) => Property::Item(n),
+        };
+        let length = matches!(segment, Segment::Field("length"));
         match write {
             Write::Local(_) => false,
             Write::Reentry => {
                 self.changed(reader, object, Probe::Overwritten(field))
-                    || length && self.changed(reader, object, Probe::Overwritten(Property::Item(0)))
+                    || length && self.changed(reader, object, Probe::Overwritten(Property::Element))
             }
             Write::Edit(place, edit, _) => {
                 let boxed = self.is_boxed(object);
                 let reaches = match place {
-                    Place::Object(edited) => boxed || self.types.canonical(edited) == object,
+                    Place::Object(edited, _) => boxed || self.types.canonical(edited) == object,
                     Place::Fresh => boxed,
                     Place::Parameter(_) | Place::Receiver | Place::Dynamic => {
                         boxed || self.is_exposed(reader, object)
@@ -359,13 +388,49 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    fn fresh_binding(&self, id: LocalId) -> bool {
+        let Some(init) = self.index.locals.stable_value(id) else {
+            return false;
+        };
+        let value = match init {
+            Expr::Call { callee, .. } if let Expr::FuncRef(f) = callee.as_ref() => {
+                let Some(t) = self.index.template_of_func(*f) else {
+                    return false;
+                };
+                let [Stmt::Return(Some(value), _)] = self.index.view(t).body else {
+                    return false;
+                };
+                value
+            }
+            _ => init,
+        };
+        match value {
+            Expr::Object(_)
+            | Expr::Array(..)
+            | Expr::ObjectSpread { .. }
+            | Expr::ArraySpread(_) => true,
+            Expr::New { .. } if self.index.expressions.object_fields(value).is_some() => true,
+            Expr::New { .. } => self.referenced_class(value).is_some_and(|id| {
+                let class = self.index.class(id).declaration;
+                class.constructor.is_none()
+                    && class.extends_name.is_none()
+                    && class.extends_expr.is_none()
+            }),
+            _ => false,
+        }
+    }
+
     pub(super) fn overwrites_path<'s>(
         &mut self,
         reader: InstanceId,
         root: Option<LocalId>,
-        fields: impl Iterator<Item = &'s str>,
+        fields: impl Iterator<Item = Segment<'s>>,
         write: Write,
+        receiver: Option<LocalId>,
     ) -> bool {
+        let distinct = root
+            .zip(receiver)
+            .is_some_and(|(a, b)| a != b && self.fresh_binding(a) && self.fresh_binding(b));
         let mut ty = match root {
             Some(root) => {
                 let slot = (self.index.local_idx(root))
@@ -379,16 +444,20 @@ impl<'h> Solver<'h, '_> {
                 None => Ty::DYNAMIC,
             },
         };
-        for name in fields {
+        // Separate allocations can still contain the same object.
+        for (depth, segment) in fields.enumerate() {
             let mut held = Ty::BOTTOM;
             for arm in self.types.alternatives(ty).to_vec() {
                 if !self.may_be_object(arm) {
                     continue;
                 }
-                if self.replaces(reader, arm, name, write) {
+                if (depth != 0 || !distinct) && self.replaces(reader, arm, segment, write) {
                     return true;
                 }
-                let slot = builtins::property_type(self.types, arm, name);
+                let slot = match segment {
+                    Segment::Field(name) => builtins::property_type(self.types, arm, name),
+                    Segment::Item(n) => builtins::index_type(self.types, arm, Some(n as usize)),
+                };
                 if slot.is_none() && self.types.class_of(arm).is_some() && write == Write::Reentry {
                     return true;
                 }

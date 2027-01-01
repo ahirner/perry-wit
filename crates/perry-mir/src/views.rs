@@ -32,8 +32,14 @@ pub fn accepts_import_input(ctx: &Context, source: TypeHandle, target: TypeHandl
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Relation {
+    Decode,
     Widen,
     Import,
+}
+
+/// Covers storage changes during construction, before aliases can observe the result.
+pub(crate) fn decodes_into(ctx: &Context, schema: TypeHandle, storage: TypeHandle) -> bool {
+    Relation::Decode.accepts(ctx, schema, storage, &mut HSet::new())
 }
 
 impl Relation {
@@ -48,6 +54,55 @@ impl Relation {
             return true;
         }
         let (a, b) = (source.deref(ctx), target.deref(ctx));
+        if self == Self::Decode {
+            if crate::present_type(ctx, target)
+                .deref(ctx)
+                .is::<crate::JsonType>()
+                || a.is::<crate::NeverType>()
+            {
+                return true;
+            }
+            if a.is::<crate::JsonLiteralType>() && b.is::<crate::StringType>() {
+                return true;
+            }
+            if let Some(choice) = a.downcast_ref::<crate::JsonChoiceType>() {
+                return choice
+                    .members
+                    .iter()
+                    .all(|&arm| self.accepts(ctx, arm, target, seen));
+            }
+            if let Some(union) = b.downcast_ref::<crate::ValueUnionType>()
+                && !a.is::<OptionalType>()
+            {
+                if let Some(from) = a.downcast_ref::<crate::ValueUnionType>() {
+                    return self.accepts(ctx, from.variants(), union.variants(), seen);
+                }
+                return crate::union_member(ctx, target, source)
+                    .is_some_and(|(_, member)| self.accepts(ctx, source, member, seen));
+            }
+            if let Some(variant) = a.downcast_ref::<VariantType>()
+                && let Some(record) = b.downcast_ref::<RecordType>()
+                && let Some(slot) = record.tagged_payload(ctx)
+            {
+                return variant.cases().iter().all(|(_, source)| match source {
+                    Some(source) => self.accepts(ctx, *source, slot, seen),
+                    None => crate::admits_undefined(ctx, slot),
+                });
+            }
+            if let Some(record) = a.downcast_ref::<RecordType>()
+                && matches!(
+                    record.kind(),
+                    crate::RecordKind::Tuple | crate::RecordKind::Sequence(_)
+                )
+                && let Some(array) = b.downcast_ref::<ArrayType>()
+            {
+                return record.fields().is_ok_and(|fields| {
+                    fields
+                        .iter()
+                        .all(|(_, ty)| self.accepts(ctx, *ty, array.element(), seen))
+                });
+            }
+        }
         if self == Self::Widen && a.is::<crate::ValueUnionType>() && b.is::<crate::ValueUnionType>()
         {
             let (Ok(a), Ok(b)) = (VariantType::of(ctx, source), VariantType::of(ctx, target))
@@ -59,7 +114,7 @@ impl Relation {
         if b.is::<ByteInputType>() {
             return a.is::<BytesType>() || (self == Self::Import && a.is::<crate::StringType>());
         }
-        if self == Self::Widen
+        if self != Self::Import
             && !a.is::<OptionalType>()
             && let Some(b) = b.downcast_ref::<OptionalType>()
         {
@@ -88,7 +143,7 @@ impl Relation {
             a.downcast_ref::<RecordType>(),
             b.downcast_ref::<RecordType>(),
         ) {
-            if self == Self::Widen && a.kind() != b.kind() {
+            if self != Self::Import && a.kind() != b.kind() {
                 return false;
             }
             let (Ok(a), Ok(b)) = (a.fields(), b.fields()) else {
@@ -121,7 +176,7 @@ impl Relation {
                 _ => false,
             };
             return match self {
-                Self::Widen => a
+                Self::Widen | Self::Decode => a
                     .cases()
                     .iter()
                     .all(|(name, from)| b.case(name).is_some_and(|to| payloads(*from, to))),

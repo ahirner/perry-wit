@@ -1,7 +1,8 @@
 //! Call resolution and argument binding.
 use super::*;
-use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
+use crate::engine::boundary::TemplateView;
 use crate::engine::types::WitView;
+use perry_input::builtin::BoxedBuiltin;
 
 #[derive(Clone, Copy)]
 pub(super) enum CallOrigin<'h> {
@@ -477,7 +478,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Intrinsic(op, _) = runtime_call {
                             let tested = self.types.builtin_test(ty, |home| {
                                 let ops = perry_mir::ValueKind::of_home(home)
-                                    .and_then(perry_mir::ValueKind::typed_array);
+                                    .and_then(perry_mir::TypedArrayOps::of);
                                 ops.is_some_and(|ops| {
                                     op == perry_mir::Intrinsic::JsonIsTypedArray || ops.bigint()
                                 })
@@ -496,6 +497,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.types.kind(ty).typed_array().is_some()
                         };
                         return Ok(self.fold_bool(s.inst, expr, known));
+                    }
+                    BufferViews => {
+                        let needed = self
+                            .facts
+                            .reaches(s.inst, Homes::of(&[Home::ArrayBufferPrototype]));
+                        return Ok(self.fold_bool(s.inst, expr, needed));
                     }
                     MatchingArrays => {
                         let Some(matches) = self.matching_array_layouts(&arg_tys) else {
@@ -547,10 +554,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                             builtins::iterated_element(self.types, storage).unwrap_or(Ty::BOTTOM);
                         // A classifier that never returns needs a concrete representation for the empty Map.
                         let row = if row == Ty::NEVER {
-                            let values = self.types.array(Ty::DYNAMIC);
-                            let row =
-                                self.types
-                                    .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
+                            let row = self.types.tuple(&[
+                                Ty::DYNAMIC,
+                                Ty::DYNAMIC,
+                                Ty::BOOLEAN,
+                                Ty::NUMBER,
+                            ]);
                             let row = self.realize(Ty::BOTTOM, row);
                             self.push_element(input, row);
                             row
@@ -574,7 +583,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.share_slots(source, iterator);
                             return Ok(iterator);
                         }
-                        self.facts.add_source(DynamicSource::DynamicIterable);
+                        self.facts.observe(Observation::DynamicIterable);
                         self.read_home(s.inst, home);
                         self.record_coercion(s.inst, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -777,7 +786,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A literal argument list calls a known function with its receiver and argument types.
     /// A dynamic list uses CreateListFromArrayLike before dispatch.
     pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
-        self.facts.add_source(DynamicSource::BoxedCall);
+        self.facts.observe(Observation::BoxedCall);
         FunctionTarget::Boxed
     }
 
@@ -788,9 +797,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn add_boxed_arm(&mut self, arm: DispatchArm) -> BoxedId {
-        let prototype = self.index.view(arm.identity.template).function_prototype();
-        self.facts.reach(Homes::instance(prototype));
-        self.facts.reach(Homes::instance("Function"));
+        self.facts.reach(self.function_homes(arm.identity.template));
         self.detach(arm.target);
         self.boxed.push(arm)
     }
@@ -850,10 +857,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let kind = self.index.view(identity.template).kind;
         let script = match kind {
-            TemplateKind::Builtin(Builtin {
-                action: BoxedBuiltin::Script(name),
-                ..
-            }) => Some(*name),
+            TemplateKind::Builtin(builtin) if let BoxedBuiltin::Script(name) = builtin.action => {
+                Some(name)
+            }
             _ => None,
         };
         let index = self.dispatch_arm(
@@ -894,7 +900,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let guest =
             !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
-            self.facts.add_source(DynamicSource::CallableProperty);
+            self.facts.observe(Observation::CallableProperty);
         }
         Ok(index)
     }

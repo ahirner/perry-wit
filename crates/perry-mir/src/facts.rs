@@ -7,9 +7,9 @@
 use crate::{
     attrs::{BinaryKind, attribute, set_attribute},
     calls::{FunctionId, Functions},
+    contracts::OperationKind,
     integers::MirInteger,
     rows::Rows,
-    semantics::OperationKind,
     types::PromiseType,
 };
 use pliron::{
@@ -36,7 +36,7 @@ use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
-use carriers::Fact;
+use carriers::{Demand, Fact, Width};
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
@@ -46,15 +46,16 @@ pub(crate) mod guards;
 mod heap;
 pub(crate) mod paths;
 mod ports;
+mod receivers;
 mod rewrite;
 use ports::{ArgumentDomain, Contract, ResultDomain};
 mod requirements;
-use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width, declared};
+use requirements::{Argument, Dependency, Job as Work, Port, Queue, declared};
 mod binding;
 use binding::{Binding, Declared, Family, Key};
 mod transfer;
-use domains::{arithmetic_range, comparison_domain, integral, precision};
-pub(crate) use domains::{literal, number_literal};
+use crate::literals::{integral, literal};
+use domains::{arithmetic_range, comparison_domain, precision};
 pub(crate) use rewrite::specialize;
 mod value;
 use value::{Outcomes, Presence, Representation, ValueFacts, ValueState};
@@ -279,7 +280,11 @@ impl Body {
                 }
                 // Edge constraints own forwarded operands and branch conditions have fixed demand.
                 if call {
-                    listen(value, index, Port::Input(i, Argument::of(ctx, value)));
+                    listen(
+                        value,
+                        index,
+                        Port::Input(i, ports::argument_kind(ctx, value)),
+                    );
                 } else if operation.get_num_successors() == 0 {
                     listen(value, index, Port::Operand);
                 }
@@ -509,6 +514,25 @@ impl ProgramFacts {
         callers.filter(|&caller| self.keys[caller].specialize)
     }
 
+    fn unreferenced_entry(&self, entry: &FuncOp, id: ContextId, active: &ISet<ContextId>) -> bool {
+        self.states[id].callers.is_empty()
+            && self
+                .context_of(entry.get_operation())
+                .is_none_or(|generic| !active.contains(&generic))
+    }
+    fn affected(
+        &self,
+        changes: impl Iterator<Item = ContextId>,
+        active: impl Fn(ContextId) -> bool,
+    ) -> ISet<ContextId> {
+        let changed = changes.filter(|&id| self.keys[id].specialize);
+        crate::reachable(changed.collect(), |id, visit| {
+            self.specialized_callers(id)
+                .filter(|&caller| active(caller))
+                .for_each(visit)
+        })
+    }
+
     fn state_of(&self, function: &FuncOp) -> Option<&State> {
         self.context_of(function.get_operation())
             .map(|id| &self.states[id])
@@ -714,11 +738,14 @@ impl Solver {
     }
 }
 
-/// Only rewriting and its layout check consume specialized contexts.
-pub(crate) struct Specializations {
-    pub(crate) facts: ProgramFacts,
-    roots: IMap<ContextId, FuncOp>,
+/// Only numeric rewriting requests specialization roots. Later passes cache generic facts.
+pub struct Inference<Roots> {
+    pub facts: ProgramFacts,
+    roots: Roots,
 }
+
+pub type Summaries = Inference<()>;
+pub(crate) type Specializations = Inference<IMap<ContextId, FuncOp>>;
 
 impl Analysis for Specializations {
     fn name(&self) -> &str {
@@ -732,12 +759,12 @@ impl Analysis for Specializations {
     ) -> Result<Self> {
         let mut roots = IMap::default();
         let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
-        let facts = ProgramFacts::solve(root, ctx, &mut dominance, Some(&mut roots))?;
+        let facts = Solver::solve(root, ctx, &mut dominance, Some(&mut roots))?;
         Ok(Self { facts, roots })
     }
 }
 
-impl Analysis for ProgramFacts {
+impl Analysis for Summaries {
     fn name(&self) -> &str {
         "perry-program-facts"
     }
@@ -748,7 +775,8 @@ impl Analysis for ProgramFacts {
         analyses: &mut AnalysisManager,
     ) -> Result<Self> {
         let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
-        Self::solve(root, ctx, &mut dominance, None)
+        let facts = Solver::solve(root, ctx, &mut dominance, None)?;
+        Ok(Self { facts, roots: () })
     }
 }
 
@@ -796,13 +824,14 @@ impl ProgramFacts {
             }
         });
     }
-
+}
+impl Solver {
     fn solve(
         root: Ptr<Operation>,
         ctx: &Context,
         dominance: &mut DomInfo,
         mut roots: Option<&mut IMap<ContextId, FuncOp>>,
-    ) -> Result<Self> {
+    ) -> Result<ProgramFacts> {
         let limits = attribute(ctx, root, &FACT_LIMITS).unwrap_or_default();
         let functions: Functions = crate::functions(root, ctx).into_iter().collect();
         let mut operations = functions.map(|_| Vec::new());
@@ -810,7 +839,7 @@ impl ProgramFacts {
             operations[id].push((op, kind, target))
         })?;
         let mut retained = ISet::default();
-        let mut analysis = Self::default();
+        let mut analysis = ProgramFacts::default();
         for ((&function, effects), operations) in functions.values().zip(effects).zip(operations) {
             let body = Body::new(ctx, function, effects, operations, &mut retained, dominance)?;
             let id = analysis.bodies.push(body);

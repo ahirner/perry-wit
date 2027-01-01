@@ -279,7 +279,7 @@ impl JsonBoxOp {
             || (Ty::Number.matches(ctx, input)
                 && value
                     .defining_op()
-                    .and_then(|op| crate::facts::number_literal(ctx, op))
+                    .and_then(|op| crate::attrs::number_literal(ctx, op))
                     .is_some_and(|number| perry_abi::json::shared_integer(number).is_some()))
         {
             JsonBoxing::Shared

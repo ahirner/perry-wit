@@ -16,6 +16,11 @@ use pliron::{
     r#type::{Type, TypeHandle, TypedHandle},
 };
 
+mod carrier;
+pub(crate) use carrier::Carrier;
+pub use carrier::Holder;
+mod storage;
+pub use storage::*;
 mod kinds;
 pub use kinds::*;
 mod records;
@@ -68,7 +73,12 @@ pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHa
             .iter()
             .map(|(_, field)| *field)
             .chain(cases.iter().filter_map(|(_, payload)| *payload))
-            .chain(payload),
+            .chain(payload)
+            .chain(
+                ty.downcast_ref::<JsonChoiceType>()
+                    .into_iter()
+                    .flat_map(|u| u.members.iter().copied()),
+            ),
     )
 }
 
@@ -80,22 +90,34 @@ pub enum RecordKind {
     Object,
     Callable,
     Tuple,
+    Sequence(crate::sequence::Bounds),
     DictionaryEntry,
     Iterable(IterableRecord),
 }
 
 impl RecordKind {
-    pub(crate) fn name(self) -> &'static str {
+    fn name(self) -> std::borrow::Cow<'static, str> {
         match self {
+            Self::Sequence(bounds) => {
+                return format!("sequence_{}_{}", bounds.required, bounds.rest).into();
+            }
             Self::Object => "object",
             Self::Callable => "callable",
             Self::Tuple => "tuple",
             Self::DictionaryEntry => "dict_tuple",
             Self::Iterable(record) => record.record_name(),
         }
+        .into()
     }
 
     fn parse(name: &str) -> Option<Self> {
+        if let Some(fields) = name.strip_prefix("sequence_") {
+            let (required, rest) = fields.split_once('_')?;
+            return Some(Self::Sequence(crate::sequence::Bounds {
+                required: required.parse().ok()?,
+                rest: rest.parse().ok()?,
+            }));
+        }
         [
             Self::Object,
             Self::Callable,
@@ -110,7 +132,7 @@ impl RecordKind {
 
 /// Check whether a value can retain native storage, treating unknown dialect types conservatively.
 pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
-    if let Some(inner) = crate::optional::optional_value(ctx, ty) {
+    if let Some(inner) = crate::types::optional_value(ctx, ty) {
         return is_reference(ctx, inner);
     }
     let ty = ty.deref(ctx);
@@ -148,6 +170,28 @@ enum RecordErr {
     Opaque(String),
     #[error("a variant needs distinct literal tags")]
     InvalidVariant,
+}
+
+pub fn project_record(
+    ctx: &Context,
+    from: TypedHandle<RecordType>,
+    to: TypedHandle<RecordType>,
+    mut policy: crate::Projection,
+) -> Result<Option<Vec<crate::RecordSlot>>> {
+    let (src, dst) = (from.deref(ctx), to.deref(ctx));
+    if src.is_tuple() || dst.is_tuple() {
+        policy = crate::Projection::Tuple;
+    }
+    if policy != crate::Projection::Boundary && src.kind() != dst.kind() {
+        return Ok(None);
+    }
+    let fields = dst.fields()?;
+    Ok(policy.project(
+        src.fields()?,
+        fields,
+        from,
+        fields.iter().map(|f| absence(ctx, f.1)),
+    ))
 }
 
 impl RecordType {
@@ -215,7 +259,10 @@ impl RecordType {
         typed::<Self>(ctx, ty).filter(|r| {
             matches!(
                 r.deref(ctx).kind,
-                RecordKind::Object | RecordKind::Tuple | RecordKind::DictionaryEntry
+                RecordKind::Object
+                    | RecordKind::Tuple
+                    | RecordKind::Sequence(_)
+                    | RecordKind::DictionaryEntry
             )
         })
     }
@@ -233,6 +280,17 @@ impl RecordType {
             Some(fields) => Ok(fields),
             None => input_err_noloc!(RecordErr::Opaque(self.name.to_string())),
         }
+    }
+
+    pub fn tagged_payload(&self, ctx: &Context) -> Option<TypeHandle> {
+        let [(tag, name), (val, payload)] = self.fields().ok()? else {
+            return None;
+        };
+        (self.kind == RecordKind::Object
+            && tag == "tag"
+            && val == "val"
+            && name.deref(ctx).is::<StringType>())
+        .then_some(*payload)
     }
 
     /// Index and type of `field`, if the record is defined and has it.
@@ -452,6 +510,29 @@ impl OptionalType {
     }
 }
 
+#[pliron_type(
+    name = "perry.json_literal",
+    generate_get = true,
+    format = "`<` $text `>`",
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug)]
+pub struct JsonLiteralType {
+    pub text: StringAttr,
+}
+
+/// Alternative contracts for a single JSON value, before choosing storage.
+#[pliron_type(
+    name = "perry.json_choice",
+    generate_get = true,
+    format = "`<` vec($members, CharSpace(`,`)) `>`",
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug)]
+pub struct JsonChoiceType {
+    pub members: Vec<TypeHandle>,
+}
+
 /// A finite union of JavaScript values, using variant storage without exposing tag/val properties.
 #[pliron_type(
     name = "perry.value_union",
@@ -477,7 +558,7 @@ impl Verify for ValueUnionType {
         };
         variants.verify(ctx)?;
         for (tag, payload) in variants.cases() {
-            if payload.and_then(|ty| crate::variants::value_tag(ctx, ty)) != Some(tag.as_str()) {
+            if payload.and_then(|ty| crate::types::value_tag(ctx, ty)) != Some(tag.as_str()) {
                 return input_err_noloc!(RecordErr::InvalidVariant);
             }
         }
@@ -567,10 +648,10 @@ impl VariantType {
             .downcast_ref::<ValueUnionType>()
             .map_or(ty, |union| union.variants());
         std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<Self>())
-            .map_err(|_| pliron::verify_error_noloc!(crate::variants::InvalidVariant))
+            .map_err(|_| pliron::verify_error_noloc!(crate::types::InvalidVariant))
     }
 
-    pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
+    pub fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
         self.cases()
             .iter()
             .filter_map(|(name, ty)| ty.map(|t| (name.as_str(), t)))
@@ -582,7 +663,7 @@ impl VariantType {
         tags: Option<&std::collections::HashSet<&str>>,
     ) -> std::result::Result<TypeHandle, crate::join::NoConsensus> {
         let cases = self.cases().iter().map(|(name, ty)| (name.as_str(), *ty));
-        crate::variants::select_carrier(ctx, tags, cases)
+        crate::types::select_carrier(ctx, tags, cases)
     }
 
     /// A known tag can have an empty payload.

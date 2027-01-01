@@ -1,25 +1,27 @@
 use super::{Ty, TyKind, TypeTable};
 use perry_mir::ValueClass;
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types.now(a), types.now(b), out), out matches Some(j) ==> joins(a, b, j)))]
-pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
-    use TyKind::{Boolean, BooleanLiteral, Int32, Literal, Number, NumberLiteral, String};
-    let ((&a, left), (&b, right)) = (types.choices(a), types.choices(b));
-    match (left, right) {
-        _ if a == b => Some(a),
-        (TyKind::Bottom, _) => Some(b),
-        (_, TyKind::Bottom) => Some(a),
-        (TyKind::Never, _) => Some(b),
-        (_, TyKind::Never) => Some(a),
-        (String, Literal(_)) | (Literal(_), String) => Some(Ty::STRING),
-        (Boolean | BooleanLiteral(_), Boolean | BooleanLiteral(_)) => Some(Ty::BOOLEAN),
-        _ if left.fits_int32() && right.fits_int32() => Some(Ty::INT32),
-        (Number | Int32 | NumberLiteral(_), Number | Int32 | NumberLiteral(_)) => Some(Ty::NUMBER),
-        _ => None,
-    }
-}
-
 impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(self.now(a), self.now(b), out), out matches Some(j) ==> joins(a, b, j)))]
+    pub(super) fn immediate_join(&self, a: Ty, b: Ty) -> Option<Ty> {
+        use TyKind::{Boolean, BooleanLiteral, Int32, Literal, Number, NumberLiteral, String};
+        let ((&a, left), (&b, right)) = (self.choices(a), self.choices(b));
+        match (left, right) {
+            _ if a == b => Some(a),
+            (TyKind::Bottom, _) => Some(b),
+            (_, TyKind::Bottom) => Some(a),
+            (TyKind::Never, _) => Some(b),
+            (_, TyKind::Never) => Some(a),
+            (String, Literal(_)) | (Literal(_), String) => Some(Ty::STRING),
+            (Boolean | BooleanLiteral(_), Boolean | BooleanLiteral(_)) => Some(Ty::BOOLEAN),
+            _ if left.fits_int32() && right.fits_int32() => Some(Ty::INT32),
+            (Number | Int32 | NumberLiteral(_), Number | Int32 | NumberLiteral(_)) => {
+                Some(Ty::NUMBER)
+            }
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns nullish(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
@@ -33,8 +35,10 @@ impl TypeTable {
         matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> !(identified(v) || v is Symbol)))]
-    pub(crate) fn converts_to_text(&self, ty: Ty) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out == every(self.now(ty), |kind: TyKind| !kind.refers() && !(kind is Symbol)),
+        out ==> crate::form::scalar(ty)))]
+    pub(crate) fn scalar_or_absent(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(self.look(*ty).refers() || self.look(*ty) is Symbol)))]
             |ty: &Ty| -> bool {
@@ -49,7 +53,7 @@ impl TypeTable {
         matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(objects) ==> every(self.now(objects), |kind: TyKind| !kind.unnamed()) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == named(*self,ty), out matches Some(objects) ==> every(self.now(objects), |kind: TyKind| !kind.unnamed()) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
     pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {
         let objects = match self.form(ty) {
             TyKind::Caught(thrown) => thrown,

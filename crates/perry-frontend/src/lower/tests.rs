@@ -6,7 +6,7 @@ fn lower_without_foreign(
     source: &str,
     file: &str,
 ) -> perry_wit_diagnostics::Result<ModuleOp> {
-    let sources = crate::source_files::load(source, file)?;
+    let sources = perry_input::source_files::load(source, file)?;
     crate::lower_sources(ctx, source, file, &sources, &Default::default())
 }
 
@@ -279,7 +279,7 @@ export function run(input:string):string {
             "missing {expected} in:\n{printed}"
         );
     }
-    let functions = perry_mir::functions(module.get_operation(), ctx);
+    let functions = pliron_control::functions(module.get_operation(), ctx);
     let [alias, link] = ["recursiveAlias", "recursiveLink"].map(|name| {
         let function = functions
             .iter()
@@ -302,7 +302,7 @@ fn repeated_and_recursive_method_calls_share_a_body() {
         count(n:number):number { return n <= 0 ? 0 : 1 + this.count(n-1); }
     }
     export function run(n:number):number { const c=new Counter(); return c.count(n) + c.count(1, 0); }", "classes.ts").unwrap();
-    let functions = perry_mir::functions(module.get_operation(), ctx);
+    let functions = pliron_control::functions(module.get_operation(), ctx);
     let calls = |f| {
         perry_mir::operations(ctx, f)
             .into_iter()
@@ -439,7 +439,7 @@ fn storing_a_class_in_a_typed_map_keeps_its_native_fields() -> perry_wit_diagnos
             return item === undefined ? 0 : item.total;
         }";
     let module = lower_without_foreign(ctx, source, "stored-class.ts")?;
-    let native_read = perry_mir::functions(module.get_operation(), ctx)
+    let native_read = pliron_control::functions(module.get_operation(), ctx)
         .into_iter()
         .flat_map(|function| perry_mir::operations(ctx, &function))
         .filter_map(|op| Operation::get_op::<perry_mir::FieldGetOp>(op, ctx))
@@ -465,7 +465,7 @@ fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::
             export function run(entries:Map<number,number>, keys:Set<number>) {{ {body} }}"
         );
         let module = lower_without_foreign(ctx, &source, "pairs.ts")?;
-        let allocations = perry_mir::functions(module.get_operation(), ctx)
+        let allocations = pliron_control::functions(module.get_operation(), ctx)
             .into_iter()
             .flat_map(|f| perry_mir::operations(ctx, &f))
             .filter(|&op| {
@@ -493,7 +493,7 @@ fn disjoint_catches_project_their_own_thrown_payloads() -> perry_wit_diagnostics
         }";
     let module = lower_without_foreign(ctx, source, "disjoint-catches.ts")?;
     let mut origins = std::collections::BTreeSet::new();
-    let functions = perry_mir::functions(module.get_operation(), ctx);
+    let functions = pliron_control::functions(module.get_operation(), ctx);
     for name in ["left", "right"] {
         let function = functions
             .iter()
@@ -529,7 +529,7 @@ fn resolved_string_array_joins_and_internal_map_writes_keep_their_fast_paths()
         |source: &str, file: &str| -> perry_wit_diagnostics::Result<Vec<perry_mir::Intrinsic>> {
             let ctx = &mut Context::new();
             let module = lower_without_foreign(ctx, source, file)?;
-            Ok(perry_mir::functions(module.get_operation(), ctx)
+            Ok(pliron_control::functions(module.get_operation(), ctx)
                 .into_iter()
                 .flat_map(|f| perry_mir::operations(ctx, &f))
                 .filter_map(|op| Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx))
@@ -557,7 +557,7 @@ fn resolved_string_array_joins_and_internal_map_writes_keep_their_fast_paths()
         }",
         "freeze-map.ts",
     )?;
-    let checked_record = perry_mir::functions(module.get_operation(), ctx)
+    let checked_record = pliron_control::functions(module.get_operation(), ctx)
         .into_iter()
         .flat_map(|f| perry_mir::operations(ctx, &f))
         .filter_map(|op| Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx))

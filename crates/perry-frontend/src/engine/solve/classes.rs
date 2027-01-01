@@ -228,7 +228,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             }
             for edit in edits {
-                self.edit_object(object, edit, super::effects::Stored::Placed);
+                self.note_edit(object, edit);
             }
         }
     }
@@ -292,7 +292,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn replaced_class(&self, instance: &ClassInst) -> bool {
         !instance.mode.reflective()
             && (self.index.class(instance.class).identity_template())
-                .is_some_and(|template| self.facts.dynamic.contains(template.index()))
+                .is_some_and(|template| self.facts.is_dynamic(template))
     }
 
     fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
@@ -389,7 +389,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args = vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
         let class = self.construct_class(id, &args, Vec::new(), 0, Some(reader))?;
         self.class_arm(class)?;
-        if self.facts.has_source(reader, DynamicSource::BoxedCall) {
+        if self.facts.observed(reader, Observation::BoxedCall) {
             self.bind_constructor(class, &[], Construction::Dynamic(reader));
         }
         Ok(class)

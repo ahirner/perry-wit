@@ -281,6 +281,24 @@ async fn async_witness_observes_suspension_and_error_channel() -> Result<()> {
             assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
     }
+    let bytes = compiler.component(
+        &world("async func(fail:bool)->string", false),
+        "api",
+        "result.ts",
+        r#"
+        export async function run(fail: boolean): Promise<string> {
+            try {
+                const names = ["ok"];
+                return names[fail ? 1 : 0];
+            } catch (e) { return e instanceof TypeError ? "caught" : "other"; }
+        }"#,
+    )?;
+    let (mut store, instance) =
+        wasi_host::instantiate(&async_engine()?, &bytes, Host::default()).await?;
+    let run = instance.get_typed_func::<(bool,), (String,)>(&mut store, "run")?;
+    for (fail, expected) in [(false, "ok"), (true, "caught")] {
+        assert_eq!(run.call_async(&mut store, (fail,)).await?.0, expected);
+    }
     for method in ["*run()", "async *run()"] {
         let source = format!("export const worker = {{{method} {{yield 1;}}}};");
         let error = compiler

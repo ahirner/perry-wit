@@ -1,15 +1,23 @@
-//! The lowering of one function: its builder state, the mapping of MIR blocks and values,
-//! and the translation of its ops in reverse post-order.
+//! Translate MIR blocks in reverse post-order.
+mod aggregates;
+pub(crate) mod async_split;
+mod compare;
+mod dates;
+mod intrinsics;
+mod ops;
+mod suspend;
+mod temporal;
+
 use crate::{
-    BoundaryRollback, FunctionLowering, module::ModuleState, repr::i32_type, root_frame::RootFrame,
-    values,
+    emit::{Body, image::ModuleState, memory},
+    repr::i32_type,
 };
 use perry_mir::{CaughtOp, PlironResultExt as _};
 use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface},
+        op_interfaces::{OneRegionInterface, SymbolOpInterface},
         ops::FuncOp,
         types::FunctionType,
     },
@@ -19,243 +27,202 @@ use pliron::{
     r#type::Typed,
     value::Value,
 };
-use std::collections::HashMap;
 
-impl<'s, 'e> FunctionLowering<'s, 'e> {
-    /// Start emitting a Wasm function at its entry block.
-    pub(crate) fn glue(state: &'s mut ModuleState<'e>, ctx: &Context, function: &FuncOp) -> Self {
-        let entry = function.get_entry_block(ctx);
-        FunctionLowering {
-            state,
-            region: function.get_region(ctx),
-            entry,
-            block: entry,
-            values: HashMap::new(),
-            blocks: HashMap::new(),
-            throws: false,
-            atomic_construction: false,
-            results: vec![],
-            throw_block: None,
-            landing: None,
-            frame: None,
-            ascii_strings: None,
-            root_base: None,
-            root_frame: RootFrame::default(),
-            root_stack: None,
-            local_frame: None,
-            record_slots: HashMap::new(),
-            boundary_tx: BoundaryRollback::default(),
-        }
+/// Lower MIR function `mir` (not async) to a Wasm function with the same symbol.
+pub(crate) fn lower(ctx: &mut Context, state: &mut ModuleState, mir: &FuncOp) -> Result<FuncOp> {
+    let symbol = mir.get_symbol_name(ctx);
+    let throws = state.may_throw(&symbol);
+    let effects = state
+        .program_facts
+        .function_summary(ctx, mir)
+        .to_diag(ctx)?
+        .effects;
+    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
+    let params = crate::repr::signature(ctx, mir_params)?;
+    let results = crate::repr::signature(ctx, mir_results)?;
+    let mut signature_results = results.clone();
+    if throws {
+        signature_results.push(i32_type(ctx));
     }
-
-    pub(crate) fn parameters(&self, ctx: &Context) -> Vec<Value> {
-        self.entry.deref(ctx).arguments().collect()
+    let fn_ty = FunctionType::get(ctx, params, signature_results);
+    let function = FuncOp::new(ctx, symbol, fn_ty);
+    let mut lowering = Body::new(state, ctx, function);
+    let entry = lowering.block;
+    lowering.exits.throws = throws;
+    lowering.storage.atomic = effects.atomic_construction;
+    lowering.exits.results = results;
+    map_blocks(&mut lowering, mir, entry)?;
+    memory::enter_roots(&mut lowering, mir)?;
+    if effects.may_collect() {
+        memory::keep_root_mark(&mut lowering);
     }
+    memory::prepare_record_storage(&mut lowering, mir)?;
+    lowering
+        .map
+        .blocks
+        .insert(mir.get_entry_block(lowering.ctx), lowering.block);
+    translate(&mut lowering, mir)?;
+    Ok(lowering.function)
+}
 
-    pub(crate) fn attach(self, ctx: &mut Context) {
-        let function = self.region.deref(ctx).get_parent_op();
-        self.state.wasm.append_operation(ctx, function, 0);
-    }
-
-    pub(crate) fn finish(mut self, ctx: &mut Context, results: Vec<Value>) {
-        self.ret(ctx, results);
-        self.attach(ctx);
-    }
-
-    /// Lower MIR function `mir` (not async) to a Wasm function with the same symbol.
-    pub(crate) fn lower(
-        ctx: &mut Context,
-        state: &'s mut ModuleState<'e>,
-        mir: &FuncOp,
-    ) -> Result<FuncOp> {
-        let symbol = mir.get_symbol_name(ctx);
-        let throws = state.may_throw(&symbol);
-        let effects = state
-            .program_facts
-            .function_summary(ctx, mir)
-            .to_diag(ctx)?
-            .effects;
-        let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
-        let params = values::signature(ctx, mir_params)?;
-        let results = values::signature(ctx, mir_results)?;
-        let mut signature_results = results.clone();
-        if throws {
-            signature_results.push(i32_type(ctx));
-        }
-        let fn_ty = FunctionType::get(ctx, params, signature_results);
-        let function = FuncOp::new(ctx, symbol, fn_ty);
-        let entry = function.get_entry_block(ctx);
-        let mut lowering = FunctionLowering::glue(state, ctx, &function);
-        lowering.throws = throws;
-        lowering.atomic_construction = effects.atomic_construction;
-        lowering.results = results;
-        lowering.map_blocks(ctx, mir, entry)?;
-        lowering.enter_roots(ctx, mir)?;
-        if effects.may_collect() {
-            lowering.keep_root_mark(ctx);
-        }
-        lowering.prepare_record_storage(ctx, mir)?;
-        lowering
-            .blocks
-            .insert(mir.get_entry_block(ctx), lowering.block);
-        lowering.translate(ctx, mir)?;
-        Ok(function)
-    }
-
-    /// Map the MIR entry to `entry` and every other block of `mir` to a new Wasm block, with
-    /// their arguments.
-    pub(crate) fn map_blocks(
-        &mut self,
-        ctx: &mut Context,
-        mir: &FuncOp,
-        entry: Ptr<BasicBlock>,
-    ) -> Result<()> {
-        let mir_entry = mir.get_entry_block(ctx);
-        let mir_blocks: Vec<_> = mir.get_region(ctx).deref(ctx).iter(ctx).collect();
-        for mir_block in mir_blocks {
-            let block = if mir_block == mir_entry {
-                entry
-            } else {
-                let mir_types: Vec<_> = mir_block
-                    .deref(ctx)
-                    .arguments()
-                    .map(|arg| arg.get_type(ctx))
-                    .collect();
-                let types = values::signature(ctx, mir_types)?;
-                self.new_block(ctx, types)
-            };
-            let logical: Vec<_> = mir_block.deref(ctx).arguments().collect();
-            let physical: Vec<_> = block.deref(ctx).arguments().collect();
-            self.bind_values(ctx, logical, physical)?;
-            self.blocks.insert(mir_block, block);
-        }
-        Ok(())
-    }
-
-    /// Translate the ops of every block of `mir` (after [Self::map_blocks]). In a step
-    /// function, values kept in the frame are stored where they are defined.
-    pub(crate) fn translate(&mut self, ctx: &mut Context, mir: &FuncOp) -> Result<()> {
-        let mir_blocks: Vec<_> =
-            pliron::graph::traversals::region::DFSTraversal::new(ctx, &mir.get_region(ctx))
-                .reverse_post_order()
+/// Map the MIR entry to `entry` and every other block of `mir` to a new Wasm block, with
+/// their arguments.
+pub(crate) fn map_blocks(
+    body: &mut Body<'_, '_>,
+    mir: &FuncOp,
+    entry: Ptr<BasicBlock>,
+) -> Result<()> {
+    let mir_entry = mir.get_entry_block(body.ctx);
+    let mir_blocks: Vec<_> = mir
+        .get_region(body.ctx)
+        .deref(body.ctx)
+        .iter(body.ctx)
+        .collect();
+    for mir_block in mir_blocks {
+        let block = if mir_block == mir_entry {
+            entry
+        } else {
+            let mir_types: Vec<_> = mir_block
+                .deref(body.ctx)
+                .arguments()
+                .map(|arg| arg.get_type(body.ctx))
                 .collect();
-        let live = self.state.live;
-        for mir_block in mir_blocks {
-            self.block = self.lowered_block(mir_block)?;
-            let args: Vec<_> = mir_block.deref(ctx).arguments().collect();
-            self.root_frame.enter(ctx, live, mir_block);
-            if let Some(frame) = &mut self.frame {
-                // Predecessors clear dead slots at their terminators. Only their live
-                // inputs can still occupy a slot as this block starts.
-                frame.cleared.clear();
-                frame.cleared.extend(frame.slots.keys().copied());
-                for predecessor in mir_block.preds(ctx) {
-                    if let Some(end) = predecessor.deref(ctx).get_tail() {
-                        for value in live.before(end).values() {
-                            frame.cleared.remove(&value);
-                        }
+            let types = crate::repr::signature(body.ctx, mir_types)?;
+            body.new_block(types)
+        };
+        let logical: Vec<_> = mir_block.deref(body.ctx).arguments().collect();
+        let physical: Vec<_> = block.deref(body.ctx).arguments().collect();
+        body.bind_values(logical, physical)?;
+        body.map.blocks.insert(mir_block, block);
+    }
+    Ok(())
+}
+
+/// Translate the ops of every block of `mir` (after [map_blocks]). In a step
+/// function, values kept in the frame are stored where they are defined.
+pub(crate) fn translate(body: &mut Body<'_, '_>, mir: &FuncOp) -> Result<()> {
+    let mir_blocks: Vec<_> =
+        pliron::graph::traversals::region::DFSTraversal::new(body.ctx, &mir.get_region(body.ctx))
+            .reverse_post_order()
+            .collect();
+    let live = body.state.live;
+    for mir_block in mir_blocks {
+        body.block = body.lowered_block(mir_block)?;
+        let args: Vec<_> = mir_block.deref(body.ctx).arguments().collect();
+        body.roots.frame.enter(body.ctx, live, mir_block);
+        if let Some(frame) = &mut body.frame {
+            // Predecessors clear dead slots at their terminators. Only their live
+            // inputs can still occupy a slot as this block starts.
+            frame.cleared.clear();
+            frame.cleared.extend(frame.slots.keys().copied());
+            for predecessor in mir_block.preds(body.ctx) {
+                if let Some(end) = predecessor.deref(body.ctx).get_tail() {
+                    for value in live.before(end).values() {
+                        frame.cleared.remove(&value);
                     }
                 }
             }
-            self.spill(ctx, &args)?;
-            let mut index = 0;
-            let mut next = mir_block.deref(ctx).get_head();
-            while let Some(op) = next {
-                next = op.deref(ctx).get_next();
-                if Operation::is_op::<perry_mir::ForwardOp>(op, ctx)
-                    && next.is_some_and(|ret| {
-                        Operation::is_op::<perry_mir::ReturnOp>(ret, ctx)
-                            && ret.deref(ctx).operands().eq(op.deref(ctx).results())
-                    })
-                {
-                    self.forward_return(ctx, op)?;
-                    break;
-                }
-                if next.is_none()
-                    || perry_mir::is_any::<(perry_mir::AwaitOp, perry_mir::ForwardOp)>(ctx, op)
-                {
-                    self.clear_dead_frame_slots(ctx, live.before(op));
-                }
-                self.safe_point(ctx, op);
-                let terminator = next.is_none();
-                if terminator
-                    && (self.frame.is_some() || !Operation::is_op::<perry_mir::ReturnOp>(op, ctx))
-                {
-                    // A synchronous return pops the whole frame before another collection.
-                    self.root_frame.retire(index);
-                    self.zero_stale_roots(ctx);
-                }
-                // `op; status = perry.caught`: route the exception of `op` to `status`.
-                let caught = next.filter(|&op| Operation::is_op::<CaughtOp>(op, ctx));
-                if caught.is_some() {
-                    let mir_types: Vec<_> =
-                        op.deref(ctx).results().map(|r| r.get_type(ctx)).collect();
-                    let types = values::signature(ctx, mir_types)?;
-                    let mut args = vec![i32_type(ctx)];
-                    args.extend(types.iter().copied());
-                    self.landing = Some((self.new_block(ctx, args), types));
-                }
-                let lowered = self.op(ctx, op).map_err(|err| {
-                    let op_dyn = Operation::get_op_dyn(op, ctx);
-                    err.with_fallback_span(perry_mir::source_span(ctx, op_dyn.as_ref()))
-                        .with_internal_context(format!("lowering {}", op_dyn.get_opid()))
-                });
-                let landing = self.landing.take();
-                lowered?;
-                let results: Vec<_> = op.deref(ctx).results().collect();
-                let caught = match (caught, landing) {
-                    (Some(caught), Some((landing, _))) => {
-                        let zero = self.i32_const(ctx, 0);
-                        let mut args = vec![zero];
-                        for &result in &results {
-                            args.push(self.defined(result)?);
-                        }
-                        self.br(ctx, landing, args);
-                        self.block = landing;
-                        let landing_args: Vec<_> = landing.deref(ctx).arguments().collect();
-                        let Some((&status, values)) = landing_args.split_first() else {
-                            bail_internal!("a landing block starts with the status");
-                        };
-                        self.bind_values(ctx, results.iter().copied(), values.iter().copied())?;
-                        Some((caught, status))
+        }
+        spill(body, &args)?;
+        let mut index = 0;
+        let mut next = mir_block.deref(body.ctx).get_head();
+        while let Some(op) = next {
+            next = op.deref(body.ctx).get_next();
+            if Operation::is_op::<perry_mir::ForwardOp>(op, body.ctx)
+                && next.is_some_and(|ret| {
+                    Operation::is_op::<perry_mir::ReturnOp>(ret, body.ctx)
+                        && ret
+                            .deref(body.ctx)
+                            .operands()
+                            .eq(op.deref(body.ctx).results())
+                })
+            {
+                suspend::forward_return(body, op)?;
+                break;
+            }
+            if next.is_none()
+                || perry_mir::is_any::<(perry_mir::AwaitOp, perry_mir::ForwardOp)>(body.ctx, op)
+            {
+                memory::clear_dead_frame_slots(body, live.before(op));
+            }
+            memory::safe_point(body, op);
+            let terminator = next.is_none();
+            if terminator
+                && (body.frame.is_some() || !Operation::is_op::<perry_mir::ReturnOp>(op, body.ctx))
+            {
+                // A synchronous return pops the whole frame before another collection.
+                body.roots.frame.retire(index);
+                memory::zero_stale_roots(body);
+            }
+            // `op; status = perry.caught`: route the exception of `op` to `status`.
+            let caught = next.filter(|&op| Operation::is_op::<CaughtOp>(op, body.ctx));
+            if caught.is_some() {
+                let mir_types: Vec<_> = op
+                    .deref(body.ctx)
+                    .results()
+                    .map(|r| r.get_type(body.ctx))
+                    .collect();
+                let types = crate::repr::signature(body.ctx, mir_types)?;
+                let mut args = vec![i32_type(body.ctx)];
+                args.extend(types.iter().copied());
+                body.exits.landing = Some((body.new_block(args), types));
+            }
+            let lowered = ops::op(body, op).map_err(|err| {
+                let op_dyn = Operation::get_op_dyn(op, body.ctx);
+                err.with_fallback_span(perry_mir::source_span(body.ctx, op_dyn.as_ref()))
+                    .with_internal_context(format!("lowering {}", op_dyn.get_opid()))
+            });
+            let landing = body.exits.landing.take();
+            lowered?;
+            let results: Vec<_> = op.deref(body.ctx).results().collect();
+            let caught = match (caught, landing) {
+                (Some(caught), Some((landing, _))) => {
+                    let zero = body.i32_const(0);
+                    let mut args = vec![zero];
+                    for &result in &results {
+                        args.push(body.defined(result)?);
                     }
-                    _ => None,
-                };
-                if !terminator {
-                    self.root_frame.retire(index);
+                    body.br(landing, args);
+                    body.block = landing;
+                    let landing_args: Vec<_> = landing.deref(body.ctx).arguments().collect();
+                    let Some((&status, values)) = landing_args.split_first() else {
+                        bail_internal!("a landing block starts with the status");
+                    };
+                    body.bind_values(results.iter().copied(), values.iter().copied())?;
+                    Some((caught, status))
                 }
-                self.spill(ctx, &results)?;
-                if let Some((caught, status)) = caught {
-                    self.define(ctx, caught, status);
-                    let results: Vec<_> = caught.deref(ctx).results().collect();
-                    self.spill(ctx, &results)?;
-                    next = caught.deref(ctx).get_next();
-                    index += 1;
-                }
+                _ => None,
+            };
+            if !terminator {
+                body.roots.frame.retire(index);
+            }
+            spill(body, &results)?;
+            if let Some((caught, status)) = caught {
+                body.define(caught, status);
+                let results: Vec<_> = caught.deref(body.ctx).results().collect();
+                spill(body, &results)?;
+                next = caught.deref(body.ctx).get_next();
                 index += 1;
             }
+            index += 1;
         }
-        Ok(())
     }
+    Ok(())
+}
 
-    /// Store the frame-resident values among `values`, just defined, into their frame slots
-    /// and the rooted ones into their root slots.
-    pub(crate) fn spill(&mut self, ctx: &mut Context, values: &[Value]) -> Result<()> {
-        if let Some(frame) = &mut self.frame {
-            for value in values {
-                frame.cleared.remove(value);
-            }
-            let frame_value = frame.frame;
-            let stores: Vec<_> = values
-                .iter()
-                .filter_map(|v| frame.slots.get(v).map(|slot| (*v, *slot)))
-                .collect();
-            for (value, (offset, kind)) in stores {
-                if let Some(&wasm) = self.values.get(&value) {
-                    self.store(ctx, kind, frame_value, offset, wasm);
-                }
+/// Store the frame-resident values among `values`, just defined, into their frame slots
+/// and the rooted ones into their root slots.
+fn spill(body: &mut Body<'_, '_>, values: &[Value]) -> Result<()> {
+    for value in values {
+        if let Some(frame) = &mut body.frame {
+            frame.cleared.remove(value);
+            if let Some(&(offset, kind)) = frame.slots.get(value)
+                && let Some(&wasm) = body.map.values.get(value)
+            {
+                let base = frame.frame;
+                body.store(kind, base, offset, wasm);
             }
         }
-        self.root_definitions(ctx, values)
     }
+    memory::root_definitions(body, values)
 }

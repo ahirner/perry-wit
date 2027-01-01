@@ -4,12 +4,12 @@
 //! `Uint8Array`, `JSON`, `Date`, and related built-ins) and emits one op per service, named by
 //! [Intrinsic]. Codegen maps each intrinsic to Wasm instructions or a runtime function and
 //! verifies that the WIT world imports the required host interfaces. Services that may throw
-//! report their exception contract through [Intrinsic::throws] and [may_throw].
+//! report their exception contract through [Intrinsic::throws] and [crate::may_throw].
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
 use perry_abi::layout::{ElementKind, numeric::Integer, range::Operator};
 use pliron::{
-    builtin::types::IntegerType,
+    builtin::{attributes::TypeAttr, op_interfaces::OneResultInterface, types::IntegerType},
     common_traits::Verify,
     context::{Context, Ptr},
     derive::pliron_attr,
@@ -20,6 +20,17 @@ use pliron::{
     value::Value,
 };
 use pliron_control::op_schema;
+
+/// Whether an operation allocates, and whether its implementation can observe caller roots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Allocation {
+    None,
+    /// Single-step allocation where collection may occur at the compiled safe point preceding
+    /// the operation.
+    Atomic,
+    /// Caller roots must remain published throughout the operation.
+    Conservative,
+}
 
 mod catalog;
 mod promises;
@@ -44,7 +55,7 @@ impl TypePattern for Operand {
         match self {
             Operand::Value(kind) => kind.matches(ctx, ty),
             Operand::TypedArray => crate::ValueKind::of(ctx, ty)
-                .and_then(crate::ValueKind::typed_array)
+                .and_then(crate::ValueKind::element)
                 .is_some(),
             Operand::Reference => crate::types::is_reference(ctx, ty),
             Operand::Aggregate => {
@@ -64,6 +75,7 @@ pub struct TypedArrayOps {
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
     pub iter_length: ValueIntrinsic,
+    pub create: ValueIntrinsic,
     pub range: ValueIntrinsic,
     fill: Intrinsic,
     set_from: Intrinsic,
@@ -74,8 +86,7 @@ impl TypedArrayOps {
     pub fn bigint(&self) -> bool {
         self.element.bigint()
     }
-    const fn new(home: crate::BuiltinHome, range: ValueIntrinsic) -> Self {
-        let element = ElementKind::from_descriptor(home.descriptor()).unwrap();
+    const fn new(element: ElementKind, create: ValueIntrinsic, range: ValueIntrinsic) -> Self {
         Self {
             element,
             get: if element.bigint() {
@@ -90,6 +101,7 @@ impl TypedArrayOps {
             },
             length: ValueIntrinsic::TypedArrayLength,
             iter_length: ValueIntrinsic::TypedArrayCheckedLength,
+            create,
             range,
             fill: Intrinsic::TypedArrayFill,
             set_from: Intrinsic::TypedArraySetFrom,
@@ -115,51 +127,48 @@ impl TypedArrayOps {
 }
 
 macro_rules! typed_arrays {
-    ($($kind:ident => $prototype:ident, $range:ident;)*) => {
-        impl crate::ValueKind {
-            pub fn typed_array(self) -> Option<&'static TypedArrayOps> {
+    (
+        opaque { $($(#[$doc:meta])* $kind:ident $($label:literal)? => $ty:ident $params:tt $(=> $descriptor:ident)? $([$element:ident, $create:ident, $range:ident])?;)* }
+        internal $internal:tt
+        structural $structural:tt
+    ) => {
+        impl TypedArrayOps {
+            pub fn of(kind: crate::ValueKind) -> Option<&'static Self> {
+                kind.element().map(Self::for_element)
+            }
+
+            pub fn for_element(element: crate::ViewKind) -> &'static Self {
                 use Intrinsic::*;
-                Some(match self {
-                    Self::Bytes => &TypedArrayOps {
+                match element {
+                    crate::ViewKind::Uint8 => &Self {
                         element: ElementKind::Uint8,
                         get: ValueIntrinsic::BytesGet,
                         set: VoidIntrinsic::BytesSet,
                         length: ValueIntrinsic::BytesLength,
                         iter_length: ValueIntrinsic::BytesCheckedLength,
+                        create: ValueIntrinsic::Uint8ArrayNew,
                         range: ValueIntrinsic::BytesRange,
                         fill: BytesFill,
                         set_from: BytesSetFrom,
                         join: BytesJoin,
                     },
-                    $(Self::$kind => &const {
-                        TypedArrayOps::new(crate::BuiltinHome::$prototype, ValueIntrinsic::$range)
-                    },)*
-                    _ => return None,
-                })
+                    $($(crate::ViewKind::$element => &const {
+                        TypedArrayOps::new(ElementKind::$element, ValueIntrinsic::$create, ValueIntrinsic::$range)
+                    },)?)*
+                }
             }
         }
 
         impl Intrinsic {
             pub fn returns_typed_array(self) -> bool {
-                matches!(self.result_kinds(), [Ty::Bytes $(| Ty::$kind)*])
+                matches!(self.result_kinds(), [Ty::Bytes $($( | typed_arrays!(@array $kind, $element))?)*])
             }
         }
     };
+    (@array $kind:ident, $element:ident) => { Ty::$kind };
 }
 
-typed_arrays! {
-    Uint8ClampedArray => Uint8ClampedArrayPrototype, Uint8ClampedArrayRange;
-    Int8Array => Int8ArrayPrototype, Int8ArrayRange;
-    Uint16Array => Uint16ArrayPrototype, Uint16ArrayRange;
-    Int16Array => Int16ArrayPrototype, Int16ArrayRange;
-    Uint32Array => Uint32ArrayPrototype, Uint32ArrayRange;
-    Int32Array => Int32ArrayPrototype, Int32ArrayRange;
-    Float16Array => Float16ArrayPrototype, Float16ArrayRange;
-    Float32Array => Float32ArrayPrototype, Float32ArrayRange;
-    Float64Array => Float64ArrayPrototype, Float64ArrayRange;
-    BigInt64Array => BigInt64ArrayPrototype, BigInt64ArrayRange;
-    BigUint64Array => BigUint64ArrayPrototype, BigUint64ArrayRange;
-}
+crate::types::type_catalog!(typed_arrays);
 
 /// The [Operand] an `intrinsics!` operand name denotes.
 macro_rules! operand {
@@ -186,7 +195,7 @@ pub(crate) enum ServiceEffect {
 
 pub(crate) struct IntrinsicPolicy {
     pub effect: ServiceEffect,
-    pub allocation: crate::effects::Allocation,
+    pub allocation: crate::intrinsics::Allocation,
     pub numeric: Option<BuiltinContract>,
 }
 
@@ -206,12 +215,6 @@ impl ValueIntrinsic {
         self.0
     }
 
-    pub fn build(self, ctx: &mut Context, args: Vec<Value>) -> (IntrinsicOp, Value) {
-        let op = IntrinsicOp::new(ctx, self.0, args);
-        let value = op.get_operation().deref(ctx).get_result(0);
-        (op, value)
-    }
-
     /// This read of an error's property in a program without error views ([crate::error_views]): the
     /// read of the error's struct, which cannot throw.
     pub fn without_error_views(self) -> Self {
@@ -227,6 +230,18 @@ impl ValueIntrinsic {
     }
 }
 
+impl IntrinsicOp {
+    pub fn value(
+        ctx: &mut Context,
+        service: ValueIntrinsic,
+        args: Vec<Value>,
+    ) -> (IntrinsicOp, Value) {
+        let op = Self::new(ctx, service.kind(), args);
+        let value = op.get_operation().deref(ctx).get_result(0);
+        (op, value)
+    }
+}
+
 impl VoidIntrinsic {
     pub const fn kind(self) -> Intrinsic {
         self.0
@@ -238,13 +253,13 @@ macro_rules! intrinsics {
     (
         inline { $($inline:tt)* }
         runtime {
-            $($runtime:ident = $export:literal
+            $($runtime:ident = $([$($module:ident)?])? $export:ident
                 $(($($param:ident),*))? $([$($intrinsic:tt)*])? $(-> $carrier:ident)?;)*
         }
     ) => {
         intrinsics!(@declare $($inline)* $($($($intrinsic)*)?)*);
     };
-    (@declare $($variant:ident = $name:literal ($($operand:ident),*) -> ($($result:ident),*) , $effect:ident, $allocation:ident $(=> $contract:ident)?;)*) => {
+    (@declare $($variant:ident = $name:ident ($($operand:ident),*) -> ($($result:ident),*) , $effect:ident, $allocation:ident $(=> $contract:ident)?;)*) => {
         /// Built-in runtime and host services, each named after the API it implements.
         #[pliron_attr(name = "perry.intrinsic_kind", format, verifier = "succ")]
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -261,18 +276,18 @@ macro_rules! intrinsics {
                 }
             }
 
-            pub const DECLARATIONS: &'static str = concat!($("declare function ", $name, "(...operands: any[]): any;\n"),*);
+            pub const DECLARATIONS: &'static str = concat!($("declare function ", stringify!($name), "(...operands: any[]): any;\n"),*);
 
             pub fn name(self) -> &'static str {
                 match self {
-                    $(Intrinsic::$variant => $name,)*
+                    $(Intrinsic::$variant => stringify!($name),)*
                 }
             }
 
             /// The intrinsic named `name`.
             pub fn named(name: &str) -> Option<Self> {
                 match name {
-                    $($name => Some(Intrinsic::$variant),)*
+                    $(stringify!($name) => Some(Intrinsic::$variant),)*
                     _ => None,
                 }
             }
@@ -288,7 +303,7 @@ macro_rules! intrinsics {
                 match self {
                     $(Intrinsic::$variant => IntrinsicPolicy {
                         effect: ServiceEffect::$effect,
-                        allocation: crate::effects::Allocation::$allocation,
+                        allocation: crate::intrinsics::Allocation::$allocation,
                         numeric: None $(.or(Some(BuiltinContract::$contract)))?,
                     },)*
                 }
@@ -366,30 +381,6 @@ impl Intrinsic {
         self.result_kinds().iter().map(|ty| ty.get(ctx))
     }
 
-    pub(crate) fn bounded_buffer(self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        use perry_abi::layout::string::StringUnit;
-        let length = |index| {
-            op.deref(ctx)
-                .get_operand(index)
-                .defining_op()
-                .and_then(|length| crate::facts::literal(ctx, length))
-        };
-        match self {
-            Self::BytesNew => length(0)
-                .and_then(|n| perry_abi::layout::typed_array_bytes(n, 1))
-                .is_some(),
-            Self::StringPadStart | Self::StringPadEnd => length(1).is_some_and(|n| {
-                StringUnit::Bytes.extend(0, n, 4).is_some()
-                    && StringUnit::Utf16.extend(0, n, 2).is_some()
-            }),
-            _ => false,
-        }
-    }
-
-    pub(crate) fn throws_at(self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        self.throws() && !self.bounded_buffer(ctx, op)
-    }
-
     pub(crate) fn edits_properties(self) -> bool {
         matches!(
             self,
@@ -459,14 +450,6 @@ pub fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsic> {
     Operation::get_op::<IntrinsicOp>(op, ctx).map(|op| op.intrinsic(ctx))
 }
 
-/// Whether the operation contract permits throwing, including the selected intrinsic.
-pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
-    if let Some(intrinsic) = intrinsic_of(ctx, op) {
-        return intrinsic.throws_at(ctx, op);
-    }
-    crate::semantics::exception(ctx, op).is_some()
-}
-
 op_schema! {
     /// A call of a host or runtime service.
     pub IntrinsicOp(.._args) -> infallible;
@@ -530,13 +513,34 @@ op_schema! {
     /// Validate and construct the declared schema directly from text or an immutable JSON graph.
     pub JsonDecodeOp(source) -> infallible;
     name = "perry.json_decode";
-    constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
-    result(ctx, source: Value): impl OutputContract = Accepts(move |ctx: &Context, ty| {
-        if Ty::String.matches(ctx, source.get_type(ctx)) { crate::JsonSchema::supports_cursor(ctx, ty) }
-        else { crate::JsonSchema::supports_descriptor(ctx, ty) }
+    format = "$0 ` : ` type($0) opt_attr($perry_schema, $TypeAttr, label($schema))";
+    attributes = (perry_schema: TypeAttr);
+    constructors { create(source: Value, storage: TypeHandle) => explicit(storage); }
+    prepare(this) { let schema = this.schema(ctx); }
+    result(ctx, source: Value, schema: TypeHandle): impl OutputContract = Accepts(move |ctx: &Context, storage| {
+        crate::JsonSchema::supports_descriptor(ctx, schema) && (schema == storage ||
+            Ty::String.matches(ctx, source.get_type(ctx)) &&
+            crate::JsonSchema::supports_descriptor(ctx, storage) && crate::views::decodes_into(ctx, schema, storage))
     });
     check Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
         => "expects JSON text or a dynamic value";
+}
+
+impl JsonDecodeOp {
+    pub fn new(ctx: &mut Context, source: Value, schema: TypeHandle, storage: TypeHandle) -> Self {
+        let op = Self::create(ctx, source, storage);
+        if schema != storage {
+            op.set_attr_perry_schema(ctx, TypeAttr::new(schema));
+        }
+        op
+    }
+
+    pub fn schema(&self, ctx: &Context) -> TypeHandle {
+        self.get_attr_perry_schema(ctx).map_or_else(
+            || self.get_result(ctx).get_type(ctx),
+            |attr| attr.get_type(ctx),
+        )
+    }
 }
 
 op_schema! {

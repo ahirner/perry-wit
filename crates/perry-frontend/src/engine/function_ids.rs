@@ -1,6 +1,5 @@
 use super::BitSet;
 
-#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(super) struct FunctionIds {
     last: u32,
     given: BitSet,

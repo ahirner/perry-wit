@@ -1,4 +1,4 @@
-use super::{Callee, Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{Callee, Layout, Members, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
 pub(in crate::engine) struct ChildPairs<T = Layout> {
@@ -8,8 +8,8 @@ pub(in crate::engine) struct ChildPairs<T = Layout> {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::engine) enum Slot {
-    Property(usize, NameId),
+pub(in crate::engine) enum Slot<'a> {
+    Property(usize, &'a ObjectProp),
     Item(usize),
     Terminal,
 }
@@ -17,10 +17,10 @@ pub(in crate::engine) enum Slot {
 type Components<'a> = (&'a [Ty], &'a [ObjectProp], Option<Ty>);
 
 impl TyKind {
-    pub(super) fn components(self, types: &TypeTable) -> Components<'_> {
+    pub(super) fn components(self, types: &Members) -> Components<'_> {
         match self {
             Self::Layout(layout) => layout.components(types),
-            Self::Union(id) => (types.ty_slice(id), &[], None),
+            Self::Union(id) | Self::JsonChoice(id) => (&types.lists[id], &[], None),
             Self::Caught(ty) => (&[], &[], Some(ty)),
             _ => (&[], &[], None),
         }
@@ -28,28 +28,31 @@ impl TyKind {
 }
 
 impl Layout {
-    fn components(self, types: &TypeTable) -> Components<'_> {
+    fn components(self, types: &Members) -> Components<'_> {
         match self {
             Self::Array(ty) | Self::Dictionary(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
-            Self::Record(props) => (&[], types.object_slice(props), None),
-            Self::Instance { fields, .. } => (&[], types.object_slice(fields), None),
+            Self::Record(props) => (&[], &types.properties[props], None),
+            Self::Instance { fields, .. } => (&[], &types.properties[fields], None),
             Self::Function(Callee::Declared { params, result, .. }) => {
-                (&[], types.object_slice(params), Some(result))
+                (&[], &types.properties[params], Some(result))
             }
             Self::Function(_) => (&[], &[], None),
-            Self::Tuple(id) | Self::Collection { slots: id, .. } => (types.ty_slice(id), &[], None),
+            Self::Tuple(id) | Self::Sequence(id, _) | Self::Collection { slots: id, .. } => {
+                (&types.lists[id], &[], None)
+            }
         }
     }
 
-    fn at(self, types: &TypeTable, slot: Slot) -> Option<Ty> {
+    fn at(self, types: &Members, slot: Slot<'_>) -> Option<Ty> {
         use Slot::*;
         let (items, props, last) = self.components(types);
         match slot {
             Property(..) if matches!(self, Self::Dictionary(_)) => last,
-            Property(i, name) if !matches!(self, Self::Function(_)) => {
-                super::field(props, i, name).map(|(_, field)| field.ty)
+            Property(i, prop) if !matches!(self, Self::Function(_)) => {
+                super::field(props, i, prop.name).map(|(_, field)| field.ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
+            Item(_) if matches!(self, Self::Array(_)) => last,
             Item(i) => items.get(i).copied(),
             Terminal => last,
         }
@@ -76,7 +79,7 @@ impl ChildPairs {
         })
     }
 
-    pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
+    pub(in crate::engine) fn next_match(&mut self, types: &Members) -> Option<(Ty, Ty)> {
         let (items, props, last) = self.left.components(types);
         let (others, params, tail) = self.right.components(types);
         let n = if matches!(self.left, Layout::Function(_)) {
@@ -93,7 +96,7 @@ impl ChildPairs {
             let Some(p) = props.get(i).filter(|_| i < n) else {
                 return last.zip(tail).filter(|_| i == n);
             };
-            if let Some(other) = self.right.at(types, Slot::Property(i, p.name)) {
+            if let Some(other) = self.right.at(types, Slot::Property(i, p)) {
                 return Some((p.ty, other));
             }
         }
@@ -115,124 +118,159 @@ impl ChildPairs {
 impl ChildPairs<PropertiesId> {
     pub(in crate::engine) fn next_left(
         &mut self,
-        types: &TypeTable,
+        types: &Members,
     ) -> Option<(ObjectProp, Option<ObjectProp>)> {
         let i = self.next;
-        let field = *types.object_slice(self.left).get(i)?;
+        let field = *types.properties[self.left].get(i)?;
         self.next += 1;
         Some((
             field,
-            types
-                .matching_field(self.right, i, field.name)
-                .map(|(_, f)| *f),
+            super::field(&types.properties[self.right], i, field.name).map(|(_, f)| *f),
         ))
     }
 }
 
-pub(in crate::engine) trait TypeContext {
-    fn types(&mut self) -> &mut TypeTable;
+impl AsMut<TypeTable> for TypeTable {
+    fn as_mut(&mut self) -> &mut Self {
+        self
+    }
+}
 
-    fn map_children(&mut self, ty: Ty, mut map: impl FnMut(&mut Self, Ty) -> Ty) -> Ty {
-        let Ok(mapped) = self.try_map_children(ty, |ctx, child| {
+impl TypeTable {
+    /// A callback may intern new members in the same table. Retain the ID across the call
+    /// and allocate a replacement only after finding a changed member.
+    fn rewrite_list<C: AsMut<TypeTable>, T: Copy + PartialEq, E>(
+        ctx: &mut C,
+        read: impl Fn(&Members) -> &[T],
+        mut map: impl FnMut(&mut C, usize, T) -> Result<T, E>,
+    ) -> Result<Option<Vec<T>>, E> {
+        let mut changed = None;
+        let mut i = 0;
+        while let Some(&old) = read(&ctx.as_mut().members).get(i) {
+            let next = map(ctx, i, old)?;
+            if old != next || changed.is_some() {
+                changed
+                    .get_or_insert_with(|| {
+                        let original = read(&ctx.as_mut().members);
+                        let mut out = Vec::with_capacity(original.len());
+                        out.extend(original.iter().take(i));
+                        out
+                    })
+                    .push(next);
+            }
+            i += 1;
+        }
+        Ok(changed)
+    }
+
+    pub(in crate::engine) fn map_children<C: AsMut<TypeTable>>(
+        ctx: &mut C,
+        ty: Ty,
+        mut map: impl FnMut(&mut C, Ty) -> Ty,
+    ) -> Ty {
+        let Ok(mapped) = Self::try_map_children(ctx, ty, |ctx, child| {
             Ok::<_, std::convert::Infallible>(map(ctx, child))
         });
         mapped
     }
 
-    fn try_map_children<E>(
-        &mut self,
+    pub(in crate::engine) fn try_map_children<C: AsMut<TypeTable>, E>(
+        ctx: &mut C,
         ty: Ty,
-        mut map: impl FnMut(&mut Self, Ty) -> Result<Ty, E>,
+        mut map: impl FnMut(&mut C, Ty) -> Result<Ty, E>,
     ) -> Result<Ty, E> {
-        Ok(match self.types().form(ty) {
+        Ok(match ctx.as_mut().form(ty) {
             TyKind::Union(span) => {
-                let mut members = self.types().ty_slice(span).to_vec();
-                for member in &mut members {
-                    *member = map(self, *member)?;
-                }
-                let types = self.types();
-                if members == types.ty_slice(span) {
-                    ty
-                } else {
-                    types.union(&members)
+                match Self::rewrite_list(ctx, |m| &m.lists[span], |ctx, _, child| map(ctx, child))?
+                {
+                    None => ty,
+                    Some(members) => ctx.as_mut().union(&members),
                 }
             }
             TyKind::Layout(layout) => {
-                let mapped = try_map_slots(self, layout, |ctx, _, child| map(ctx, child))?;
+                let mapped = Self::try_map_slots(ctx, layout, |ctx, _, child| map(ctx, child))?;
                 if mapped == layout {
                     ty
                 } else {
-                    self.types().describe(mapped)
+                    ctx.as_mut().describe(mapped)
                 }
             }
             _ => ty,
         })
     }
 
-    fn map_layout(&mut self, layout: Layout, mut map: impl FnMut(&mut Self, Ty) -> Ty) -> Layout {
-        self.map_slots(layout, None, |ctx, slot, _| map(ctx, slot))
+    pub(in crate::engine) fn map_layout<C: AsMut<TypeTable>>(
+        ctx: &mut C,
+        layout: Layout,
+        mut map: impl FnMut(&mut C, Ty) -> Ty,
+    ) -> Layout {
+        Self::map_slots(ctx, layout, None, |ctx, slot, _| map(ctx, slot))
     }
 
-    fn map_slots(
-        &mut self,
+    pub(in crate::engine) fn map_slots<C: AsMut<TypeTable>>(
+        ctx: &mut C,
         layout: Layout,
         other: Option<Layout>,
-        mut map: impl FnMut(&mut Self, Ty, Option<Ty>) -> Ty,
+        mut map: impl FnMut(&mut C, Ty, Option<Ty>) -> Ty,
     ) -> Layout {
-        let Ok(mapped) = try_map_slots(self, layout, |ctx, slot, child| {
-            let peer = other.and_then(|other| other.at(ctx.types(), slot));
+        let Ok(mapped) = Self::try_map_slots(ctx, layout, |ctx, slot, child| {
+            let peer = other.and_then(|other| other.at(&ctx.as_mut().members, slot));
             Ok::<_, std::convert::Infallible>(map(ctx, child, peer))
         });
         mapped
     }
 
-    fn map_object(&mut self, object: Ty, map: impl FnMut(&mut Self, Ty) -> Ty) -> bool {
-        let Some(layout) = self.types().layout(object) else {
-            return false;
-        };
-        let mapped = self.map_layout(layout, map);
-        if mapped != layout {
-            self.types().store(object, mapped);
-        }
-        mapped != layout
-    }
-}
-
-fn try_map_slots<C: TypeContext + ?Sized, E>(
-    ctx: &mut C,
-    mut layout: Layout,
-    mut map: impl FnMut(&mut C, Slot, Ty) -> Result<Ty, E>,
-) -> Result<Layout, E> {
-    if let Layout::Record(props)
-    | Layout::Instance { fields: props, .. }
-    | Layout::Function(Callee::Declared { params: props, .. }) = &mut layout
-    {
-        let mut fields = ctx.types().object_slice(*props).to_vec();
-        for (i, field) in fields.iter_mut().enumerate() {
-            field.ty = map(ctx, Slot::Property(i, field.name), field.ty)?;
-        }
-        *props = ctx.types().intern_properties(&fields);
-    }
-    match &mut layout {
-        Layout::Array(slot)
-        | Layout::Promise(slot, _)
-        | Layout::Function(Callee::Declared { result: slot, .. })
-        | Layout::Dictionary(slot) => *slot = map(ctx, Slot::Terminal, *slot)?,
-        Layout::Tuple(span) | Layout::Collection { slots: span, .. } => {
-            let mut items = ctx.types().ty_slice(*span).to_vec();
-            for (i, item) in items.iter_mut().enumerate() {
-                *item = map(ctx, Slot::Item(i), *item)?;
+    pub(in crate::engine) fn try_map_slots<C: AsMut<TypeTable>, E>(
+        ctx: &mut C,
+        mut layout: Layout,
+        mut map: impl FnMut(&mut C, Slot<'_>, Ty) -> Result<Ty, E>,
+    ) -> Result<Layout, E> {
+        if let Layout::Record(props)
+        | Layout::Instance { fields: props, .. }
+        | Layout::Function(Callee::Declared { params: props, .. }) = &mut layout
+        {
+            let fields = Self::rewrite_list(
+                ctx,
+                |m| &m.properties[*props],
+                |ctx, i, mut field| {
+                    field.ty = map(ctx, Slot::Property(i, &field), field.ty)?;
+                    Ok(field)
+                },
+            )?;
+            let types = ctx.as_mut();
+            // The mapping can redirect a field type without changing its handle.
+            let previous = types.object_slice(*props);
+            if let Some(mut fields) = fields.or_else(|| {
+                previous
+                    .iter()
+                    .any(|f| f.optional)
+                    .then(|| previous.to_vec())
+            }) {
+                for field in &mut fields {
+                    *field = types.normalize_field(*field);
+                }
+                *props = types.intern_normalized(&fields);
             }
-            *span = ctx.types().type_list(&items);
         }
-        _ => {}
-    }
-    Ok(layout)
-}
-
-impl TypeContext for TypeTable {
-    fn types(&mut self) -> &mut TypeTable {
-        self
+        match &mut layout {
+            Layout::Array(slot)
+            | Layout::Promise(slot, _)
+            | Layout::Function(Callee::Declared { result: slot, .. })
+            | Layout::Dictionary(slot) => *slot = map(ctx, Slot::Terminal, *slot)?,
+            Layout::Tuple(span)
+            | Layout::Sequence(span, _)
+            | Layout::Collection { slots: span, .. } => {
+                if let Some(items) = Self::rewrite_list(
+                    ctx,
+                    |m| &m.lists[*span],
+                    |ctx, i, ty| map(ctx, Slot::Item(i), ty),
+                )? {
+                    *span = ctx.as_mut().type_list(&items);
+                }
+            }
+            _ => {}
+        }
+        Ok(layout)
     }
 }
 
@@ -259,7 +297,7 @@ impl TypeTable {
         {
             return ty;
         }
-        self.map_children(ty, Self::dynamic_any)
+        TypeTable::map_children(self, ty, Self::dynamic_any)
     }
 }
 
@@ -281,11 +319,19 @@ fn unmatched_parameters_never_consume_a_result() {
     let long = signature(&[Ty::NUMBER, Ty::BOOLEAN], Ty::STRING);
     let short = signature(&[Ty::INT32], Ty::VOID);
     let mut pairs = ChildPairs::new(long, short).expect("two signatures");
-    assert_eq!(pairs.next_match(&types), Some((Ty::NUMBER, Ty::INT32)));
-    assert_eq!(pairs.next_match(&types), Some((Ty::STRING, Ty::VOID)));
-    assert_eq!(pairs.next_match(&types), None);
+    assert_eq!(
+        pairs.next_match(&types.members),
+        Some((Ty::NUMBER, Ty::INT32))
+    );
+    assert_eq!(
+        pairs.next_match(&types.members),
+        Some((Ty::STRING, Ty::VOID))
+    );
+    assert_eq!(pairs.next_match(&types.members), None);
 
-    let mapped = types.map_slots(short, Some(long), |_, slot, peer| peer.unwrap_or(slot));
+    let mapped = TypeTable::map_slots(&mut types, short, Some(long), |_, slot, peer| {
+        peer.unwrap_or(slot)
+    });
     assert!(types.children(mapped).eq([Ty::NUMBER, Ty::STRING]));
 }
 

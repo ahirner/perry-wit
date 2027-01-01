@@ -1,48 +1,50 @@
 //! Closed union construction and tag-based payload selection.
 use super::*;
-use crate::engine::solve::SiteResolution;
+use crate::engine::decisions::SiteResolution;
 use perry_mir::join::NoConsensus;
 use perry_mir::{VariantNewOp, VariantPayloadOp, VariantTagOp, VariantType};
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn variant_member(
         &mut self,
-        ctx: &mut Context,
         site: &'s Expr,
         value: Value,
         field: &str,
     ) -> Result<Value> {
         if field == "tag" {
-            return Ok(self.emit_value(VariantTagOp::new(ctx, value), ctx));
+            return Ok(self
+                .mir
+                .emit_value(VariantTagOp::new(self.ctx, value), self.ctx));
         }
         ensure_diag!(
             field == "val",
             codes::TYPE_MISMATCH,
             "variants have tag and val only"
         );
-        let variant = VariantType::of(ctx, value.get_type(ctx)).to_diag(ctx)?;
+        let variant = VariantType::of(self.ctx, value.get_type(self.ctx)).to_diag(self.ctx)?;
         let types = &self.shapes.types.source;
         let tags = match self.site(site)?.resolution {
             Some(SiteResolution::VariantTags(tags)) => {
-                types.literal_names(ctx, types.ty_slice(tags))
+                types.literal_names(self.ctx, types.ty_slice(tags))
             }
             _ => None,
         };
-        let result = match variant.payload_type(ctx, tags.as_ref()) {
+        let result = match variant.payload_type(self.ctx, tags.as_ref()) {
             Ok(ty) => ty,
-            Err(NoConsensus::Empty) => void_type(ctx),
+            Err(NoConsensus::Empty) => void_type(self.ctx),
             Err(NoConsensus::Mixed) => {
                 drop(variant);
-                return self.named_property(ctx, value, field);
+                return self.named_property(value, field);
             }
         };
         drop(variant);
-        Ok(self.emit_value(VariantPayloadOp::new(ctx, value, result), ctx))
+        Ok(self
+            .mir
+            .emit_value(VariantPayloadOp::new(self.ctx, value, result), self.ctx))
     }
 
     pub(super) fn variant_literal(
         &mut self,
-        ctx: &mut Context,
         ty: TypeHandle,
         fields: &[(&str, &'s Expr)],
     ) -> Result<Value> {
@@ -53,8 +55,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Expr::String(tag) = tag_expr else {
             bail_unsupported!("variant construction needs a literal tag");
         };
-        let variant = TypedHandle::<VariantType>::from_handle(ty, ctx).to_diag(ctx)?;
-        let payload = variant.deref(ctx).case(tag).ok_or_else(|| {
+        let variant = TypedHandle::<VariantType>::from_handle(ty, self.ctx).to_diag(self.ctx)?;
+        let payload = variant.deref(self.ctx).case(tag).ok_or_else(|| {
             Diagnostic::new(
                 codes::TYPE_MISMATCH,
                 "literal tag is not a case of this variant",
@@ -63,7 +65,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut value = None;
         for &(name, arg) in fields {
             if self.erased_operand(arg)? {
-                self.discard_function_operand(ctx, arg)?;
+                self.discard_function_operand(arg)?;
             } else if name == "val" {
                 let payload = payload.ok_or_else(|| {
                     diag!(
@@ -71,7 +73,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         "variant val must match its active case"
                     )
                 })?;
-                value = Some(self.coerced_operand(ctx, arg, payload)?);
+                value = Some(self.coerced_operand(arg, payload)?);
             } else if name != "tag" {
                 bail_diag!(codes::TYPE_MISMATCH, "variants have tag and val only");
             }
@@ -81,6 +83,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             codes::TYPE_MISMATCH,
             "variant val must match its active case"
         );
-        Ok(self.emit_value(VariantNewOp::new(ctx, ty, tag, value), ctx))
+        Ok(self
+            .mir
+            .emit_value(VariantNewOp::new(self.ctx, ty, tag, value), self.ctx))
     }
 }

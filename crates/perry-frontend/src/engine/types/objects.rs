@@ -1,6 +1,6 @@
 use super::{
     BitSet, Callee, ChildPairs, ClassInstId, Idx, IdxVec, Layout, ObjectId, ObjectProp,
-    PropertiesId, Ty, TyKind, TypeContext, TypeTable,
+    PropertiesId, Ty, TyKind, TypeTable,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};
@@ -344,7 +344,7 @@ impl TypeTable {
                     }
                     (TyKind::Layout(a), TyKind::Layout(b)) => {
                         if let Some(mut slots) = ChildPairs::new(a, b) {
-                            while let Some((a, b)) = slots.next_match(self) {
+                            while let Some((a, b)) = slots.next_match(&self.members) {
                                 merged |= self.connect_slots(a, b);
                             }
                         }
@@ -386,13 +386,17 @@ impl TypeTable {
 
     fn excludes(&self, left: Ty, right: Ty) -> bool {
         let [left, right] = [left, right].map(|ty| self.alternatives(ty));
-        let literal = |&ty: &Ty| {
-            matches!(
-                self.form(ty),
-                TyKind::Literal(_) | TyKind::NumberLiteral(_) | TyKind::BooleanLiteral(_)
-            )
+        let literal = |&ty: &Ty| match self.form(ty) {
+            TyKind::JsonLiteral(name) => Some(TyKind::Literal(name)),
+            kind @ (TyKind::Literal(_) | TyKind::NumberLiteral(_) | TyKind::BooleanLiteral(_)) => {
+                Some(kind)
+            }
+            _ => None,
         };
-        left.iter().chain(right).all(literal) && !left.iter().any(|ty| right.contains(ty))
+        left.iter().chain(right).all(|t| literal(t).is_some())
+            && !left
+                .iter()
+                .any(|a| right.iter().any(|b| literal(a) == literal(b)))
     }
 
     pub(super) fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> Option<Ty> {
@@ -470,7 +474,7 @@ impl TypeTable {
 
     fn current_layout(&mut self, object: ObjectId) -> Option<Layout> {
         let layout = self.objects.rows[object].layout?;
-        let current = self.map_layout(layout, |types, slot| types.canonical(slot));
+        let current = TypeTable::map_layout(self, layout, |types, slot| types.canonical(slot));
         self.objects.rows[object].layout = Some(current);
         Some(current)
     }

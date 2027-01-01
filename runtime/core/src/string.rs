@@ -2,7 +2,7 @@
 //! Views retain an owner, data pointer, and length. The cached data pointer keeps boundary
 //! transfers direct, and a scalar-position cursor makes sequential non-ASCII indexing linear.
 use crate::layout::string::AppendBuffer as Buffer;
-pub(crate) use crate::layout::string::Header as Str;
+pub(crate) use crate::layout::string::{Header as Str, bytes};
 use crate::region::perry_alloc;
 // The bounded runtime favours code size; collectible programs scan bulk JSON text.
 #[cfg(not(feature = "collectible"))]
@@ -58,16 +58,6 @@ fn new(len: u32, scalars: u32, data: *mut u8, buffer: *mut Buffer) -> *mut u8 {
     // SAFETY: freshly allocated, 8-aligned and SIZE bytes long.
     unsafe { string.write(Str::new(data, len, scalars, buffer, owner)) };
     string as *mut u8
-}
-
-/// The UTF-8 bytes of a string.
-///
-/// # Safety
-/// `string` must be a string that outlives the returned slice's use.
-pub(crate) unsafe fn bytes(string: *mut u8) -> &'static [u8] {
-    let string = string as *mut Str;
-    // SAFETY: guaranteed by the caller.
-    unsafe { core::slice::from_raw_parts((*string).data, (*string).len as usize) }
 }
 
 /// A string over static text.

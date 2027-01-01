@@ -108,7 +108,7 @@ fn json_number(value: *mut u8) -> Option<f64> {
     (tag(value) == NUMBER).then(|| unsafe { value.add(8).cast::<f64>().read() })
 }
 
-const DECLARED_INTEGER: usize = 12;
+use perry_rt_sys::json::DECLARED_INTEGER;
 
 fn exact_bits(integer: &crate::integers::Integer, signed: bool) -> Option<u64> {
     let bits = integer.bits();
@@ -118,11 +118,16 @@ fn exact_bits(integer: &crate::integers::Integer, signed: bool) -> Option<u64> {
 fn json_integer(value: Json, signed: bool) -> u64 {
     match reflection::bigint(value) {
         Some(integer) => exact_bits(integer, signed),
-        None => json_number(value)
-            .filter(|_| reflection::std_json_is_safe_integer(value))
-            .map(|number| number as i64)
-            .filter(|&number| signed || number >= 0)
-            .map(|number| number as u64),
+        None => json_number(value).and_then(|number| {
+            let token = unsafe { perry_rt_sys::json::integer_token(value).read() };
+            match token {
+                perry_rt_sys::layout::numeric::IntegerToken::Live => {
+                    (reflection::std_json_is_safe_integer(value) && (signed || number >= 0.0))
+                        .then_some(number as i64 as u64)
+                }
+                _ => token.bits(signed),
+            }
+        }),
     }
     .unwrap_or_else(|| {
         raise(TYPE_ERROR, static_text!(descriptor::SCHEMA_MISMATCH));

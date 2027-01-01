@@ -15,6 +15,7 @@
 //!   own result (verified by backward liveness over the MIR CFG).
 //!
 //! Unproven operations allocate fresh objects on each call.
+
 use perry_mir::{
     AwaitOp, CompareOp, Intrinsic, IsAbsentOp, OptionalCastOp, UnwrapOp, WrapOp, intrinsic_of,
 };

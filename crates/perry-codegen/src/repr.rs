@@ -1,7 +1,9 @@
 //! How MIR types are represented in Wasm values and memory slots.
+pub(crate) use perry_abi::layout::descriptor::Repr;
+pub(crate) use perry_mir::optional_value as optional_inner;
+
 use perry_mir::{ByteInputType, SlotType, TransferType, is_reference_type};
-use perry_wit_diagnostics::Result;
-use perry_wit_diagnostics::bail_internal;
+use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     builtin::{
         attributes::FPDoubleAttr,
@@ -20,8 +22,6 @@ pub(crate) fn i32_type(ctx: &Context) -> TypeHandle {
     IntegerType::get(ctx, 32, Signedness::Signless).into()
 }
 
-pub(crate) use perry_abi::layout::descriptor::Repr;
-
 /// The value of `value` when it is a constant non-zero `i32` integer, as a divisor.
 pub(crate) fn nonzero_i32_constant(ctx: &Context, value: Value) -> Option<i32> {
     let op = value.defining_op()?;
@@ -39,6 +39,8 @@ pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
         return Ok(Repr::VALUE_UNION);
     }
     if is_reference_type(ctx, ty)
+        || deref.is::<perry_mir::JsonChoiceType>()
+        || deref.is::<perry_mir::JsonLiteralType>()
         || deref.is::<ByteInputType>()
         || deref.is::<TransferType>()
         || deref.is::<SlotType>()
@@ -75,4 +77,9 @@ pub(crate) fn memory_kind(repr: Repr) -> MemKind {
     }
 }
 
-pub(crate) use perry_mir::optional_value as optional_inner;
+pub(crate) fn signature(
+    ctx: &Context,
+    types: impl IntoIterator<Item = TypeHandle>,
+) -> Result<Vec<TypeHandle>> {
+    types.into_iter().map(|ty| wasm_type(ctx, ty)).collect()
+}

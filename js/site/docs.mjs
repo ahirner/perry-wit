@@ -287,6 +287,14 @@ const GLOBALS = [
 ];
 const PROBE_WIT = 'package docs:probe;\n\nworld probe {\n  include wasi:cli/command@0.3.0;\n  import wasi:http/client@0.3.0;\n}\n';
 
+function* builtinMembers(table) {
+  for (const [, home, group] of table.matchAll(/^    ([A-Z]\w*) \{\n([\s\S]*?)^    \}/gm)) {
+    for (const [, descriptor] of group.matchAll(/^        (\w.*);$/gm)) {
+      if (!descriptor.includes('Throws(')) yield [home, descriptor];
+    }
+  }
+}
+
 /** The inventory: probed globals, then methods and module functions read from compiler tables. */
 async function inventory(repository, compiler) {
   const lines = GLOBALS.map(([, , statement], index) => /^(console\.|process\.|clear(?:Timeout|Interval)\()/.test(statement) ? `${statement};` : `const probe${index} = ${statement};`);
@@ -299,7 +307,7 @@ async function inventory(repository, compiler) {
   const globals = new Map();
   for (const [group, label] of GLOBALS) globals.set(group, [...(globals.get(group) ?? []), label]);
 
-  const table = await readFile(join(repository, 'crates/perry-frontend/src/engine/boundary/table.rs'), 'utf8');
+  const table = await readFile(join(repository, 'crates/perry-input/src/builtin.rs'), 'utf8');
   const objects = await readFile(join(repository, 'runtime/abi/src/builtin.rs'), 'utf8');
   const receivers = new Map([...objects.matchAll(/^\s*\w+ "([^"]+)"(?: \| "[^"]+")* => (\w+Prototype)\b/gm)]
     .map(([, receiver, home]) => [home, receiver]));
@@ -309,34 +317,38 @@ async function inventory(repository, compiler) {
     ['DataView', new Set(accessors.flatMap(element => [`get${element}`, `set${element}`]))],
     [receivers.get('TypedArrayPrototype'), new Set(['BYTES_PER_ELEMENT'])],
   ]);
-  for (const [, home, descriptor] of table.matchAll(/^\s*(\w+Prototype), ([^\n]+);$/gm)) {
-    if (/\bThrows\(/.test(descriptor)) continue;
-    const keys = [...descriptor.matchAll(/(?:^|, alias )(Name|Getter|Setter|Field|Symbol|SymbolGetter)\("([^"]+)"\)/g)]
-      .map(([, kind, key]) => kind.startsWith('Symbol') ? `[Symbol.${key}]` : key);
-    if (!keys.length) throw new Error(`Unknown built-in member key: ${descriptor}`);
+  const namespaces = new Map([...objects.matchAll(/^\s*"([^"]+)" => (\w+);$/gm)]
+    .map(([, name, home]) => [home, { name, functions: [] }]));
+  for (const [, name] of table.matchAll(/^\s*"([^"]+)" => Math\w+/gm)) {
+    namespaces.get('Math').functions.push(name);
+  }
+  for (const [home, descriptor] of builtinMembers(table)) {
+    if (namespaces.has(home)) {
+      const member = /^(\w+), \d+ => \w+/.exec(descriptor);
+      if (member) namespaces.get(home).functions.push(member[1]);
+    }
+    if (!home.endsWith('Prototype')) continue;
+    const keys = descriptor.split(', alias ').map(binding => {
+      const match = /^(\w+)(?:\("([^"]+)"\))?(?:,|$)/.exec(binding);
+      if (!match) throw new Error(`Unknown built-in member key: ${binding}`);
+      const [, kind, name = kind] = match;
+      return kind.startsWith('Symbol') ? `[Symbol.${name}]` : name;
+    });
     const owners = [home, ...[...descriptor.matchAll(/, also (\w+)/g)].map(([, owner]) => owner)];
     for (const owner of owners) {
       let receiver = receivers.get(owner);
       if (!receiver) throw new Error(`Unknown built-in prototype: ${owner}`);
       if (owner === 'ArrayPrototype' && descriptor.startsWith('Field(')) {
         receiver = 'RegExp match result';
-      } else if (owner === 'ErrorPrototype' && descriptor.startsWith('Field(') && /Script\("suppressed/.test(descriptor)) {
+      } else if (owner === 'ErrorPrototype' && descriptor.startsWith('Field(') && /=> suppressed/.test(descriptor)) {
         receiver = 'SuppressedError';
       }
       if (!methods.has(receiver)) methods.set(receiver, new Set());
       for (const key of keys) methods.get(receiver).add(key);
     }
   }
-  if (!methods.size) throw new Error('No built-in prototypes in the standard-library inventory');
-  const namespaces = new Map([...objects.matchAll(/^\s*"([^"]+)" => (\w+);$/gm)]
-    .map(([, name, home]) => [home, { name, functions: [] }]));
-  for (const [, name] of table.matchAll(/^\s*"([^"]+)" => Math\w+/gm)) {
-    namespaces.get('Math').functions.push(name);
-  }
-  for (const [, home, name] of table.matchAll(/^\s*(\w+), Name\("([^"]+)"\), \d+, Script\(/gm)) {
-    namespaces.get(home)?.functions.push(name);
-  }
-  const imports = await readFile(join(repository, 'crates/perry-frontend/src/shapes/imports.rs'), 'utf8');
+  if (!methods.has('Array') || !methods.has('String')) throw new Error('Missing built-in prototypes in the standard-library inventory');
+  const imports = await readFile(join(repository, 'crates/perry-input/src/imports.rs'), 'utf8');
   const imported = module => [...imports.matchAll(new RegExp(`\\(Self::${module}, "([^"]+)"\\)`, 'g'))].map(([, name]) => name);
   const modules = [
     ...[...namespaces.values()].map(({ name, functions }) => [`\`${name}\``, functions]),

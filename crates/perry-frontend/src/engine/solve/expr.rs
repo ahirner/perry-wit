@@ -237,30 +237,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         consume: impl FnOnce(&mut Self, Ty) -> Result<Ty>,
     ) -> Result<Ty> {
         let site = self.index.expressions.index(expr);
-        let previous_site = (self.facts.subscriptions.active).replace((s.inst, site));
-        if let Some(site) = site
-            && let Some(entry) = self.inst_sites[s.inst].get_mut(&site)
-        {
-            entry.narrowed = None;
-            if matches!(expr, Expr::LocalGet(_))
-                && matches!(entry.resolution, Some(SiteResolution::Literal(_)))
+        let result = self.reading(s.inst, site, |solver| {
+            if let Some(site) = site
+                && let Some(entry) = solver.inst_sites[s.inst].get_mut(&site)
             {
-                entry.resolution = None;
+                entry.narrowed = None;
+                if matches!(expr, Expr::LocalGet(_))
+                    && matches!(entry.resolution, Some(SiteResolution::Literal(_)))
+                {
+                    entry.resolution = None;
+                }
             }
-        }
-        let previous = s.current_span;
-        s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr, expected).and_then(|ty| {
-            let ty = self.created(s.inst, expr, ty);
-            if self.is_boxed(ty) {
-                self.make_dynamic(ty);
-            }
-            let value = self.complete_value(s.inst, expr, ty);
-            self.record_function(s.inst, expr, value);
-            consume(self, value)
+            let previous = s.current_span;
+            s.current_span = solver.hir.locations.expression_span(expr).or(previous);
+            let result = solver.eval_value(s, expr, expected).and_then(|ty| {
+                let ty = solver.created(s.inst, expr, ty);
+                if solver.is_boxed(ty) {
+                    solver.make_dynamic(ty);
+                }
+                let value = solver.complete_value(s.inst, expr, ty);
+                solver.record_function(s.inst, expr, value);
+                consume(solver, value)
+            });
+            s.current_span = previous;
+            result
         });
-        s.current_span = previous;
-        self.facts.subscriptions.active = previous_site;
         if let Some(site) = site {
             self.finish_writes(s.inst, site, expr);
         }
@@ -319,8 +320,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn explicit_local(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
-        (self.index.locals.rows[local].flags.is_explicit())
-            .then(|| self.declared_local(inst, local))
+        (self.index.local(local).flags.is_explicit()).then(|| self.declared_local(inst, local))
     }
 
     fn store_local(
@@ -333,7 +333,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(existing) = self.read_local_value(s.inst, lidx) else {
             return Ok(());
         };
-        let local = &self.index.locals.rows[lidx];
+        let local = &self.index.local(lidx);
         if local.declared_dynamic() {
             // An `any` or `unknown` binding keeps its first value's type until a
             // write of another type makes it hold dynamic values.
@@ -397,7 +397,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if hir_compat::global_receiver(expr) {
             if !matches!(expr, Expr::GlobalGet(0)) {
-                self.facts.flags.uses_global_this = true;
+                self.facts.observe(Observation::GlobalThis);
             }
             return Ok(Ty::DYNAMIC);
         }
@@ -413,8 +413,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(record) = self.index.locals.expression(expr) {
             return match record {
-                hir_compat::RecordExpr::Value(inner) => self.eval_expr(s, inner),
-                hir_compat::RecordExpr::Payload(_, inner) => {
+                crate::engine::iteration::RecordExpr::Value(inner) => self.eval_expr(s, inner),
+                crate::engine::iteration::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.settled(ty);
                     match self.iteration_of(s.inst, resolved, inner)? {
@@ -426,22 +426,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Iteration::Native(_) => Ok(ty),
                     }
                 }
-                hir_compat::RecordExpr::RequireObject(inner) => {
+                crate::engine::iteration::RecordExpr::RequireObject(inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     Ok(self.types.strip_nullish(ty).0)
                 }
-                hir_compat::RecordExpr::Length(src) => {
+                crate::engine::iteration::RecordExpr::Length(src) => {
                     self.eval_expr(s, src)?;
                     Ok(Ty::NUMBER)
                 }
-                hir_compat::RecordExpr::Close { source, done, .. } => {
+                crate::engine::iteration::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.settled(src_ty);
                     self.iteration_of(s.inst, resolved, source)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
-                hir_compat::RecordExpr::RestAppend(array, item) => {
+                crate::engine::iteration::RecordExpr::RestAppend(array, item) => {
                     let ty = self.eval_expr(s, array)?;
                     self.eval_expr(s, item)?;
                     self.append_slot(s.inst, array, item);
@@ -536,15 +536,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_local_get(s, local, None)?;
             return Ok(result);
         }
-        if let Some(args) = hir_compat::clone_arguments(expr) {
-            let [source] = args else {
-                return Err(Diagnostic::new(
-                    codes::TYPE_MISMATCH,
-                    "structuredClone requires one argument",
-                ));
-            };
+        if let Some(source) = hir_compat::clone_source(expr) {
             let input = self.eval_expr(s, source)?;
-            if self.holds_itself_only(s.inst, input) {
+            if self.can_clone_layout(s.inst, input) {
                 return Ok(input);
             }
             self.plan_runtime_call(s.inst, Runtime::CloneData, &[(source, input)])?;
@@ -562,7 +556,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         match expr {
             Expr::WellKnownSymbol("toStringTag") => {
-                self.facts.flags.reads_to_string_tag = true;
+                self.facts.observe(Observation::ToStringTag);
                 Ok(Ty::SYMBOL)
             }
             Expr::LocalGet(id) => {
@@ -622,8 +616,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(step) = self.index.template_of_func(*func_id)
                 {
                     for &local in self.index.template_captures(step) {
-                        let info = self.index.locals.rows[local];
-                        if info.owner == self.instances[s.inst].template
+                        let info = self.index.local(local);
+                        if info.address.owner == self.instances[s.inst].template
                             && info.untyped()
                             && info.rebinding == Rebinding::External
                         {
@@ -838,7 +832,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
-                    self.note_initializer(lidx, value);
                 }
                 self.eval_expected(s, body, expected)
             }
@@ -934,20 +927,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::JsonParseWithReviver(_, reviver) = expr {
                     self.eval_expr(s, reviver)?;
                 }
-                if let Expr::JsonParseTyped { ty, .. } = expr {
+                let declared = if let Expr::JsonParseTyped { ty, .. } = expr {
                     let ty = self.written(s.inst, ty);
-                    let ty = self.types.dynamic_any(ty);
-                    let ty = self.created(s.inst, expr, ty);
-                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
-                    Ok(ty)
+                    self.types.dynamic_any(ty)
                 } else {
-                    let context = expected.and_then(|ty| self.types.literal_context(ty));
-                    let ty = context.unwrap_or(Ty::DYNAMIC);
-                    if ty == Ty::DYNAMIC && matches!(expr, Expr::JsonParse(_)) {
-                        self.record_site(s.inst, expr, SiteResolution::DynamicData);
-                    }
-                    Ok(ty)
-                }
+                    expected
+                        .and_then(|ty| self.types.literal_context(ty))
+                        .unwrap_or(Ty::DYNAMIC)
+                };
+                let schema = self.json_schema(declared);
+                self.record_site(s.inst, expr, SiteResolution::ResultType(schema));
+                Ok(schema)
             }
             Expr::StaticFieldGet { .. } => match self.index.expressions.static_field(expr) {
                 Some((local, _)) => self.read_binding(s, local, Some(expr)),
@@ -981,7 +971,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.convert_to_primitive(s.inst, ty)?;
                     }
                 }
-                self.facts.flags.reads_prototype = true;
+                self.facts.observe(Observation::Prototype);
                 if let SuperAccess::Set(_) = member.access {
                     self.demand_runtime(s.inst, Runtime::SetSuper)?;
                 }
@@ -1062,7 +1052,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::NUMBER);
                     }
                 }
-                if !hir_compat::is_destructured_literal(expr) {
+                if !crate::engine::iteration::is_destructured_literal(expr) {
                     self.check_host_arguments(s, method, &arg_tys, 0)?;
                 }
                 Ok(Ty::OPEN)

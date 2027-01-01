@@ -21,10 +21,10 @@ impl<'h> ModuleIndex<'h> {
         )?;
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
+            expressions: Expressions::with_dispose_aliases(&bodies.dispose_aliases),
             functions: Vec::with_capacity(bodies.functions.len() + 1),
             ..Self::default()
         };
-        idx.expressions.dispose_aliases = &bodies.dispose_aliases;
         idx.locals.reserve_ids(local_ids);
         let init_tid = idx.add_template(TemplateView {
             body: &bodies.init,
@@ -95,7 +95,7 @@ impl<'h> ModuleIndex<'h> {
         for f in &bodies.functions {
             let tid = idx.register_member(&mut scan, TemplateKind::Function, f);
             idx.views[tid].explicit_return = locations.has_explicit_return(&f.name);
-            if let Some(name) = crate::modules::runtime_member(&f.name) {
+            if let Some(name) = perry_input::names::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
             let js_name = match declarations.closure_name(f.id) {
@@ -220,9 +220,9 @@ impl<'h> ModuleIndex<'h> {
             let Some(local) = idx.local_idx(id) else {
                 continue;
             };
-            let row = &mut idx.locals.rows[local];
+            let row = &mut idx.locals[local];
             row.record_access(template, access);
-            if row.owner == template {
+            if row.address.owner == template {
                 continue;
             }
             if forward && !row.flags.intersects(LocalFlags::MODULE_OR_PARAM) {
@@ -230,7 +230,7 @@ impl<'h> ModuleIndex<'h> {
             } else if !row.captured() {
                 row.capture = Capture::AfterDeclaration;
             }
-            let arguments = &mut idx.views[row.owner].arguments;
+            let arguments = &mut idx.views[row.address.owner].arguments;
             if matches!(*arguments, Some(ArgumentsUse::Count(param)) if param == id) {
                 *arguments = Some(ArgumentsUse::Object(id));
             }
@@ -242,7 +242,7 @@ impl<'h> ModuleIndex<'h> {
                 .symbol(crate::shapes::TypeName::new(ctx, name.into()))?
                 .class_id()
         };
-        let mut aliases = idx.locals.rows.filled(None);
+        let mut aliases = idx.locals.slots();
         let class_value = |expr: &Expr, aliases: &IdxVec<LocalIdx, Option<ClassId>>| match expr {
             Expr::ClassRef(name) => class_named(name),
             Expr::LocalGet(id) => idx.locals.index(*id).and_then(|local| aliases[local]),
@@ -255,7 +255,7 @@ impl<'h> ModuleIndex<'h> {
                 ..
             } = stmt
                 && let Some(local) = idx.local_idx(*id)
-                && !idx.locals.rows[local].reassigned()
+                && !idx.locals[local].reassigned()
             {
                 aliases[local] = class_value(value, &aliases);
             }
@@ -307,9 +307,7 @@ impl<'h> ModuleIndex<'h> {
                 .static_fields
                 .iter()
                 .filter(|f| f.key_expr.is_none());
-            class.static_fields = idx
-                .locations
-                .append_locations(std::iter::repeat_n((), fields.clone().count()));
+            class.static_fields = idx.locations.append_locations(fields.clone().count(), ());
             for (field, loc) in fields.zip(class.static_fields.locations()) {
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
@@ -321,10 +319,12 @@ impl<'h> ModuleIndex<'h> {
                     element: None,
                     span: None,
                     id,
-                    owner: TemplateId::INIT,
+                    address: LocalAddress {
+                        owner: TemplateId::INIT,
+                        storage: LocalStorage::Module(loc),
+                    },
                     written: &field.ty,
-                    source: None,
-                    storage: LocalStorage::Module(loc),
+                    initializer: None,
                     flags: LocalFlags::STATIC_FIELD,
                 });
                 scan.bindings
@@ -352,7 +352,7 @@ impl<'h> ModuleIndex<'h> {
         }
         for (site, class, field) in scan.static_uses {
             if let Some(&binding) = static_fields.get(&(class, field)) {
-                idx.expressions.static_fields.insert(site, binding);
+                idx.expressions.bind_static(site, binding);
             }
         }
         for (owner, bindings) in scan.bindings.iter_enumerated() {
@@ -361,9 +361,9 @@ impl<'h> ModuleIndex<'h> {
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];
             let mut free = std::mem::take(&mut references[tid]);
-            free.retain(|&local| idx.locals.rows[local].owner != tid);
+            free.retain(|&local| idx.locals[local].address.owner != tid);
             let is_module =
-                |local: &LocalIdx| idx.locals.rows[*local].flags.contains(LocalFlags::MODULE);
+                |local: &LocalIdx| idx.locals[*local].flags.contains(LocalFlags::MODULE);
             let captures = idx
                 .capture_pool
                 .extend(free.iter().copied().filter(|local| !is_module(local)));
@@ -383,7 +383,7 @@ impl<'h> ModuleIndex<'h> {
                 references[parent].extend(free);
             }
         }
-        for local in idx.locals.rows.as_mut_slice() {
+        for local in idx.locals.iter_mut() {
             local.span = declarations.local(local.id).map(|d| d.span);
         }
         Ok((idx, decls))

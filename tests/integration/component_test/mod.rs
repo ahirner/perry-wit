@@ -141,6 +141,32 @@ fn witness_instances_preserve_function_identity_and_internal_results() -> Result
 }
 
 #[test]
+fn tuple_guards_survive_writes_to_other_indexes() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:rows; world boundary { export run: func() -> f64; }",
+        r#"
+        class Row {
+          pair: [string | null, number] = ["ab", 1];
+          bump() { this.pair[1]++; }
+          size() { return this.pair[0] !== null ? this.pair[0].length : 0; }
+        }
+        const pair: [string | number | null, number] = ["ok", 1];
+        if (false) pair[1] = 3;
+        function put(other: typeof pair) { other[1] = 5; }
+        export function run(): number {
+          if (typeof pair[0] !== "string") return -1;
+          put(pair);
+          const length = pair["0"].length;
+          const row = new Row();
+          row.bump();
+          return length + row.size() * row.pair[1];
+        }
+        "#,
+    )?;
+    guest.check("run", (), &6.0f64)
+}
+
+#[test]
 fn structural_arguments_preserve_mutable_tuple_rows() -> Result<()> {
     for argument in ["", "<Array<[number | null, string]>>"] {
         let mut guest = Instance::compile(
@@ -486,6 +512,47 @@ fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
     component.check("label", (), &String::from("X42"))?;
     component.check("squared-lengths", (), &vec![9.0f64, 25.0, 5.0, 41.0])?;
     component.check("describe", (&Point { x: 2.5 },), &"origin:2.5".to_owned())
+}
+
+#[test]
+fn nested_record_exports_validate_required_fields_in_destination_order() -> Result<()> {
+    boundary!(
+        r#"package test:fields;
+world boundary {
+    record row { last: f64, note: option<string>, first: f64 }
+    export rows: func(text: string) -> list<row>;
+    export fixed: func() -> list<row>;
+}"#
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+        export function fixed() {
+            const row = { first: 11, extra: 33, last: 22 };
+            return [row];
+        }
+        export function rows(text: string): any {
+            return JSON.parse(text);
+        }
+        "#,
+    )?;
+    let expected = vec![Row {
+        last: 22.0,
+        note: None,
+        first: 11.0,
+    }];
+    guest.check("fixed", (), &expected)?;
+    for item in [
+        r#"[{"first":11,"last":22}]"#,
+        r#"[{"last":22,"note":null,"first":11}]"#,
+    ] {
+        guest.check("rows", (item,), &expected)?;
+    }
+    let rows = guest
+        .instance
+        .get_typed_func::<(&str,), (Vec<Row>,)>(&mut guest.store, "rows")?;
+    assert!(rows.call(&mut guest.store, (r#"[{"first":11}]"#,)).is_err());
+    Ok(())
 }
 
 #[test]
@@ -1758,7 +1825,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
 #[test]
 fn built_in_modules_export_every_sdk_declaration() -> Result<()> {
     use anyhow::Context;
-    let declarations = include_str!("../../../crates/perry-frontend/src/sdk/runtime.d.ts");
+    let declarations = include_str!("../../../crates/perry-input/src/sdk/runtime.d.ts");
     let mut checked = 0;
     for block in declarations.split("declare module \"").skip(1) {
         let Some((specifier, body)) = block.split_once("\" {") else {

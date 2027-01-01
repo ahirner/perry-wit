@@ -1,6 +1,6 @@
 //! Resolve guest promise handlers and timer callbacks.
 use super::*;
-use crate::source::{Adoption, CombinatorInput, Settlement};
+use crate::engine::statics::{Adoption, CombinatorInput, Settlement};
 use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -46,10 +46,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState,
         expr: &'h Expr,
-        method: crate::source::StaticMethod,
+        method: crate::engine::statics::StaticMethod,
         args: &'h [Expr],
     ) -> Result<Ty> {
-        use crate::source::StaticMethod::*;
+        use crate::engine::statics::StaticMethod::*;
         let args_ty = self.eval_args(s, args)?;
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {
@@ -88,6 +88,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                     [input] => self.combinator_input(s.inst, combinator, source, input)?,
                     _ => None,
                 };
+                // A native reaction stores the settled bits directly. When the result
+                // widens, the guest reaction must convert them within the same job.
+                let output = self.site_mut(s.inst, expr)?.object;
+                let native = native.and_then(|(input, reason)| {
+                    let Some(output) = output else {
+                        return Some((input, reason));
+                    };
+                    let payload = self.awaited_type(output);
+                    let slot = match (combinator, self.types.layout(payload)) {
+                        (Combinator::All, Some(Layout::Array(item))) => item,
+                        (Combinator::Race, _) => payload,
+                        _ => return None,
+                    };
+                    if slot == input.element() {
+                        return Some((input, reason));
+                    }
+                    match input {
+                        Settlement::Direct(value) => {
+                            self.record_coercion(s.inst, value, slot);
+                            Some((Settlement::Direct(slot), reason))
+                        }
+                        Settlement::Native(_) => (self.argument_key(slot)
+                            == self.argument_key(input.element()))
+                        .then_some((input, reason)),
+                    }
+                });
                 let Some((settlement, reason)) = native else {
                     let helper = match combinator {
                         Combinator::All => Runtime::PromiseAll,
@@ -468,12 +494,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn awaited_type(&mut self, ty: Ty) -> Ty {
         match self.types.kind(ty) {
             TyKind::Layout(Layout::Promise(value, _)) => self.awaited_type(value),
-            TyKind::Union(_) => self
-                .try_map_children(ty, |solver, child| {
-                    let value = solver.awaited_type(child);
-                    (value != Ty::BOTTOM).then_some(value).ok_or(())
-                })
-                .unwrap_or(Ty::BOTTOM),
+            TyKind::Union(_) => TypeTable::try_map_children(self, ty, |solver, child| {
+                let value = solver.awaited_type(child);
+                (value != Ty::BOTTOM).then_some(value).ok_or(())
+            })
+            .unwrap_or(Ty::BOTTOM),
             _ => ty,
         }
     }

@@ -1,5 +1,8 @@
 use vstd::prelude::*;
 verus! {
+pub broadcast proof fn pushed<T>(s: Seq<T>, v: T)
+    ensures (#[trigger] s.push(v)).contains(v),
+{ broadcast use vstd::seq_lib::lemma_seq_contains_after_push; }
 pub broadcast proof fn push_keeps<T>(s: Seq<T>, a: T, x: T)
     ensures #![trigger s.push(a), s.contains(x)] s.contains(x) ==> s.push(a).contains(x),
 { broadcast use vstd::seq_lib::lemma_seq_contains_after_push; }

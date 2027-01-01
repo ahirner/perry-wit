@@ -227,6 +227,22 @@ log.push("end");
 
     let run = execute(
         r#"
+const ready = Promise.resolve(3);
+let order = "";
+ready.then(() => { order += "a"; }).then(() => { order += "b"; }).then(() => { order += "c"; });
+const all = Promise.all([ready]);
+const values: any = await all;
+values[0] = "x";
+console.log(order, values[0]);
+console.log(values === await all);
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "ab x\ntrue\n");
+
+    let run = execute(
+        r#"
 const log = [];
 let settle, resolve;
 const input = new Promise(send => { settle = send; });

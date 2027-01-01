@@ -1,13 +1,13 @@
 //! Canonical bindings for the functions exposed by the frontend's WIT source view.
 use super::abi::Layouts;
-use perry_codegen::boundary::Import;
-use perry_frontend::wit::WorldTypes;
+use perry_codegen::abi::Import;
+use perry_input::wit::WorldTypes;
 
 pub(super) fn bindings<'r, 'w: 'r>(
     layouts: &mut Layouts<'w>,
     interfaces: &'r std::collections::HashSet<String>,
 ) -> perry_wit_diagnostics::Result<(WorldTypes<'r>, Vec<Import>)> {
-    let abi = layouts.world;
+    let abi = layouts.world();
     WorldTypes::with_imports(
         abi.resolve,
         abi.id,

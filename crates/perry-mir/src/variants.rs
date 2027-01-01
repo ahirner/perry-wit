@@ -1,6 +1,10 @@
 //! Construction and checked payload access for closed tagged unions.
 use crate::signatures::{Accepts, OutputContract, Signature, Ty};
-use crate::{OptionalType, ValueKind, join::NoConsensus, optional::Carrier, types::VariantType};
+use crate::{
+    join::NoConsensus,
+    types::VariantType,
+    types::{InvalidVariant, carrier_of, select_carrier},
+};
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::OneResultInterface},
     common_traits::Verify,
@@ -12,28 +16,7 @@ use pliron::{
     value::Value,
 };
 use pliron_control::op_schema;
-use std::{collections::HashSet, hash::Hash};
-
-pub fn variant_cases(ctx: &Context, ty: TypeHandle) -> Result<Vec<(String, Option<TypeHandle>)>> {
-    Ok(VariantType::of(ctx, ty)?.cases().to_vec())
-}
-
-pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
-    let kind = ValueKind::of(ctx, ty)?;
-    let class = kind.class()?;
-    let supported = match kind {
-        ValueKind::Record => {
-            ty.deref(ctx).downcast_ref::<crate::RecordType>()?.kind() == crate::RecordKind::Object
-        }
-        ValueKind::Bytes => true,
-        _ => class.constant_truth().is_none() && crate::integer_domain(ctx, ty).is_none(),
-    };
-    supported.then_some(class.type_of().name())
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("variant operation has an invalid tag or payload type")]
-pub(crate) struct InvalidVariant;
+use std::hash::Hash;
 
 op_schema! {
     pub VariantNewOp(..operands) -> infallible;
@@ -61,19 +44,6 @@ op_schema! {
     check VariantType::of(ctx, value.get_type(ctx)).is_ok() => "has an invalid tag or payload type";
 }
 
-pub(crate) fn select_carrier<K: Eq + Hash>(
-    ctx: &Context,
-    tags: Option<&HashSet<K>>,
-    cases: impl Iterator<Item = (K, Option<TypeHandle>)>,
-) -> std::result::Result<TypeHandle, NoConsensus> {
-    let cases = cases.map(|(tag, ty)| (tag, ty.map(|t| Carrier::of(ctx, t))));
-    let result = Carrier::select(tags, cases).ok_or(NoConsensus::Mixed)?;
-    let inner = result.present.ok_or(NoConsensus::Empty)?;
-    Ok(result.absent.map_or(inner, |states| {
-        OptionalType::get_with(ctx, inner, states).into()
-    }))
-}
-
 pub fn common_carrier(
     ctx: &Context,
     values: &[Value],
@@ -90,14 +60,14 @@ pub(crate) fn admits_payload(
     result: TypeHandle,
     payload: Option<TypeHandle>,
 ) -> bool {
-    Carrier::of(ctx, result).admits_payload(payload.map(|ty| Carrier::of(ctx, ty)))
+    carrier_of(ctx, result).admits_payload(payload.map(|ty| carrier_of(ctx, ty)))
 }
 
 pub fn projected_cases(
     ctx: &Context,
     source: TypeHandle,
     result: TypeHandle,
-) -> Result<Vec<(String, bool)>> {
+) -> Result<Vec<(String, Option<TypeHandle>)>> {
     let subset = [source, result]
         .iter()
         .all(|ty| ty.deref(ctx).is::<crate::ValueUnionType>());
@@ -111,13 +81,13 @@ pub fn projected_cases(
         {
             return pliron::verify_err_noloc!(InvalidVariant);
         }
-        return Ok(members.iter().map(|(tag, _)| (tag.clone(), true)).collect());
+        return Ok(members.to_vec());
     }
     let cases = source
         .cases()
         .iter()
-        .map(|(tag, ty)| (tag.clone(), ty.map(|p| Carrier::of(ctx, p))));
-    let tags = Carrier::of(ctx, result).project(cases);
+        .map(|(tag, ty)| (tag.clone(), ty.map(|p| carrier_of(ctx, p))));
+    let tags = carrier_of(ctx, result).project(cases);
     if tags.is_empty() {
         return pliron::verify_err_noloc!(InvalidVariant);
     }

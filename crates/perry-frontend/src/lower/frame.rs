@@ -1,10 +1,68 @@
 //! Function-local state and lexical jump destinations during MIR lowering.
 use super::*;
+use perry_mir::iteration::IterableRecord;
+
+use crate::engine::decisions::IteratorTargets;
+
+#[derive(Clone, Copy)]
+pub(super) struct RuntimeIterator {
+    pub(super) state: Value,
+    pub(super) targets: IteratorTargets,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DynamicInput {
+    Runtime(RuntimeIterator),
+    Cursor {
+        cursor: LiveCursor,
+        output: Value,
+    },
+    Native {
+        source: Value,
+        output: Value,
+        bound: Value,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LiveCursor {
+    pub(super) cursor: Value,
+    pub(super) source: Value,
+    pub(super) record: IterableRecord,
+}
+
+impl LiveCursor {
+    pub(super) fn shared(self) -> bool {
+        matches!(self.record, IterableRecord::Iterator(_))
+    }
+}
+
+/// A static superclass or the evaluated base and prototype of a dynamic `extends`.
+#[derive(Clone, Copy)]
+pub(super) enum Heritage {
+    Class(Value),
+    Value { parent: Value, prototype: Value },
+}
+
+pub(super) enum StaticField<'s> {
+    Class(
+        &'s crate::engine::program::InstanceClass<'s>,
+        Option<&'s perry_hir::ir::ClassField>,
+    ),
+    Local(LocalId),
+}
+
+pub(super) struct ComputedMember {
+    pub(super) key: Value,
+    pub(super) is_static: bool,
+    pub(super) kind: crate::source::MemberKind,
+    pub(super) arm: crate::engine::types::BoxedId,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct PatternIterator {
     pub(super) payload: LocalId,
-    pub(super) input: control_flow::DynamicInput,
+    pub(super) input: DynamicInput,
     pub(super) position: Value,
 }
 
@@ -28,7 +86,7 @@ pub(super) struct Frame<'s> {
     pub(super) generator_properties: Option<Value>,
     pub(super) class_environment: Option<(crate::source::ClassId, Value)>,
     /// Keys evaluated before the fresh class and its prototype exist.
-    pub(super) class_members: HashMap<crate::source::ClassId, Vec<classes::ComputedMember>>,
+    pub(super) class_members: HashMap<crate::source::ClassId, Vec<ComputedMember>>,
     pub(super) controls: Vec<Control<'s>>,
     pub(super) return_to: Option<Ptr<BasicBlock>>,
 }
@@ -93,51 +151,13 @@ impl<'s> Frame<'s> {
     }
 }
 
-impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn with_inline_scope(
-        &mut self,
-        ctx: &mut Context,
-        owner: FuncId,
-        lower: impl FnOnce(&mut Self, &mut Context) -> Result<Option<Value>>,
-    ) -> Result<Option<Value>> {
-        let callee = Frame::new(BodyOwner::Function(owner), self.frame.this);
-        let caller = std::mem::replace(&mut self.frame, callee);
-        let bindings = self.shapes.bindings.scope();
-        let result = lower(self, ctx);
-        self.shapes.bindings.restore(bindings);
-        self.frame = caller;
-        result
-    }
-
-    pub(super) fn with_handler<T>(
-        &mut self,
-        ctx: &mut Context,
-        handler: Option<Handler>,
-        finally: Option<&'s [Stmt]>,
-        lower: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
-    ) -> Result<T> {
-        let outer = std::mem::replace(&mut self.handler, handler);
-        let depth = self.frame.controls.len();
-        if let Some(body) = finally {
-            self.frame.controls.push(Control::Finally {
-                body,
-                handler: outer,
-            });
-        }
-        let result = lower(self, ctx);
-        self.frame.controls.truncate(depth);
-        self.handler = outer;
-        result
-    }
-}
-
 pub(super) enum Control<'s> {
     Finally {
         body: &'s [Stmt],
         handler: Option<Handler>,
     },
     IteratorClose {
-        iterator: super::control_flow::RuntimeIterator,
+        iterator: RuntimeIterator,
         handler: Option<Handler>,
     },
     Loop {

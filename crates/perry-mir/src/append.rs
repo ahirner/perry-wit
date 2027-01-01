@@ -1,11 +1,11 @@
 //! Shared final-use analysis for owned strings and mutable dense arrays.
 use crate::{
     collections::{ConcatOp, StringConstOp},
+    contracts::Mutation,
+    contracts::{OperationKind, Projection},
     control::ReturnOp,
-    effects::Mutation,
     functions,
     intrinsics::Intrinsic,
-    semantics::{OperationKind, Projection},
     types::{ArrayType, StringType},
     views::AggregateViewOp,
 };
@@ -266,7 +266,7 @@ pub(crate) fn fuse_arrays(root: Ptr<Operation>, ctx: &mut Context) -> bool {
                         if intermediate == op {
                             return true;
                         }
-                        if crate::semantics::exception(ctx, intermediate).is_some()
+                        if crate::contracts::exception(ctx, intermediate).is_some()
                             || has_side_effects(intermediate, ctx)
                         {
                             return false;

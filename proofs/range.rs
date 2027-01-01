@@ -88,9 +88,18 @@ pub mod model {
             self.within(x, y) && if self is Rem { i.values()(0) && i.values()(Self::furthest(x, y)) } else { i.values()(self.exact(x, y)) }
         }
         pub open spec fn meets(self, margin: int, x: i128, y: i128, out: Option<Interval>) -> bool {
-            out matches Some(i) ==> forall |u: int, v: int| #![trigger far(margin, x, u), far(margin, y, v)] #![trigger self.exact(u, v)] far(margin, x, u) && far(margin, y, v) ==> self.gives(u, v, i)
+            forall |u: int, v: int| #![trigger far(margin, x, u), far(margin, y, v)] #![trigger self.exact(u, v)] far(margin, x, u) && far(margin, y, v) ==> (out matches Some(i) ==> self.gives(u, v, i))
         }
         pub open spec fn gives_corners(self, a: Interval, b: Interval, i: Interval) -> bool { forall |x: int, y: int| a.ends_at(x) && b.ends_at(y) ==> #[trigger] self.gives(x, y, i) }
+        /// Any available bound on a translation survives. A non-increasing operation needs no slack.
+        pub open spec fn keeps_bound(self, lhs: Range, rhs: Range, out: Option<i128>) -> bool {
+            &&& (lhs is Bottom || rhs is Bottom) ==> out == Some(0i128)
+            &&& !lhs.negative() && (self is And || self.reads_high_bits() && !rhs.reaches(Side::Above, 0, self is Shr)) ==> (out matches Some(x) && x <= 0)
+            &&& forall |d: Interval| !(lhs is Bottom || rhs is Bottom) && #[trigger] rhs.le(Range::Bounds(d)) ==> {
+                &&& self is Add && d.upper < ceiling() ==> (out matches Some(x) && x <= d.upper)
+                &&& self is Sub && d.lower > floor() ==> (out matches Some(x) && x <= -d.lower)
+            }
+        }
         pub open spec fn makes_negative_zero(self, a: Range, b: Range) -> bool { self is Mul && (a.negative() && b.values()(0) || b.negative() && a.values()(0)) || self is Rem && a.negative() && !(b is Bottom) }
         pub open spec fn negative_zero(self, x: int, y: int) -> bool { self is Mul && x * y == 0 && (x < 0 || y < 0) || self is Rem && x < 0 }
         pub open spec fn returned_by(self, r: Integer, precision: Precision, observed: ObservedBits, x: int, y: int) -> bool {

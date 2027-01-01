@@ -150,7 +150,7 @@ pub(crate) fn prove_bounds(
                 let array = TypedHandle::<ArrayType>::from_handle(object.get_type(ctx), ctx)?;
                 let element = array.deref(ctx).element();
                 if Operation::is_op::<ArrayGetOp>(op, ctx)
-                    && crate::optional::optional_value(ctx, element).is_some()
+                    && crate::types::optional_value(ctx, element).is_some()
                 {
                     continue;
                 }
@@ -197,7 +197,7 @@ pub(crate) fn prove_bounds(
 }
 
 impl Bounds {
-    pub(crate) fn apply(self, ctx: &mut crate::pipeline::Edits) -> Result<bool> {
+    pub(crate) fn apply(self, ctx: &mut crate::edits::Edits) -> Result<bool> {
         for (function, op, proof) in self.rewrites {
             let ctx = ctx.edit(function);
             let (bits, value) = match proof {
@@ -340,7 +340,7 @@ fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> 
     read.insert_before(ctx, op);
     let result = op.deref(ctx).get_result(0);
     let mut value = read.deref(ctx).get_result(0);
-    if crate::optional::optional_value(ctx, result.get_type(ctx)).is_some() {
+    if crate::types::optional_value(ctx, result.get_type(ctx)).is_some() {
         let wrap = WrapOp::new(ctx, value);
         wrap.get_operation().insert_before(ctx, op);
         value = wrap.get_result(ctx);

@@ -3,6 +3,36 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
+async fn caught_writes_reach_the_thrown_object() -> Result<()> {
+    let run = execute(
+        r#"
+const a = [1];
+const other = [2];
+try { throw a; } catch (e: any) { e[0] = undefined; }
+console.log(a[0] === undefined, other[0]);
+
+const record = { x: 1 };
+function fail() { throw record; }
+function replace(target: any, value: any) { target.x = value; }
+try { fail(); } catch (e: any) { replace(e, "changed"); }
+console.log(record.x);
+
+function capture(f: () => void) {
+  try { f(); } catch (e) { return { error: e }; }
+}
+const pair: [number, string] = [1, "a"];
+const caught: any = capture(() => { throw pair; });
+caught.error[0] = 5;
+console.log(pair[0], caught.error === pair);
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "true 2\nchanged\n5 true\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
     for (store, load) in [
         (r#"rows.push([a, "x"])"#, "rows[0][0]"),
@@ -1532,7 +1562,14 @@ function makeLoopFns() {
 }
 const modLoopFns = [];
 for (let i = 0; i < 3; i++) modLoopFns.push(() => i);
+function* steps() {
+  for (let k = 0; k < 2; k++) {
+    for (let i = 0; i < 6; [i] = [i + 1]) { yield () => i; i++; }
+  }
+}
 const writtenHeads = [
+  (fs) => { for (let i = 0, j = 4; i < 4; i++, j--) { fs.push(() => i + j); (i) += 1; } },
+  (fs) => { for (let started = 2; (fs.push(() => started), started < 5); started++) started++; },
   (fs) => { for (let i = 0; i < 6; i++) { fs.push(() => i); [i] = [i + 2]; } },
   (fs) => { for (let i = 0; i++ < 2; ) fs.push(() => i); },
   (fs) => { for (let i = 0; i < 2; i++) fs.push(() => ++i); },
@@ -1581,6 +1618,7 @@ console.log(
   makeLoopFns().map((f) => f()).join(","),
   modLoopFns.map((f) => f()).join(","),
   writtenHeads.map(readHeads).join(" "),
+  [...steps()].map(f => f()).join(),
   redeclare(2),
   eval("[4, 5]").length,
   mf1 ? mf1() : -1,
@@ -1598,7 +1636,7 @@ console.log(
   wide.m(),
 );
 "#,
-            "0,1,2 0,1,2 2,5 1,2 1,2 0,0 0,2,3 undefined1undefined1 2 1 -1 1 6 0 TypeError function function function function object 69 1\n",
+            "0,1,2 0,1,2 5,6 3,5,6 2,5 1,2 1,2 0,0 0,2,3 1,3,5,1,3,5 undefined1undefined1 2 1 -1 1 6 0 TypeError function function function function object 69 1\n",
         ),
         (
             "recursive_env_classes_identity_widening_and_class_field_init",

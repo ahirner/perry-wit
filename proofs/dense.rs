@@ -1,4 +1,12 @@
 verus! {
+impl LocationSpan {
+    pub(crate) closed spec fn address(self, slot: u32) -> Option<LocId> {
+        if self.start + slot < self.end { Some(LocId((self.start + slot) as u32)) } else { None }
+    }
+    pub(crate) closed spec fn fresh(self, base: nat, count: nat) -> bool {
+        forall |i: u32| #[trigger] self.address(i) == if i < count { Some(LocId((base + i) as u32)) } else { None }
+    }
+}
 impl<I, T> View for IdxVec<I, T> { type V = Seq<T>; closed spec fn view(&self) -> Seq<T> { self.data@ } }
 impl<I: Idx, T> vstd::std_specs::core::IndexSpecImpl<I> for IdxVec<I, T> { open(crate) spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() } }
 #[verifier::prophetic]

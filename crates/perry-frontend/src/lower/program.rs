@@ -2,170 +2,7 @@
 use super::*;
 use crate::engine::{NativeParam, types::Ty};
 use pliron::builtin::op_interfaces::SymbolOpInterface;
-
-#[derive(Clone, Copy)]
-pub(super) enum Parameter<'s> {
-    Source(&'s perry_hir::ir::Param),
-    Arguments(&'s perry_hir::ir::Param, ArgumentsUse),
-    Capture(&'s perry_hir::ir::Param, u32),
-    ClassEnvironment(crate::source::ClassId),
-    Receiver,
-    Environment(crate::engine::types::FuncIdentity),
-    Native,
-    NativeRest,
-}
-
-pub(super) struct ParamSig<'s> {
-    /// Position before erasing function-valued arguments, including the implicit prefix.
-    pub(super) position: usize,
-    pub(super) origin: Parameter<'s>,
-    pub(super) binding: BindingType,
-}
-
-impl<'s> ParamSig<'s> {
-    pub(super) fn is_rest(&self) -> bool {
-        matches!(self.origin, Parameter::Source(p) | Parameter::Capture(p, _) if p.is_rest)
-            || matches!(self.origin, Parameter::NativeRest)
-    }
-
-    pub(super) fn class_capture(&self) -> bool {
-        matches!(
-            self.origin,
-            Parameter::ClassEnvironment(_) | Parameter::Capture(..)
-        )
-    }
-
-    fn native(
-        shapes: &Shapes<'_>,
-        param: NativeParam,
-        origin: Parameter<'s>,
-        position: usize,
-    ) -> Result<Self> {
-        let value = |ty, origin, position| {
-            let binding = shapes.resolved_binding(ty)?;
-            Ok(Self {
-                position,
-                origin,
-                binding,
-            })
-        };
-        match param {
-            NativeParam::Value(ty) => value(ty, origin, position),
-            NativeParam::Argument { position, ty } => value(ty, origin, position),
-            NativeParam::Rest { position, ty } => value(ty, Parameter::NativeRest, position),
-            NativeParam::Environment(id) => {
-                let local = shapes.environment(id)?.record.into();
-                Ok(Self {
-                    position,
-                    origin,
-                    binding: BindingType::plain(local),
-                })
-            }
-        }
-    }
-}
-
-pub(super) struct Functions<'s> {
-    pub(super) named: &'s indexmap::IndexMap<FuncId, Signature<'s>>,
-    pub(super) solved: crate::engine::CallTargets<&'s Signature<'s>>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Body<'s> {
-    Initializer(&'s [Stmt]),
-    Command,
-    Source(&'s Function<'s>),
-    Inline(&'s Function<'s>),
-    Constructor(&'s crate::source::InstanceClass<'s>, &'s Function<'s>),
-    Native(&'s crate::engine::NativeBody),
-}
-
-pub(super) struct Signature<'s> {
-    pub(super) body: Body<'s>,
-    pub(super) name: Identifier,
-    /// `async`: callers start it with `perry.async_call` and get a promise of `result`.
-    pub(super) is_async: bool,
-    pub(super) await_initialization: bool,
-    pub(super) params: Vec<ParamSig<'s>>,
-    pub(super) result: Option<BindingType>,
-}
-
-pub(super) struct CallParameters<'a, 's> {
-    pub(super) fixed: &'a [ParamSig<'s>],
-    pub(super) rest: Option<&'a ParamSig<'s>>,
-    pub(super) arguments: Option<ArgumentsUse>,
-    pub(super) class_environment: Option<crate::source::ClassId>,
-}
-
-impl<'s> Signature<'s> {
-    fn native(shapes: &Shapes<'_>, function: &'s crate::engine::NativeFunction) -> Result<Self> {
-        Ok(Self {
-            name: identifier(&function.name)?,
-            body: Body::Native(&function.body),
-            await_initialization: false,
-            is_async: function.is_async,
-            params: function
-                .params
-                .iter()
-                .enumerate()
-                .map(|(index, &p)| ParamSig::native(shapes, p, Parameter::Native, index))
-                .collect::<Result<_>>()?,
-            result: shapes.solved_result(function.result, function.is_async)?,
-        })
-    }
-
-    pub(super) fn source(&self) -> Option<&'s Function<'s>> {
-        match self.body {
-            Body::Source(f) | Body::Inline(f) | Body::Constructor(_, f) => Some(f),
-            _ => None,
-        }
-    }
-
-    pub(super) fn parameters(&self) -> CallParameters<'_, 's> {
-        let (mut params, class_environment) = match self.params.split_last() {
-            Some((param, rest)) if let Parameter::ClassEnvironment(id) = param.origin => {
-                (rest, Some(id))
-            }
-            _ => (self.params.as_slice(), None),
-        };
-        while let Some((param, rest)) = params.split_last()
-            && matches!(param.origin, Parameter::Capture(..))
-        {
-            params = rest;
-        }
-        let (params, arguments) = match params.split_last() {
-            Some((param, rest)) if let Parameter::Arguments(_, usage) = param.origin => {
-                (rest, Some(usage))
-            }
-            _ => (params, None),
-        };
-        let (fixed, rest) = match params.split_last() {
-            Some((last, fixed)) if last.is_rest() => (fixed, Some(last)),
-            _ => (params, None),
-        };
-        CallParameters {
-            fixed,
-            rest,
-            arguments,
-            class_environment,
-        }
-    }
-
-    pub(super) fn carrier_results(&self) -> Vec<TypeHandle> {
-        self.result.iter().map(|r| r.carrier).collect()
-    }
-
-    pub(super) fn wit_constraints(&self) -> Option<(Vec<TypeHandle>, Vec<TypeHandle>)> {
-        (self.params.iter().any(|p| p.binding.integer.is_some())
-            || self.result.is_some_and(|r| r.integer.is_some()))
-        .then(|| {
-            (
-                self.params.iter().map(|p| p.binding.wit_type()).collect(),
-                self.result.iter().map(|r| r.wit_type()).collect(),
-            )
-        })
-    }
-}
+use signature::{ParamSig, Parameter};
 
 fn direct_export(
     signatures: &indexmap::IndexMap<FuncId, Signature<'_>>,
@@ -198,13 +35,17 @@ fn direct_export(
 
 pub(crate) fn build_module<'r>(
     ctx: &mut Context,
-    declarations: &crate::source::ModuleDeclarations,
-    decls: crate::shapes::Declarations<'_>,
-    locations: &mut hir_compat::Locations<'_>,
-    specialization: &crate::engine::Specialization,
-    exports: hir_compat::Witnesses<'r, FuncId>,
-    layouts: (crate::engine::types::TypeTable, perry_mir::RecordLayouts),
+    plan: crate::engine::Planned<'_, 'r>,
 ) -> Result<LoweredProgram<'r>> {
+    let crate::engine::Planned {
+        declarations,
+        mut decls,
+        locations,
+        ref specialization,
+        exports,
+        mut types,
+        records,
+    } = plan;
     let bodies = &specialization.bodies;
     let mut functions = HashMap::new();
     let mut command = None;
@@ -212,16 +53,17 @@ pub(crate) fn build_module<'r>(
     if specialization.flags.error_views() {
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
-    let decls = decls.with_instances(ctx, bodies.classes.iter());
-    let (mut types, records) = layouts;
-    let shapes = Shapes::new(
-        module,
-        &decls,
-        locations,
-        specialization,
-        (&mut types, records),
-    );
-    locations.set_mir_frames(ctx, &module);
+    for (id, instance) in bodies.classes.iter_enumerated() {
+        if instance.mode.reflective() {
+            decls.bind_reflection(ctx, &instance.declaration.name, id);
+            decls.bind_reflection(ctx, &instance.name, id);
+        }
+        if !hir_compat::is_object_literal(&instance.name) {
+            decls.bind_class(ctx, &instance.name, instance.declaration, id);
+        }
+    }
+    let shapes = Shapes::new(&decls, locations, specialization, (&mut types, records));
+    perry_mir::set_caller_frames(ctx, &module, locations.caller_frames());
     let mut shapes = shapes.prepare(ctx);
     shapes.define_environments(ctx)?;
     let mut signatures = indexmap::IndexMap::new();
@@ -386,7 +228,10 @@ pub(crate) fn build_module<'r>(
             exported_functions.insert(*id);
         }
     }
-    let targets = Functions {
+    let mut wrappers = Wrappers::new(module);
+    let mut bindings = bindings::Bindings::new(&specialization.instances.locals);
+    let targets = Definitions {
+        plan: specialization,
         named: &signatures,
         solved: specialization
             .instances
@@ -436,8 +281,15 @@ pub(crate) fn build_module<'r>(
             });
         }
         for signature in &entries {
-            let func = FunctionBuilder::lower_body(ctx, signature, &targets, &mut shapes)
-                .map_err(|err| err.with_internal_context("lowering top-level statements"))?;
+            let func = FunctionBuilder::lower_body(
+                ctx,
+                signature,
+                &targets,
+                &mut shapes,
+                &mut wrappers,
+                &mut bindings,
+            )
+            .map_err(|err| err.with_internal_context("lowering top-level statements"))?;
             if !exported || matches!(signature.body, Body::Command) {
                 command = Some(func);
             }
@@ -449,15 +301,28 @@ pub(crate) fn build_module<'r>(
         if matches!(signature.body, Body::Inline(_)) {
             continue;
         }
-        let func =
-            FunctionBuilder::lower_body(ctx, signature, &targets, &mut shapes).map_err(|e| {
-                locations.annotate_caller(
-                    e.with_fallback_span(locations.function_span(name))
-                        .with_internal_context(format!("lowering function {name}")),
-                    name,
-                )
-            })?;
-        locations.set_mir_location(ctx, &func, name);
+        let func = FunctionBuilder::lower_body(
+            ctx,
+            signature,
+            &targets,
+            &mut shapes,
+            &mut wrappers,
+            &mut bindings,
+        )
+        .map_err(|e| {
+            locations.annotate_caller(
+                e.with_fallback_span(locations.function_span(name))
+                    .with_internal_context(format!("lowering function {name}")),
+                name,
+            )
+        })?;
+        let (span, caller) = locations.definition(name);
+        if let Some(span) = span {
+            perry_mir::set_source_span(ctx, &func, &span);
+        }
+        if let Some(caller) = caller {
+            perry_mir::set_caller_origin(ctx, &func, caller);
+        }
         if let Some((params, results)) = signature.wit_constraints() {
             perry_mir::constrain_signature(ctx, &func, params, results);
         }

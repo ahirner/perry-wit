@@ -48,7 +48,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let property = match key {
             hir_compat::MemberKey::Computed(index, _) => {
-                self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
+                self.indexed_property(receiver, self.index.locals.tuple_position(index), key_type)
             }
             hir_compat::MemberKey::Named(name, _) => (!(name == "length"
                 && self.type_may_be_array(receiver))
@@ -63,10 +63,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (boxed_receiver || self.type_may_be_array(receiver));
             let receivers = self.types.alternatives(receiver);
             if length || receivers.iter().copied().any(typed) {
-                self.facts.flags.coerces_indexed_property = true;
+                self.facts.observe(Observation::IndexedCoercion);
                 self.make_dynamic(ty);
             } else if boxed_receiver {
-                self.facts.flags.assigns_object_to_dynamic = true;
+                self.facts.observe(Observation::DynamicObjectWrite);
             }
         }
         if native_element || key.name() == Some("length") && self.type_may_be_array(receiver) {
@@ -118,7 +118,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, ty)?;
         } else if let hir_compat::MemberKey::Computed(index, _) = key
-            && let position = hir_compat::tuple_position(index).map(|i| i.to_string())
+            && let position = self
+                .index
+                .locals
+                .tuple_position(index)
+                .map(|i| i.to_string())
             && let Some(stored) = self.write_field(receiver, position.as_deref(), ty)
         {
             self.record_coercion(s.inst, ty, stored);
@@ -134,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(index) = key.expression() else {
             return false;
         };
-        let position = hir_compat::tuple_position(index);
+        let position = self.index.locals.tuple_position(index);
         let slot = builtins::index_type(self.types, receiver, position);
         self.types.item(receiver, slot) == Item::Boxed
     }

@@ -2,6 +2,10 @@ use crate::form::{Content, admits, alternatives, carries, every, fits, identifie
 use crate::{adapters::unique, law::{Order, least}};
 verus! {
 broadcast use { crate::form::laws::lists, unique };
+pub(crate) open spec fn named(t: TypeTable, ty: Ty) -> Option<Ty> {
+    let source = match kind_of(t.now(ty)) { TyKind::Caught(payload) => payload, _ => ty };
+    if every(t.now(source), |k: TyKind| !k.unnamed()) { Some(source) } else { None }
+}
 impl Order for Ty {
     open(crate) spec fn le(self, b: Self) -> bool {
         use TyKind::*;

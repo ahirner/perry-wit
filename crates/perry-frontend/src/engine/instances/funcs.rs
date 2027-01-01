@@ -2,8 +2,8 @@
 use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::TemplateKind;
+use crate::engine::iteration::Binding;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use crate::hir_compat::Binding;
 use perry_wit_diagnostics::{Result, codes, diag, unsupported};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
@@ -12,10 +12,11 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         owner: CaptureOwner,
         local: LocalIdx,
     ) -> Option<(super::LocId, Ty)> {
-        let binding = self.index.locals.rows[local];
-        let loc = owner.location(
+        let binding = self.index.local(local);
+        let loc = super::super::solve::location(
+            owner,
             &self.solved.instances,
-            binding,
+            binding.address,
             self.solved.collapsed_locals[local],
         )?;
         // A throw can prevent every assignment after a hoisted declaration.
@@ -30,7 +31,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
         for &local in caps {
-            let binding = self.index.locals.rows[local];
+            let binding = self.index.local(local);
             let cap_id = binding.id;
             let suspended_pattern = matches!(binding.role, Some(Binding::Guard));
             let cap_ty = match self.local_value(ident.capture_owner, local) {
@@ -73,7 +74,8 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             });
         }
         if self.index.view(ident.template).captures_this
-            && let Some(receiver) = ident.capture_owner.receiver(&self.solved.instances)
+            && let Some(receiver) =
+                super::super::solve::captured_receiver(ident.capture_owner, &self.solved.instances)
         {
             let ty = match receiver {
                 super::Receiver::Class(id) => self.solved.class_insts[id].ty,
@@ -98,7 +100,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         ident: FuncIdentity,
     ) -> Result<crate::engine::Environment> {
         use perry_mir::PlironResultExt;
-        if let Some(layout) = self.plans.environments.get(&ident) {
+        if let Some(layout) = self.environments.get(&ident) {
             return Ok(*layout);
         }
         let fields = match self.index.view(ident.template).kind {
@@ -115,9 +117,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             .to_diag(ctx)?;
         let layout = crate::engine::Environment {
             record,
-            fields: self.plans.environment_fields.extend(fields),
+            fields: self.environment_fields.extend(fields),
         };
-        self.plans.environments.insert(ident, layout);
+        self.environments.insert(ident, layout);
         Ok(layout)
     }
 

@@ -6,6 +6,7 @@ extern crate std;
 
 use core::ptr;
 use layout::array::{Elements::References, Header as ArrayHeader};
+pub use layout::string::bytes;
 pub use perry_abi::*;
 pub mod guest_memory;
 pub mod json;
@@ -30,6 +31,10 @@ mod imports {
         fn perry_property_table() -> *mut *mut u8;
         fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
         fn perry_kept_objects() -> *mut *mut u8;
+    );
+    crate::wasm_imports!("__perry_helper" => perry_runtime::descriptor;
+        fn perry_json_lookup(table: *const u32, count: u32, data: *const u8, len: usize) -> u32;
+        fn perry_json_case(schema: *mut u8, name: *mut u8) -> *const [u32; 3];
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -278,21 +283,6 @@ pub unsafe fn string_order(a: *const u8, b: *const u8) -> core::cmp::Ordering {
     unsafe { imports::perry_string_compare(a, b) }.cmp(&0)
 }
 
-/// The UTF-8 bytes of a string.
-///
-/// # Safety
-/// `string` must be a string that outlives the returned slice's use.
-pub unsafe fn bytes(string: *mut u8) -> &'static [u8] {
-    // SAFETY: guaranteed by the caller; layout of `perry_runtime::string`.
-    unsafe {
-        let header = &*string.cast::<layout::string::Header>();
-        if header.len == 0 {
-            return &[];
-        }
-        core::slice::from_raw_parts(header.data, header.len as usize)
-    }
-}
-
 /// A string copying `bytes` (valid UTF-8) into the task region.
 pub fn from_bytes(bytes: &[u8]) -> *mut u8 {
     if bytes.is_empty() {
@@ -472,6 +462,24 @@ pub unsafe fn array_hole(array: *mut u8, index: u32, references: u32) {
 /// `array` is a live array of references to objects like `value`.
 pub unsafe fn append_reference(array: *mut u8, value: *mut u8) {
     unsafe { imports::perry_append_slot(array, References as u32, value as u64) }
+}
+
+/// # Safety
+/// Every word must have the element representation selected by `kind`. The producer receives indices in reverse order.
+pub unsafe fn dense_array(
+    kind: layout::array::Elements,
+    len: u32,
+    mut bits: impl FnMut(u32) -> u64,
+) -> *mut u8 {
+    // SAFETY: this exclusive allocation has room for exactly these writes.
+    unsafe {
+        let array = imports::perry_array_new_typed(len, kind as u32).cast::<ArrayHeader>();
+        for i in (0..len).rev() {
+            (*array).data.add(i as usize).write(bits(i));
+        }
+        (*array).len = len;
+        array.cast()
+    }
 }
 
 /// An exclusively owned dense array of guest references, traced through its live storage.

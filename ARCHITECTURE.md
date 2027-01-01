@@ -35,7 +35,8 @@ The compiler workspace separates these responsibilities:
 | Crate | Responsibility |
 | :--- | :--- |
 | `perry-contract` | Traverses resolved WIT contracts and defines TypeScript and export naming conventions. |
-| `perry-frontend` | Implements Stages 1–3: loads modules, reads Perry HIR, binds WIT exports and resource classes, runs fixed-point inference and specialization, elaborates eager SSA MIR, and generates WIT TypeScript declarations. |
+| `perry-input` | Loads modules, normalizes Perry HIR, binds WIT exports and resource classes, and generates TypeScript declarations. |
+| `perry-frontend` | Computes a fixed point over the bound inputs, selects specializations, and lowers the resulting plan to SSA MIR. |
 | `perry-mir` | Defines typed executable MIR, `ProgramFacts`, and the four-phase optimization pipeline. |
 | `perry-codegen` | Lowers MIR to `pliron-wasm`, inserts async splits, GC safe points, and Canonical ABI adapters, and reports allocation tiers. |
 | `perry-wit-diagnostics` | Holds source spans, error categories, and portable diagnostics. |
@@ -45,7 +46,7 @@ The compiler workspace separates these responsibilities:
 | `perry-wit` | Orchestrates WIT loading, contract binding, HTTP handler adaptation, runtime linking, component encoding, and the CLI and SDK surfaces. |
 | `perry-conformance` | Runs differential capability and contract suites comparing Wasmtime execution against Node.js. |
 
-`perry-frontend` owns Stages 1–3 and returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
+In Stages 1–3, `perry-input` provides the source and export witnesses. `perry-frontend` returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
 Verus checks selected bodies of the solver, `perry-mir` and the runtime against the laws in `proofs/README.md`, which also lists what they assume and leave out.
 
@@ -58,6 +59,8 @@ The loader flattens the module graph before HIR lowering. Type-only imports and 
 A WIT resolver and declaration ID identify one type across SDK paths, re-exports, and imported function results. A supplied SDK may describe a wider world. Its extra declarations remain ordinary TypeScript types. The SDK generator and resolver expose `*Input` aliases for types that transitively contain `list<u8>`.
 
 ## Type inference
+
+The source index owns expression IDs and declarations. The solver specializes each body against this shared index. Once inference finishes, the planner takes the index, the function ID allocator and the live call decisions. Lowering receives the finished plan.
 
 The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
 
@@ -85,7 +88,7 @@ An edit is a change under a key. Each object has one list of the edits that the 
 
 Code that holds an object without knowing its type publishes its edits. They concern every object that such code can reach. An object becomes reachable when it is stored in a dynamic value or passed to an unknown function, and so do the objects in its slots, including later ones.
 
-The edits of an object also determine its storage. A tuple whose length can change becomes a list. A list whose items receive accessors or attributes is a dynamic array, and a dictionary with a symbol key is a dynamic object.
+The edits of an object also determine its storage. A tuple keeps fixed slots only when its width and presence are known. Typed JSON decoding checks fixed widths at runtime. Optional or rest elements and edits that can leave holes require an array, so deleting the last element leaves its length intact. A list whose items receive accessors or attributes is a dynamic array, and a dictionary with a symbol key is a dynamic object.
 
 Callers inherit the edits of their callees. The summary of a function lists its edits in terms of its parameters, its receiver, its new objects and objects of unknown origin. Each call substitutes the arguments and adds the result to the summary of the caller. Writes in later jobs, such as those after an `await` or in a queued callback, have their own list. A function with more than 64 distinct writes counts as one that can run any code, as does an unknown callee. Recursion ends because a summary only grows.
 
@@ -143,6 +146,12 @@ Reading or writing a function as an object, or storing it in a dynamic value, gi
 
 A built-in’s home identifies the namespace, constructor or prototype that owns it. The ABI registry supplies its global visibility, prototype chain, display tag and native descriptor. Direct calls and calls through a saved function use the same member identity. Borrowed calls keep the supplied receiver.
 
+## MIR construction
+
+Lowering resolves the plan’s types and declares the calling conventions before building function bodies. Each body borrows the same definitions and opens a scope over the module’s bindings. Async imports and promise conversions reserve a wrapper name before emitting its body, so nested conversions reuse that name.
+
+The MIR cursor owns the current block, the exception destination and the insertion point. It places local slots in the entry block and checks writes to objects that can be frozen. Expression lowering evaluates a property reference once and uses the same key for the read and the write.
+
 ### Composite layouts
 
 Dictionaries lower to arrays of key-value entry records, or to a dynamic object if their values are dynamic. The entries allow MIR heap analysis to track dictionary values uniformly with array elements. Dynamic code reads, writes and deletes the same entries. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
@@ -156,14 +165,16 @@ Dictionaries lower to arrays of key-value entry records, or to a dynamic object 
 
 ## Optimization
 
-`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and the bits that uses read backward [[3]](#ref-3). A `number` uses an integer register while its range stays within ±2<sup>53</sup>. A `bigint` uses one while the register holds every result or every bit that a mask leaves. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
+An intrinsic can have a failure channel even when its operands rule out an exception. Inlining and dead code elimination both use `may_throw` to check each operation. `Edits::edit` invalidates the inline summary of each changed function and queues it for cleanup.
+
+`ProgramFacts` records interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and the bits that uses read backward [[3]](#ref-3). A `number` uses an integer register while its range stays within ±2<sup>53</sup>. A `bigint` uses one while the register holds every result or every bit that a mask leaves. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
 Refinements select native `i32`, `i64` or `f64` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
 The range of an index also classifies an array access. An index that dense storage holds needs no check, and any other array index throws `RangeError`. The solver creates an array as a dynamic one, whose length is independent of its stored elements, when the source spells a length or an index beyond dense storage. A number that is no array index names a property in the property object of the array, whose element layout stays the same. A read compares its index with the dense indices only if the program writes such a property and the array can be its target.
 
 Object references travel forward along value flow through MIR heap cells and the fulfillment slots of promises. Records and arrays keep the field and element types that the solver chose.
 
-MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. Later consumers request generic facts without seeding new specialization roots.
+MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
 
 Inlining and effect analysis visit call graph components in callee order. Functions in a recursive component share transitive effects. A handler in the caller can stop a synchronous exception. The caller checks for collection before it calls an atomic constructor.
 
@@ -171,11 +182,17 @@ Cleanup runs a local pliron worklist per function, including SCCP, block argumen
 
 Promise projection, JSON round-trip normalization, unwrap reuse and bounds elision reopen the functions they edit for a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
 
+A JSON decode has an input, a schema and a result type. Its schema defaults to the result type. When storage changes, a position still uses the declared decoder. A tuple schema gives the required count and the position of the rest element, if any. An array stores only the supplied elements. A rest followed by required elements uses the graph reader because the suffix starts at an offset from the end. Both readers box the decoded value for a dynamic slot. When a member declares a 64-bit integer, the graph reader also keeps the exact sign and magnitude alongside the double. This lets two members read the same token as a number or a bigint without parsing it twice. A choice prefers a match that needs no conversion. If every match converts integers, the reader compares their sorted conversion paths. Nested choices cache the result and its paths relative to the child.
+
 A native descriptor selects a physical representation and a JSON conversion independently. For example, an absence-only field and a number share the same 64-bit carrier. Only the number accepts a numeric token. The ABI defines both decisions, slot access and absence encoding. The WAT decoder traverses fields and elements using dispatch generated from that table.
 
 `JSON.stringify` normally serializes a boxed value. MIR can replace a single-use stringify/parse pair with a native copy when the schemas preserve observable fields and intervening effects preserve the snapshot. The copy converts an undefined array element to `null` and omits an undefined object property.
 
 ## Code generation
+
+In `perry-codegen`, `abi` describes canonical layouts. `boundary` reads and writes those layouts with the same instruction cursor that `function` uses to lower MIR. The cursor owns the insertion point. Each body tracks its own values, exits and roots, and borrows one module image for imports and static data.
+
+The MIR catalog gives each runtime helper a typed handle. A call that needs a value accepts only a handle with a result carrier. Dynamic intrinsic dispatch reads the same catalog to decide whether to bind a result.
 
 Optional values reserve sentinel encodings inside the value's own representation: signaling-NaN payloads `0x7ff0000000000001` to `0x7ff0000000000003` for `undefined`, `null`, and omitted properties in `f64` and value unions, addresses `0` to `2` for heap references, and `2` to `4` for booleans. WebAssembly arithmetic produces quiet NaNs exclusively, keeping every computed number disjoint from these sentinels. Programs with such values also quiet each `f64` that the host supplies to an export or returns from an import, and binary views quiet each number that they read.
 

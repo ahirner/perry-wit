@@ -195,9 +195,15 @@ fn compile_artifact(
 }
 
 fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
-    use layout::descriptor::Codec;
+    use layout::{
+        array,
+        descriptor::{self, Codec},
+        exception, record, variant,
+    };
+    use perry_abi::json::{kind, sequence::Event};
     let mut source = fs::read_to_string(runtime.join("json/src/decode.wat"))?;
-    let decoders = Codec::by_kind()
+    let decoders = (0..=descriptor::LAST_KIND)
+        .map(Codec::of)
         .map(|codec| match codec {
             Codec::Number => "$number",
             Codec::Signed => "$signed",
@@ -213,10 +219,10 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
     macro_rules! constants {
         ($module:ident: $($name:ident),+ $(,)?) => { $(
             source = source.replace(concat!("@", stringify!($module), ".", stringify!($name), "@"),
-                &layout::$module::$name.to_string());
+                &($module::$name as i32).to_string());
         )+ };
     }
-    constants!(descriptor: NUMBER, BOOLEAN, STRING, RECORD, ARRAY, JSON_VALUE, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION,
+    constants!(descriptor: STRING, RECORD, ARRAY, JSON_VALUE, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION, JSON_CHOICE,
         JSON_DICTIONARY, TYPE_MISMATCH, UNDEFINED_ALLOWED, NULL_ALLOWED, ABSENCE_MASK, SCHEMA_MASK, COPY_CHILDREN, COPY_FIELD, COPY_ELEMENT,
         VARIANT_TAG, UNDEFINED_REF, NULL_REF, OMITTED_REF, FIELDS, FIELD_SIZE, FIELD_SCHEMA, FIELD_OFFSET,
         DICTIONARY_VALUE_SCHEMA, DICTIONARY_VALUE_OFFSET);
@@ -224,19 +230,29 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
     constants!(record: JSON, HEADER);
     constants!(variant: TAG, OWNER, VALUE, JSON, RETAINED_SIZE);
     constants!(exception: TAG_STRING, TYPE_ERROR);
-    source = source.replace(
-        "@kind.UNDEFINED@",
-        &perry_abi::json::kind::UNDEFINED.to_string(),
-    );
+    constants!(kind: UNDEFINED);
+    constants!(Event: Item, Hole, End);
     for (name, entry) in [
         ("graph", "decode_graph"),
         ("cursor", "decode_cursor"),
+        ("graph", "project_graph"),
+        ("cursor", "project_cursor"),
         ("copy", "copy"),
     ] {
+        let projected = entry.starts_with("project_");
+        // The cursor accumulates a boolean per field. Graph decoding propagates exceptions.
+        let mismatch = if name == "cursor" {
+            1
+        } else {
+            layout::descriptor::SCHEMA_FAILURE
+        };
         let mut source = source
+            .replace("@input.MISMATCH@", &mismatch.to_string())
             .replace("@input.NAME@", entry)
             .replace("@input.MODE@", name);
         for (section, enabled) in [
+            ("PROJECT", projected),
+            ("SELECT", projected && name == "graph"),
             ("CURSOR", name == "cursor"),
             ("GRAPH", name == "graph"),
             ("NATIVE", name == "copy"),
@@ -259,7 +275,8 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
             return Err(format!("unresolved JSON codec constant in {name}").into());
         }
         let bytes = wat::parse_str(source)?;
-        store_module(&output.join(format!("json-{name}.wasm")), &bytes)?;
+        let file = if projected { entry } else { name };
+        store_module(&output.join(format!("json-{file}.wasm")), &bytes)?;
     }
     Ok(())
 }

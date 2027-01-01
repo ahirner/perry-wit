@@ -11,7 +11,7 @@ use std::{
 };
 
 use parsed::ParsedModule;
-use perry_codegen::{HELPER_MODULE, Unlinked, boundary::CanonicalAnchor};
+use perry_codegen::{HELPER_MODULE, Unlinked, abi::CanonicalAnchor};
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, internal};
 use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{

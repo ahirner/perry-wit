@@ -5,11 +5,11 @@ use super::{
 };
 use crate::{
     attrs::set_attribute,
+    contracts::OperationKind,
     diagnostics::internal,
     optional::UnwrapOp,
     rows::Rows,
     scalar::NumericCastOp,
-    semantics::OperationKind,
     types::{OptionalType, PromiseType},
 };
 use pliron::{
@@ -49,13 +49,13 @@ pub(crate) fn specialize(
 ) -> Result<PassResult> {
     let plan = analyses.get_analysis::<Specializations>(root, ctx)?;
     let analysis = &plan.facts;
-    let receivers = crate::receivers::prove_receivers(root, ctx, analysis)?;
+    let receivers = crate::facts::receivers::prove_receivers(root, ctx, analysis)?;
     let changed = !receivers.is_empty();
     let specializations = rewrite(ctx, &plan, receivers)?;
     if specializations != 0 {
         prune_unreachable_originals(root, ctx);
     }
-    let previous = crate::pipeline::optimization_statistics(root, ctx);
+    let previous = crate::optimization_statistics(root, ctx);
     let statistics = crate::attrs::OptimizationStatistics {
         numeric_contexts: analysis.keys.len() as u64,
         constraint_visits: analysis.constraint_visits as u64,
@@ -66,7 +66,7 @@ pub(crate) fn specialize(
         cleanup_rounds: 0,
         ..previous
     };
-    set_attribute(ctx, root, &crate::pipeline::STATISTICS, statistics);
+    set_attribute(ctx, root, &crate::edits::STATISTICS, statistics);
     let mut result = PassResult::default();
     result.ir_changed = (changed || specializations != 0).into();
     Ok(result)
@@ -132,7 +132,7 @@ fn takes_integer(
 fn rewrite(
     ctx: &mut Context,
     info: &Specializations,
-    receivers: crate::receivers::Receivers,
+    receivers: crate::facts::receivers::Receivers,
 ) -> Result<usize> {
     let Specializations {
         facts: analysis,
@@ -147,7 +147,12 @@ fn rewrite(
         .iter()
         .map(|&id| (id, ContextPlan::new(ctx, analysis, id)))
         .collect::<IMap<_, _>>();
-    let changed = changed_contexts(analysis, &plans);
+    let changed = analysis.affected(
+        plans
+            .iter()
+            .filter_map(|(&id, plan)| plan.changed.then_some(id)),
+        |id| plans.contains_key(&id),
+    );
     let mut implementations = Implementations::default();
     let mut groups: IMap<&BodyPlan, Vec<sharing::Group>> = IMap::default();
     for id in analysis.keys.ids() {
@@ -222,12 +227,12 @@ fn rewrite(
                     .lookup_op(op.get_operation())
                     .and_then(|copy| Operation::get_op::<UnwrapOp>(copy, ctx))
                     .ok_or_else(|| internal("a specialized copy lost a receiver"))?;
-                crate::receivers::apply(ctx, copy);
+                crate::facts::receivers::apply(ctx, copy);
             }
         }
     }
     for op in receivers.values().flatten().copied() {
-        crate::receivers::apply(ctx, op);
+        crate::facts::receivers::apply(ctx, op);
     }
     for (&id, &original) in roots {
         if !changed.contains(&id) {
@@ -235,10 +240,7 @@ fn rewrite(
         }
         let implementation = implementations.of(id)?;
         if super::wit_signature(ctx, &original).is_none()
-            && analysis.states[id].callers.is_empty()
-            && analysis
-                .context_of(original.get_operation())
-                .is_none_or(|generic| !reachable.contains(&generic))
+            && analysis.unreferenced_entry(&original, id, &reachable)
         {
             let orig_name = original.get_symbol_name(ctx);
             Operation::erase(original.get_operation(), ctx);
@@ -320,22 +322,6 @@ fn stub_specialized_original(ctx: &mut Context, function: FuncOp) {
     crate::control::ReturnOp::new(ctx, results)
         .get_operation()
         .insert_at_back(entry, ctx);
-}
-
-/// Reachable specialized contexts whose types change, plus their specialized callers, which
-/// must call the rewritten clone.
-fn changed_contexts(
-    analysis: &ProgramFacts,
-    plans: &IMap<ContextId, ContextPlan>,
-) -> ISet<ContextId> {
-    let roots = plans
-        .iter()
-        .filter_map(|(&id, plan)| (analysis.keys[id].specialize && plan.changed).then_some(id));
-    crate::reachable(roots.collect(), |id, visit| {
-        let callers = analysis.specialized_callers(id);
-        let reachable = callers.filter(|caller| plans.contains_key(caller));
-        reachable.for_each(visit)
-    })
 }
 
 /// Clones the context's function next to the original and gives it the specialized signature.

@@ -1,7 +1,7 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
 use crate::engine::BodyOwner;
-use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, SiteResolution};
+use crate::engine::decisions::{CallTarget, FunctionTarget, FunctionValue, SiteResolution};
 use crate::source::CallerKind;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
@@ -23,7 +23,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 match site.resolution {
                     Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {
                         if let CallTarget::Builtin { original, .. } = target {
-                            self.plans.builtin_value_reads.insert(original.index());
+                            self.builtin_value_reads.insert(original.index());
                         }
                         if let Some(
                             FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee),
@@ -66,7 +66,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             self.index.view(identity.template).kind,
                             TemplateKind::Builtin(_)
                         ) {
-                            self.plans.builtin_value_reads.insert(arm.index());
+                            self.builtin_value_reads.insert(arm.index());
                         }
                         let env = if self.is_env_template(identity.template) {
                             self.environment(identity)?;
@@ -100,9 +100,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             } else {
                 BodyOwner::Function(self.solved.instances[instance].emitted_func_id)
             };
-            self.plans
-                .decisions
-                .record_body(owner, rows.drain(..), instance);
+            self.decisions.record_body(owner, rows.drain(..), instance);
         }
         Ok(())
     }
