@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use swc_common::util::take::Take;
 use swc_common::{DUMMY_SP, GLOBALS, Globals, Mark, SyntaxContext};
 use swc_ecma_transforms_base::resolver;
-use swc_ecma_utils::ExprFactory;
+use swc_ecma_utils::{ExprFactory, number::ToJsString};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::source::classes::{self, keep_expression};
@@ -219,6 +219,18 @@ impl VisitMut for Prepare<'_> {
                 })),
             }
             .into();
+        }
+        // Perry collects only identifier keys in inline record types.
+        if let ast::TsTypeElement::TsPropertySignature(prop) = member {
+            let (name, span) = match prop.key.as_ref() {
+                ast::Expr::Lit(ast::Lit::Str(s)) if let Some(name) = s.value.as_atom() => {
+                    (name.clone(), s.span)
+                }
+                ast::Expr::Lit(ast::Lit::Num(n)) => (n.value.to_js_string().into(), n.span),
+                _ => return,
+            };
+            *prop.key = ast::Ident::new_no_ctxt(name, span).into();
+            prop.computed = false;
         }
     }
 
