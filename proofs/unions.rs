@@ -9,7 +9,7 @@ pub(super) open spec fn listed(t: &TypeTable, ty: Ty, result: Option<Ty>) -> boo
     match t.look(ty) {
         TyKind::Layout(Layout::Array(slot)) => result == Some(slot),
         TyKind::Layout(Layout::Tuple(span) | Layout::Sequence(span, _)) =>
-            result matches Some(out) && elements(t, items(span), false, out),
+            result matches Some(out) && elements(t, items(span), out),
         _ => result is None,
     }
 }
@@ -26,11 +26,9 @@ pub(crate) open spec fn array_element(s: Seq<Ty>, out: Ty) -> bool {
     &&& shared_element(s, out)
     &&& s.len() > 0 && uniform(s) && (kind_of(s[0]) matches TyKind::Integer(d) && d.bits() == 64) ==> out == Ty::DYNAMIC
 }
-pub(super) open spec fn elements(t: &TypeTable, s: Seq<Ty>, parsed: bool, out: Ty) -> bool {
-    &&& keeps(s, seq![out])
-    &&& !parsed ==> out != Ty::BOTTOM && (s.len() == 1 && s[0] != Ty::BOTTOM ==> out == t.now(s[0]))
-    &&& parsed && s.len() > 0 && uniform(s) ==> out == s[0]
-    &&& shared_element(s, out)
+pub(super) open spec fn elements(t: &TypeTable, s: Seq<Ty>, out: Ty) -> bool {
+    &&& keeps(s, seq![out]) && out != Ty::BOTTOM && shared_element(s, out)
+    &&& s.len() > 0 && uniform(s) && s[0] != Ty::BOTTOM ==> out == t.now(s[0])
 }
 impl Merged {
     spec fn valid(&self) -> bool { self.number.le(Ty::NUMBER) && self.boolean.le(Ty::BOOLEAN) && self.string.le(Ty::STRING) && !self.holds(Content::Undefined) }

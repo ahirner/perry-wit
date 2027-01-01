@@ -405,10 +405,6 @@ impl TypeTable {
         }
     }
 
-    pub(in crate::engine) fn wide_integer(&self, ty: Ty) -> bool {
-        self.integer_domain(ty).is_some_and(|d| d.bits() == 64)
-    }
-
     fn normalize_atom(&self, ty: Ty) -> Ty {
         if ty == Ty::INT32
             || self

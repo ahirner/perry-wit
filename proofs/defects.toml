@@ -157,5 +157,5 @@ defective = 'Repr::Bool => 0,'
 
 ["a parsed sequence decodes distinct record shapes as one element type (cab2926bf)"]
 file = "crates/perry-frontend/src/engine/types/unions.rs"
-correct = 'if parsed && !slots.is_empty()'
+correct = 'if !slots.is_empty()'
 defective = 'if false'

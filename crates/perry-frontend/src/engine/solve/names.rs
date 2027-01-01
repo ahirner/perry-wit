@@ -626,7 +626,7 @@ impl<'h> Solver<'h, '_> {
                 _ => self.types.declare(declared, object),
             }
         }
-        let layout = self.types.storage_layout(layout, false);
+        let layout = self.types.storage_layout(layout);
         let layout = TypeTable::map_layout(self, layout, |solver, slot| {
             solver.realize(Ty::BOTTOM, slot)
         });

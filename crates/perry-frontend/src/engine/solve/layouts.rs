@@ -67,7 +67,7 @@ impl<'h> Solver<'h, '_> {
             TyKind::Layout(layout) if !self.types.is_partial(ty) => layout,
             _ => return ty,
         };
-        let layout = self.types.storage_layout(layout, parsed);
+        let layout = self.types.storage_layout(layout);
         match layout {
             Layout::Record(_) | Layout::Dictionary(_) if parsed => {}
             Layout::Record(_) | Layout::Dictionary(_) => {

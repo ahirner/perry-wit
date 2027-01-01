@@ -22,6 +22,11 @@ impl TypeTable {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (self.look(ty) matches TyKind::Integer(d) && d.bits() == 64)))]
+    pub(in crate::engine) fn wide_integer(&self, ty: Ty) -> bool {
+        matches!(self.kind(ty), TyKind::Integer(d) if d.bits() == 64)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns nullish(ty)))]
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
