@@ -1,6 +1,8 @@
-# Compiler guarantees
+# Compiler proofs
 
-Each guarantee names the decision Verus checks and the facts its caller must supply. The level applies to that claim alone.
+## Guarantees
+
+Each row names the decision Verus checks. The boundary lists assumptions and steps the proof leaves unchecked.
 
 | Level | Scope |
 | --- | --- |
@@ -10,26 +12,18 @@ Each guarantee names the decision Verus checks and the facts its caller must sup
 | R3 | A proof connects a producer's result to the operation that consumes it. |
 | R4 | A proof covers the observable execution from source to host. |
 
-The [harness](verify.rs) checks selected Rust bodies. The proofs stop at the stated boundaries. Compiler orchestration, emitted WebAssembly and host execution remain open.
+The [harness](verify.rs) checks selected Rust functions. It assumes a 64-bit host and trusts the [adapters](adapters.rs) for operations outside the harness.
 
-## Correctness
+### Correctness
 
-### Trusted contracts
-
-The proofs assume a 64-bit host and the [adapter contracts](adapters.rs).
-
-- The type table keeps interned entries stable. Equal kinds share a type and equal spellings share a name. Unions are flat and sorted. Record fields have distinct names.
-- Merged objects have one canonical type. Canonicalization preserves admitted values. The table boxes objects whose slots become dynamic.
-- Set operations, binary search, slice access and floating-point literals satisfy their adapter specifications.
-
-### Representation
+#### Representation
 
 | Decision | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Type membership](form.rs) | R1 | A union admits exactly the values of its members. An object type identifies one object. | The model treats named types, descriptions, variants, timers and WIT carriers as distinct. |
-| [Type queries](form.rs) | R2 | A reported class holds for every admitted value. Absence and text conversion can be conservative. | The type can hide the value class, as `Iterable` does. |
-| [Joins](joins.rs) and [union reduction](unions.rs) | R2 | Joins preserve all input values. A nondynamic result adds at most numbers, regular expressions and thrown values. A primitive [least upper bound](algebra.rs) wins when it exists. Reduction can choose dynamic storage only past the member limit. | General joins may widen to dynamic. Recursive termination is open. |
-| [Object identity](form.rs) | R2 | Types for the same object agree. A merge joins the corresponding slots. | The object table chooses which identities to merge. |
+| [Type queries](form.rs) | R2 | A reported class holds for every admitted value. Absence and text conversion can be conservative. | Each kind must have a stable ID. A type such as `Iterable` can hide the value class. |
+| [Joins](joins.rs) and [union reduction](unions.rs) | R2 | Joins preserve all input values. A nondynamic result adds at most numbers, regular expressions and thrown values. A primitive [least upper bound](algebra.rs) wins when it exists. Reduction can choose dynamic storage only past the member limit. | Input unions are flat and sorted. The proof checks which objects need boxing. Actual boxing and recursive termination remain open. |
+| [Object identity](form.rs) | R2 | Types for the same object agree. A merge joins the corresponding slots. | The table chooses which identities to merge. Canonicalization must preserve the admitted values. |
 | [Operators](algebra.rs) | R2 | The result type covers every modeled primitive conversion of the operands. Only addition can yield text. A bigint result requires two possible bigint operands. | Lowering chooses the operation. |
 | [Ranges](range.rs) | R2 | Result ranges cover every operand pair. [Monotonicity](law.rs) justifies endpoint bounds. A comparison is constant exactly when all pairs agree. | MIR supplies operand ranges, recursive dependencies and dominating comparisons. |
 | [Integer operations](range.rs) | R2 | A specialized operation preserves the exact result or the demanded low bits. Rounding and observable negative zero preclude exact integer lowering. | MIR supplies the ranges and the observed bits. |
@@ -41,19 +35,19 @@ The proofs assume a 64-bit host and the [adapter contracts](adapters.rs).
 | [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) | R2 | Native conversion requires an operand whose conversion the program cannot override. | MIR supplies the operand kind. |
 | [Function IDs](function_ids.rs) and [helper selection](implementations.rs) | R2 | Each issued ID is fresh. Calls to a specialized helper agree on one implementation. | Passes request IDs and the linker supplies calls. |
 
-### Property observations
+#### Property observations
 
 | Decision | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Absence](fields.rs) and [branch tests](absence.rs) | R2 | Adding absence preserves present values. Removing it reports the possible absent states. A branch retains the states consistent with its test. | MIR supplies states and test outcomes. |
-| [Members](records.rs) and [items](unions.rs) | R2 | Reads include matching values and `undefined` for missing fields. Writes select exactly the matching slots, including tuple indices and the dictionary slot. | The solver discovers prototypes and writes. |
+| [Members](records.rs) and [items](unions.rs) | R2 | Reads include matching values and `undefined` for missing fields. Writes select exactly the matching slots, including tuple indices and the dictionary slot. | Equal spellings must share an ID and each field name must occur only once per record. The solver discovers prototypes and writes. |
 | [Optional fields](records.rs) | R3 | Normalization and record joins preserve names, presence, mutability and possible reads. Only optional fields can move `undefined` out of the payload. | The table interns the normalized slice unchanged. Runtime presence encoding remains unchecked. |
 | [List elements](unions.rs) | R3 | A [list query](form.rs) yields an element type exactly for arrays, tuples and sequences. It preserves an array or single resolved slot and covers every tuple position. | The table supplies layouts. Narrowing and storage selection remain unchecked. |
 | [Property edits](property.rs) | R3 | Published edits wake affected readers. A point write changes one index and can leave gaps. Combining edits intersects the admissible tuple widths and dictionary layouts. Undeclared elements exclude fixed widths. | HIR supplies keys. The solver resolves receivers, checks local edits and decides which edits to publish. Guards and record fields have separate rules. |
 | [Receivers and throws](algebra.rs) | R2 | Named receivers include carried objects. A throw keeps an object's identity unless a dynamic reader can receive it. | The solver supplies the readers. Some types hide object names. |
 | [Lengths](slack.rs), [keys](keys.rs) and [indices](index.rs) | R2 | Backward bounds preserve index safety across finite translations and non-increasing operations on nonnegative operands. A dense write requires room for every possible index. Array keys use canonical decimal spelling. | MIR supplies length dependencies. The runtime converts other keys. |
 
-### JSON conversion
+#### JSON conversion
 
 | Decision | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
@@ -65,7 +59,7 @@ The proofs assume a 64-bit host and the [adapter contracts](adapters.rs).
 | [Wide integers](numeric.rs) | R2 | Conversion accepts an exact signed magnitude precisely in the declared 64-bit range and returns its two's complement bits. | Decimal scanning, token storage and Wasm decoding remain unchecked. Live numbers require safe integers. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | MIR checks whether the target admits every [serialized absence](native.rs). Null survives. Undefined becomes null in arrays and disappears from objects. | The caller supplies the position and target states. The codec remains unchecked. |
 
-### Binding
+#### Binding
 
 | Decision | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
@@ -76,7 +70,7 @@ The proofs assume a 64-bit host and the [adapter contracts](adapters.rs).
 | [Block functions](scopes.rs) | R2 | A block function also introduces a `var` binding exactly when a replacement `var` would be legal and no parameter has that name. | The source stage supplies intervening declarations. |
 | [Call effects](effects.rs) | R3 | One binding substitutes each edit's receiver, key, value and phase, including receivers reached through a catch. The storage type covers those values and preserves concrete types. A named point write fits any tuple containing its index. A dynamic receiver requires list storage. | HIR and the solver supply origins, keys, targets, canonical receivers and the prefix before a variable spread. The solver applies the layout. |
 
-### Scheduling
+#### Scheduling
 
 | Decision | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
@@ -84,11 +78,11 @@ The proofs assume a 64-bit host and the [adapter contracts](adapters.rs).
 | [Subscriptions](subscriptions.rs) | R3 | A reader outside the worklist has seen current facts after reads, updates and restarts. Nested evaluation preserves subscriptions and restores the saved site. | The driver announces changes and resets restarted readers and resumes the matching site. |
 | [MIR demand](requirements.rs) | R3 | Changes reach dependent operations. Unfixed [demands](carriers.rs) grow by [least joins](../runtime/abi/src/join.rs). Ordinary jobs run before deferred calls. | MIR supplies dependencies, fixed domains and the first-pass cursor. |
 
-## Time complexity
+### Time complexity
 
 For one [MIR dependency](requirements.rs) (R2), a change can add an operation revisit only if the operation precedes the first-pass cursor and the edge observes that change. A pending operation cannot acquire another queue entry. The number of notifications, repeated visits and total compilation time remain open.
 
-## Space complexity
+### Space complexity
 
 | Structure | Level | Bound | Scope |
 | --- | --- | --- | --- |
@@ -99,17 +93,17 @@ For one [MIR dependency](requirements.rs) (R2), a change can add an operation re
 
 [Subscriptions](subscriptions.rs) track reader membership. Their ordering invariant permits equal entries. Retained capacity, scratch memory and generated code size remain open.
 
-## Mutations
-
-[Mutation checks](../scripts/mutate.py) inject [named defects](defects.toml) and changes generated by [cargo-mutants](https://mutants.rs). Each named defect must break a postcondition of the affected operation or its designated consumer. An invalid mutant, failed invariant or timeout cannot satisfy that check. The default run skips [listed survivors](accepted.txt) and fails on newly accepted generated changes.
-
-## Verification
+## Checking the proofs
 
 Run the [pinned Verus](verus.nix) harness and mutation checks from the repository root.
 
 ```sh
 scripts/check.sh proofs mutants
 ```
+
+### Mutations
+
+[Mutation checks](../scripts/mutate.py) inject [named defects](defects.toml) and changes generated by [cargo-mutants](https://mutants.rs). Each named defect must break a postcondition of the affected operation or its designated consumer. An invalid mutant, failed invariant or timeout cannot satisfy that check. The default run skips [listed survivors](accepted.txt) and fails on newly accepted generated changes.
 
 To restrict mutation checks to one file, pass its path.
 
