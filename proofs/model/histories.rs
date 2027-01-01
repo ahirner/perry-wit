@@ -34,6 +34,8 @@ pub open spec fn replay(h: Header, run: Machine, xs: History) -> Option<Step> {
     execute(system(h, run), xs)
 }
 
+// Boundary events and published handles use source FunctionId and Cell indices.
+// Renumbering them at the boundary needs a value relation across histories.
 pub open spec fn agrees_at<T>(p: Source, target: System<T>, xs: History) -> bool {
     replay(p.header, guest(p), xs) matches Some((e, a)) ==>
         execute(target, xs) matches Some((d, b)) && d == e && (target.observe)(b) == observe(a)
@@ -242,21 +244,25 @@ pub proof fn source_growth(p: Source, xs: History, k: int)
     }
 }
 
-pub open spec fn compares(h: Header, run: Machine, xs: History, a: FunctionId, b: FunctionId) -> bool {
-    let before = replay(h, run, xs);
-    let after = replay(h, run, xs.push(Input::Same(a, b)));
-    &&& after is Some <==> (before matches Some((_, s)) && status(s) == Status::Idle
-        && s.published.contains(a) && s.published.contains(b))
-    &&& after matches Some((e, t)) ==> before matches Some((_, s)) && t == s
-        && e == Event::Return(Data::Atom(Atom::Bool(a == b)))
+pub open spec fn compares<T>(t: System<T>, xs: History, a: FunctionId, b: FunctionId) -> bool {
+    let before = execute(t, xs);
+    let after = execute(t, xs.push(Input::Same(a, b)));
+    &&& after is Some <==> (before matches Some((_, s)) && {
+        let o = (t.observe)(s);
+        o.status == Status::Idle && o.published.contains(a) && o.published.contains(b)
+    })
+    &&& after matches Some((e, u)) ==> before matches Some((_, s))
+        && (t.observe)(u) == (t.observe)(s) && e == Event::Return(Data::Atom(Atom::Bool(a == b)))
 }
 
-pub proof fn comparisons(p: Source, l: Layout, xs: History, a: FunctionId, b: FunctionId)
-    ensures compares(p.header, guest(p), xs, a, b),
-        compares(p.header, compiled(lower(p), l), xs, a, b)
+pub proof fn comparisons<T>(p: Source, t: System<T>, xs: History, a: FunctionId, b: FunctionId)
+    requires refines(p, t)
+    ensures compares(t, xs, a, b)
 {
-    reveal(execute);
     let next = xs.push(Input::Same(a, b));
+    same_protocol(p, t, xs);
+    same_protocol(p, t, next);
+    reveal(execute);
     assert(next.last() == Input::Same(a, b) && next.drop_last() =~= xs);
 }
 

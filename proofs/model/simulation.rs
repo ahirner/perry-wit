@@ -34,6 +34,8 @@ pub open spec fn execute<S>(m: System<S>, xs: Seq<Input>) -> Option<(Event, S)>
     }
 }
 
+// Lockstep includes every Run, even when its event is Silent. Connectors that
+// split or fuse steps need a stuttering simulation that preserves divergence.
 pub open spec fn advances<A, B>(f: System<A>, g: System<B>, r: Relation<A, B>,
     a: A, b: B, x: Input) -> bool
 {

@@ -1,24 +1,29 @@
 # Perry module semantics
 
-[The module theorem](optimal.rs) chooses one lowering for every legal
-history of a typed module. At each finite prefix the target preserves the
-event, scheduler status, pending request IDs and published function IDs.
-It can take the next run, host completion or export call permitted by the
-[protocol](jobs.rs). Completion can be deferred indefinitely.
+This [R1 model](../README.md#verification-boundary) defines the reference
+semantics, [structural specialization](structure.rs) and the
+[`Connector<C, T>` contract](optimal.rs). The [block language](language.rs)
+uses explicit continuations (CPS). HIR and Pliron connectors must account
+for direct-style calls and prove SSA dominance.
 
-A [connector](optimal.rs) supplies a target [system](simulation.rs),
-a rank per region and an eligible fallback. Any alternative that lowers
-one rank without raising another fails on some legal history. A
-[simulation](histories.rs) can relate different source and target heaps.
+For each typed module the theorem selects one target for all legal histories.
+Every prefix preserves events, scheduler status, pending requests and
+published handles. [Refinement](histories.rs) gives each connector progress
+and the result of comparing two published functions.
 
-The [storage connector](physical.rs) can omit a region that stays
-unwritten. Its cells read as `undefined`. A write needs storage, and its
-continuation receives the decoded slot value. Arithmetic uses
-[source operations](language.rs).
+- [Simulation](simulation.rs) is lockstep. Each `Run` counts, even when
+  silent. Splitting or fusing steps needs a divergence-preserving
+  stuttering simulation.
+- Internal state may differ. Public function IDs and cell aliases use
+  source indices. Renumbering them requires a relation on boundary values.
 
-This [R1 model](../README.md#verification-boundary) stops at a modeled
-pliron handoff. See [syntax coverage](COVERAGE.md) and
-[production obligations](LAWS.md).
+Each connector fixes its rank dimensions and supplies an eligible fallback.
+Any alternative that improves one rank without worsening another fails on
+some legal history. The in-model [storage connector](physical.rs) ranks
+regions and shares source primitive actions. It can omit unwritten regions.
+Write continuations receive the decoded slot value.
+
+See [syntax coverage](COVERAGE.md) and [production obligations](LAWS.md).
 
 ## Acceptance criteria
 

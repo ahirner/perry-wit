@@ -153,7 +153,7 @@ proof fn unbounded_execution(n: nat)
     assert(agrees(p, layout(p), runs));
 }
 
-// An infinite loop needs no target heap. The cheaper implementation stalls on Run.
+// Rank the load and jump separately. The stateless loop skips the load but must still jump.
 spec fn loops() -> Connector<bool, ()> {
     Connector {
         build: |runs: bool| System {
@@ -164,12 +164,16 @@ spec fn loops() -> Connector<bool, ()> {
             },
             step: |_: (), _: Input| if runs { Some((Event::Silent, ())) } else { None },
         },
-        ranks: |runs: bool| seq![if runs { 1nat } else { 0nat }],
+        dimensions: 2,
+        ranks: |runs: bool| seq![0nat, if runs { 1nat } else { 0nat }],
     }
 }
 
 proof fn stateless_loop()
-    ensures loops().select(spinning()), !loops().eligible(spinning(), false)
+    ensures
+        loops().dimensions != spinning().header.regions,
+        loops().select(spinning()), !loops().eligible(spinning(), false),
+        !slots(spinning()).eligible(spinning(), Seq::empty())
 {
     let p = spinning();
     let f = system(p.header, guest(p));

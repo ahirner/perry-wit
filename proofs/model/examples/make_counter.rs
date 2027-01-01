@@ -588,7 +588,7 @@ proof fn object_identity(d: Factory, n: nat, a: nat, b: nat, i: nat, j: nat, k: 
     assert(f.entry(objects) == d.entries(a)[i as int]);
     assert(g.entry(objects) == d.entries(b)[j as int]);
     assert(state.published.contains(f) && state.published.contains(g));
-    assert(compares(p.header, compiled(lower(p), layout(p)), d.trace(cmds).inputs, f, g));
+    assert(compares(storage(p, layout(p)), d.trace(cmds).inputs, f, g));
 }
 
 spec fn neighbors(width: nat) -> Factory {

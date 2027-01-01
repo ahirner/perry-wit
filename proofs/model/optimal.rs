@@ -52,6 +52,7 @@ pub proof fn descends(a: Seq<nat>, b: Seq<nat>)
 #[verifier::reject_recursive_types(T)]
 pub struct Connector<C, T> {
     pub build: spec_fn(C) -> System<T>,
+    pub dimensions: nat,
     pub ranks: spec_fn(C) -> Seq<nat>,
 }
 
@@ -61,7 +62,7 @@ impl<C, T> Connector<C, T> {
     }
 
     pub open spec fn eligible(self, p: Source, c: C) -> bool {
-        (self.ranks)(c).len() == p.header.regions && refines(p, self.target(p, c))
+        (self.ranks)(c).len() == self.dimensions && refines(p, self.target(p, c))
     }
 
     pub open spec fn minimal(self, p: Source, c: C) -> bool {
@@ -95,6 +96,7 @@ impl<C, T> Connector<C, T> {
             let t = self.target(p, c);
             &&& self.minimal(p, c)
             &&& forall |xs: History| #[trigger] progress_at(t, xs)
+            &&& forall |xs: History, a: FunctionId, b: FunctionId| #[trigger] compares(t, xs, a, b)
             &&& forall |xs: History| #[trigger] trace(t, xs) == trace(system(p.header, guest(p)), xs)
             &&& forall |other: C| #[trigger] improves((self.ranks)(other), (self.ranks)(c)) ==>
                 exists |xs: History| !#[trigger] agrees_at(p, self.target(p, other), xs)
@@ -105,6 +107,9 @@ impl<C, T> Connector<C, T> {
         let t = self.target(p, c);
         assert(self.minimal(p, c));
         assert forall |xs: History| #[trigger] progress_at(t, xs) by { target_progress(p, t, xs); }
+        assert forall |xs: History, a: FunctionId, b: FunctionId| #[trigger] compares(t, xs, a, b) by {
+            comparisons(p, t, xs, a, b);
+        }
         assert forall |xs: History| #[trigger] trace(t, xs) == trace(system(p.header, guest(p)), xs) by {
             all_prefixes(p, t, xs);
         }
@@ -120,7 +125,11 @@ pub open spec fn ranks(l: Layout) -> Seq<nat> {
 }
 
 pub open spec fn slots(p: Source) -> Connector<Layout, State> {
-    Connector { build: |l: Layout| storage(p, l), ranks: |l: Layout| ranks(l) }
+    Connector {
+        build: |l: Layout| storage(p, l),
+        dimensions: p.header.regions,
+        ranks: |l: Layout| ranks(l),
+    }
 }
 
 pub open spec fn layout(p: Source) -> Layout { slots(p).select(p) }
@@ -135,8 +144,7 @@ pub proof fn module(p: Source)
         forall |xs: History, k: int| #[trigger] retained(p.header, guest(p), xs, k),
         forall |xs: History| #[trigger] trace(storage(p, layout(p)), xs) == trace(system(p.header, guest(p)), xs),
         forall |xs: History, a: FunctionId, b: FunctionId|
-            #[trigger] compares(p.header, compiled(lower(p), layout(p)), xs, a, b)
-            && compares(p.header, guest(p), xs, a, b),
+            #[trigger] compares(storage(p, layout(p)), xs, a, b),
         forall |other: Layout| #[trigger] improves(ranks(other), ranks(layout(p))) ==>
             exists |xs: History| !#[trigger] agrees(p, other, xs)
 {
@@ -149,11 +157,6 @@ pub proof fn module(p: Source)
     }
     assert forall |xs: History, k: int| #[trigger] retained(p.header, guest(p), xs, k) by {
         if 0 <= k <= xs.len() { source_growth(p, xs, k); }
-    }
-    assert forall |xs: History, a: FunctionId, b: FunctionId|
-        #[trigger] compares(p.header, compiled(lower(p), layout(p)), xs, a, b)
-        && compares(p.header, guest(p), xs, a, b) by {
-        comparisons(p, layout(p), xs, a, b);
     }
     assert forall |other: Layout| #[trigger] improves(ranks(other), ranks(layout(p))) implies
         exists |xs: History| !#[trigger] agrees(p, other, xs) by {
