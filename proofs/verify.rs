@@ -64,6 +64,7 @@ use events::Fact;
 use form::{Layout, TyKind};
 use index::{array_index, array_position};
 use json::{Absent, ValueClass};
+mod layout { pub mod descriptor { pub use crate::native::Repr; } }
 use native::{dense_capacity, dense_indices};
 use numeric::{Integer, Interval};
 use range::Range;

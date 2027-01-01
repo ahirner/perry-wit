@@ -317,6 +317,9 @@ fn descriptor_for(
         state.bigint_values |= kind == descriptor::JSON_BIGINT
             || matches!(kind, descriptor::SIGNED_INT | descriptor::UNSIGNED_INT) && width == 64;
         let detail = match kind {
+            descriptor::JSON_NEVER => {
+                perry_mir::sequence::empty_detail(repr(ctx, target.unwrap_or(ty))?)
+            }
             descriptor::JSON_OPAQUE => {
                 let class = perry_mir::ValueKind::of(ctx, ty)
                     .ok_or_else(|| Diagnostic::internal("missing opaque value class"))?;

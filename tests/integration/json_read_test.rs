@@ -161,6 +161,8 @@ export function duplicates() {
  try {const bad:Rows=JSON.parse('{"r":{}}');return 19;}catch(e){if(!(e instanceof TypeError))return 20;}
  const rows:Rows=JSON.parse('{"r":{"tag":"ok"}}');
  if(JSON.stringify(rows)!=='{"r":{"tag":"ok"}}') return 21;
+ try {const bad:[number,number]=JSON.parse('[1 2]');return bad.length+22;}
+ catch(e) {if(!(e instanceof SyntaxError))return 23;}
  return fixed.inner.n - 4;
 }
 "#;
@@ -240,12 +242,18 @@ function agrees<A,B>(s:string) {
  return read<A|B>(s) === expected && read<B|A>(s) === expected;
 }
 export function lists() {
+ try { const invalid:number[]|string[]=JSON.parse('[true]'); return invalid.length+2; }
+ catch(e) { if(!(e instanceof TypeError) || e.message!=="JSON value does not match the declared schema")return 3; }
  for (const s of ['[1,2,3]', '[1,"x"]', '["x",1]', '[1,"x",2]']) {
   if (!agrees<Pair,Numbers>(s)) return 1;
  }
  return 0;
 }
+interface Branch { name:string; child?:Branch }
 export function objects() {
+ const nested='{"root":{"name":"a","child":{"name":"b"}}}';
+ if (read<{root?:Branch}|number[]>(nested)!==nested) return 2;
+ if (read<{k:"x"|null}>('{"k":"z"}') || read<["x",number]>('["z",1]') || read<"x"[]>('["z"]')) return 3;
  for (const s of ['{"a":1,"b":2}', '{"a":1}', '{"a":1,"b":"x"}', '{}']) {
   if (!agrees<Full,Base>(s)) return 1;
  }
@@ -255,6 +263,28 @@ export function objects() {
     let mut program = Program::checked(source, "union.ts");
     let results = ["lists", "objects"].map(|name| program.outcome(name, &[]));
     assert_eq!(results, [(0.0, 0); 2]);
+}
+
+#[test]
+fn writes_to_parsed_objects_leave_recursive_schemas_intact() {
+    let source = r#"
+type Tree = {kids:Tree[]; attrs:Record<string,string>};
+type Link = {next:Link|null; items:({kind:"a"; n:number}|{kind:"b"; s:string})[]};
+export function run() {
+ const t:Tree=JSON.parse('{"kids":[],"attrs":{}}');
+ t.kids.push({kids:[],attrs:{x:"y"}});
+ if(t.kids[0].attrs.x!=="y")return 1;
+ const first:Link=JSON.parse('{"next":null,"items":[]}');
+ first.next={items:[{kind:"b",s:"x"}],next:null};
+ const input='{"next":{"next":null,"items":[{"kind":"a","n":1}]},"items":[]}';
+ const second:Link=JSON.parse(input);
+ if(JSON.stringify(second)!==input)return 2;
+ try { const bad:Link=JSON.parse('{"next":{"next":null,"items":"bad"},"items":[]}');return 3; }
+ catch(e) {return e instanceof TypeError ? 0 : 4;}
+}
+"#;
+    let mut program = Program::checked(source, "recursive.ts");
+    assert_eq!(program.outcome("run", &[]), (0.0, 0));
 }
 
 /// Typed values overlay current storage on retained members in their insertion order.
@@ -310,6 +340,10 @@ export function tuples() {
  catch(error) { if(!(error instanceof TypeError))return 20; }
  try { const long:[number]=JSON.parse('[1,2]'); return long.length+21; }
  catch(error) { if(!(error instanceof TypeError))return 21; }
+ const flags:[boolean,null?]=JSON.parse('[false,null]');
+ if(flags[1]!==null || JSON.stringify(flags)!=='[false,null]')return 27;
+ const records:[{a:number},...{b:string}[]]=JSON.parse('[{"a":1},{"b":"s"}]');
+ if(records[0].a!==1 || records[1].b!=="s")return 28;
  const tuple:[number,string?]=JSON.parse('[1]');
  const target={n:0};
  mark(...tuple,target);
@@ -328,7 +362,8 @@ export function tuples() {
  catch(error) { if(!(error instanceof TypeError))return 23; }
  if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
  const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');
- if(JSON.stringify(result)!=='{"extra":true,"val":7,"tag":"ok"}')return 4;
+ if(result.tag==="ok")result.val++;
+ if(JSON.stringify(result)!=='{"extra":true,"val":8,"tag":"ok"}')return 4;
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
  if(JSON.stringify(empty)!=='{"val":{"n":2},"tag":"empty","extra":7}')return 5;
  const pair:[number,number|undefined]=[1,2];

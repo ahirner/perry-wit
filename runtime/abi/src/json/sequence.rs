@@ -1,3 +1,19 @@
+use crate::layout::descriptor::Repr;
+
+/// The empty schema rejects every present value. Its second word specifies
+/// the carrier for null, undefined and omission.
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(
+    ensures forall |a| !(_target is Integer) ==> #[trigger] reads_marker(empty_detail(_target), _target, a),
+    returns empty_detail(_target)))]
+pub fn empty_detail(_target: Repr) -> u32 {
+    0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns empty_repr(_detail)))]
+pub fn empty_repr(_detail: u32) -> Repr {
+    Repr::F64
+}
+
 /// The required count includes any suffix after the rest element.
 /// A rest index equal to the number of fields closes the tuple.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -448,7 +448,7 @@ pub mod descriptor {
         JSON_INT32_ARRAY = 35 => Self::Ref, Opaque;
         JSON_PROMISE = 36 => Self::Ref, Opaque;
         JSON_READ_RESULT = 37 => Self::Ref, Opaque;
-        JSON_NEVER = 38 => Self::F64, Empty;
+        JSON_NEVER = 38 => crate::json::sequence::empty_repr(width), Empty;
         JSON_UINT8_CLAMPED_ARRAY = 39 => Self::Ref, Opaque;
         JSON_INT8_ARRAY = 40 => Self::Ref, Opaque;
         JSON_UINT16_ARRAY = 41 => Self::Ref, Opaque;

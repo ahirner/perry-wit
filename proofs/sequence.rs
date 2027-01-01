@@ -4,6 +4,10 @@ use crate::native::{Member, preserves};
 type Decode = spec_fn(u32, int) -> Option<Member>;
 type Fields = Seq<u32>;
 
+pub open spec fn reads_marker(detail: u32, target: Repr, a: crate::Absent) -> bool {
+    a.bits(empty_repr(detail)) matches Some(word) && a.stored(target, word.payload())
+}
+
 // Expand a rest element to fill the gap between the prefix and suffix.
 // A zero descriptor rejects the position.
 pub open spec fn declared(f: Fields, b: Bounds, i: int, n: int) -> u32 {
@@ -39,37 +43,34 @@ spec fn accepts(f: Fields, b: Bounds, x: Input, d: Decode) -> bool {
     }
 }
 
-// Descriptor addresses may differ. Only the logical results of the
-// individual field decoders agree before choosing a carrier.
-spec fn same_schema(f: Fields, d: Decode, g: Fields, e: Decode) -> bool {
-    &&& f.len() == g.len()
-    &&& forall |i:int| 0 <= i < f.len() ==> ((#[trigger] f[i] == 0) == (#[trigger] g[i] == 0))
-    &&& forall |i:int,v:int| 0 <= i < f.len() && f[i] != 0 ==> #[trigger] d(f[i],v) == #[trigger] e(g[i],v)
-}
-
-spec fn agrees(f: Fields, b: Bounds, x: Input, d: Decode, g: Fields, e: Decode, slots: bool, n:int) -> bool {
+// A slot owns its validator. The array owns the representation read by consumers.
+spec fn agrees(f: Fields, b: Bounds, x: Input, d: Decode, target: Repr, slots: bool, n:int) -> bool {
     let len = x.len() as int;
-    let read = |i:int| if slots { g[i] } else { step(g,b,i,n,Event::Item) };
-    let success = (if slots { len == g.len() } else { step(g,b,len,n,Event::End) != 0 })
+    let read = |i:int| if slots { f[i] } else { step(f,b,i,n,Event::Item) };
+    let success = (if slots { len == f.len() } else { step(f,b,len,n,Event::End) != 0 })
         && forall |i:int| 0 <= i < len ==> match #[trigger] x[i] {
-            Some(v) => read(i) != 0 && e(read(i),v) is Some,
-            None => !slots && step(g,b,i,n,Event::Hole) != 0,
+            Some(v) => read(i) != 0 && d(read(i),v) is Some,
+            None => !slots && step(f,b,i,n,Event::Hole) != 0,
         };
     &&& success == accepts(f,b,x,d)
-    &&& success ==> (if slots { g.len() } else { x.len() }) == len
+    &&& success ==> (if slots { f.len() } else { x.len() }) == len
     &&& success ==> forall |i:int| 0 <= i < len ==> match #[trigger] x[i] {
-        Some(v) => preserves(e(read(i),v),d(declared(f,b,i,len),v)),
+        Some(v) => {
+            let actual = d(read(i),v);
+            &&& preserves(actual, d(declared(f,b,i,len),v))
+            &&& match actual {
+                Some(Member::Absent(a)) if !(target is Integer) => reads_marker(empty_detail(target), target, a),
+                _ => true,
+            }
+        },
         None => !slots,
     }
 }
 
-proof fn independent(f: Fields, b: Bounds, x: Input, d: Decode, g: Fields, e: Decode)
+proof fn independent(f: Fields, b: Bounds, x: Input, d: Decode, target: Repr)
     ensures
-        same_schema(f,d,f,d),
-        same_schema(f,d,g,e) ==> {
-            &&& agrees(f,b,x,d,g,e,false,x.len() as int)
-            &&& b.rest + 1 >= f.len() ==> agrees(f,b,x,d,g,e,false,0)
-            &&& b.rest == f.len() && b.required == f.len() ==> agrees(f,b,x,d,g,e,true,0)
-        },
+        agrees(f,b,x,d,target,false,x.len() as int),
+        b.rest + 1 >= f.len() ==> agrees(f,b,x,d,target,false,0),
+        b.rest == f.len() && b.required == f.len() ==> agrees(f,b,x,d,target,true,0),
 { crate::native::union_readback(); }
 }
