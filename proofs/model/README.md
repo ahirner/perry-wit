@@ -44,26 +44,28 @@ finite prefix, even when execution never returns.
 
 ## Dynamic frames
 
-[`Enter`](language.rs) creates one fresh binding during replay, initializes
-its cell and transfers control to the frame body. `Publish` returns a
-callable handle that captures the cell. The handle remains valid across
-later allocations, including calls to the same site.
+[`Enter`](allocation.rs) allocates one cell per declaration. Numbered fields
+supply the initial values. The new cells precede the enclosing environment.
+[`Publish`](language.rs) returns any number of handles, each with its own
+ordered selection of cells. A handle is a code address and its captured
+cells. Separate JavaScript function object identity is outside the model.
+
+The [counter factory](examples/make_counter.rs) gives every handle the
+same code and capture count. It increments the first capture and returns
+the last. With one binding this is `makeCounter` returning `() => ++x`.
+Each counter advances independently until binary64 addition rounds
+2⁵³ + 1 back to 2⁵³.
+
+The overlap example works at every width of at least three. Each closure
+captures one binding and its next neighbor, wrapping at the end.
 
 ```ts
-function makeCounter() {
-    let x = 0
-    return () => ++x
-}
-
-const a = makeCounter()
-const b = makeCounter()
-const results = [a(), b(), a()] // [1, 1, 2]
+let x = 0, y = 0, z = 0
+const a = () => (++x, y)
+const b = () => (++y, z)
+const c = () => (++z, x)
+const results = [a(), b(), a(), c()] // [0, 0, 1, 2]
 ```
-
-The [counter proof](examples/make_counter.rs) indexes handles by creation
-order. For every finite interleaving of creation and invocation, a call
-returns its own invocation count up to 2⁵³. Further increments round back
-to 2⁵³ under binary64 addition. All activations share one storage region.
 
 ## Storage
 
@@ -82,9 +84,9 @@ Each witness exercises a general law and distinguishes a specific error.
 | --- | --- |
 | [`presence`, `classes`](examples/values.rs) | An optional field admits omission and present `undefined` but rejects `null` of the same shape. A predicate separates Boolean and BigInt members of a union. |
 | [`suffix`](examples/values.rs) | At every rest length, the required suffix follows the actual arguments. Dropping it fails membership. |
-| [`arbitrary_activations`, `make_counter`](examples/make_counter.rs) | After any number of factory calls, every returned handle is distinct and callable. Each invocation changes only its own counter. |
-| [`shared_captures`](examples/captures.rs) | Incrementing the first counter, reading the second and reading the first again returns `1, 0, 1` through compiled exports. |
-| [`static_rejection`](examples/captures.rs) | A write through a byte alias is typable exactly for safe integers in 0…255. |
+| [`activation`, `sharing`](allocation.rs) | Each fresh cell gets its own initializer. Older cells retain their values. A write reaches every alias of the selected cell and leaves all other cells unchanged. |
+| [`arbitrary_activations`, `disjoint`, `make_counter`, `shared_captures`](examples/make_counter.rs) | For any positive frame width and any number of activations, every legal call agrees with independent counts per binding. Different activations have disjoint locals. |
+| [`static_rejection`](examples/values.rs) | A write through a byte alias is typable exactly for safe integers in 0…255. |
 | [`guarded_increment`](examples/interference.rs) | For positive values below 256 on a reachable branch, adding one round-trips through an unsigned 32-bit carrier. |
 | [`interference`](examples/interference.rs) | A queued write of 2³² invalidates the narrow fact before resumption. The compiled read returns 2³². |
 | [`cheap_when_masked`, `lost_high_word`](examples/storage.rs) | Low-byte reads permit 32-bit storage across all histories. A full read distinguishes 2³² from zero. [Rounding and division](observation.rs) expose unsafe floating-point rewrites. |

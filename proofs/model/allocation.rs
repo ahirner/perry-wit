@@ -1,69 +1,69 @@
 use crate::language::*;
+use crate::jobs::{State, commit};
 use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn fresh(store: Store) -> Cell { Cell { identity: store.len() } }
-
-pub proof fn extend(store: Store, heap: Heap, b: Binding)
-    requires valid_heap(heap, store)
-    ensures
-        !fresh(store).live(store),
-        !heap.contains_key(fresh(store)),
-        fresh(store).binding(store.push(b)) == b,
-        fresh(store).live(store.push(b)),
-        valid_heap(heap, store.push(b)),
-        forall |c: Cell| c.live(store) ==> c != fresh(store) && c.live(store.push(b))
-            && #[trigger] c.binding(store.push(b)) == c.binding(store)
-{
-    let next = store.push(b);
-    assert(next[store.len() as int] == b);
-    if heap.contains_key(fresh(store)) {
-        assert(fresh(store).admits(store, heap[fresh(store)]));
-    }
-    assert forall |c: Cell| c.live(store) implies c != fresh(store) && c.live(next)
-        && #[trigger] c.binding(next) == c.binding(store) by {
-        assert(next[c.identity as int] == store[c.identity as int]);
-    }
-    assert forall |c: Cell| heap.contains_key(c) implies c.admits(next, #[trigger] heap[c]) by {
-        assert(c.admits(store, heap[c]));
-    }
+pub open spec fn fresh(base: nat, width: nat) -> Env {
+    Seq::new(width, |i: int| Cell { identity: (base + i) as nat })
 }
 
-pub proof fn write(store: Store, heap: Heap, c: Cell, v: Atom)
-    requires valid_heap(heap, store), c.admits(store, v)
-    ensures
-        valid_heap(heap.insert(c, v), store),
-        forall |a: Cell| #[trigger] a.read(heap.insert(c, v)) ==
-            if a == c { v } else { a.read(heap) }
-{
-    let out = heap.insert(c, v);
-    assert forall |a: Cell| out.contains_key(a) implies a.admits(store, #[trigger] out[a]) by {
-        if a != c { assert(a.admits(store, heap[a])); }
-    }
+pub open spec fn initializes(v: Data, width: nat) -> bool {
+    forall |i: nat| i < width ==> #[trigger] v.lookup(i) is Atom
 }
 
-pub struct Activation { pub store: Store, pub heap: Heap, pub local: Cell }
-
-pub open spec fn allocate(store: Store, heap: Heap, b: Binding, v: Atom) -> Activation {
-    let c = fresh(store);
-    Activation { store: store.push(b), heap: heap.insert(c, v), local: c }
+pub open spec fn enter(live: Store, bindings: Store, outer: Env, v: Data, pc: nat) -> Effect {
+    let n = live.len();
+    let m = bindings.len();
+    if initializes(v, m) {
+        let writes = Heap::new(|c: Cell| n <= c.identity < n + m,
+            |c: Cell| v.lookup((c.identity - n) as nat)->Atom_0);
+        let env = fresh(n, m) + outer;
+        Effect { bindings, writes, ..jump(Closure { pc, env }, v) }
+    } else { raise(Data::Atom(Atom::TypeError), None) }
 }
 
-pub proof fn activate(store: Store, heap: Heap, b: Binding, v: Atom)
-    requires valid_heap(heap, store), b.domain.contains(Data::Atom(v))
+pub proof fn activation(s: State, bs: Store, outer: Env, v: Data, pc: nat)
+    requires s.ready.len() > 0, initializes(v, bs.len())
     ensures ({
-        let a = allocate(store, heap, b, v);
-        &&& valid_heap(a.heap, a.store)
-        &&& a.local.live(a.store) && !a.local.live(store)
-        &&& a.local.binding(a.store) == b && a.local.read(a.heap) == v
-        &&& forall |c: Cell| c.live(store) ==> c != a.local && c.live(a.store)
-            && #[trigger] c.binding(a.store) == c.binding(store) && c.read(a.heap) == c.read(heap)
+        let e = Action::Enter(bs, pc).effect(outer, s.heap, v, s.issued, s.store);
+        let t = commit(s, e);
+        let locals = fresh(s.store.len(), bs.len());
+        &&& t.ready[0].call == (Closure { pc, env: locals + outer })
+        &&& t.store =~= s.store + bs
+        &&& forall |i: int| 0 <= i < bs.len() ==> {
+            let c = #[trigger] locals[i];
+            &&& c.identity == s.store.len() + i
+            &&& c.binding(t.store) == bs[i]
+            &&& Data::Atom(c.read(t.heap)) == v.lookup(i as nat)
+        }
+        &&& forall |c: Cell| c.live(s.store) ==> #[trigger] c.read(t.heap) == c.read(s.heap)
     })
 {
-    extend(store, heap, b);
-    write(store.push(b), heap, fresh(store), v);
+    let e = enter(s.store, bs, outer, v, pc);
+    let t = commit(s, e);
+    assert(t.store =~= s.store + bs);
+    let locals = fresh(s.store.len(), bs.len());
+    assert forall |i: int| 0 <= i < bs.len() implies
+        e.writes.contains_key(#[trigger] locals[i]) && locals[i].binding(t.store) == bs[i]
+            && v.lookup(i as nat) is Atom by {
+        assert(t.store[s.store.len() + i] == bs[i]);
+    }
 }
+
+pub proof fn sharing(s: State, env: Env, a: Projection, b: Projection, i: int, j: int, x: Atom)
+    requires s.ready.len() > 0, a.scoped(env.len()), b.scoped(env.len()),
+        0 <= i < a.slots.len(), 0 <= j < b.slots.len()
+    ensures ({
+        let left = a.close(env);
+        let right = b.close(env);
+        let write = Action::Store(i as nat, Dest::Local(left.pc));
+        let t = commit(s, write.effect(left.env, s.heap, Data::Atom(x), s.issued, s.store));
+        let c = right.env[j];
+        &&& left.env[i] == env[a.slots[i] as int] && c == env[b.slots[j] as int]
+        &&& c.read(t.heap) == if left.env[i] == c { x } else { c.read(s.heap) }
+    })
+{}
 
 pub proof fn transitive(a: Store, b: Store, c: Store)
     requires extends(a, b), extends(b, c)
@@ -78,7 +78,13 @@ pub proof fn retain(f: Closure, arg: crate::structure::Shape, ctx: Context, next
     requires extends(ctx.store, next), f.accepts(ctx, arg)
     ensures f.accepts(ctx.at(next), arg)
 {
-    assert(next[f.cell.identity as int] == ctx.store[f.cell.identity as int]);
+    assert forall |i: int| 0 <= i < f.env.len() implies {
+        let c = #[trigger] f.env[i];
+        c.live(next) && c.binding(next) == ctx.code[f.pc as int].captures[i]
+    } by {
+        let k = f.env[i].identity as int;
+        assert(next[k] == ctx.store[k]);
+    }
 }
 
 pub proof fn retain_wait(w: Wait, ctx: Context, next: Store)

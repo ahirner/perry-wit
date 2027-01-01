@@ -5,10 +5,10 @@ verus! {
 
 spec fn microtasks() -> Source {
     script(seq![
-        block(literal(big(1)), Action::Store(Dest::Local(1))),
+        block(literal(big(1)), Action::Store(0, Dest::Local(1))),
         block(literal(big(0)), Action::Queue(Dest::Local(3), Dest::Local(2))),
         block(literal(big(1)), Action::Await(Dest::Local(4))),
-        block(literal(big(4294967296)), Action::Store(Dest::Local(5))),
+        block(literal(big(4294967296)), Action::Store(0, Dest::Local(5))),
         block(get(1), Action::Return),
         block(literal(Atom::Null), Action::Return),
     ], seq![at(0)])
@@ -28,26 +28,25 @@ proof fn bounded(xs: History)
     let h = p.header;
     let ctx = h.signatures;
     entry(p);
-    names_become_slots(h.initial, Map::empty());
+    names_become_slots(h.initial, Heap::empty());
     assert forall |k: int| 0 <= k < p.code.len() implies #[trigger] typed_block(p, k) by {
         let b = p.code[k];
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
         assert(b.operand.typed(ctx.code[k].frame()));
         assert forall |j: Job, heap: Heap, id: nat, live: Store|
             j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
-            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id, live),
+            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live),
                 ctx.at(live), 1) by {}
     }
     assert forall |j: Job, heap: Heap, id: nat, live: Store|
         extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live)
-        implies (#[trigger] source_effect(p, j, heap, id, live).write matches Some(w)
-            ==> w.place.address(live) == cell() ==> range().gamma().contains(atom(w.value))) by {
+        && #[trigger] source_effect(p, j, heap, id, live).writes.contains_key(cell())
+        implies range().gamma().contains(atom(source_effect(p, j, heap, id, live).writes[cell()])) by {
         let k = j.call.pc;
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
-        if let Some(w) = source_effect(p, j, heap, id, live).write {
-            assert(w.value == big(1) || w.value == big(4294967296));
-            Interval::singleton(1).sound(Interval::singleton(4294967296), 256, w.value, big(1));
-        }
+        let value = source_effect(p, j, heap, id, live).writes[cell()];
+        assert(value == big(1) || value == big(4294967296));
+        Interval::singleton(1).sound(Interval::singleton(4294967296), 256, value, big(1));
     }
     range().writes(p, cell());
     reachable(p, range().covers(cell()), xs);
@@ -99,6 +98,7 @@ proof fn cannot_resume_inline()
     last_step(h, r, Seq::empty(), x, (Event::Silent, s));
     assert(s.ready[0] == h.initial);
     assert(r(s, x).unwrap().1.ready =~= t.ready);
+    assert(r(s, x).unwrap().1.heap =~= t.heap);
     last_step(h, r, seq![x], x, (Event::Silent, t));
     assert(t.ready[0].call == at(1));
     assert(r(t, x).unwrap().1.ready =~= u.ready);

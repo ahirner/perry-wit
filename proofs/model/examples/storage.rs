@@ -6,9 +6,9 @@ verus! {
 
 spec fn saved(mask: bool) -> Source {
     script(seq![
-        block(literal(big(4294967296)), Action::Store(Dest::Local(1))),
+        block(literal(big(4294967296)), Action::Store(0, Dest::Local(1))),
         block(literal(Atom::Null), Action::Return),
-        if mask { block(literal(big(0)), Action::Compute(Arithmetic::LowByte, Dest::Local(3), None)) }
+        if mask { block(literal(big(0)), Action::Compute(0, Arithmetic::LowByte, Dest::Local(3), None)) }
         else { block(get(1), Action::Transfer(Dest::Local(3))) },
         block(get(0), Action::Return),
     ], seq![at(2)])
@@ -22,13 +22,13 @@ proof fn saved_typed(mask: bool)
     entry(p);
     assert(p.header.exports[0] == at(2));
     assert forall |i: int| 0 <= i < p.code.len() implies #[trigger] typed_block(p, i) by {
-        names_become_slots(p.header.initial, Map::empty());
+        names_become_slots(p.header.initial, Heap::empty());
         let b = p.code[i];
         assert(i == 0 || i == 1 || i == 2 || i == 3);
         assert(b.operand.typed(ctx.code[i].frame()));
         assert forall |j: Job, h: Heap, id: nat, live: Store|
             j.call.pc == i && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
-            links(#[trigger] b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), id, live),
+            links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
                 ctx.at(live), 1) by {
             names_become_slots(j, h);
             assert(j.arg.shape() == Shape::Atom);
@@ -63,7 +63,7 @@ proof fn masked_step(a: State, b: State, x: Input)
     if x is Run {
         let j = a.ready[0];
         let i = j.call.pc;
-        let c = j.call.cell;
+        let c = j.call.env[0];
         assert(j.valid(ctx.at(a.store)));
         block_lowering(p, j, b.heap, b.issued, b.store);
         block_lowering(p, j, a.heap, a.issued, a.store);
@@ -75,13 +75,14 @@ proof fn masked_step(a: State, b: State, x: Input)
         assert(i == 0 || i == 1 || i == 2 || i == 3);
         assert(e == source_effect(p, j, b.heap, b.issued, b.store));
         let out = if i == 0 {
-            Effect { write: Some(Write { place: Place::Existing(c), value: big(0) }), ..e }
+            Effect { writes: Heap::empty().insert(c, big(0)), ..e }
         } else { e };
         assert(narrow()[0] == (Carrier::I32 { signed: false, family: Family::BigInt }));
         if i == 0 {
-            assert(e.write == Some(Write { place: Place::Existing(c), value: big(4294967296) }));
+            assert(e.writes == Heap::empty().insert(c, big(4294967296)));
             assert(narrow()[0].encode(big(4294967296)).unwrap().decode() == big(0));
         }
+        assert(pack(a.store, narrow(), e).unwrap().writes =~= out.writes);
         assert(pack(a.store, narrow(), e) == Some(out));
         dispatch_order(b, out);
         preserves(b, out, ctx, 1);
@@ -169,6 +170,7 @@ proof fn first_write(machine: bool)
     let t = r(s, Input::Run).unwrap().1;
     let u = stored(expected(machine), seq![at(1).bind(atom(big(4294967296)))]);
     assert(t.ready =~= u.ready);
+    assert(t.heap =~= u.heap);
 }
 
 proof fn first_call(machine: bool)
@@ -184,6 +186,7 @@ proof fn first_call(machine: bool)
     assert(s.ready[0].call == at(1));
     let t = stored(expected(machine), Seq::empty());
     assert(r(s, x).unwrap().1.ready =~= t.ready);
+    assert(r(s, x).unwrap().1.heap =~= t.heap);
     assert(r(s, x) == Some((Event::Return(atom(Atom::Null)), t)));
     assert(h.exports[0] == at(2));
     assert(t.pending.dom().is_empty());

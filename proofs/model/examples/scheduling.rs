@@ -34,7 +34,7 @@ spec fn watch() -> Reaction { Reaction { fulfilled: at(4), rejected: at(5) } }
 
 spec fn delayed() -> Source {
     script(seq![
-        block(literal(big(1)), Action::Store(Dest::Local(1))),
+        block(literal(big(1)), Action::Store(0, Dest::Local(1))),
         block(get(0), Action::Request(seq![watch()], Some(Dest::Local(2)))),
         block(spread_write(), Action::ThroughAlias(Dest::Local(3))),
         block(literal(Atom::Null), Action::Return),
@@ -53,11 +53,10 @@ proof fn delayed_typed()
     assert(p.header.exports[1] == at(4));
     assert(seq![watch()][0] == watch());
     assert(prepared(seq![watch()], ctx));
-    spread_target(p.header.initial.frame(Map::empty()));
-    assert(p.header.initial.frame(Map::empty()).shape() == ctx.code[2].frame()) by {
-        reveal_with_fuel(Value::<_>::shape, 3);
-    }
-    names_become_slots(p.header.initial, Map::empty());
+    spread_target(p.header.initial.frame(Heap::empty()));
+    tuple_shape(p.header.initial.captures(Heap::empty()), 1);
+    assert(p.header.initial.frame(Heap::empty()).shape() == ctx.code[2].frame());
+    names_become_slots(p.header.initial, Heap::empty());
     reveal_with_fuel(Term::<_>::typed, 2);
     assert forall |k: int| 0 <= k < p.code.len() implies #[trigger] typed_block(p, k) by {
         let b = p.code[k];
@@ -65,7 +64,7 @@ proof fn delayed_typed()
         assert(b.operand.typed(ctx.code[k].frame()));
         assert forall |j: Job, h: Heap, id: nat, live: Store|
             j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
-            links(#[trigger] b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), id, live),
+            links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
                 ctx.at(live), 1) by {
             spread_target(j.frame(h));
             names_become_slots(j, h);
@@ -88,6 +87,7 @@ proof fn after_request()
     initialized(p.header, r);
     last_step(p.header, r, Seq::empty(), x, (Event::Silent, s));
     assert(r(s, x).unwrap().1.ready =~= t.ready);
+    assert(r(s, x).unwrap().1.heap =~= t.heap);
     last_step(p.header, r, seq![x], x, (Event::Silent, t));
     assert(t.ready[0] == at(1).bind(atom(big(1))));
     names_become_slots(t.ready[0], t.heap);
@@ -120,6 +120,7 @@ proof fn captured_write()
         spread_target(s.ready[0].frame(s.heap));
     }
     assert(r(s, x).unwrap().1.ready =~= t.ready);
+    assert(r(s, x).unwrap().1.heap =~= t.heap);
     assert(r(s, x).unwrap().1.heap =~= t.heap);
     assert(seq![x, x].push(x) == seq![x, x, x]);
     last_step(p.header, r, seq![x, x, x], x, (Event::Silent, t));

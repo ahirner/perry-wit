@@ -8,7 +8,6 @@ use super::numbers::{Integer, Width};
 use vstd::prelude::*;
 
 mod values;
-mod captures;
 mod make_counter;
 mod storage;
 mod scheduling;
@@ -21,7 +20,7 @@ spec fn shared() -> Binding { Binding { region: 0, domain: ISet::full() } }
 spec fn restricted() -> Binding {
     Binding { region: 0, domain: integer(Integer { width: Width::W8, signed: false }) }
 }
-spec fn at(pc: nat) -> Closure { Closure { pc, cell: cell() } }
+spec fn at(pc: nat) -> Closure { Closure { pc, env: seq![cell()] } }
 spec fn atom(x: Atom) -> Data { Data::Atom(x) }
 spec fn literal(x: Atom) -> Term<Atom> { Term::Literal(atom(x)) }
 spec fn get(k: nat) -> Term<Atom> { Term::Get(k, Box::new(Term::Input)) }
@@ -32,7 +31,7 @@ spec fn script(code: Seq<Block<Term<Atom>>>, exports: Seq<Closure>) -> Source {
     Program {
         header: Header {
             signatures: Context {
-                code: Seq::new(code.len(), |_: int| Signature { capture: shared(), arg: Shape::Atom }),
+                code: Seq::new(code.len(), |_: int| Signature { captures: seq![shared()], arg: Shape::Atom }),
                 store: seq![shared(), restricted()],
             },
             host: Host {
@@ -50,7 +49,7 @@ proof fn entry(p: Source)
     requires
         p == script(p.code, p.header.exports), p.code.len() > 0,
         forall |i: int| 0 <= i < p.header.exports.len() ==>
-            (#[trigger] p.header.exports[i]).pc < p.code.len() && p.header.exports[i].cell == cell()
+            (#[trigger] p.header.exports[i]).pc < p.code.len() && p.header.exports[i].env == seq![cell()]
     ensures interface(p.header)
 {
     let h = p.header;
@@ -58,22 +57,28 @@ proof fn entry(p: Source)
     assert(h.signatures.store[1] == restricted());
     assert(completion(h, true, Atom::Null));
     assert forall |i: nat| i < h.exports.len() implies #[trigger] callable_export(h, i) by {
-        assert(h.exports[i as int].cell == cell());
+        assert(h.exports[i as int].env == seq![cell()]);
         assert(argument(h, i, atom(Atom::Null)));
     }
 }
 
 proof fn names_become_slots(j: Job, h: Heap)
-    ensures
-        get(0).eval(j.frame(h)) == j.arg,
-        get(1).eval(j.frame(h)) == atom(j.call.cell.read(h)),
-        j.arg.shape() == Shape::Atom ==> get(0).typed((Signature { capture: shared(), arg: Shape::Atom }).frame()),
-        j.arg.shape() == Shape::Atom ==> get(1).typed((Signature { capture: shared(), arg: Shape::Atom }).frame())
+    ensures ({
+        let shape = Shape::Field(0, Box::new(j.arg.shape()), Box::new(fields(j.call.env.len(), 1)));
+        &&& get(0).eval(j.frame(h)) == j.arg && get(0).typed(shape)
+        &&& forall |k: nat| #![trigger get(k)] 1 <= k <= j.call.env.len() ==> get(k).typed(shape)
+            && get(k).eval(j.frame(h)) == atom(j.call.env[k - 1].read(h))
+    })
 {
+    let xs = j.captures(h);
+    tuple_shape(xs, 1);
     reveal_with_fuel(Term::<_>::eval, 2);
     reveal_with_fuel(Term::<_>::typed, 2);
-    reveal_with_fuel(Value::<_>::lookup, 2);
-    reveal_with_fuel(Shape::member, 2);
+    assert forall |k: nat| 1 <= k <= xs.len() implies
+        #[trigger] get(k).typed(j.frame(h).shape())
+            && get(k).eval(j.frame(h)) == atom(j.call.env[k - 1].read(h)) by {
+        crate::schemes::position(xs, 1, k - 1);
+    }
 }
 
 proof fn last_step(h: Header, run: Machine, xs: History, x: Input, a: Step)
@@ -88,7 +93,7 @@ proof fn last_step(h: Header, run: Machine, xs: History, x: Input, a: Step)
 spec fn stored(x: int, q: Seq<Job>) -> State {
     State {
         store: seq![shared(), restricted()], published: Set::empty(),
-        heap: Map::empty().insert(cell(), big(x)), ready: q, issued: 0, pending: Map::empty(),
+        heap: Heap::empty().insert(cell(), big(x)), ready: q, issued: 0, pending: Map::empty(),
     }
 }
 
@@ -124,7 +129,7 @@ proof fn unbounded_execution(n: nat)
         let b = p.code[0];
         assert forall |j: Job, heap: Heap, id: nat, live: Store|
             j.call.pc == 0 && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
-            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id, live),
+            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live),
                 ctx.at(live), 1) by {
             names_become_slots(j, heap);
         }

@@ -1,7 +1,8 @@
 use super::*;
 use crate::numbers::{Float, Numeric, integral_exact, power_positive, unit};
 use crate::logical::atoms;
-use vstd::prelude::*;
+use crate::schemes::{position, tuple};
+use crate::allocation::{activation, fresh, initializes};
 
 verus! {
 
@@ -11,60 +12,6 @@ spec fn local() -> Binding {
 
 spec fn zero() -> Float { Float::from_integer(0) }
 spec fn one() -> Float { Float::from_integer(1) }
-
-// One static export. Each execution of block 1 binds x, then block 2 returns () => ++x.
-spec fn factory() -> Source {
-    let code = seq![
-        block(literal(Atom::Null), Action::Return),
-        block(literal(number(zero())), Action::Enter(local(), 2)),
-        block(literal(Atom::Null), Action::Publish(3)),
-        block(literal(number(one())), Action::Update(Arithmetic::Add, Dest::Local(4), None)),
-        block(get(0), Action::Return),
-    ];
-    let p = script(code, seq![at(1)]);
-    let outer = Signature { capture: shared(), arg: Shape::Atom };
-    let inner = Signature { capture: local(), arg: Shape::Atom };
-    let signatures = Context { store: seq![shared()], code: seq![outer, outer, inner, inner, inner] };
-    Program { header: Header { signatures, ..p.header }, ..p }
-}
-
-proof fn typed_factory()
-    ensures typed(factory())
-{
-    let p = factory();
-    let h = p.header;
-    let ctx = h.signatures;
-    assert(h.exports[0] == at(1));
-    assert(ctx.store[0] == shared());
-    assert(argument(h, 0, atom(Atom::Null)));
-    assert(callable_export(h, 0));
-    assert(completion(h, true, Atom::Null));
-    reveal_with_fuel(Term::<_>::typed, 2);
-    assert forall |k: int| 0 <= k < p.code.len() implies #[trigger] typed_block(p, k) by {
-        let b = p.code[k];
-        assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4);
-        assert(b.operand.typed(ctx.code[k].frame()));
-        assert forall |j: Job, heap: Heap, id: nat, live: Store|
-            j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live))
-                && valid_heap(heap, live) implies
-            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id, live),
-                ctx.at(live), 1) by {
-            let c = j.call.cell;
-            if k == 1 {
-                assert(live.push(local())[live.len() as int] == local());
-            }
-            if k == 3 && heap.contains_key(c) {
-                assert(c.binding(live) == local());
-                assert(c.admits(live, heap[c]));
-            }
-            names_become_slots(j, heap);
-        }
-    }
-}
-
-spec fn counter(i: nat) -> Closure {
-    Closure { pc: 3, cell: Cell { identity: i + 1 } }
-}
 
 // At 2^53 the next integer is a tie that rounds back to the even significand.
 spec fn value(n: nat) -> Float {
@@ -86,291 +33,451 @@ proof fn increment_value(n: nat)
     assert(value(n).add(one()) == Float::from_integer(k as int + 1));
 }
 
-spec fn issued(s: State, n: nat) -> bool {
-    &&& status(s) == Status::Idle
-    &&& s.store.len() == n + 1
-    &&& forall |i: nat| #[trigger] s.published.contains(counter(i)) <==> i < n
-    &&& forall |f: Closure| #[trigger] s.published.contains(f) ==>
-        f.pc == 3 && 1 <= f.cell.identity <= n
-    &&& forall |i: nat| i < n ==> #[trigger] counter(i).cell.binding(s.store) == local()
+// Each handle increments its first capture and returns its last capture.
+struct Factory { width: nat, arity: nat, views: Seq<Projection> }
+
+spec fn locals(n: nat) -> Store { Seq::new(n, |_: int| local()) }
+spec fn zeros(n: nat) -> Seq<Data> { Seq::new(n, |_: int| atom(number(zero()))) }
+spec fn outer(pc: nat) -> Closure { Closure { pc, env: Seq::empty() } }
+
+impl Factory {
+    spec fn valid(self) -> bool {
+        &&& self.views.len() > 0 && self.arity > 0 && self.width > 0
+        &&& forall |i: int| 0 <= i < self.views.len() ==> {
+            let v = #[trigger] self.views[i];
+            v.pc == 3 && v.slots.len() == self.arity && v.scoped(self.width)
+        }
+    }
+
+    spec fn program(self) -> Source {
+        let init = tuple(zeros(self.width), 0);
+        let code = seq![
+            block(literal(Atom::Null), Action::Return),
+            block(Term::Literal(init), Action::Enter(locals(self.width), 2)),
+            block(literal(Atom::Null), Action::Publish(self.views)),
+            block(literal(number(one())), Action::Update(0, Arithmetic::Add, Dest::Local(4), None)),
+            block(get(self.arity), Action::Return),
+        ];
+        let p = script(code, seq![outer(1)]);
+        let root = Signature { captures: Seq::empty(), arg: Shape::Atom };
+        let body = Signature { captures: locals(self.width), arg: init.shape() };
+        let call = Signature { captures: locals(self.arity), arg: Shape::Atom };
+        let signatures = Context { store: Seq::empty(), code: seq![root, root, body, call, call] };
+        let initial = outer(0).bind(atom(Atom::Null));
+        Program { header: Header { signatures, initial, ..p.header }, ..p }
+    }
 }
 
-spec fn represents(s: State, counts: Seq<nat>) -> bool {
-    &&& issued(s, counts.len())
-    &&& forall |i: nat| i < counts.len() ==>
-        #[trigger] counter(i).cell.read(s.heap) == number(value(counts[i as int]))
-}
-
-spec fn create(xs: History) -> History {
-    xs.push(Input::Call(0, atom(Atom::Null))).push(Input::Run).push(Input::Run)
-}
-
-spec fn increment(xs: History, i: nat) -> History {
-    xs.push(Input::Invoke(counter(i))).push(Input::Run).push(Input::Run)
-}
-
-proof fn boot()
-    ensures replay(factory().header, guest(factory()), seq![Input::Run]) matches Some((e, s))
-        && e == Event::Return(atom(Atom::Null)) && represents(s, Seq::empty())
-{
-    let p = factory();
-    let s = initial(p.header);
-    initialized(p.header, guest(p));
-    last_step(p.header, guest(p), Seq::empty(), Input::Run, (Event::Silent, s));
-    assert(s.ready[0].call == at(0));
-    let t = source(p, s, Input::Run).1;
-    assert(t.ready.len() == 0 && t.pending.dom().is_empty());
-}
-
-proof fn create_step(xs: History, prev: Event, s: State, counts: Seq<nat>)
-    requires replay(factory().header, guest(factory()), xs) == Some((prev, s)), represents(s, counts)
+proof fn initializers(n: nat)
     ensures
-        !legal(factory().header, s, Input::Invoke(counter(counts.len()))),
-        replay(factory().header, guest(factory()), create(xs)) matches Some((e, t))
-            && e == Event::Publish(counter(counts.len())) && represents(t, counts.push(0))
+        initializes(tuple(zeros(n), 0), n),
+        forall |i: nat| i < n ==> #[trigger] tuple(zeros(n), 0).lookup(i) == atom(number(zero()))
 {
-    let p = factory();
+    assert forall |i: nat| i < n implies #[trigger] tuple(zeros(n), 0).lookup(i) == atom(number(zero())) by {
+        position(zeros(n), 0, i as int);
+    }
+}
+
+proof fn typed_factory(d: Factory)
+    requires d.valid()
+    ensures typed(d.program())
+{
+    let p = d.program();
     let h = p.header;
-    let run = guest(p);
+    let ctx = h.signatures;
+    assert(h.exports[0] == outer(1));
+    assert(argument(h, 0, atom(Atom::Null)));
+    assert(callable_export(h, 0));
+    assert(completion(h, true, Atom::Null));
+    initializers(d.width);
+    tuple_shape(zeros(d.arity), 1);
+    position(zeros(d.arity), 1, d.arity - 1);
+    reveal_with_fuel(Term::<_>::typed, 2);
+    reveal_with_fuel(Shape::member, 2);
+    assert forall |k: int| 0 <= k < p.code.len() implies #[trigger] typed_block(p, k) by {
+        let b = p.code[k];
+        assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4);
+        assert(b.operand.typed(ctx.code[k].frame()));
+        assert forall |j: Job, heap: Heap, id: nat, live: Store|
+            j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live))
+                && valid_heap(heap, live) implies
+            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live),
+                ctx.at(live), 1) by {
+            let env = j.call.env;
+            let e = b.action.effect(env, heap, b.operand.eval(j.frame(heap)), id, live);
+            if k == 1 {
+                let next = e.after(live);
+                let f = e.now.unwrap().call;
+                assert forall |i: int| 0 <= i < d.width implies {
+                    let c = #[trigger] f.env[i];
+                    c.live(next) && c.binding(next) == local()
+                } by {
+                    assert(f.env[i].identity == live.len() + i);
+                    assert(next[live.len() + i] == locals(d.width)[i]);
+                }
+                assert(e.now.unwrap().valid(ctx.at(next)));
+                assert forall |c: Cell| #[trigger] e.writes.contains_key(c) implies
+                    c.admits(next, e.writes[c]) && c.binding(next).region < 1 by {
+                    let i = (c.identity - live.len()) as nat;
+                    assert(next[c.identity as int] == locals(d.width)[i as int]);
+                    assert(tuple(zeros(d.width), 0).lookup(i) == atom(number(zero())));
+                }
+            } else if k == 2 {
+                let fs = e.event->Publish_0;
+                assert forall |i: int| 0 <= i < fs.len() implies #[trigger] fs[i].accepts(ctx.at(live), Shape::Atom) by {
+                    let v = d.views[i];
+                    assert(fs[i] == v.close(env));
+                    assert forall |r: int| 0 <= r < d.arity implies {
+                        let c = #[trigger] fs[i].env[r];
+                        c.live(live) && c.binding(live) == local()
+                    } by {
+                        assert(v.slots[r] < d.width);
+                        assert(fs[i].env[r] == env[v.slots[r] as int]);
+                    }
+                }
+            } else if k == 3 {
+                let c = env[0];
+                assert(c.binding(live) == local());
+                if heap.contains_key(c) { assert(c.admits(live, heap[c])); }
+            }
+        }
+    }
+}
+
+// The reference machine numbers activations in creation order.
+enum Command { Make, Call(nat, nat) }
+
+struct Trace {
+    made: nat,
+    counts: Seq<nat>,
+    inputs: History,
+    answer: Event,
+    allowed: bool,
+}
+
+impl Factory {
+    spec fn offset(self, a: nat) -> nat { a * self.width }
+
+    spec fn slot(self, a: nat, i: nat, k: int) -> nat {
+        self.offset(a) + self.views[i as int].slots[k]
+    }
+
+    spec fn handles(self, a: nat) -> Seq<Closure> {
+        Seq::new(self.views.len(), |i: int| Closure {
+            pc: 3, env: Seq::new(self.arity, |k: int| Cell { identity: self.slot(a, i as nat, k) }),
+        })
+    }
+
+    spec fn trace(self, cmds: Seq<Command>) -> Trace
+        decreases cmds.len()
+    {
+        if cmds.len() == 0 {
+            Trace { made: 0, counts: Seq::empty(), allowed: true, inputs: seq![Input::Run],
+                answer: Event::Return(atom(Atom::Null)) }
+        } else {
+            let t = self.trace(cmds.drop_last());
+            match cmds.last() {
+                Command::Make => Trace {
+                    made: t.made + 1, counts: t.counts + Seq::new(self.width, |_: int| 0nat),
+                    answer: Event::Publish(self.handles(t.made)),
+                    inputs: t.inputs.push(Input::Call(0, atom(Atom::Null))).push(Input::Run).push(Input::Run),
+                    ..t
+                },
+                Command::Call(a, i) if a >= t.made || i >= self.views.len() => Trace { allowed: false, ..t },
+                Command::Call(a, i) => {
+                    let write = self.slot(a, i, 0) as int;
+                    let read = self.slot(a, i, self.arity - 1) as int;
+                    let counts = t.counts.update(write, t.counts[write] + 1);
+                    Trace {
+                        counts, answer: Event::Return(atom(number(value(counts[read])))),
+                        inputs: t.inputs.push(Input::Invoke(self.handles(a)[i as int]))
+                            .push(Input::Run).push(Input::Run), ..t
+                    }
+                },
+            }
+        }
+    }
+
+    spec fn models(self, cmds: Seq<Command>) -> bool {
+        let t = self.trace(cmds);
+        let p = self.program();
+        replay(p.header, guest(p), t.inputs) matches Some((e, s)) && e == t.answer && self.represents(s, t)
+    }
+
+    spec fn issued(self, s: State, n: nat) -> bool {
+        &&& status(s) == Status::Idle
+        &&& s.store.len() == self.offset(n)
+        &&& forall |f: Closure| #[trigger] s.published.contains(f) <==>
+            exists |a: nat| a < n && #[trigger] self.handles(a).contains(f)
+    }
+
+    spec fn represents(self, s: State, t: Trace) -> bool {
+        &&& self.issued(s, t.made)
+        &&& t.counts.len() == s.store.len()
+        &&& forall |k: nat| k < t.counts.len() ==>
+            #[trigger] (Cell { identity: k }).read(s.heap) == number(value(t.counts[k as int]))
+    }
+
+    proof fn bounds(self, a: nat, i: nat, k: int)
+        requires self.valid(), i < self.views.len(), 0 <= k < self.arity
+        ensures
+            self.handles(a)[i as int].env[k].identity == self.slot(a, i, k),
+            self.offset(a) <= self.slot(a, i, k) < self.offset(a + 1)
+    {
+        assert(self.views[i as int].slots[k] < self.width);
+        assert(self.offset(a + 1) == self.offset(a) + self.width) by(nonlinear_arith);
+    }
+}
+
+proof fn create(d: Factory, cmds: Seq<Command>)
+    requires d.valid(), cmds.len() > 0, cmds.last() == Command::Make,
+        d.models(cmds.drop_last())
+    ensures d.models(cmds)
+{
+    let t = d.trace(cmds.drop_last());
+    let p = d.program();
+    let h = p.header;
+    let r = guest(p);
     let call = Input::Call(0, atom(Atom::Null));
-    let next = counter(counts.len());
-    assert(!s.published.contains(next));
-    assert(h.exports[0] == at(1));
-    assert(h.signatures.store[0] == shared());
-    last_step(h, run, xs, call, (prev, s));
+    let xs = t.inputs;
+    let s = replay(h, r, xs).unwrap().1;
+    let n = t.made;
+    let fs = d.handles(n);
+    initializers(d.width);
+    assert(h.exports[0] == outer(1));
+    last_step(h, r, xs, call, (t.answer, s));
     let a = source(p, s, call);
-    assert(a.1.ready[0].call == at(1));
-    last_step(h, run, xs.push(call), Input::Run, a);
+    assert(a.1.ready[0].call == outer(1));
+    last_step(h, r, xs.push(call), Input::Run, a);
     let b = source(p, a.1, Input::Run);
-    assert(crate::allocation::fresh(s.store) == next.cell);
-    assert(b.1.ready[0].call == (Closure { pc: 2, cell: next.cell }));
-    last_step(h, run, xs.push(call).push(Input::Run), Input::Run, b);
-    let t = source(p, b.1, Input::Run).1;
-    assert(t.ready.len() == 0 && t.pending.dom().is_empty());
-    assert(t.store == s.store.push(local()));
-    assert(t.published == s.published.insert(next));
-    assert(t.heap == s.heap.insert(next.cell, number(zero())));
-    assert forall |i: nat| #[trigger] t.published.contains(counter(i)) <==> i < counts.len() + 1 by {
-        assert(s.published.contains(counter(i)) == (i < counts.len()));
+    activation(a.1, locals(d.width), Seq::empty(), tuple(zeros(d.width), 0), 2);
+    let f = b.1.ready[0].call;
+    assert(f.pc == 2);
+    last_step(h, r, xs.push(call).push(Input::Run), Input::Run, b);
+    let (e, u) = source(p, b.1, Input::Run);
+    assert(e->Publish_0 =~= fs) by {
+        assert forall |i: int| 0 <= i < fs.len() implies e->Publish_0[i] == #[trigger] fs[i] by {
+            let v = d.views[i];
+            assert(e->Publish_0[i] == v.close(f.env));
+            assert(v.close(f.env).env =~= fs[i].env) by {
+                assert forall |k: int| 0 <= k < d.arity implies v.close(f.env).env[k] == #[trigger] fs[i].env[k] by {
+                    d.bounds(n, i as nat, k);
+                    assert(f.env[v.slots[k] as int].identity == d.offset(n) + v.slots[k]);
+                }
+            }
+        }
     }
-    assert forall |i: nat| i < counts.len() + 1 implies
-        #[trigger] counter(i).cell.binding(t.store) == local() by {
-        if i < counts.len() { assert(counter(i).cell.binding(s.store) == local()); }
+    assert(u.ready.len() == 0 && u.pending.dom().is_empty());
+    assert(d.offset(n + 1) == d.offset(n) + d.width) by(nonlinear_arith);
+    assert forall |g: Closure| #[trigger] u.published.contains(g) <==>
+        (exists |a: nat| a < n + 1 && #[trigger] d.handles(a).contains(g)) by {
+        assert(u.published.contains(g) == (s.published.contains(g) || fs.contains(g)));
+        if exists |a: nat| a < n + 1 && #[trigger] d.handles(a).contains(g) {
+            let a = choose |a: nat| a < n + 1 && #[trigger] d.handles(a).contains(g);
+            if a < n { assert(s.published.contains(g)); }
+        } else if s.published.contains(g) {
+            let a = choose |a: nat| a < n && #[trigger] d.handles(a).contains(g);
+            assert(false);
+        }
     }
-    assert forall |i: nat| i < counts.push(0).len() implies
-        #[trigger] counter(i).cell.read(t.heap) == number(value(counts.push(0)[i as int])) by {
-        if i < counts.len() {
-            assert(counter(i).cell.read(s.heap) == number(value(counts[i as int])));
+    let counts = d.trace(cmds).counts;
+    assert(counts == t.counts + Seq::new(d.width, |_: int| 0nat));
+    assert(u.heap == b.1.heap);
+    assert forall |k: nat| k < counts.len() implies
+        #[trigger] (Cell { identity: k }).read(u.heap) == number(value(counts[k as int])) by {
+        let c = Cell { identity: k };
+        if k < t.counts.len() {
+            assert(c.read(s.heap) == number(value(t.counts[k as int])));
+        } else {
+            let i = k - t.counts.len();
+            assert(c == fresh(s.store.len(), d.width)[i]);
+            assert(tuple(zeros(d.width), 0).lookup(i as nat) == atom(number(zero())));
         }
     }
 }
 
-proof fn increment_step(xs: History, prev: Event, s: State, counts: Seq<nat>, i: nat)
-    requires replay(factory().header, guest(factory()), xs) == Some((prev, s)),
-        represents(s, counts), i < counts.len()
-    ensures ({
-        let n = counts[i as int] + 1;
-        replay(factory().header, guest(factory()), increment(xs, i)) matches Some((e, t))
-            && e == Event::Return(atom(number(value(n)))) && represents(t, counts.update(i as int, n))
-    })
+proof fn invoke(d: Factory, cmds: Seq<Command>, a: nat, i: nat)
+    requires d.valid(), cmds.len() > 0, cmds.last() == Command::Call(a, i), d.trace(cmds).allowed,
+        d.models(cmds.drop_last())
+    ensures d.models(cmds)
 {
-    let p = factory();
+    let t = d.trace(cmds.drop_last());
+    let p = d.program();
     let h = p.header;
-    let run = guest(p);
-    let c = counter(i);
-    let invoke = Input::Invoke(c);
-    let n = counts[i as int];
-    assert(s.published.contains(c));
-    assert(c.cell.read(s.heap) == number(value(n)));
-    last_step(h, run, xs, invoke, (prev, s));
-    let a = source(p, s, invoke);
-    assert(a.1.ready[0].call == c);
-    last_step(h, run, xs.push(invoke), Input::Run, a);
-    let b = source(p, a.1, Input::Run);
+    let r = guest(p);
+    let f = d.handles(a)[i as int];
+    let call = Input::Invoke(f);
+    let xs = t.inputs;
+    let s = replay(h, r, xs).unwrap().1;
+    d.bounds(a, i, 0);
+    d.bounds(a, i, d.arity - 1);
+    assert(d.offset(a + 1) <= d.offset(t.made)) by(nonlinear_arith)
+        requires a < t.made;
+    let c = f.env[0];
+    let n = t.counts[c.identity as int];
+    assert(d.handles(a).contains(f));
+    assert(s.published.contains(f));
+    assert(c.read(s.heap) == number(value(n)));
+    last_step(h, r, xs, call, (t.answer, s));
+    let entry = source(p, s, call);
+    assert(entry.1.ready[0].call == f);
+    last_step(h, r, xs.push(call), Input::Run, entry);
+    let b = source(p, entry.1, Input::Run);
     increment_value(n);
-    assert(b.1.ready[0].call.pc == 4);
-    assert(b.1.ready[0].arg == atom(number(value(n + 1))));
-    last_step(h, run, xs.push(invoke).push(Input::Run), Input::Run, b);
-    names_become_slots(b.1.ready[0], b.1.heap);
-    let t = source(p, b.1, Input::Run).1;
-    assert(t.ready.len() == 0 && t.pending.dom().is_empty());
-    assert(t.heap == s.heap.insert(c.cell, number(value(n + 1))));
-    let next = counts.update(i as int, n + 1);
-    assert forall |k: nat| k < next.len() implies
-        #[trigger] counter(k).cell.read(t.heap) == number(value(next[k as int])) by {
-        if k != i { assert(counter(k).cell.read(s.heap) == number(value(counts[k as int]))); }
+    let j = b.1.ready[0];
+    assert(j.call.pc == 4 && j.call.env == f.env);
+    last_step(h, r, xs.push(call).push(Input::Run), Input::Run, b);
+    let (e, u) = source(p, b.1, Input::Run);
+    assert(u.ready.len() == 0 && u.pending.dom().is_empty());
+    let counts = d.trace(cmds).counts;
+    assert(counts == t.counts.update(c.identity as int, n + 1));
+    assert(u.heap == b.1.heap);
+    assert(u.heap =~= s.heap.insert(c, number(value(n + 1)))) by {
+        let e = source_effect(p, entry.1.ready[0], s.heap, s.issued, s.store);
+        assert(e.writes == Heap::empty().insert(c, number(value(n + 1))));
+        assert(e.writes.contains_key(c));
     }
+    assert forall |k: nat| k < counts.len() implies
+        #[trigger] (Cell { identity: k }).read(u.heap) == number(value(counts[k as int])) by {
+        if k != c.identity {
+            assert((Cell { identity: k }).read(s.heap) == number(value(t.counts[k as int])));
+        }
+    }
+    let last = f.env[d.arity - 1];
+    names_become_slots(j, b.1.heap);
+    assert(get(d.arity).eval(j.frame(b.1.heap)) == atom(last.read(u.heap)));
+    assert(last.read(u.heap) == number(value(counts[last.identity as int])));
 }
 
-// The reference trace names a closure by its order of creation.
-enum Command { Make, Next(nat) }
-
-spec fn counts(cmds: Seq<Command>) -> Seq<nat>
+proof fn source_model(d: Factory, cmds: Seq<Command>)
+    requires d.valid(), d.trace(cmds).allowed
+    ensures d.models(cmds)
     decreases cmds.len()
 {
-    if cmds.len() == 0 { Seq::empty() }
-    else {
-        let ns = counts(cmds.drop_last());
+    let p = d.program();
+    if cmds.len() == 0 {
+        let s = initial(p.header);
+        initialized(p.header, guest(p));
+        last_step(p.header, guest(p), Seq::empty(), Input::Run, (Event::Silent, s));
+        assert(s.ready[0].call == outer(0));
+        let t = source(p, s, Input::Run).1;
+        assert(t.ready.len() == 0 && t.pending.dom().is_empty());
+    } else {
+        source_model(d, cmds.drop_last());
         match cmds.last() {
-            Command::Make => ns.push(0),
-            Command::Next(i) => ns.update(i as int, ns[i as int] + 1),
+            Command::Make => create(d, cmds),
+            Command::Call(a, i) => invoke(d, cmds, a, i),
         }
     }
 }
 
-spec fn allowed(cmds: Seq<Command>) -> bool
-    decreases cmds.len()
-{
-    cmds.len() == 0 || (allowed(cmds.drop_last()) && match cmds.last() {
-        Command::Make => true,
-        Command::Next(i) => i < counts(cmds.drop_last()).len(),
-    })
+spec fn result(d: Factory, cmds: Seq<Command>) -> Option<Step> {
+    let p = d.program();
+    replay(p.header, compiled(lower(p), layout(p)), d.trace(cmds).inputs)
 }
 
-spec fn inputs(cmds: Seq<Command>) -> History
-    decreases cmds.len()
-{
-    if cmds.len() == 0 { seq![Input::Run] }
-    else {
-        let xs = inputs(cmds.drop_last());
-        match cmds.last() {
-            Command::Make => create(xs),
-            Command::Next(i) => increment(xs, i),
-        }
-    }
-}
-
-spec fn answer(cmds: Seq<Command>) -> Event {
-    if cmds.len() == 0 { Event::Return(atom(Atom::Null)) }
-    else {
-        let ns = counts(cmds.drop_last());
-        match cmds.last() {
-            Command::Make => Event::Publish(counter(ns.len())),
-            Command::Next(i) => Event::Return(atom(number(value(ns[i as int] + 1)))),
-        }
-    }
-}
-
-proof fn source_model(cmds: Seq<Command>)
-    requires allowed(cmds)
-    ensures replay(factory().header, guest(factory()), inputs(cmds)) matches Some((e, s))
-        && e == answer(cmds) && represents(s, counts(cmds))
-    decreases cmds.len()
-{
-    if cmds.len() == 0 { boot(); }
-    else {
-        let pre = cmds.drop_last();
-        source_model(pre);
-        let xs = inputs(pre);
-        let prev = replay(factory().header, guest(factory()), xs).unwrap();
-        match cmds.last() {
-            Command::Make => create_step(xs, prev.0, prev.1, counts(pre)),
-            Command::Next(i) => increment_step(xs, prev.0, prev.1, counts(pre), i),
-        }
-    }
-}
-
-spec fn result(cmds: Seq<Command>) -> Option<Step> {
-    let p = factory();
-    replay(p.header, compiled(lower(p), layout(p)), inputs(cmds))
-}
-
-proof fn make_counter(cmds: Seq<Command>)
-    requires allowed(cmds)
+proof fn make_counter(d: Factory, cmds: Seq<Command>)
+    requires d.valid(), d.trace(cmds).allowed
     ensures
-        typed(factory()),
-        layout(factory()).len() == 1,
-        result(cmds) matches Some((e, s)) && e == answer(cmds) && issued(s, counts(cmds).len()),
-        forall |i: nat| #[trigger] legal(factory().header, result(cmds).unwrap().1,
-            Input::Invoke(counter(i))) <==> i < counts(cmds).len()
+        typed(d.program()), layout(d.program()).len() == 1,
+        result(d, cmds) matches Some((e, s)) && e == d.trace(cmds).answer && d.issued(s, d.trace(cmds).made),
+        forall |f: Closure| #[trigger] legal(d.program().header, result(d, cmds).unwrap().1, Input::Invoke(f))
+            <==> (exists |a: nat| a < d.trace(cmds).made && #[trigger] d.handles(a).contains(f))
 {
-    let p = factory();
-    typed_factory();
-    source_model(cmds);
+    let p = d.program();
+    typed_factory(d);
+    source_model(d, cmds);
     module(p);
-    assert(agrees(p, layout(p), inputs(cmds)));
-    let t = result(cmds).unwrap().1;
-    assert(issued(t, counts(cmds).len()));
-    assert forall |i: nat| #[trigger] legal(p.header, t, Input::Invoke(counter(i)))
-        <==> i < counts(cmds).len() by {
-        assert(t.published.contains(counter(i)) == (i < counts(cmds).len()));
-    }
+    assert(agrees(p, layout(p), d.trace(cmds).inputs));
+    assert(d.issued(result(d, cmds).unwrap().1, d.trace(cmds).made));
 }
 
 spec fn factories(n: nat) -> Seq<Command> { Seq::new(n, |_: int| Command::Make) }
 
-proof fn creations(n: nat)
-    ensures
-        allowed(factories(n)),
-        counts(factories(n)) == Seq::new(n, |_: int| 0nat)
+proof fn arbitrary_activations(d: Factory, n: nat)
+    requires d.valid()
+    ensures ({
+        let t = d.trace(factories(n));
+        &&& t.allowed && t.made == n
+        &&& t.counts == Seq::new(d.offset(n), |_: int| 0nat)
+        &&& result(d, factories(n)) matches Some((_, s)) && d.issued(s, n)
+        &&& forall |a: nat, i: nat| a < n && i < d.views.len() ==>
+            #[trigger] legal(d.program().header, result(d, factories(n)).unwrap().1,
+                Input::Invoke(d.handles(a)[i as int]))
+    })
     decreases n
 {
     let cmds = factories(n);
     if n > 0 {
-        creations((n - 1) as nat);
-        assert(cmds.last() == Command::Make);
-        assert(cmds.drop_last() =~= factories((n - 1) as nat));
+        let m = (n - 1) as nat;
+        arbitrary_activations(d, m);
+        assert(cmds.last() == Command::Make && cmds.drop_last() =~= factories(m));
+        assert(d.offset(n) == d.offset(m) + d.width) by(nonlinear_arith) requires n == m + 1;
     }
-    assert(counts(cmds) =~= Seq::new(n, |_: int| 0nat));
-}
-
-proof fn arbitrary_activations(n: nat)
-    ensures ({
-        let cmds = factories(n);
-        &&& result(cmds) matches Some((_, s)) && issued(s, n)
-        &&& n > 0 ==> result(cmds).unwrap().0 == Event::Publish(counter((n - 1) as nat))
-        &&& forall |i: nat, j: nat| 0 <= i < j < n ==>
-            #[trigger] counter(i).cell != #[trigger] counter(j).cell
-        &&& forall |i: nat| i < n ==>
-            (#[trigger] result(cmds.push(Command::Next(i))) matches Some((e, _))
-                && e == Event::Return(atom(number(one()))))
-    })
-{
-    let cmds = factories(n);
-    creations(n);
-    make_counter(cmds);
-    if n > 0 {
-        assert(cmds.last() == Command::Make);
-        assert(cmds.drop_last() =~= factories((n - 1) as nat));
-        creations((n - 1) as nat);
-    }
-    assert forall |i: nat| i < n implies
-        (#[trigger] result(cmds.push(Command::Next(i))) matches Some((e, _))
-            && e == Event::Return(atom(number(one())))) by {
-        let more = cmds.push(Command::Next(i));
-        assert(more.drop_last() =~= cmds);
-        assert(more.last() == Command::Next(i));
-        assert(counts(cmds)[i as int] == 0);
-        make_counter(more);
+    assert(d.trace(cmds).counts =~= Seq::new(d.offset(n), |_: int| 0nat));
+    make_counter(d, cmds);
+    assert forall |a: nat, i: nat| a < n && i < d.views.len() implies
+        #[trigger] legal(d.program().header, result(d, cmds).unwrap().1,
+            Input::Invoke(d.handles(a)[i as int])) by {
+        assert(d.handles(a).contains(d.handles(a)[i as int]));
     }
 }
 
-proof fn two_counters()
+proof fn disjoint(d: Factory, a: nat, b: nat, i: nat, j: nat, k: int, r: int)
+    requires d.valid(), a < b, i < d.views.len(), j < d.views.len(), 0 <= k < d.arity, 0 <= r < d.arity
+    ensures d.handles(a)[i as int].env[k] != d.handles(b)[j as int].env[r]
+{
+    d.bounds(a, i, k);
+    d.bounds(b, j, r);
+    assert(d.offset(a + 1) <= d.offset(b)) by(nonlinear_arith) requires a < b;
+}
+
+spec fn neighbors(width: nat) -> Factory {
+    Factory { width, arity: if width == 1 { 1 } else { 2 },
+        views: Seq::new(width, |i: int| Projection {
+            pc: 3, slots: if width == 1 { seq![0nat] }
+                else { seq![i as nat, if i + 1 == width { 0nat } else { (i + 1) as nat }] },
+        }),
+    }
+}
+
+spec fn returns(d: Factory, cmds: Seq<Command>, n: nat) -> bool {
+    result(d, cmds) matches Some((e, _)) && e == Event::Return(atom(number(value(n))))
+}
+
+proof fn shared_captures(width: nat, n: nat, a: nat)
+    requires a < n, width >= 3
     ensures ({
-        let a = factories(2).push(Command::Next(0));
-        let b = a.push(Command::Next(1));
-        let again = b.push(Command::Next(0));
-        &&& result(a) matches Some((x, _)) && x == Event::Return(atom(number(one())))
-        &&& result(b) matches Some((y, _)) && y == Event::Return(atom(number(one())))
-        &&& result(again) matches Some((z, _)) && z == Event::Return(atom(number(Float::from_integer(2))))
+        let start = factories(n);
+        let x = start.push(Command::Call(a, 0));
+        let y = x.push(Command::Call(a, 1));
+        let again = y.push(Command::Call(a, 0));
+        let z = again.push(Command::Call(a, (width - 1) as nat));
+        let d = neighbors(width);
+        &&& returns(neighbors(1), x, 1)
+        &&& returns(d, x, 0) && returns(d, y, 0)
+        &&& returns(d, again, 1) && returns(d, z, 2)
     })
 {
-    let start = factories(2);
-    let a = start.push(Command::Next(0));
-    let b = a.push(Command::Next(1));
-    let again = b.push(Command::Next(0));
-    creations(2);
-    assert(a.drop_last() =~= start && a.last() == Command::Next(0));
-    assert(b.drop_last() =~= a && b.last() == Command::Next(1));
-    assert(again.drop_last() =~= b && again.last() == Command::Next(0));
-    assert(counts(start)[0] == 0 && counts(start)[1] == 0);
-    reveal_with_fuel(counts, 3);
-    reveal_with_fuel(allowed, 3);
-    make_counter(a);
-    assert(counts(a) =~= seq![1nat, 0nat]);
-    make_counter(b);
-    assert(counts(b) =~= seq![1nat, 1nat]);
-    make_counter(again);
+    let start = factories(n);
+    let x = start.push(Command::Call(a, 0));
+    let y = x.push(Command::Call(a, 1));
+    let again = y.push(Command::Call(a, 0));
+    let z = again.push(Command::Call(a, (width - 1) as nat));
+    assert(x.drop_last() =~= start && x.last() == Command::Call(a, 0));
+    assert(y.drop_last() =~= x && y.last() == Command::Call(a, 1));
+    assert(again.drop_last() =~= y && again.last() == Command::Call(a, 0));
+    assert(z.drop_last() =~= again && z.last() == Command::Call(a, (width - 1) as nat));
+    arbitrary_activations(neighbors(1), n);
+    make_counter(neighbors(1), x);
+    let d = neighbors(width);
+    arbitrary_activations(d, n);
+    assert(d.offset(a) + 2 < d.offset(n)) by(nonlinear_arith) requires a < n, d.width >= 3;
+    assert(d.trace(start).counts[d.offset(a) as int] == 0);
+    make_counter(d, x);
+    make_counter(d, y);
+    make_counter(d, again);
+    make_counter(d, z);
 }
 
 }

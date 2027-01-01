@@ -37,7 +37,7 @@ pub open spec fn valid(s: State, ctx: Context) -> bool {
 
 pub open spec fn initial(h: Header) -> State {
     State {
-        store: h.signatures.store, published: Set::empty(), heap: Map::empty(),
+        store: h.signatures.store, published: Set::empty(), heap: Heap::empty(),
         ready: seq![h.initial], issued: 0, pending: Map::empty(),
     }
 }
@@ -68,13 +68,10 @@ pub open spec fn commit(s: State, e: Effect) -> State {
     State {
         store: e.after(s.store),
         published: match e.event {
-            Event::Publish(f) => s.published.insert(f),
+            Event::Publish(fs) => s.published.union(fs.to_set()),
             _ => s.published,
         },
-        heap: match e.write {
-            Some(w) => s.heap.insert(w.place.address(s.store), w.value),
-            None => s.heap,
-        },
+        heap: if e.writes == Heap::empty() { s.heap } else { s.heap.union_prefer_right(e.writes) },
         ready: enqueue(s.ready, e),
         issued: if e.request is Some { s.issued + 1 } else { s.issued },
         pending: match e.request {
@@ -146,33 +143,28 @@ pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
         valid(commit(s, e), ctx),
         extends(s.store, commit(s, e).store),
         assigned(s.store, n) ==> assigned(commit(s, e).store, n),
-        e.write matches Some(w) ==> w.place.address(s.store).read(commit(s, e).heap) == w.value,
-        forall |c: Cell| (e.write matches Some(w) ==> w.place.address(s.store) != c) ==>
-            #[trigger] c.read(commit(s, e).heap) == c.read(s.heap)
+        forall |c: Cell| #[trigger] c.read(commit(s, e).heap) ==
+            if e.writes.contains_key(c) { e.writes[c] } else { c.read(s.heap) }
 {
     let t = commit(s, e);
     let old = ctx.at(s.store);
     let next = ctx.at(t.store);
-    if let Some(w) = e.write {
-        match w.place {
-            Place::Existing(c) => allocation::write(s.store, s.heap, c, w.value),
-            Place::Fresh(b) => {
-                assert(t.store[s.store.len() as int] == b);
-                assert(b.domain.contains(Data::Atom(w.value)));
-                allocation::activate(s.store, s.heap, b, w.value);
-            },
+    assert(extends(s.store, t.store));
+    assert forall |c: Cell| t.heap.contains_key(c) implies c.admits(t.store, #[trigger] t.heap[c]) by {
+        if !e.writes.contains_key(c) {
+            assert(c.admits(s.store, s.heap[c]));
+            assert(t.store[c.identity as int] == s.store[c.identity as int]);
         }
     }
     assert forall |c: Cell| ctx.store.len() <= c.identity < t.store.len() implies
         #[trigger] t.heap.contains_key(c) by {
         if c.live(s.store) { assert(s.heap.contains_key(c)); }
-        else { assert(c == allocation::fresh(s.store)); }
+        else { assert(e.writes.contains_key(c)); }
     }
-    assert(extends(s.store, t.store));
     if assigned(s.store, n) {
         assert forall |i: int| 0 <= i < t.store.len() implies (#[trigger] t.store[i]).region < n by {
             if i < s.store.len() { assert(s.store[i].region < n); }
-            else { assert(i == s.store.len()); }
+            else { assert(e.writes.contains_key(Cell { identity: i as nat })); }
         }
     }
     allocation::transitive(ctx.store, s.store, t.store);
@@ -188,6 +180,11 @@ pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
     }
     assert forall |f: Closure| #[trigger] t.published.contains(f) implies f.accepts(next, Shape::Atom) by {
         if s.published.contains(f) { allocation::retain(f, Shape::Atom, old, t.store); }
+        else if let Event::Publish(fs) = e.event {
+            assert(fs.contains(f));
+            let i = choose |i: int| 0 <= i < fs.len() && fs[i] == f;
+            assert(fs[i].accepts(next, Shape::Atom));
+        }
     }
     assert forall |id: nat| #[trigger] t.pending.contains_key(id) implies
         id < t.issued && prepared(t.pending[id], next) by {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::logical::{self, Presence, Sequence};
-use crate::numbers::Numeric;
+use crate::numbers::{Float, Numeric, integral_exact};
 
 verus! {
 
@@ -147,6 +147,62 @@ proof fn host_boundary()
     let h = null_argument();
     assert(h.exports[0] == at(0));
     assert(h.signatures.store[0] == shared());
+}
+
+spec fn alias_write(c: Cell, v: Atom) -> Term<Atom> {
+    Term::Field(0, Box::new(literal(Atom::Alias(c))), Box::new(literal(v)))
+}
+
+spec fn byte() -> Cell {
+    Cell { identity: 1 }
+}
+
+spec fn attempt(i: int) -> Source {
+    script(seq![
+        block(alias_write(byte(), number(Float::from_integer(i))), Action::ThroughAlias(Dest::Local(1))),
+        block(get(0), Action::Return),
+    ], seq![at(0)])
+}
+
+proof fn static_rejection(i: int)
+    requires -9007199254740992 < i < 9007199254740992
+    ensures typed(attempt(i)) <==> (0 <= i < 256)
+{
+    let p = attempt(i);
+    let ctx = p.header.signatures;
+    entry(p);
+    let v = number(Float::from_integer(i));
+    integral_exact(i);
+    let e = alias_write(byte(), v);
+    reveal_with_fuel(Term::<_>::eval, 2);
+    reveal_with_fuel(Term::<_>::typed, 2);
+    assert(byte().admits(ctx.store, v) == (0 <= i < 256));
+    assert(ctx.store[1] == restricted());
+    if i < 0 || i >= 256 {
+        let j = p.header.initial;
+        let h = Heap::empty();
+        assert(valid_heap(h, ctx.store));
+        assert(j.valid(ctx));
+        let b = p.code[0];
+        let out = b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), 0, ctx.store);
+        assert(out.writes.contains_key(byte()) && out.writes[byte()] == v);
+        assert(!links(out, ctx, 1));
+        assert(!typed_block(p, 0));
+    } else {
+        assert(p.header.exports[0] == at(0));
+        names_become_slots(p.header.initial, Heap::empty());
+        assert forall |k: int| 0 <= k < p.code.len() implies #[trigger] typed_block(p, k) by {
+            let b = p.code[k];
+            if k != 0 { assert(k == 1); }
+            assert(b.operand.typed(ctx.code[k].frame()));
+            assert forall |j: Job, h: Heap, id: nat, live: Store|
+                j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
+                links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
+                    ctx.at(live), 1) by {
+                if k == 0 { assert(b.operand == e); }
+            }
+        }
+    }
 }
 
 }

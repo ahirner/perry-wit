@@ -86,33 +86,19 @@ impl Carrier {
 
 pub open spec fn general(n: nat) -> Layout { Seq::new(n, |_: int| Carrier::General) }
 
-pub open spec fn pack(store: Store, layout: Layout, e: Effect) -> Option<Effect> {
-    match e.write {
-        None => Some(e),
-        Some(w) => {
-            let c = w.place.address(store);
-            let next = e.after(store);
-            let r = c.binding(next).region;
-            if !c.live(next) || r >= layout.len() { None } else {
-                match layout[r as int].encode(w.value) {
-                    None => None,
-                    Some(word) => Some(Effect { write: Some(Write { value: word.decode(), ..w }), ..e }),
-                }
-            }
-        },
-    }
+pub open spec fn encode(store: Store, l: Layout, c: Cell, v: Atom) -> Option<Word> {
+    let r = c.binding(store).region;
+    if c.live(store) && r < l.len() { l[r as int].encode(v) } else { None }
 }
 
-pub proof fn pack_initializer(store: Store, l: Layout, e: Effect, b: Binding, v: Atom, word: Word)
-    requires
-        e.write == Some(Write { place: Place::Fresh(b), value: v }),
-        b.region < l.len(),
-        l[b.region as int].encode(v) == Some(word)
-    ensures pack(store, l, e) == Some(Effect {
-        write: Some(Write { place: Place::Fresh(b), value: word.decode() }), ..e
-    })
-{
-    assert(store.push(b)[store.len() as int] == b);
+pub open spec fn pack(store: Store, l: Layout, e: Effect) -> Option<Effect> {
+    let next = e.after(store);
+    if e.writes == Heap::empty() { Some(e) }
+    else if forall |c: Cell| #[trigger] e.writes.contains_key(c) ==> encode(next, l, c, e.writes[c]) is Some {
+        let writes = Heap::new(|c: Cell| e.writes.contains_key(c),
+            |c: Cell| encode(next, l, c, e.writes[c]).unwrap().decode());
+        Some(Effect { writes, ..e })
+    } else { None }
 }
 
 // The current continuation goes before existing jobs. Scheduled work goes after them.
@@ -181,14 +167,12 @@ pub proof fn faithful_step(m: Mir, s: State, x: Input)
             assert(j.valid(ctx.at(s.store)));
             let e = target_effect(m, j, s.heap, s.issued, s.store);
             assert(links(e, ctx.at(s.store), n));
-            if let Some(w) = e.write {
-                let c = w.place.address(s.store);
-                assert(general(n)[c.binding(e.after(s.store)).region as int] == Carrier::General);
-                if let Place::Fresh(b) = w.place {
-                    assert(e.after(s.store)[s.store.len() as int] == b);
-                    pack_initializer(s.store, general(n), e, b, w.value, Word::General(w.value));
-                }
+            let next = e.after(s.store);
+            assert forall |c: Cell| #[trigger] e.writes.contains_key(c) implies
+                encode(next, general(n), c, e.writes[c]) == Some(Word::General(e.writes[c])) by {
+                assert(general(n)[c.binding(next).region as int] == Carrier::General);
             }
+            assert(pack(s.store, general(n), e).unwrap().writes =~= e.writes);
             assert(pack(s.store, general(n), e) == Some(e));
             dispatch_order(s, e);
             preserves(s, e, ctx, n);
