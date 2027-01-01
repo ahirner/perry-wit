@@ -989,6 +989,11 @@ export function identity() {
  alias.names[0] = undefined;
  typed.names.push("b");
  if(typed!==raw || typed.names!==names || names[0]!==undefined || names[1]!=="b") return 5;
+ const mixed:number[]|string = JSON.parse('[1,2]');
+ const other:any = mixed;
+ try { if(Array.isArray(mixed)) other[0] = "x"; }
+ catch(e) { if(e instanceof TypeError) return 6; throw e; }
+ if(mixed!==other || JSON.stringify(mixed)!=='["x",2]') return 7;
  return 0;
 }
 "#,
