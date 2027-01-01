@@ -220,6 +220,39 @@ export function limits() {{
     }
 }
 
+#[test]
+fn json_unions_accept_whole_members_in_either_order() {
+    let source = r#"
+type Pair = [number, string];
+type Numbers = number[];
+type Full = {a:number; b:string};
+type Base = {a:number};
+function read<T>(s:string) {
+ try { const x:T = JSON.parse(s); return JSON.stringify(x); }
+ catch (e) { if (e instanceof TypeError) return ""; throw e; }
+}
+function agrees<A,B>(s:string) {
+ const expected = read<A>(s) || read<B>(s) ? s : "";
+ return read<A|B>(s) === expected && read<B|A>(s) === expected;
+}
+export function lists() {
+ for (const s of ['[1,2,3]', '[1,"x"]', '["x",1]', '[1,"x",2]']) {
+  if (!agrees<Pair,Numbers>(s)) return 1;
+ }
+ return 0;
+}
+export function objects() {
+ for (const s of ['{"a":1,"b":2}', '{"a":1}', '{"a":1,"b":"x"}', '{}']) {
+  if (!agrees<Full,Base>(s)) return 1;
+ }
+ return 0;
+}
+"#;
+    let mut program = Program::checked(source, "union.ts");
+    let results = ["lists", "objects"].map(|name| program.outcome(name, &[]));
+    assert_eq!(results, [(0.0, 0); 2]);
+}
+
 /// Typed values overlay current storage on retained members in their insertion order.
 #[test]
 fn typed_stringify_keeps_undeclared_members_and_mutations() {
