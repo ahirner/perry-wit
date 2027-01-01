@@ -969,7 +969,7 @@ pub(super) extern "C" fn box_slot(mut payload: u64, mut schema: *mut u8) -> Json
     unsafe {
         let (kind, repr, desc, bits) = loop {
             let (kind, repr) = descriptor::header(address(schema));
-            let desc = node(address(schema) & descriptor::SCHEMA_MASK as u32);
+            let desc = node(address(schema) & descriptor::SCHEMA_MASK);
             let bits = repr.normalize(payload);
             if let Some(absent) = repr.absence(bits, address(schema) & descriptor::ABSENCE_MASK) {
                 return match absent {

@@ -30,6 +30,7 @@ pub struct Bounds {
     pub rest: u32,
 }
 
+#[repr(u32)]
 #[derive(Clone, Copy)]
 pub enum Event {
     Item,

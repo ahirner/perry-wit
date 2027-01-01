@@ -6,6 +6,7 @@ extern crate std;
 
 use core::ptr;
 use layout::array::{Elements::References, Header as ArrayHeader};
+pub use layout::string::bytes;
 pub use perry_abi::*;
 pub mod guest_memory;
 pub mod json;
@@ -30,6 +31,10 @@ mod imports {
         fn perry_property_table() -> *mut *mut u8;
         fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
         fn perry_kept_objects() -> *mut *mut u8;
+    );
+    crate::wasm_imports!("__perry_helper" => perry_runtime::descriptor;
+        fn perry_json_lookup(table: *const u32, count: u32, data: *const u8, len: usize) -> u32;
+        fn perry_json_case(schema: *mut u8, name: *mut u8) -> *const [u32; 3];
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -276,21 +281,6 @@ pub unsafe fn string_view(string: *mut u8, from: u32, to: u32) -> *mut u8 {
 /// Both pointers name live runtime strings.
 pub unsafe fn string_order(a: *const u8, b: *const u8) -> core::cmp::Ordering {
     unsafe { imports::perry_string_compare(a, b) }.cmp(&0)
-}
-
-/// The UTF-8 bytes of a string.
-///
-/// # Safety
-/// `string` must be a string that outlives the returned slice's use.
-pub unsafe fn bytes(string: *mut u8) -> &'static [u8] {
-    // SAFETY: guaranteed by the caller; layout of `perry_runtime::string`.
-    unsafe {
-        let header = &*string.cast::<layout::string::Header>();
-        if header.len == 0 {
-            return &[];
-        }
-        core::slice::from_raw_parts(header.data, header.len as usize)
-    }
 }
 
 /// A string copying `bytes` (valid UTF-8) into the task region.

@@ -9,7 +9,7 @@ use crate::{
     records::RecordLayouts,
 };
 use perry_mir::{RecordType, RegexLiteral};
-use perry_wit_diagnostics::{Result, codes, ensure_diag};
+use perry_wit_diagnostics::{Diagnostic, Result, codes, ensure_diag};
 use pliron::{
     builtin::ops::ModuleOp,
     context::{Context, Ptr},
@@ -123,7 +123,9 @@ impl Data {
 
     pub(crate) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
         let mut fields: Vec<_> = names.enumerate().collect();
-        fields.sort_unstable_by(|(_, a), (_, b)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        fields.sort_unstable_by(|(_, a), (_, b)| {
+            perry_abi::json::key_cmp(a.as_bytes(), b.as_bytes())
+        });
         let words: Vec<_> = fields
             .into_iter()
             .flat_map(|(index, name)| [self.string(name), index as u32])
@@ -144,6 +146,15 @@ impl Data {
         let address = self.align(alignment);
         self.bytes.extend_from_slice(bytes);
         address
+    }
+
+    pub(crate) fn descriptor_header(&self, schema: u32) -> Result<[u32; 2]> {
+        let start =
+            ((schema & perry_abi::layout::descriptor::SCHEMA_MASK) - DATA_BASE) as usize / 4;
+        let Some([kind, detail, ..]) = self.bytes.as_chunks::<4>().0.get(start..) else {
+            return Err(Diagnostic::internal("incomplete descriptor"));
+        };
+        Ok([*kind, *detail].map(u32::from_le_bytes))
     }
 
     /// Overwrite data appended at the word-aligned `address`.

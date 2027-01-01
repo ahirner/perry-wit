@@ -4,8 +4,9 @@ use super::{
     word,
 };
 use perry_rt_sys::json::{
-    PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp,
+    PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_name,
     kind::{OBJECT, UNDEFINED},
+    lookup_field,
     member::{self, ENUMERABLE, NATIVE_FIELD},
     object, remove_field,
 };
@@ -38,10 +39,6 @@ pub(super) unsafe fn field_present(native: *mut u8, count: u32, index: u32, key:
         }
         super::properties::own(graph, super::Name::from_bytes(key)).is_some()
     }
-}
-
-pub(super) unsafe fn lookup_field(table: *const u32, count: u32, key: &[u8]) -> u32 {
-    unsafe { field_index(table, count, |name| key_cmp(key, name)) }
 }
 
 unsafe fn packed_order(

@@ -40,11 +40,15 @@
 | Decision | [Level](#verification-boundary) | Guarantee |
 | --- | --- | --- |
 | [Input classes](native.rs) | R2 | The first token and the parsed node agree on the input class for valid JSON. |
-| [Union selection](native.rs) | R3 | Given correct input classes, matches and priorities, the [scan](../runtime/abi/src/layout/native.rs) returns a best match or rejects if none exists. |
-| [Integer conversion paths](native.rs) | R2 | Given the first differing key and which sides have later conversions, the comparison agrees with lexicographic path order. Finding those keys is outside the proof. |
+| [Descriptor fields](schema.rs) | R3 | Rows preserve the field name, slot offset and absence flags. Optional fields and bare JSON allow omission. Boxing a required field keeps it required. |
+| [Field and case lookup](schema.rs) | R3 | For distinct sorted keys and a consistent comparator, lookup returns the matching row exactly when present. Field lookup yields its stored slot or the table length on a miss. |
+| [Scalar matches](choice.rs) | R3 | A match requires the declared input kind and any string literal. Accepted values fit the descriptor’s slot. A 64-bit conversion records the exact bits and signedness. |
+| [Union selection](choice.rs) | R3 | Given correct input classes and member checks, the [selector](../runtime/json/src/choice.rs) rejects exactly when no member matches. A match needing no conversion always wins. Otherwise it minimizes any ranking consistent with conversion path order. |
+| [Integer conversion paths](choice.rs) | R3 | For edits on the same input, the comparison finds the first differing key recursively and accounts for later conversions on both sides, regardless of key insertion order. |
 | [Array elements](native.rs) | R2 | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. |
 | [Open record unions](records.rs) | R2 | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. |
 | [Record projections](record.rs) | R3 | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. |
+| [Sequence headers](schema.rs) | R3 | Reading a projected array header recovers its declared width, required count and rest position. |
 | [Sequence positions](sequence.rs) | R2 | For any element decoder, arrays select the declared slot at the actual length, including after a rest. Fixed slots agree at exact width. |
 | [Tuple storage](unions.rs) and [slot joins](joins.rs) | R3 | Mixed slots that can hold objects use dynamic elements for computed reads and iteration. Joining fixed slots keeps a raw 64-bit integer’s type or uses dynamic storage. Converting a tuple of 64-bit integers to an array uses dynamic elements. |
 | [Absence markers](sequence.rs) | R3 | An [absence-only descriptor](../runtime/abi/src/json/sequence.rs) preserves null, undefined and omission in every carrier with markers. |
@@ -75,7 +79,9 @@
 
 #### Runtime
 
-For a union of `m` members, the [selector](native.rs) requests at most `m` validations, one per matching table entry until it finds a match that needs no conversion. This bounds requests, excluding the cost of checking subtrees and comparing paths.
+The [selector](choice.rs) requests at most one validation per union member. This excludes the cost of checking subtrees and comparing paths.
+
+[Field and case lookup](../runtime/abi/src/layout/schema.rs) scans tables of up to 15 entries. For larger tables, at most half the entries remain after each miss. This bounds comparisons, excluding the cost of reading keys.
 
 ### Space complexity
 
@@ -110,6 +116,8 @@ The [Verus harness](verify.rs) checks selected Rust functions. Each level applie
 ### Trusted dependencies
 
 Verus trusts the [adapter contracts](adapters.rs). Callers must also supply complete inputs. For example, the subscription proof covers every announced change. A write the solver misses can still leave a reader with stale facts.
+
+The JSON proofs assume valid descriptor addresses and consistent key order. They do not verify [aggregate traversal and validation](../runtime/json/src/choice/graph.rs), [array layout selection](../crates/perry-mir/src/views.rs) or the [Wasm decoder](../runtime/json/src/decode.wat).
 
 ### Running the checks
 

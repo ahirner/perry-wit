@@ -60,13 +60,22 @@ impl Text<'_> {
             .scalars
             .unwrap()
     }
-    pub(super) fn compare(self, mut expected: &[u8]) -> core::cmp::Ordering {
+    pub(super) unsafe fn lookup(self, table: *const u32, count: u32) -> u32 {
+        if self.escaped {
+            unsafe {
+                runtime::layout::descriptor::field_index(table, count, |name| {
+                    self.compare_escaped(name)
+                })
+            }
+        } else {
+            unsafe { runtime::json::lookup_field(table, count, self.raw().as_bytes()) }
+        }
+    }
+
+    fn compare_escaped(self, mut expected: &[u8]) -> core::cmp::Ordering {
         let length = (self.bytes as usize).cmp(&expected.len());
         if !length.is_eq() {
             return length;
-        }
-        if !self.escaped {
-            return self.raw().as_bytes().cmp(expected);
         }
         let mut ordering = core::cmp::Ordering::Equal;
         let mut reader = Reader::new(self.literal);

@@ -42,7 +42,7 @@ pub(crate) extern "C" fn std_new_collection_entry(
     };
     unsafe {
         let map = word(schema, 0) == d::JSON_MAP;
-        let entries = pointer(field_descriptor(schema, 0), d::FIELD_SCHEMA as usize);
+        let entries = node(field_descriptor(schema, 0)[1]);
         let schema = pointer(entries, 4);
         let count = word(schema, 4);
         let origin = native_tuple(schema);
@@ -88,12 +88,9 @@ pub(in crate::json) fn next(
         let kind = CollectionKind::from_descriptor(word(schema, 0))?;
         let map = kind == CollectionKind::Map;
         let view = view.unwrap_or_else(|| kind.default_view());
-        let entries = field_descriptor(schema, 0);
-        let array = pointer(
-            pointer(value, 8),
-            word(entries, d::FIELD_OFFSET as usize) as usize,
-        );
-        let schema = pointer(pointer(entries, d::FIELD_SCHEMA as usize), 4);
+        let &[_, child, offset] = field_descriptor(schema, 0);
+        let array = pointer(pointer(value, 8), offset as usize);
+        let schema = pointer(node(child), 4);
         if word(array, array::LEN as usize) == 0 {
             return None;
         }
@@ -101,7 +98,7 @@ pub(in crate::json) fn next(
             pointer(array, array::DATA as usize).cast::<u64>(),
             word(array, array::LEN as usize) as usize,
         );
-        let offset = |i| word(field_descriptor(schema, i), d::FIELD_OFFSET as usize) as usize;
+        let offset = |i| field_descriptor(schema, i)[2] as usize;
         let sequence = offset(if map { 3 } else { 2 });
         let live = offset(if map { 2 } else { 1 });
         let seq = |entry: u64| *node(entry as u32).add(sequence).cast::<f64>();

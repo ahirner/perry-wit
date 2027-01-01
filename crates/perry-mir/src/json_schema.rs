@@ -72,16 +72,7 @@ impl JsonSchema {
             Some(Self::Boolean) => d::BOOLEAN,
             Some(Self::Number) => d::NUMBER,
             Some(Self::Empty) => d::JSON_NEVER,
-            Some(Self::Integer(domain)) => {
-                return Some((
-                    if domain.signed() {
-                        d::SIGNED_INT
-                    } else {
-                        d::UNSIGNED_INT
-                    },
-                    domain.bits(),
-                ));
-            }
+            Some(Self::Integer(domain)) => return Some(d::integer(domain)),
             _ if ty.deref(ctx).is::<crate::PromiseType>() => {
                 crate::BuiltinHome::PromisePrototype.descriptor()
             }

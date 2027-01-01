@@ -4,10 +4,11 @@ use crate::bytes::Elements;
 use crate::runtime::{Buffer, bytes};
 use crate::weak::Integrity;
 use core::ptr::{NonNull, null_mut};
-use perry_rt_sys::json::{ARRAY_PROTOTYPE, NODE_FLAGS, keys};
-use perry_rt_sys::layout::{
-    ElementKind, array, descriptor as d, numeric::Integer, range::Range, record, variant,
+use perry_rt_sys::json::{
+    ARRAY_PROTOTYPE, NODE_FLAGS, field_descriptor, field_table, keys, lookup_field, record_meta,
+    variant_case,
 };
+use perry_rt_sys::layout::{ElementKind, array, descriptor as d, range::Range, record, variant};
 
 pub(super) mod collections;
 mod lengths;
@@ -23,26 +24,14 @@ fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
     reflection::box_slot(bits, schema)
 }
 
-unsafe fn field_descriptor(schema: *mut u8, index: u32) -> *mut u8 {
-    unsafe { schema.add((d::FIELDS + index * d::FIELD_SIZE) as usize) }
-}
-
-unsafe fn field_table(schema: *mut u8, count: u32) -> *const u32 {
-    unsafe { pointer(schema, (d::FIELDS + count * d::FIELD_SIZE + 8) as usize).cast() }
-}
-
 unsafe fn slot_address(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
-    unsafe { origin.add(word(field_descriptor(schema, index), d::FIELD_OFFSET as usize) as usize) }
+    unsafe { origin.add(field_descriptor(schema, index)[2] as usize) }
 }
 
 fn field(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
     unsafe {
-        let entry = field_descriptor(schema, index);
-        read_slot(
-            origin,
-            word(entry, d::FIELD_OFFSET as usize),
-            pointer(entry, d::FIELD_SCHEMA as usize),
-        )
+        let &[_, child, offset] = field_descriptor(schema, index);
+        read_slot(origin, offset, node(child))
     }
 }
 
@@ -55,7 +44,7 @@ pub(super) fn declared_field(value: Json, key: properties::Name<'_>) -> Option<u
         let bytes = key.bytes()?;
         let schema = pointer(value, 12);
         let count = word(schema, 4);
-        let index = order::lookup_field(field_table(schema, count), count, bytes);
+        let index = lookup_field(field_table(schema, count), count, bytes);
         (index < count).then_some(index)
     }
 }
@@ -65,9 +54,8 @@ pub(super) fn declared_field(value: Json, key: properties::Name<'_>) -> Option<u
 pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
     // SAFETY: a declared field of a live record view.
     unsafe {
-        let entry = field_descriptor(pointer(view, 12), index);
-        let at = slot_address(pointer(view, 8), pointer(view, 12), index);
-        let schema = word(entry, d::FIELD_SCHEMA as usize);
+        let &[_, schema, offset] = field_descriptor(pointer(view, 12), index);
+        let at = pointer(view, 8).add(offset as usize);
         let Some(bits) = slot_bits(schema, value) else {
             return false;
         };
@@ -76,44 +64,46 @@ pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
     true
 }
 
-/// The bits of `value` in a slot of the schema `desc` describes; none when the slot's
-/// representation cannot hold `value`.
+/// Live writes must fit the current slot, including writes through an alias.
 fn slot_bits(desc: u32, value: Json) -> Option<u64> {
-    let schema = node(desc & d::SCHEMA_MASK as u32);
-    // SAFETY: a schema descriptor names a live schema node.
-    let (kind, repr) = unsafe { d::header(desc) };
-    match d::Absent::from_json(tag(value)) {
-        Some(missing) if missing.allowed(desc) => missing.bits(repr).map(d::Sentinel::payload),
-        Some(d::Absent::Omitted) if matches!(kind, d::JSON_VALUE | d::JSON_CHOICE) => Some(0),
-        _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
-        _ => word_bits(schema, value),
+    let missing = d::Absent::from_json(tag(value));
+    if let Some(absent) = missing
+        && absent.allowed(desc)
+    {
+        return absent
+            .bits(unsafe { d::header(desc) }.1)
+            .map(d::Sentinel::payload);
     }
-}
-
-/// The single-word payload of a concrete native slot or value-union case.
-fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
-    let tag = tag(value);
-    // SAFETY: the compiler supplies a live schema descriptor.
-    match unsafe { word(schema, 0) } {
-        d::NUMBER => json_number(value).map(f64::to_bits),
-        d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
-        d::STRING => (tag == STRING).then(|| u64::from(address(value))),
-        d::JSON_VALUE | d::JSON_CHOICE => Some(u64::from(address(value))),
-        kind @ (d::SIGNED_INT | d::UNSIGNED_INT) => {
-            let domain = Integer::new(unsafe { word(schema, 4) }, kind == d::SIGNED_INT)?;
-            if domain.bits() == 64 {
-                return exact_bits(reflection::bigint(value)?, domain.signed());
-            }
+    let schema = node(desc & d::SCHEMA_MASK);
+    let (slot, head) = if unsafe { word(schema, 0) } == d::JSON_VALUE_UNION {
+        let head = d::member_head(value_class(value)?)?;
+        (union_schema(schema, head)?, Some(head))
+    } else {
+        (schema, None)
+    };
+    let bits = match unsafe { d::header(address(slot)) } {
+        (d::NUMBER, _) => json_number(value)?.to_bits(),
+        (d::BOOLEAN, _) => (tag(value) == BOOLEAN).then(|| u64::from(std_json_truthy(value)))?,
+        (d::STRING, _) => (tag(value) == STRING).then(|| u64::from(address(value)))?,
+        (d::JSON_VALUE | d::JSON_CHOICE, _) => match missing {
+            Some(d::Absent::Omitted) => 0,
+            _ => u64::from(address(value)),
+        },
+        (_, d::Repr::Integer(domain)) if domain.bits() == 64 => {
+            exact_bits(reflection::bigint(value)?, domain.signed())?
+        }
+        (_, d::Repr::Integer(domain)) => {
             let number = json_number(value)?;
             let integer = number as i64;
             (integer as f64 == number && Range::point(integer.into()).fits(domain))
-                .then_some(integer as u64)
+                .then_some(integer as u64)?
         }
         _ => {
-            let origin = std_json_native_origin(value, address(schema));
-            (!origin.is_null()).then_some(u64::from(address(origin)))
+            let origin = std_json_native_origin(value, address(slot));
+            (!origin.is_null()).then_some(u64::from(address(origin)))?
         }
-    }
+    };
+    Some(head.map_or(bits, |tag| d::boxed_word(tag, bits)))
 }
 
 #[unsafe(no_mangle)]
@@ -130,11 +120,11 @@ pub(crate) extern "C" fn std_json_unbox(value: Json, desc: u32) -> u64 {
 /// A boxed reference can be reused only in its own native layout.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_native_origin(value: Json, schema: u32) -> *mut u8 {
-    let schema = schema & d::SCHEMA_MASK as u32;
+    let schema = schema & d::SCHEMA_MASK;
     // SAFETY: the decoder supplies a live descriptor. Both node kinds carry their owner at 8.
     unsafe {
         match tag(value) {
-            VIEW if word(value, 12) & d::SCHEMA_MASK as u32 == schema => pointer(value, 8),
+            VIEW if word(value, 12) & d::SCHEMA_MASK == schema => pointer(value, 8),
             BIGINT if word(node(schema), 0) == d::JSON_BIGINT => pointer(value, 8),
             EXCEPTION if word(node(schema), 0) == d::EXCEPTION => pointer(value, 8),
             _ => null_mut(),
@@ -154,8 +144,8 @@ unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
 unsafe fn native_tuple(schema: *mut u8) -> *mut u8 {
     unsafe {
         let count = word(schema, 4);
-        let layout = field_descriptor(schema, count);
-        let tuple = allocate_native(word(layout, 0), pointer(layout, 4));
+        let &[size, shape, _, _] = record_meta(schema, count);
+        let tuple = allocate_native(size, node(shape).cast());
         let order = (0..count).fold(0, perry_rt_sys::json::append_field);
         set_word(tuple, record::ORDER as usize, order);
         tuple
@@ -175,12 +165,6 @@ pub(super) fn union_schema(schema: *mut u8, head: u32) -> Option<*mut u8> {
     let members = unsafe { d::union_members(schema.cast()) };
     let &[_head, child] = members.get(d::UnionKey::Native(head).next_member(members, 0))?;
     Some(child as *mut u8)
-}
-
-fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
-    let head = d::member_head(value_class(value)?)?;
-    let bits = word_bits(union_schema(schema, head)?, value)?;
-    Some(d::boxed_word(head, bits))
 }
 
 /// An array that a reflective write reaches: a JSON array, or the compiled array a view shows.
@@ -716,20 +700,9 @@ pub(crate) extern "C" fn std_json_iterator_next_own(
     json_iterator_next(value, from, output, bound, false)
 }
 
-pub(super) fn variant_case(origin: *mut u8, schema: *mut u8) -> Option<*mut u8> {
-    unsafe {
-        let tag = bytes(pointer(origin, variant::TAG as usize));
-        (0..word(schema, 4)).find_map(|index| {
-            let case = field_descriptor(schema, index);
-            (bytes(pointer(case, 0)) == tag).then_some(case)
-        })
-    }
-}
-
 fn variant_graph(origin: *mut u8, schema: *mut u8) -> *mut u8 {
     unsafe {
-        let metadata = field_descriptor(schema, word(schema, 4));
-        if word(metadata, 8) == 0 {
+        if field_descriptor(schema, word(schema, 4))[2] == 0 {
             null_mut()
         } else {
             pointer(origin, variant::JSON as usize)
@@ -772,7 +745,7 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
         let count = word(schema, 4);
         match word(schema, 0) {
             d::RECORD => {
-                let index = order::lookup_field(field_table(schema, count), count, name);
+                let index = lookup_field(field_table(schema, count), count, name);
                 (index < count && order::field_present(origin, count, index, name))
                     .then(|| field(origin, schema, index))
             }
@@ -790,11 +763,11 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             }
             d::JSON_DICTIONARY => Dictionary::of(value)?.value(name),
             d::JSON_VARIANT => {
-                let case = variant_case(origin, schema)?;
+                let case = variant_case(schema, pointer(origin, variant::TAG as usize))?;
                 match name {
-                    b"tag" => Some(pointer(case, 0)),
-                    b"val" if word(case, 4) != 0 => {
-                        Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
+                    b"tag" => Some(node(case[0])),
+                    b"val" if case[1] != 0 => {
+                        Some(read_slot(origin, variant::VALUE, node(case[1])))
                     }
                     // The decoder retains the input graph, including superseded payloads.
                     _ => member_entry(variant_graph(origin, schema), name)
@@ -848,7 +821,7 @@ impl Dictionary {
         // SAFETY: the rows and their schema are live.
         unsafe {
             let entry = pointer(self.schema, 4);
-            let desc = word(field_descriptor(entry, 1), d::FIELD_SCHEMA as usize);
+            let desc = field_descriptor(entry, 1)[1];
             let Some(bits) = slot_bits(desc, value) else {
                 return false;
             };
@@ -908,7 +881,8 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
             d::RECORD => order::order_graph(origin, field_table(schema, count), count),
             d::JSON_DICTIONARY => dictionary_graph(origin, node(count), false),
             d::JSON_VARIANT => {
-                let Some(case) = variant_case(origin, schema) else {
+                let Some(case) = variant_case(schema, pointer(origin, variant::TAG as usize))
+                else {
                     return null_mut();
                 };
                 let extra = variant_graph(origin, schema);
@@ -917,7 +891,7 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                 }
                 let graph = new_node(OBJECT);
                 append(graph, null_mut(), keys::TAG.node());
-                if word(case, 4) != 0 {
+                if case[1] != 0 {
                     append(graph, null_mut(), keys::VAL.node());
                 }
                 graph

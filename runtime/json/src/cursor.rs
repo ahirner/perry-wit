@@ -9,7 +9,7 @@ use super::{
 use arrayvec::ArrayVec;
 use core::mem::offset_of;
 use perry_rt_sys::json::{
-    PACKED_FIELDS, ValueClass, append_field, field_index, field_name, member, object, set_word,
+    PACKED_FIELDS, ValueClass, append_field, field_name, member, object, set_word,
 };
 use perry_rt_sys::{self as runtime, layout::descriptor as d};
 
@@ -260,7 +260,7 @@ pub(crate) unsafe extern "C" fn json_cursor_key(value: u32, table: *const u32, c
     let Some(key) = c.key else {
         return count;
     };
-    let index = unsafe { field_index(table, count, |bytes| key.compare(bytes)) };
+    let index = unsafe { key.lookup(table, count) };
     let frame = c.containers.last_mut().expect("record key inside object");
     if frame.graph.is_null() && count as usize <= PACKED_FIELDS && index < count {
         frame.order = append_field(frame.order, index);

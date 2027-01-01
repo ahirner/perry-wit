@@ -55,12 +55,12 @@ correct = '!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)'
 defective = 'false'
 
 ["the first match hides a member that needs no conversion"]
-file = "runtime/abi/src/layout/native.rs"
-correct = 'if reader.unchanged(result) {'
+file = "runtime/json/src/choice.rs"
+correct = 'if result.empty() {'
 defective = 'if true {'
 
 ["a shorter path prefix wins despite a conversion in a later field"]
-file = "runtime/abi/src/layout/native.rs"
+file = "runtime/json/src/choice.rs"
 correct = 'Self::LeftPrefix if left => Self::RightFirst,'
 defective = 'Self::LeftPrefix if left => Self::LeftPrefix,'
 

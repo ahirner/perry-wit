@@ -8,6 +8,7 @@ macro_rules! integers {
         pub enum Integer { $($unsigned, $int,)+ }
 
         impl Integer {
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::new(bits, signed)))]
             pub fn new(bits: u32, signed: bool) -> Option<Self> {
                 match bits {
                     $($ud::BITS => Some(if signed { Self::$int } else { Self::$unsigned }),)+

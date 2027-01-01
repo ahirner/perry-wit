@@ -137,6 +137,20 @@ pub mod string {
     pub const CURSOR_BYTE: u32 = 36;
     pub const SIZE: u32 = 40;
 
+    /// The UTF-8 bytes of a string.
+    ///
+    /// # Safety
+    /// `string` must be a string that outlives the returned slice's use.
+    pub unsafe fn bytes<'a>(string: *mut u8) -> &'a [u8] {
+        unsafe {
+            let header = &*string.cast::<Header>();
+            if header.len == 0 {
+                return &[];
+            }
+            core::slice::from_raw_parts(header.data, header.len as usize)
+        }
+    }
+
     /// The scalar formed by adjoining string edges. A zero edge has no retained unit.
     pub fn paired_scalar(high: u16, low: u16) -> Option<char> {
         if high == 0 || low == 0 {
@@ -356,18 +370,38 @@ pub mod roots {
 }
 
 mod native;
+mod schema;
 pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
+    use super::array::Elements;
     pub use super::native::{
-        Alternatives, COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD,
-        PathOrder, Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL, UnionKey, boxed_word,
-        json_float, member_head, unbox_word,
+        COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD, Repr, Sentinel,
+        UNDEFINED_BITS, UNDEFINED_BOOL, UnionKey, boxed_word, json_float, member_head, unbox_word,
     };
-    use super::{array::Elements, numeric::Integer};
+    pub use super::schema::*;
     pub use crate::json::Absent;
+
+    /// Look up a field in the compiler's table sorted by UTF-8 length, then bytes.
+    ///
+    /// # Safety
+    /// `table` contains `count` pairs of live string addresses and field indices.
+    pub unsafe fn field_index(
+        table: *const u32,
+        count: u32,
+        compare: impl Fn(&[u8]) -> core::cmp::Ordering,
+    ) -> u32 {
+        if count == 0 {
+            return 0;
+        }
+        let names =
+            unsafe { core::slice::from_raw_parts(table.cast::<[u32; 2]>(), count as usize) };
+        slot(names, |key| {
+            compare(unsafe { super::string::bytes(key as *mut u8) })
+        })
+    }
 
     /// # Safety
     /// The descriptor holds a count followed by that many (class head, schema) pairs.
@@ -382,106 +416,32 @@ pub mod descriptor {
         schema: *const u32,
     ) -> (crate::json::sequence::Bounds, &'a [u32]) {
         unsafe {
-            let fields = core::slice::from_raw_parts(schema.add(6), *schema.add(3) as usize);
-            let bounds = crate::json::sequence::Bounds {
-                required: *schema.add(4),
-                rest: *schema.add(5),
-            };
-            (bounds, fields)
+            let (width, bounds) = positions(&*schema.cast());
+            (
+                bounds,
+                core::slice::from_raw_parts(schema.add(6), width as usize),
+            )
         }
     }
 
-    #[derive(Copy, Clone)]
-    pub enum Codec {
-        Number,
-        Signed,
-        Unsigned,
-        Boolean,
-        String,
-        Value,
-        Aggregate,
-        Empty,
-        Opaque,
+    /// # Safety
+    /// The reference names two aligned descriptor words after removing the absence flags.
+    pub unsafe fn count_input(count: u32, schema: u32) -> u32 {
+        count_required(count, schema, unsafe { words(schema) })
     }
 
-    macro_rules! descriptors {
-        ($width:ident; $($kind:ident = $code:literal => $repr:expr, $codec:ident;)+) => {
-            $(pub const $kind: u32 = $code;)+
-
-            impl Codec {
-                pub fn by_kind() -> impl Iterator<Item = Self> {
-                    let last = [$($kind,)+].into_iter().fold(0, u32::max);
-                    (0..=last).map(Self::of)
-                }
-
-                #[inline(always)]
-                pub const fn of(kind: u32) -> Self {
-                    match kind {
-                        $($kind => Self::$codec,)+
-                        _ => Self::Opaque,
-                    }
-                }
-            }
-
-            impl Repr {
-                pub fn decode(kind: u32, $width: u32) -> Self {
-                    match kind {
-                        $($kind => $repr,)+
-                        _ if crate::collections::IteratorView::from_descriptor(kind).is_some() => Self::Ref,
-                        _ => panic!("invalid native descriptor"),
-                    }
-                }
-            }
-        };
-    }
-
-    descriptors! {
-        width;
-        NUMBER = 1 => Self::F64, Number;
-        BOOLEAN = 2 => Self::Bool, Boolean;
-        STRING = 3 => Self::Ref, String;
-        RECORD = 4 => Self::Ref, Aggregate;
-        ARRAY = 5 => Self::Ref, Aggregate;
-        EXCEPTION = 6 => Self::Ref, Opaque;
-        SIGNED_INT = 8 => Self::integer(width, true), Signed;
-        UNSIGNED_INT = 9 => Self::integer(width, false), Unsigned;
-        JSON_VALUE = 10 => Self::Ref, Value;
-        JSON_TUPLE = 12 => Self::Ref, Aggregate;
-        JSON_VARIANT = 13 => Self::Ref, Aggregate;
-        JSON_DICTIONARY = 15 => Self::Ref, Aggregate;
-        JSON_DATE = 16 => Self::Ref, Opaque;
-        JSON_BIGINT = 17 => Self::Ref, Opaque;
-        JSON_VALUE_UNION = 18 => Self::VALUE_UNION, Aggregate;
-        JSON_CHOICE = 49 => Self::Ref, Aggregate;
-        JSON_MAP = 19 => Self::Ref, Opaque;
-        JSON_SET = 20 => Self::Ref, Opaque;
-        JSON_BYTES = 21 => Self::Ref, Opaque;
-        JSON_BUFFER = 22 => Self::Ref, Opaque;
-        JSON_DATA_VIEW = 23 => Self::Ref, Opaque;
-        JSON_REGEX = 24 => Self::Ref, Opaque;
-        JSON_OPAQUE = 25 => Self::Ref, Opaque;
-        JSON_WEAK_COLLECTION = 34 => Self::Ref, Opaque;
-        JSON_INT32_ARRAY = 35 => Self::Ref, Opaque;
-        JSON_PROMISE = 36 => Self::Ref, Opaque;
-        JSON_READ_RESULT = 37 => Self::Ref, Opaque;
-        JSON_NEVER = 38 => crate::json::sequence::empty_repr(width), Empty;
-        JSON_UINT8_CLAMPED_ARRAY = 39 => Self::Ref, Opaque;
-        JSON_INT8_ARRAY = 40 => Self::Ref, Opaque;
-        JSON_UINT16_ARRAY = 41 => Self::Ref, Opaque;
-        JSON_INT16_ARRAY = 42 => Self::Ref, Opaque;
-        JSON_UINT32_ARRAY = 43 => Self::Ref, Opaque;
-        JSON_FLOAT16_ARRAY = 44 => Self::Ref, Opaque;
-        JSON_FLOAT32_ARRAY = 45 => Self::Ref, Opaque;
-        JSON_FLOAT64_ARRAY = 46 => Self::Ref, Opaque;
-        JSON_BIGINT64_ARRAY = 47 => Self::Ref, Opaque;
-        JSON_BIGUINT64_ARRAY = 48 => Self::Ref, Opaque;
+    unsafe fn words(schema: u32) -> [u32; 2] {
+        unsafe { *((schema & SCHEMA_MASK) as *const [u32; 2]) }
     }
 
     impl Repr {
-        fn integer(width: u32, signed: bool) -> Self {
-            match Integer::new(width, signed) {
-                Some(domain) => Self::Integer(domain),
-                None => panic!("invalid native integer width"),
+        pub fn decode(kind: u32, detail: u32) -> Self {
+            match Self::storage(kind, detail) {
+                Some(repr) => repr,
+                None if crate::collections::IteratorView::from_descriptor(kind).is_some() => {
+                    Self::Ref
+                }
+                None => panic!("invalid native descriptor"),
             }
         }
 
@@ -518,14 +478,10 @@ pub mod descriptor {
     /// The schema points to two aligned words in Wasm memory. Its low
     /// bits carry the absence flags of the enclosing field.
     pub unsafe fn header(schema: u32) -> (u32, Repr) {
-        let [kind, detail] = unsafe { *((schema & SCHEMA_MASK as u32) as *const [u32; 2]) };
+        let [kind, detail] = unsafe { words(schema) };
         (kind, Repr::decode(kind, detail))
     }
 
-    pub const UNDEFINED_ALLOWED: u32 = 1;
-    pub const NULL_ALLOWED: u32 = 2;
-    pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
-    pub const SCHEMA_MASK: i32 = !(ABSENCE_MASK as i32);
     pub const UNDEFINED_REF: i32 = Absent::Undefined as i32;
     pub const NULL_REF: i32 = Absent::Null as i32;
     pub const OMITTED_REF: i32 = Absent::Omitted as i32;
@@ -536,17 +492,6 @@ pub mod descriptor {
                 crate::json::ValueClass::Null => 0.0,
                 _ => f64::NAN,
             }
-        }
-
-        fn flag(self) -> u32 {
-            match self {
-                Self::Null => NULL_ALLOWED,
-                Self::Undefined | Self::Omitted => UNDEFINED_ALLOWED,
-            }
-        }
-
-        pub fn allowed(self, descriptor: u32) -> bool {
-            descriptor & self.flag() != 0
         }
     }
 
@@ -569,10 +514,6 @@ pub mod descriptor {
     }
     pub const COPY_CHILDREN: i32 = 1;
 
-    pub const FIELDS: u32 = 8;
-    pub const FIELD_SIZE: u32 = 12;
-    pub const FIELD_SCHEMA: u32 = 4;
-    pub const FIELD_OFFSET: u32 = 8;
     pub const DICTIONARY_VALUE_SCHEMA: u32 = FIELDS + FIELD_SIZE + FIELD_SCHEMA;
     pub const DICTIONARY_VALUE_OFFSET: u32 = FIELDS + FIELD_SIZE + FIELD_OFFSET;
 }

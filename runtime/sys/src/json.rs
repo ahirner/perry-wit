@@ -1,4 +1,5 @@
 //! Raw-pointer access to runtime JSON nodes.
+use crate::layout::descriptor as d;
 pub use perry_abi::json::*;
 pub mod object;
 
@@ -128,28 +129,35 @@ fn allocate_node(kind: u32, shape: &'static [u32]) -> *mut u8 {
     }
 }
 
-/// Look up a field in the compiler's table sorted by UTF-8 length, then bytes.
-///
 /// # Safety
-/// `table` contains `count` pairs of live string addresses and field indices.
-pub unsafe fn field_index(
-    table: *const u32,
-    count: u32,
-    compare: impl Fn(&[u8]) -> core::cmp::Ordering,
-) -> u32 {
-    if count == 0 {
-        return 0;
-    }
-    let names = unsafe { core::slice::from_raw_parts(table, count as usize * 2) }
-        .as_chunks::<2>()
-        .0;
-    let compare = |entry: &[u32; 2]| compare(unsafe { crate::bytes(node(entry[0])) }).reverse();
-    let index = if count < 16 {
-        names.iter().position(|entry| compare(entry).is_eq())
-    } else {
-        names.binary_search_by(compare).ok()
-    };
-    index.map_or(count, |i| names[i][1])
+/// As for [d::field_index].
+pub unsafe fn lookup_field(table: *const u32, count: u32, key: &[u8]) -> u32 {
+    unsafe { crate::imports::perry_json_lookup(table, count, key.as_ptr(), key.len()) }
+}
+
+/// # Safety
+/// Row `index` belongs to the immutable field or case table. The first
+/// three words of metadata follow its last row.
+pub unsafe fn field_descriptor<'a>(schema: *mut u8, index: u32) -> &'a [u32; 3] {
+    unsafe { &*schema.add(d::row_offset(index) as usize).cast() }
+}
+
+/// # Safety
+/// The immutable record descriptor has `count` fields followed by four words.
+pub unsafe fn record_meta<'a>(schema: *mut u8, count: u32) -> &'a [u32; 4] {
+    unsafe { &*schema.add(d::row_offset(count) as usize).cast() }
+}
+
+/// # Safety
+/// The record descriptor has `count` rows and a name table.
+pub unsafe fn field_table(schema: *mut u8, count: u32) -> *const u32 {
+    unsafe { record_meta(schema, count)[2] as *const u32 }
+}
+
+/// # Safety
+/// The variant descriptor and strings are immutable for `'a`. The tag is live.
+pub unsafe fn variant_case<'a>(schema: *mut u8, name: *mut u8) -> Option<&'a [u32; 3]> {
+    unsafe { crate::imports::perry_json_case(schema, name).as_ref() }
 }
 
 /// Resolve a storage index in the compiler's indexed name table.
@@ -157,9 +165,7 @@ pub unsafe fn field_index(
 /// # Safety
 /// `table` contains `count` pairs with each field index exactly once.
 pub unsafe fn field_name(table: *const u32, count: u32, index: u32) -> *mut u8 {
-    let names = unsafe { core::slice::from_raw_parts(table, count as usize * 2) }
-        .as_chunks::<2>()
-        .0;
+    let names = unsafe { core::slice::from_raw_parts(table.cast::<[u32; 2]>(), count as usize) };
     node(
         names
             .iter()

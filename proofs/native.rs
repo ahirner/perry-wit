@@ -29,53 +29,6 @@ pub open spec fn first(arms: Arms, head: Option<u32>, start: int, i: int) -> boo
     &&& forall |j:int| start <= j < i ==> Some((#[trigger] arms[j])[0]) != head
 }
 
-// Each ordinal denotes one converted path in lexicographic order on this input.
-pub open spec fn follows(a: Seq<int>, n: int, b: Seq<int>, m: int) -> bool {
-    n < a.len() ==> forall |i:int| 0 <= i < m ==> #[trigger] b[i] < a[n]
-}
-
-impl PathOrder {
-    pub open spec fn compares(self, a: Seq<int>, n: int, b: Seq<int>, m: int, k: int) -> bool {
-        &&& 0 <= k <= n <= a.len() && k <= m <= b.len()
-        &&& a.take(k) == b.take(k)
-        &&& match self {
-            Self::Equal => k == n && k == m,
-            Self::LeftPrefix => k == n && k < m,
-            Self::RightPrefix => k < n && k == m,
-            Self::LeftFirst => k < n && k < m && a[k] < b[k],
-            Self::RightFirst => k < n && k < m && b[k] < a[k],
-        }
-    }
-}
-
-#[verifier::reject_recursive_types(T)]
-pub struct Choices<T> {
-    pub accepts: spec_fn(u32) -> Set<T>,
-    pub rank: spec_fn(T) -> nat,
-}
-
-pub trait Judgments {
-    spec fn choices<T>(&self) -> Choices<T>;
-    spec fn tested(&self) -> Seq<u32>;
-}
-
-impl<T> Choices<T> {
-    pub open spec fn selects(self, arm: u32, result: Option<T>) -> bool {
-        &&& result matches Some(r) ==> (self.accepts)(arm).contains(r)
-        &&& forall |v| #[trigger] (self.accepts)(arm).contains(v) ==> (result matches Some(r) && (self.rank)(r) <= (self.rank)(v))
-    }
-
-    pub open spec fn classified(self, arms: Arms, head: Option<u32>) -> bool {
-        forall |i:int| 0 <= i < arms.len() && (self.accepts)((#[trigger] arms[i])[1]) != Set::empty() ==> Some(arms[i][0]) == head
-    }
-
-    pub open spec fn wins(self, arms: Arms, n: int, result: Option<T>) -> bool {
-        &&& result matches Some(r) ==> exists |i:int| 0 <= i < n && (self.accepts)((#[trigger] arms[i])[1]).contains(r)
-        &&& forall |i:int, v| 0 <= i < n && #[trigger] (self.accepts)(arms[i][1]).contains(v)
-            ==> (result matches Some(r) && (self.rank)(r) <= (self.rank)(v))
-    }
-}
-
 pub open spec fn visits(arms: Arms, head: Option<u32>, n: int) -> Seq<u32> decreases n {
     if n <= 0 || head is None { Seq::empty() } else {
         let v = visits(arms, head, n-1);

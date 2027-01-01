@@ -12,6 +12,8 @@ macro_rules! checked {
     ($($dir:literal $attributes:tt $($name:ident)+;)+) => { $($(checked!(@ $attributes $name concat!($dir, stringify!($name), ".rs"), concat!(stringify!($name), ".rs"));)+)+ };
 }
 
+extern crate alloc;
+extern crate self as perry_rt_sys;
 extern crate self as perry_mir;
 extern crate self as pliron;
 extern crate self as indexmap;
@@ -47,7 +49,14 @@ checked! {
 }
 checked!(@ [] bindings "../crates/perry-frontend/src/engine/types/idx/bindings.rs");
 checked!(@ [] events "../crates/perry-frontend/src/engine/solve/events.rs");
-checked!(@ [] json "../runtime/abi/src/json/tags.rs");
+#[vstd::prelude::verus_verify]
+mod json {
+    use vstd::prelude::*;
+    pub(crate) use crate::sequence;
+    include!("../runtime/abi/src/json/tags.rs");
+}
+checked!(@ [] schema "../runtime/abi/src/layout/schema.rs", "schema.rs");
+checked!(@ [] choice "../runtime/json/src/choice.rs", "choice.rs");
 checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs", "catalog.rs");
 #[verifier::loop_isolation(false)]
 mod dense {
@@ -64,7 +73,7 @@ use events::Fact;
 use form::{Layout, TyKind};
 use index::{array_index, array_position};
 use json::{Absent, ValueClass};
-mod layout { pub mod descriptor { pub use crate::native::Repr; } }
+mod layout { pub(crate) use crate::numeric; pub mod descriptor { pub use crate::{native::{Repr,UnionKey},schema::Codec}; } }
 use native::{dense_capacity, dense_indices};
 use numeric::{Integer, Interval};
 use range::Range;

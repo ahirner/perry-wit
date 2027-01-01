@@ -16,7 +16,7 @@ pub mod array;
 #[cfg(feature = "collectible")]
 mod buffers;
 mod collectible;
-mod descriptor;
+pub mod descriptor;
 pub mod exception;
 pub mod future;
 pub mod host;
