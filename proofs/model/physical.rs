@@ -8,6 +8,7 @@ verus! {
 pub enum Family { Number, BigInt }
 
 pub enum Carrier {
+    Vacant,
     I32 { signed: bool, family: Family },
     F32,
     I64 { signed: bool, family: Family },
@@ -59,14 +60,16 @@ pub proof fn round_trip(d: Integer, v: int)
 impl Carrier {
     pub open spec fn rank(self) -> nat {
         match self {
-            Self::I32 { .. } => 0, Self::F32 => 1,
-            Self::I64 { .. } => 2, Self::F64 => 3,
-            Self::General => 4,
+            Self::Vacant => 0,
+            Self::I32 { .. } => 1, Self::F32 => 2,
+            Self::I64 { .. } => 3, Self::F64 => 4,
+            Self::General => 5,
         }
     }
 
     pub open spec fn encode(self, v: Atom) -> Option<Word> {
         match (self, v) {
+            (Self::Vacant, _) => None,
             (Self::General, _) => Some(Word::General(v)),
             (Self::F64, Atom::Num(Numeric::Number(x))) => Some(Word::Float(x)),
             (Self::F32, Atom::Num(Numeric::Number(x))) => Some(Word::Float(x.narrow())),
@@ -103,7 +106,7 @@ pub open spec fn pack(store: Store, l: Layout, e: Effect) -> Option<Effect> {
 
 // The current continuation goes before existing jobs. Scheduled work goes after them.
 pub open spec fn dispatch(s: State, e: Effect) -> State {
-    let head = match e.now { Some(j) => seq![j], None => Seq::empty() };
+    let head = match e.now() { Some(j) => seq![j], None => Seq::empty() };
     let tail = match e.later { Some(j) => seq![j], None => Seq::empty() };
     State { ready: head + s.ready.skip(1) + tail, ..commit(s, e) }
 }
@@ -118,7 +121,7 @@ pub proof fn dispatch_order(s: State, e: Effect)
     fifo(s.ready, e);
     assert(a =~= b) by {
         assert forall |i: int| 0 <= i < a.len() implies a[i] == b[i] by {
-            let j = i - (e.now is Some) as int;
+            let j = i - (e.now() is Some) as int;
             if 0 <= j < rest.len() { assert(rest[j] == s.ready[j + 1]); }
         }
     }
@@ -141,7 +144,7 @@ pub open spec fn mir_step(m: Mir, s: State, x: Input) -> Step {
     }
 }
 
-pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
+pub open spec fn slot_step(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
     match x {
         Input::Call(..) | Input::Invoke(_) | Input::Same(..) => Some(mir_step(m, s, x)),
         Input::Run => {
@@ -157,7 +160,7 @@ pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
 
 pub proof fn faithful_step(m: Mir, s: State, x: Input)
     requires well_formed(m), valid(s, m.header.signatures), legal(m.header, s, x)
-    ensures target(m, general(m.header.regions), s, x) == Some(mir_step(m, s, x)),
+    ensures slot_step(m, general(m.header.regions), s, x) == Some(mir_step(m, s, x)),
         valid(mir_step(m, s, x).1, m.header.signatures)
 {
     let ctx = m.header.signatures;

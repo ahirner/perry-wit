@@ -5,9 +5,11 @@ use super::histories::*;
 use super::physical::*;
 use super::optimal::*;
 use super::numbers::{Integer, Width};
+use super::simulation::{System, advances, histories, simulates};
 use vstd::prelude::*;
 
 mod values;
+mod replayed;
 mod make_counter;
 mod storage;
 mod scheduling;
@@ -65,8 +67,8 @@ proof fn entry(p: Source)
 proof fn names_become_slots(j: Job, h: Heap)
     ensures ({
         let shape = Shape::Field(0, Box::new(j.arg.shape()), Box::new(fields(j.call.env.len(), 1)));
-        &&& get(0).eval(j.frame(h)) == j.arg && get(0).typed(shape)
-        &&& forall |k: nat| #![trigger get(k)] 1 <= k <= j.call.env.len() ==> get(k).typed(shape)
+        &&& get(0).eval(j.frame(h)) == j.arg && get(0).typed(shape) && get(0).output(shape) == j.arg.shape()
+        &&& forall |k: nat| #![trigger get(k)] 1 <= k <= j.call.env.len() ==> get(k).typed(shape) && get(k).output(shape) == Shape::Atom
             && get(k).eval(j.frame(h)) == atom(j.call.env[k - 1].read(h))
     })
 {
@@ -74,8 +76,9 @@ proof fn names_become_slots(j: Job, h: Heap)
     tuple_shape(xs, 1);
     reveal_with_fuel(Term::<_>::eval, 2);
     reveal_with_fuel(Term::<_>::typed, 2);
+    reveal_with_fuel(Term::<_>::output, 2);
     assert forall |k: nat| 1 <= k <= xs.len() implies
-        #[trigger] get(k).typed(j.frame(h).shape())
+        #[trigger] get(k).typed(j.frame(h).shape()) && get(k).output(j.frame(h).shape()) == Shape::Atom
             && get(k).eval(j.frame(h)) == atom(j.call.env[k - 1].read(h)) by {
         crate::schemes::position(xs, 1, k - 1);
     }
@@ -148,6 +151,62 @@ proof fn unbounded_execution(n: nat)
     }
     module(p);
     assert(agrees(p, layout(p), runs));
+}
+
+// An infinite loop needs no target heap. The cheaper implementation stalls on Run.
+spec fn loops() -> Connector<bool, ()> {
+    Connector {
+        build: |runs: bool| System {
+            header: spinning().header,
+            start: (),
+            observe: |_: ()| Observation {
+                status: Status::Active, pending: Set::empty(), published: Set::empty(),
+            },
+            step: |_: (), _: Input| if runs { Some((Event::Silent, ())) } else { None },
+        },
+        ranks: |runs: bool| seq![if runs { 1nat } else { 0nat }],
+    }
+}
+
+proof fn stateless_loop()
+    ensures loops().select(spinning()), !loops().eligible(spinning(), false)
+{
+    let p = spinning();
+    let f = system(p.header, guest(p));
+    let g = loops().target(p, true);
+    let rel = |a: State, _: ()| a == f.start;
+    unbounded_execution(0);
+    module(p);
+    assert forall |a: State, b: ()| #[trigger] rel(a, b) implies (f.observe)(a) == (g.observe)(b) by {}
+    assert forall |a: State, b: (), x: Input| rel(a, b) implies #[trigger] advances(f, g, rel, a, b, x) by {
+        if legal(p.header, a, x) {
+            assert(a.ready[0] == p.header.initial);
+            names_become_slots(a.ready[0], a.heap);
+            assert(source(p, a, x).1.ready =~= a.ready);
+        }
+    }
+    assert(simulates(f, g, rel));
+    assert forall |xs: History| #[trigger] agrees_at(p, g, xs) by { histories(f, g, rel, xs); }
+    loops().module(p, true);
+    let stalled = loops().target(p, false);
+    if loops().eligible(p, false) {
+        target_progress(p, stalled, Seq::empty());
+        reveal(crate::simulation::execute);
+        assert(!available(stalled, (), Input::Run));
+    }
+}
+
+pub proof fn acceptance() {
+    stateless_loop();
+    values::acceptance();
+    crate::demand::unused_field();
+    make_counter::acceptance();
+    replayed::acceptance();
+    scheduling::reactions_after_write();
+    interference::acceptance();
+    crate::observation::sign_of_zero();
+    crate::observation::rounding();
+    storage::acceptance();
 }
 
 }

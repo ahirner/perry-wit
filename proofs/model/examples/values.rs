@@ -80,7 +80,7 @@ proof fn classes(v: Atom)
         &&& atom(Atom::Bool(true)).shape() == atom(big(1)).shape()
         &&& either.contains(atom(Atom::Bool(true))) && either.contains(atom(big(1)))
         &&& logical::refine(either, test).contains(atom(v)) == flags.contains(atom(v))
-        &&& !logical::tagged(1, either).contains(Data::Variant(2, Box::new(atom(big(1)))))
+        &&& !logical::tagged(1, either).contains(Data::Variant(2, Box::new(atom(big(1))), Box::new(Shape::Field(2, Box::new(Shape::Atom), Box::new(Shape::End)))))
     })
 {
     let flags = logical::atoms(|a: Atom| a is Bool);
@@ -176,6 +176,7 @@ proof fn static_rejection(i: int)
     let e = alias_write(byte(), v);
     reveal_with_fuel(Term::<_>::eval, 2);
     reveal_with_fuel(Term::<_>::typed, 2);
+    reveal_with_fuel(Term::<_>::output, 2);
     assert(byte().admits(ctx.store, v) == (0 <= i < 256));
     assert(ctx.store[1] == restricted());
     if i < 0 || i >= 256 {
@@ -203,6 +204,81 @@ proof fn static_rejection(i: int)
             }
         }
     }
+}
+
+spec fn alternatives() -> Shape {
+    let row = Shape::Field(3, Box::new(Shape::Atom), Box::new(Shape::End));
+    Shape::Field(1, Box::new(Shape::Atom),
+        Box::new(Shape::Field(2, Box::new(Shape::Named(7, Box::new(row))), Box::new(Shape::End))))
+}
+
+spec fn inject(named: bool) -> Term<Atom> {
+    if named {
+        let row = Term::Field(3, Box::new(literal(big(42))), Box::new(Term::Literal(Data::End)));
+        Term::Tag(2, Box::new(Term::Name(7, Box::new(row))), Box::new(alternatives()))
+    } else {
+        let tag = Term::Tag(1, Box::new(get(1)), Box::new(alternatives()));
+        Term::Let(1, Box::new(literal(big(9))), Box::new(tag))
+    }
+}
+
+spec fn inspect() -> Term<Atom> {
+    let field = Term::Get(3, Box::new(get(2)));
+    let scalar = Term::Case(Box::new(Term::Input), 1, Box::new(get(1)), Box::new(literal(Atom::Null)));
+    Term::Case(Box::new(Term::Input), 2, Box::new(field), Box::new(scalar))
+}
+
+proof fn payloads(named: bool)
+    ensures ({
+        let v = inject(named).specialize(Shape::End).run(Data::End);
+        let shape = Shape::Variant(Box::new(alternatives()));
+        &&& v.shape() == shape
+        &&& inspect().specialize(shape).check(shape) == Some(Shape::Atom)
+        &&& inspect().specialize(shape).run(v) == atom(big(if named { 42 } else { 9 }))
+    })
+{
+    let e = inject(named);
+    let shape = Shape::Variant(Box::new(alternatives()));
+    reveal_with_fuel(Term::<_>::typed, 4);
+    reveal_with_fuel(Term::<_>::output, 3);
+    reveal_with_fuel(Term::<_>::eval, 4);
+    reveal_with_fuel(Shape::member, 2);
+    reveal_with_fuel(Value::<_>::lookup, 2);
+    specialize(e, Data::End);
+    check_specialization(inspect(), shape);
+    specialize(inspect(), e.eval(Data::End));
+}
+
+spec fn single(operand: Term<Atom>, action: Action) -> Source {
+    script(seq![block(operand, action)], Seq::empty())
+}
+
+proof fn malformed_blocks()
+    ensures
+        !typed(single(Term::Literal(Data::End), Action::Store(0, Dest::Local(0)))),
+        !typed(single(Term::Literal(Data::End), Action::Store(0, Dest::Local(99999)))),
+        !typed(single(literal(Atom::Null), Action::Compute(0, Arithmetic::Add, Dest::Local(1), None))),
+        !typed(single(literal(Atom::Null), Action::Throw(Some(at(1)))))
+{
+    let end = Term::Literal(Data::End);
+    let n = literal(Atom::Null);
+    assert(!typed_block(single(end, Action::Store(0, Dest::Local(0))), 0));
+    assert(!typed_block(single(end, Action::Store(0, Dest::Local(99999))), 0));
+    assert(!typed_block(single(n, Action::Compute(0, Arithmetic::Add, Dest::Local(1), None)), 0));
+    assert(!typed_block(single(n, Action::Throw(Some(at(1)))), 0));
+}
+
+pub(super) proof fn acceptance() {
+    opposite_orders(true, false);
+    presence();
+    classes(big(1));
+    suffix(2);
+    payloads(true);
+    payloads(false);
+    host_boundary();
+    static_rejection(255);
+    static_rejection(256);
+    malformed_blocks();
 }
 
 }

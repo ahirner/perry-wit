@@ -1,12 +1,13 @@
 use crate::numbers::{Float, Integer, Numeric, Width};
+use crate::language::Atom;
 use vstd::prelude::*;
 
 verus! {
 
 // Numerals here have already been lexed. In particular no Number conversion
 // precedes the choice between an exact 64-bit path and a Number path.
-pub enum Token { Integer(int), MinusZero }
-pub enum Schema { Dynamic, Number, Fixed64(bool), BigInt }
+pub enum Token { Integer(int), MinusZero, IdRecord(Option<int>) }
+pub enum Schema { Dynamic, Number, Fixed64(bool), BigInt, IdU64 }
 pub enum Context {
     Declared(Schema),
     Inferred(Schema),
@@ -30,7 +31,7 @@ impl Site {
     }
 }
 
-pub open spec fn decode(t: Schema, raw: Token) -> Option<Numeric> {
+pub open spec fn scalar(t: Schema, raw: Token) -> Option<Numeric> {
     match (t, raw) {
         (Schema::Dynamic, Token::Integer(i)) | (Schema::Number, Token::Integer(i)) =>
             Some(Numeric::Number(Float::from_integer(i))),
@@ -46,21 +47,36 @@ pub open spec fn decode(t: Schema, raw: Token) -> Option<Numeric> {
     }
 }
 
+pub open spec fn decode(t: Schema, raw: Token) -> Option<Atom> {
+    match raw {
+        Token::IdRecord(None) => if t is Dynamic { Some(Atom::IdRecord(None)) } else { None },
+        Token::IdRecord(Some(i)) => {
+            let field = match t {
+                Schema::IdU64 => scalar(Schema::Fixed64(false), Token::Integer(i)),
+                Schema::Dynamic => scalar(Schema::Dynamic, Token::Integer(i)),
+                _ => None,
+            };
+            match field { Some(x) => Some(Atom::IdRecord(Some(x))), None => None }
+        },
+        _ => match scalar(t, raw) { Some(x) => Some(Atom::Num(x)), None => None },
+    }
+}
+
 pub proof fn provenance(t: Schema, c: Context, i: int, sign: bool)
     ensures
         (Site { direct: Some(t), destination: c }).resolve() == t,
         (Site { direct: None, destination: Context::Inferred(t) }).resolve() == Schema::Dynamic,
         (Site { direct: None, destination: Context::Export(t) }).resolve() == Schema::Dynamic,
-        decode(Schema::Fixed64(sign), Token::Integer(i)) == Some(Numeric::Big(i))
+        scalar(Schema::Fixed64(sign), Token::Integer(i)) == Some(Numeric::Big(i))
             <==> (Integer { width: Width::W64, signed: sign }).fits(i),
-        decode(Schema::BigInt, Token::Integer(i)) == None
+        scalar(Schema::BigInt, Token::Integer(i)) == None
 {}
 
 pub proof fn two_destinations()
     ensures
-        decode((Site { direct: None, destination: Context::Declared(Schema::Fixed64(false)) }).resolve(),
+        scalar((Site { direct: None, destination: Context::Declared(Schema::Fixed64(false)) }).resolve(),
             Token::Integer(9007199254740993)) == Some(Numeric::Big(9007199254740993)),
-        decode((Site { direct: None, destination: Context::Inferred(Schema::Fixed64(false)) }).resolve(),
+        scalar((Site { direct: None, destination: Context::Inferred(Schema::Fixed64(false)) }).resolve(),
             Token::Integer(9007199254740993)) ==
             Some(Numeric::Number(Float::Finite(false, 9007199254740992 * crate::numbers::unit())))
 {

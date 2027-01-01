@@ -1,5 +1,5 @@
-use crate::jobs::{Input, Status};
-use crate::language::Event;
+use crate::jobs::{Input, Observation, permitted};
+use crate::language::{Event, Header};
 use vstd::prelude::*;
 
 verus! {
@@ -10,9 +10,15 @@ pub type Transition<S> = spec_fn(S, Input) -> Option<(Event, S)>;
 #[verifier::reject_recursive_types(S)]
 pub struct System<S> {
     pub start: S,
-    pub accepts: spec_fn(S, Input) -> bool,
+    pub header: Header,
     pub step: Transition<S>,
-    pub observe: spec_fn(S) -> (Status, Set<nat>),
+    pub observe: spec_fn(S) -> Observation,
+}
+
+impl<S> System<S> {
+    pub open spec fn accepts(self, s: S, x: Input) -> bool {
+        permitted(self.header, (self.observe)(s), x)
+    }
 }
 
 #[verifier::opaque]
@@ -22,7 +28,7 @@ pub open spec fn execute<S>(m: System<S>, xs: Seq<Input>) -> Option<(Event, S)>
     if xs.len() == 0 { Some((Event::Silent, m.start)) }
     else {
         match execute(m, xs.drop_last()) {
-            Some((_, s)) if (m.accepts)(s, xs.last()) => (m.step)(s, xs.last()),
+            Some((_, s)) if m.accepts(s, xs.last()) => (m.step)(s, xs.last()),
             _ => None,
         }
     }
@@ -31,8 +37,8 @@ pub open spec fn execute<S>(m: System<S>, xs: Seq<Input>) -> Option<(Event, S)>
 pub open spec fn advances<A, B>(f: System<A>, g: System<B>, r: Relation<A, B>,
     a: A, b: B, x: Input) -> bool
 {
-    &&& (f.accepts)(a, x) == (g.accepts)(b, x)
-    &&& (f.accepts)(a, x) ==> match ((f.step)(a, x), (g.step)(b, x)) {
+    &&& f.accepts(a, x) == g.accepts(b, x)
+    &&& f.accepts(a, x) ==> match ((f.step)(a, x), (g.step)(b, x)) {
         (Some((e, u)), Some((d, v))) => e == d && r(u, v),
         _ => false,
     }
@@ -63,7 +69,7 @@ pub proof fn compose<A, B, C>(f: System<A>, g: System<B>, h: System<C>,
         let b = choose |b: B| #[trigger] r(a, b) && t(b, c);
         assert(advances(f, g, r, a, b, x));
         assert(advances(g, h, t, b, c, x));
-        if (f.accepts)(a, x) {
+        if f.accepts(a, x) {
             let u = (f.step)(a, x).unwrap().1;
             let v = (g.step)(b, x).unwrap().1;
             let w = (h.step)(c, x).unwrap().1;

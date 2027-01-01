@@ -50,21 +50,33 @@ pub open spec fn status(s: State) -> Status {
     else { Status::Waiting }
 }
 
-pub open spec fn legal(h: Header, s: State, x: Input) -> bool {
+pub struct Observation {
+    pub status: Status,
+    pub pending: Set<nat>,
+    pub published: Set<FunctionId>,
+}
+
+pub open spec fn observe(s: State) -> Observation {
+    Observation { status: status(s), pending: s.pending.dom(), published: s.published }
+}
+
+pub open spec fn permitted(h: Header, o: Observation, x: Input) -> bool {
     match x {
-        Input::Call(i, v) => status(s) == Status::Idle && argument(h, i, v),
-        Input::Invoke(f) => status(s) == Status::Idle && s.published.contains(f),
-        Input::Same(a, b) => status(s) == Status::Idle && s.published.contains(a) && s.published.contains(b),
-        Input::Run => s.ready.len() > 0,
-        Input::Complete(id, ok, v) => s.ready.len() == 0 && s.pending.contains_key(id)
+        Input::Call(i, v) => o.status == Status::Idle && argument(h, i, v),
+        Input::Invoke(f) => o.status == Status::Idle && o.published.contains(f),
+        Input::Same(a, b) => o.status == Status::Idle && o.published.contains(a) && o.published.contains(b),
+        Input::Run => o.status == Status::Active,
+        Input::Complete(id, ok, v) => o.status != Status::Active && o.pending.contains(id)
             && completion(h, ok, v),
     }
 }
 
+pub open spec fn legal(h: Header, s: State, x: Input) -> bool { permitted(h, observe(s), x) }
+
 pub open spec fn enqueue(q: Seq<Job>, e: Effect) -> Seq<Job> {
     let tail = q.skip(1);
     let queued = match e.later { None => tail, Some(j) => tail.push(j) };
-    match e.now { None => queued, Some(j) => seq![j] + queued }
+    match e.now() { None => queued, Some(j) => seq![j] + queued }
 }
 
 pub open spec fn commit(s: State, e: Effect) -> State {
@@ -129,15 +141,15 @@ pub proof fn start(p: Source)
 pub proof fn fifo(q: Seq<Job>, e: Effect)
     requires q.len() > 0
     ensures
-        enqueue(q, e).len() == q.len() - 1 + (e.now is Some) as int + (e.later is Some) as int,
-        e.now matches Some(j) ==> enqueue(q, e)[0] == j,
+        enqueue(q, e).len() == q.len() - 1 + (e.now() is Some) as int + (e.later is Some) as int,
+        e.now() matches Some(j) ==> enqueue(q, e)[0] == j,
         e.later matches Some(j) ==> enqueue(q, e).last() == j,
         forall |i: int| 0 < i < q.len() ==> #[trigger] q[i] ==
-            enqueue(q, e)[i - 1 + (e.now is Some) as int]
+            enqueue(q, e)[i - 1 + (e.now() is Some) as int]
 {
     let tail = q.skip(1);
     assert forall |i: int| 0 < i < q.len() implies #[trigger] q[i] ==
-        enqueue(q, e)[i - 1 + (e.now is Some) as int] by {
+        enqueue(q, e)[i - 1 + (e.now() is Some) as int] by {
         assert(tail[i - 1] == q[i]);
     }
 }
@@ -177,7 +189,7 @@ pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
     let q = s.ready;
     fifo(q, e);
     assert forall |i: int| 0 <= i < t.ready.len() implies #[trigger] t.ready[i].valid(next) by {
-        let k = i + 1 - (e.now is Some) as int;
+        let k = i + 1 - (e.now() is Some) as int;
         if 0 < k < q.len() {
             assert(q[k].valid(old));
             allocation::retain(q[k].call, q[k].arg.shape(), old, t.store);

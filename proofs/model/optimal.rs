@@ -1,28 +1,30 @@
 use crate::language::*;
 use crate::physical::*;
 use crate::histories::*;
+use crate::simulation::System;
+use crate::jobs::State;
 use vstd::prelude::*;
 
 verus! {
 
 // The sum is only a termination measure. It assigns no frequency to an operation.
-pub open spec fn measure(l: Layout) -> nat
+pub open spec fn measure(l: Seq<nat>) -> nat
     decreases l.len()
 {
-    if l.len() == 0 { 0 } else { l.last().rank() + measure(l.drop_last()) }
+    if l.len() == 0 { 0 } else { l.last() + measure(l.drop_last()) }
 }
 
-pub open spec fn no_wider(a: Layout, b: Layout) -> bool {
+pub open spec fn no_wider(a: Seq<nat>, b: Seq<nat>) -> bool {
     a.len() == b.len() && forall |i: int| 0 <= i < a.len() ==>
-        #[trigger] a[i].rank() <= #[trigger] b[i].rank()
+        #[trigger] a[i] <= #[trigger] b[i]
 }
 
-pub open spec fn improves(a: Layout, b: Layout) -> bool {
+pub open spec fn improves(a: Seq<nat>, b: Seq<nat>) -> bool {
     no_wider(a, b) && exists |i: int| 0 <= i < a.len()
-        && #[trigger] a[i].rank() < #[trigger] b[i].rank()
+        && #[trigger] a[i] < #[trigger] b[i]
 }
 
-pub proof fn descends(a: Layout, b: Layout)
+pub proof fn descends(a: Seq<nat>, b: Seq<nat>)
     requires no_wider(a, b)
     ensures measure(a) <= measure(b), improves(a, b) ==> measure(a) < measure(b)
     decreases a.len()
@@ -31,119 +33,133 @@ pub proof fn descends(a: Layout, b: Layout)
         let n = a.len() as int - 1;
         let x = a.drop_last();
         let y = b.drop_last();
-        assert forall |i: int| 0 <= i < x.len() implies #[trigger] x[i].rank()
-            <= #[trigger] y[i].rank() by { assert(a[i].rank() <= b[i].rank()); }
+        assert forall |i: int| 0 <= i < x.len() implies #[trigger] x[i]
+            <= #[trigger] y[i] by { assert(a[i] <= b[i]); }
         descends(x, y);
-        assert(a[n].rank() <= b[n].rank());
+        assert(a[n] <= b[n]);
         if improves(a, b) {
             let k = choose |i: int| 0 <= i < a.len()
-                && #[trigger] a[i].rank() < #[trigger] b[i].rank();
+                && #[trigger] a[i] < #[trigger] b[i];
             if k < n {
-                assert(x[k].rank() < y[k].rank());
+                assert(x[k] < y[k]);
                 assert(improves(x, y));
             }
         }
     }
 }
 
-pub open spec fn minimal(p: Source, l: Layout) -> bool {
-    eligible(p, l) && forall |other: Layout| #[trigger] eligible(p, other) ==> !improves(other, l)
+#[verifier::reject_recursive_types(C)]
+#[verifier::reject_recursive_types(T)]
+pub struct Connector<C, T> {
+    pub build: spec_fn(C) -> System<T>,
+    pub ranks: spec_fn(C) -> Seq<nat>,
 }
 
-proof fn descend(p: Source, candidate: Layout)
-    requires eligible(p, candidate)
-    ensures exists |l: Layout| #[trigger] minimal(p, l)
-    decreases measure(candidate)
-{
-    if minimal(p, candidate) {
-        assert(exists |l: Layout| #[trigger] minimal(p, l));
-    } else {
-        let other = choose |other: Layout| #[trigger] eligible(p, other) && improves(other, candidate);
-        descends(other, candidate);
-        descend(p, other);
+impl<C, T> Connector<C, T> {
+    pub open spec fn target(self, p: Source, c: C) -> System<T> {
+        System { header: p.header, ..(self.build)(c) }
+    }
+
+    pub open spec fn eligible(self, p: Source, c: C) -> bool {
+        (self.ranks)(c).len() == p.header.regions && refines(p, self.target(p, c))
+    }
+
+    pub open spec fn minimal(self, p: Source, c: C) -> bool {
+        self.eligible(p, c) && forall |other: C| #[trigger] self.eligible(p, other) ==>
+            !improves((self.ranks)(other), (self.ranks)(c))
+    }
+
+    proof fn descend(self, p: Source, c: C)
+        requires self.eligible(p, c)
+        ensures exists |best: C| #[trigger] self.minimal(p, best)
+        decreases measure((self.ranks)(c))
+    {
+        if self.minimal(p, c) {
+            assert(exists |best: C| #[trigger] self.minimal(p, best));
+        } else {
+            let other = choose |other: C| #[trigger] self.eligible(p, other)
+                && improves((self.ranks)(other), (self.ranks)(c));
+            descends((self.ranks)(other), (self.ranks)(c));
+            self.descend(p, other);
+        }
+    }
+
+    pub open spec fn select(self, p: Source) -> C {
+        choose |c: C| #[trigger] self.minimal(p, c)
+    }
+
+    pub proof fn module(self, p: Source, fallback: C)
+        requires typed(p), self.eligible(p, fallback)
+        ensures ({
+            let c = self.select(p);
+            let t = self.target(p, c);
+            &&& self.minimal(p, c)
+            &&& forall |xs: History| #[trigger] progress_at(t, xs)
+            &&& forall |xs: History| #[trigger] trace(t, xs) == trace(system(p.header, guest(p)), xs)
+            &&& forall |other: C| #[trigger] improves((self.ranks)(other), (self.ranks)(c)) ==>
+                exists |xs: History| !#[trigger] agrees_at(p, self.target(p, other), xs)
+        })
+    {
+        self.descend(p, fallback);
+        let c = self.select(p);
+        let t = self.target(p, c);
+        assert(self.minimal(p, c));
+        assert forall |xs: History| #[trigger] progress_at(t, xs) by { target_progress(p, t, xs); }
+        assert forall |xs: History| #[trigger] trace(t, xs) == trace(system(p.header, guest(p)), xs) by {
+            all_prefixes(p, t, xs);
+        }
+        assert forall |other: C| #[trigger] improves((self.ranks)(other), (self.ranks)(c)) implies
+            exists |xs: History| !#[trigger] agrees_at(p, self.target(p, other), xs) by {
+            assert(!self.eligible(p, other));
+        }
     }
 }
 
-pub open spec fn layout(p: Source) -> Layout {
-    choose |l: Layout| #[trigger] minimal(p, l)
+pub open spec fn ranks(l: Layout) -> Seq<nat> {
+    Seq::new(l.len(), |i: int| l[i].rank())
 }
 
-pub open spec fn loses_at(p: Source, other: Layout, xs: History) -> bool {
-    !agrees(p, other, xs)
+pub open spec fn slots(p: Source) -> Connector<Layout, State> {
+    Connector { build: |l: Layout| storage(p, l), ranks: |l: Layout| ranks(l) }
 }
 
-pub proof fn cheaper_counterexample(p: Source, l: Layout, other: Layout)
-    requires minimal(p, l), improves(other, l)
-    ensures exists |xs: History| #[trigger] loses_at(p, other, xs)
-{
-    assert(!eligible(p, other));
-    let xs = choose |xs: History| !#[trigger] agrees(p, other, xs);
-    assert(loses_at(p, other, xs));
-}
+pub open spec fn layout(p: Source) -> Layout { slots(p).select(p) }
 
 pub proof fn module(p: Source)
     requires typed(p)
     ensures
-        well_formed(lower(p)),
-        minimal(p, layout(p)),
-        lower(p).header == p.header,
-        lower(p).code.len() == p.code.len(),
-        layout(p).len() == p.header.regions,
+        well_formed(lower(p)), lower(p).header == p.header, lower(p).code.len() == p.code.len(),
+        slots(p).minimal(p, layout(p)), layout(p).len() == p.header.regions,
         forall |xs: History| #[trigger] agrees(p, layout(p), xs),
+        forall |xs: History| #[trigger] progress_at(storage(p, layout(p)), xs),
         forall |xs: History, k: int| #[trigger] retained(p.header, guest(p), xs, k),
-        forall |xs: History, k: int| #[trigger] retained(p.header, compiled(lower(p), layout(p)), xs, k),
-        forall |xs: History| #[trigger] trace(p.header, compiled(lower(p), layout(p)), xs)
-            == trace(p.header, guest(p), xs),
+        forall |xs: History| #[trigger] trace(storage(p, layout(p)), xs) == trace(system(p.header, guest(p)), xs),
         forall |xs: History, a: FunctionId, b: FunctionId|
             #[trigger] compares(p.header, compiled(lower(p), layout(p)), xs, a, b)
             && compares(p.header, guest(p), xs, a, b),
-        forall |other: Layout| #[trigger] improves(other, layout(p)) ==>
-            exists |xs: History| #[trigger] loses_at(p, other, xs)
+        forall |other: Layout| #[trigger] improves(ranks(other), ranks(layout(p))) ==>
+            exists |xs: History| !#[trigger] agrees(p, other, xs)
 {
     typed_lowering(p);
     inhabited(p);
-    descend(p, general(p.header.regions));
-    assert(minimal(p, layout(p)));
+    let fallback = general(p.header.regions);
+    slots(p).module(p, fallback);
+    assert forall |xs: History| #[trigger] agrees(p, layout(p), xs) by {
+        assert(agrees_at(p, storage(p, layout(p)), xs));
+    }
     assert forall |xs: History, k: int| #[trigger] retained(p.header, guest(p), xs, k) by {
-        frame_preservation(p, layout(p), xs, k);
-    }
-    assert forall |xs: History, k: int| #[trigger] retained(p.header, compiled(lower(p), layout(p)), xs, k) by {
-        frame_preservation(p, layout(p), xs, k);
-    }
-    assert forall |xs: History| #[trigger] trace(p.header, compiled(lower(p), layout(p)), xs)
-        == trace(p.header, guest(p), xs) by {
-        all_prefixes(p, layout(p), xs);
+        if 0 <= k <= xs.len() { source_growth(p, xs, k); }
     }
     assert forall |xs: History, a: FunctionId, b: FunctionId|
         #[trigger] compares(p.header, compiled(lower(p), layout(p)), xs, a, b)
         && compares(p.header, guest(p), xs, a, b) by {
         comparisons(p, layout(p), xs, a, b);
     }
-    assert forall |other: Layout| #[trigger] improves(other, layout(p)) implies
-        exists |xs: History| #[trigger] loses_at(p, other, xs) by {
-        cheaper_counterexample(p, layout(p), other);
-    }
-}
-
-// Comparing layouts one region at a time gives the ordinary scalar minimum
-// whenever the alternatives leave all other costs unchanged.
-pub proof fn region_minimum(p: Source, other: Layout, r: int)
-    requires
-        typed(p),
-        eligible(p, other),
-        0 <= r < p.header.regions,
-        forall |i: int| 0 <= i < other.len() && i != r ==>
-            #[trigger] other[i].rank() == layout(p)[i].rank()
-    ensures layout(p)[r].rank() <= other[r].rank()
-{
-    module(p);
-    let l = layout(p);
-    if other[r].rank() < l[r].rank() {
-        assert forall |i: int| 0 <= i < other.len() implies #[trigger] other[i].rank()
-            <= #[trigger] l[i].rank() by {
-            if i != r { assert(other[i].rank() == l[i].rank()); }
-        }
-        assert(improves(other, l));
+    assert forall |other: Layout| #[trigger] improves(ranks(other), ranks(layout(p))) implies
+        exists |xs: History| !#[trigger] agrees(p, other, xs) by {
+        assert(!slots(p).eligible(p, other));
+        let xs = choose |xs: History| !#[trigger] agrees_at(p, storage(p, other), xs);
+        assert(!agrees(p, other, xs));
     }
 }
 

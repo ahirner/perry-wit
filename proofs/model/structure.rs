@@ -9,6 +9,7 @@ pub enum Shape {
     Field(nat, Box<Shape>, Box<Shape>),
     Named(nat, Box<Shape>),
     Variant(Box<Shape>),
+    Invalid,
 }
 
 #[verifier::reject_recursive_types(A)]
@@ -17,7 +18,7 @@ pub enum Value<A> {
     End,
     Field(nat, Box<Value<A>>, Box<Value<A>>),
     Named(nat, Box<Value<A>>),
-    Variant(nat, Box<Value<A>>),
+    Variant(nat, Box<Value<A>>, Box<Shape>),
 }
 
 impl<A> Value<A> {
@@ -29,7 +30,9 @@ impl<A> Value<A> {
             Self::End => Shape::End,
             Self::Field(k, x, xs) => Shape::Field(k, Box::new(x.shape()), Box::new(xs.shape())),
             Self::Named(id, x) => Shape::Named(id, Box::new(x.shape())),
-            Self::Variant(_, x) => Shape::Variant(Box::new(x.shape())),
+            Self::Variant(tag, x, cases) => if cases.member(tag) == Some(x.shape()) {
+                Shape::Variant(cases)
+            } else { Shape::Invalid },
         }
     }
 
@@ -53,12 +56,23 @@ impl<A> Value<A> {
         }
     }
 
-    pub open spec fn has_tag(self, tag: nat) -> bool {
-        self matches Self::Variant(k, _) && k == tag
+    pub open spec fn payload(self, tag: nat) -> Option<Self> {
+        match self {
+            Self::Variant(k, x, _) if k == tag => Some(*x),
+            _ => None,
+        }
     }
 }
 
 impl Shape {
+    pub open spec fn alternative(self, tag: nat) -> Option<Self> {
+        match self { Self::Variant(cases) => cases.member(tag), _ => None }
+    }
+
+    pub open spec fn branch(self, tag: nat, frame: Shape) -> Shape {
+        Shape::Field(tag, Box::new(self.alternative(tag).unwrap_or(Shape::Invalid)), Box::new(frame))
+    }
+
     pub open spec fn member(self, name: nat) -> Option<Shape>
         decreases self
     {
@@ -124,7 +138,7 @@ pub enum Term<A> {
     Literal(Value<A>),
     Field(nat, Box<Term<A>>, Box<Term<A>>),
     Name(nat, Box<Term<A>>),
-    Tag(nat, Box<Term<A>>),
+    Tag(nat, Box<Term<A>>, Box<Shape>),
     Get(nat, Box<Term<A>>),
     Let(nat, Box<Term<A>>, Box<Term<A>>),
     Case(Box<Term<A>>, nat, Box<Term<A>>, Box<Term<A>>),
@@ -136,7 +150,7 @@ pub enum Tree<A> {
     Constant(Value<A>),
     Pair(nat, Box<Tree<A>>, Box<Tree<A>>),
     Pack(nat, Box<Tree<A>>),
-    Inject(nat, Box<Tree<A>>),
+    Inject(nat, Box<Tree<A>>, Box<Shape>),
     Load(nat, Box<Tree<A>>),
     Bind(nat, Box<Tree<A>>, Box<Tree<A>>),
     Switch(Box<Tree<A>>, nat, Box<Tree<A>>, Box<Tree<A>>),
@@ -151,10 +165,10 @@ impl<A> Term<A> {
             Self::Literal(x) => x.shape(),
             Self::Field(k, x, xs) => Shape::Field(k, Box::new(x.output(input)), Box::new(xs.output(input))),
             Self::Name(id, x) => Shape::Named(id, Box::new(x.output(input))),
-            Self::Tag(_, x) => Shape::Variant(Box::new(x.output(input))),
+            Self::Tag(_, _, cases) => Shape::Variant(cases),
             Self::Get(k, x) => x.output(input).resolved(k),
             Self::Let(k, x, b) => b.output(Shape::Field(k, Box::new(x.output(input)), Box::new(input))),
-            Self::Case(_, _, l, _) => l.output(input),
+            Self::Case(_, _, _, r) => r.output(input),
         }
     }
 
@@ -164,12 +178,17 @@ impl<A> Term<A> {
         match self {
             Self::Input | Self::Literal(_) => true,
             Self::Field(_, x, xs) => x.typed(input) && xs.typed(input),
-            Self::Name(_, x) | Self::Tag(_, x) => x.typed(input),
+            Self::Name(_, x) => x.typed(input),
+            Self::Tag(k, x, cases) => x.typed(input) && cases.member(k) == Some(x.output(input)),
             Self::Get(k, x) => x.typed(input) && x.output(input).member(k) is Some,
             Self::Let(k, x, b) => x.typed(input)
                 && b.typed(Shape::Field(k, Box::new(x.output(input)), Box::new(input))),
-            Self::Case(t, _, l, r) => t.typed(input) && t.output(input) is Variant
-                && l.typed(input) && r.typed(input) && l.output(input) == r.output(input),
+            Self::Case(t, k, l, r) => {
+                let shape = t.output(input);
+                let branch = shape.branch(k, input);
+                t.typed(input) && shape.alternative(k) is Some
+                    && l.typed(branch) && r.typed(input) && l.output(branch) == r.output(input)
+            },
         }
     }
 
@@ -181,10 +200,13 @@ impl<A> Term<A> {
             Self::Literal(x) => x,
             Self::Field(k, x, xs) => Value::Field(k, Box::new(x.eval(frame)), Box::new(xs.eval(frame))),
             Self::Name(id, x) => Value::Named(id, Box::new(x.eval(frame))),
-            Self::Tag(tag, x) => Value::Variant(tag, Box::new(x.eval(frame))),
+            Self::Tag(tag, x, cases) => Value::Variant(tag, Box::new(x.eval(frame)), cases),
             Self::Get(k, x) => x.eval(frame).lookup(k),
             Self::Let(k, x, b) => b.eval(Value::Field(k, Box::new(x.eval(frame)), Box::new(frame))),
-            Self::Case(t, k, l, r) => if t.eval(frame).has_tag(k) { l.eval(frame) } else { r.eval(frame) },
+            Self::Case(t, k, l, r) => match t.eval(frame).payload(k) {
+                Some(x) => l.eval(Value::Field(k, Box::new(x), Box::new(frame))),
+                None => r.eval(frame),
+            },
         }
     }
 
@@ -196,12 +218,12 @@ impl<A> Term<A> {
             Self::Literal(x) => Tree::Constant(x),
             Self::Field(k, x, xs) => Tree::Pair(k, Box::new(x.specialize(input)), Box::new(xs.specialize(input))),
             Self::Name(id, x) => Tree::Pack(id, Box::new(x.specialize(input))),
-            Self::Tag(tag, x) => Tree::Inject(tag, Box::new(x.specialize(input))),
+            Self::Tag(tag, x, cases) => Tree::Inject(tag, Box::new(x.specialize(input)), cases),
             Self::Get(k, x) => Tree::Load(x.output(input).index(k), Box::new(x.specialize(input))),
             Self::Let(k, x, b) => Tree::Bind(k, Box::new(x.specialize(input)),
                 Box::new(b.specialize(Shape::Field(k, Box::new(x.output(input)), Box::new(input))))),
             Self::Case(t, k, l, r) => Tree::Switch(Box::new(t.specialize(input)), k,
-                Box::new(l.specialize(input)), Box::new(r.specialize(input))),
+                Box::new(l.specialize(t.output(input).branch(k, input))), Box::new(r.specialize(input))),
         }
     }
 }
@@ -218,16 +240,19 @@ impl<A> Tree<A> {
                 _ => None,
             },
             Self::Pack(id, x) => match x.check(input) { Some(t) => Some(Shape::Named(id, Box::new(t))), None => None },
-            Self::Inject(_, x) => match x.check(input) { Some(t) => Some(Shape::Variant(Box::new(t))), None => None },
+            Self::Inject(k, x, cases) => match x.check(input) {
+                Some(t) if cases.member(k) == Some(t) => Some(Shape::Variant(cases)),
+                _ => None,
+            },
             Self::Load(i, x) => match x.check(input) { Some(t) => t.at(i), _ => None },
             Self::Bind(k, x, b) => match x.check(input) {
                 Some(t) => b.check(Shape::Field(k, Box::new(t), Box::new(input))),
                 _ => None,
             },
-            Self::Switch(t, _, l, r) => {
-                if t.check(input) matches Some(Shape::Variant(_)) && l.check(input) == r.check(input) {
-                    l.check(input)
-                } else { None }
+            Self::Switch(t, k, l, r) => match t.check(input) {
+                Some(s) if s.alternative(k) is Some && l.check(s.branch(k, input)) == r.check(input) =>
+                    r.check(input),
+                _ => None,
             },
         }
     }
@@ -240,10 +265,13 @@ impl<A> Tree<A> {
             Self::Constant(x) => x,
             Self::Pair(k, x, xs) => Value::Field(k, Box::new(x.run(frame)), Box::new(xs.run(frame))),
             Self::Pack(id, x) => Value::Named(id, Box::new(x.run(frame))),
-            Self::Inject(tag, x) => Value::Variant(tag, Box::new(x.run(frame))),
+            Self::Inject(tag, x, cases) => Value::Variant(tag, Box::new(x.run(frame)), cases),
             Self::Load(i, x) => x.run(frame).slot(i),
             Self::Bind(k, x, b) => b.run(Value::Field(k, Box::new(x.run(frame)), Box::new(frame))),
-            Self::Switch(t, k, l, r) => if t.run(frame).has_tag(k) { l.run(frame) } else { r.run(frame) },
+            Self::Switch(t, k, l, r) => match t.run(frame) {
+                Value::Variant(tag, x, _) if tag == k => l.run(Value::Field(k, x, Box::new(frame))),
+                _ => r.run(frame),
+            },
         }
     }
 }
@@ -255,15 +283,15 @@ pub proof fn check_specialization<A>(e: Term<A>, input: Shape)
 {
     match e {
         Term::Field(_, x, xs) => { check_specialization(*x, input); check_specialization(*xs, input); }
-        Term::Name(_, x) | Term::Tag(_, x) => check_specialization(*x, input),
+        Term::Name(_, x) | Term::Tag(_, x, _) => check_specialization(*x, input),
         Term::Get(k, x) => { check_specialization(*x, input); x.output(input).offset(k); }
         Term::Let(k, x, b) => {
             check_specialization(*x, input);
             check_specialization(*b, Shape::Field(k, Box::new(x.output(input)), Box::new(input)));
         }
-        Term::Case(t, _, l, r) => {
+        Term::Case(t, k, l, r) => {
             check_specialization(*t, input);
-            check_specialization(*l, input);
+            check_specialization(*l, t.output(input).branch(k, input));
             check_specialization(*r, input);
         }
         _ => (),
@@ -279,13 +307,20 @@ pub proof fn specialize<A>(e: Term<A>, v: Value<A>)
 {
     match e {
         Term::Field(_, x, xs) => { specialize(*x, v); specialize(*xs, v); }
-        Term::Name(_, x) | Term::Tag(_, x) => specialize(*x, v),
+        Term::Name(_, x) | Term::Tag(_, x, _) => specialize(*x, v),
         Term::Get(k, x) => { specialize(*x, v); projection(x.eval(v), k); }
         Term::Let(k, x, b) => {
             specialize(*x, v);
             specialize(*b, Value::Field(k, Box::new(x.eval(v)), Box::new(v)));
         }
-        Term::Case(t, _, l, r) => { specialize(*t, v); specialize(*l, v); specialize(*r, v); }
+        Term::Case(t, k, l, r) => {
+            specialize(*t, v);
+            if let Some(x) = t.eval(v).payload(k) {
+                let branch = Value::Field(k, Box::new(x), Box::new(v));
+                assert(branch.shape() == t.output(v.shape()).branch(k, v.shape()));
+                specialize(*l, branch);
+            } else { specialize(*r, v); }
+        }
         _ => (),
     }
 }

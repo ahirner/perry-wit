@@ -107,6 +107,26 @@ proof fn typed_factory(d: Factory)
     initializers(d.width);
     tuple_shape(zeros(d.arity), 1);
     position(zeros(d.arity), 1, d.arity - 1);
+    tuple_shape(zeros(d.width), 0);
+    tuple_shape(zeros(d.views.len()), 0);
+    assert forall |i: nat| i < d.width implies #[trigger] fields(d.width, 0).member(i) == Some(Shape::Atom) by {
+        position(zeros(d.width), 0, i as int);
+    }
+    assert forall |i: int| 0 <= i < d.outputs().len() implies
+        fields(d.views.len(), 0).member(#[trigger] d.outputs()[i]) == Some(Shape::Atom) by {
+        assert(d.outputs()[i] < d.views.len());
+        position(zeros(d.views.len()), 0, d.outputs()[i] as int);
+    }
+    assert(locals(d.width) + Seq::empty() =~= locals(d.width));
+    assert forall |i: int| 0 <= i < d.views.len() implies #[trigger] d.views[i].checked(ctx, locals(d.width)) by {
+        let v = d.views[i];
+        assert(v.pc == 3);
+        assert forall |r: int| 0 <= r < v.slots.len() implies
+            locals(d.arity)[r] == locals(d.width)[#[trigger] v.slots[r] as int] by {
+            assert(v.slots[r] < d.width);
+        }
+    }
+    reveal_with_fuel(Term::<_>::output, 2);
     reveal_with_fuel(Term::<_>::typed, 2);
     reveal_with_fuel(Shape::member, 2);
     assert forall |k: int| 0 <= k < p.code.len() implies #[trigger] typed_block(p, k) by {
@@ -123,7 +143,7 @@ proof fn typed_factory(d: Factory)
             names_become_slots(j, heap);
             if k == 1 && d.scope is Activation {
                 let next = e.after(live);
-                let f = e.now.unwrap().call;
+                let f = e.now().unwrap().call;
                 assert forall |i: int| 0 <= i < d.width implies {
                     let c = #[trigger] f.env[i];
                     c.live(next) && c.binding(next) == local()
@@ -131,7 +151,7 @@ proof fn typed_factory(d: Factory)
                     assert(f.env[i].identity == live.len() + i);
                     assert(next[live.len() + i] == locals(d.width)[i]);
                 }
-                assert(e.now.unwrap().valid(ctx.at(next)));
+                assert(e.now().unwrap().valid(ctx.at(next)));
                 assert forall |c: Cell| #[trigger] e.writes.contains_key(c) implies
                     c.admits(next, e.writes[c]) && c.binding(next).region < 1 by {
                     let i = (c.identity - live.len()) as nat;
@@ -476,6 +496,11 @@ proof fn source_model(d: Factory, cmds: Seq<Command>)
     }
 }
 
+spec fn source_state(d: Factory, cmds: Seq<Command>) -> State {
+    let p = d.program();
+    replay(p.header, guest(p), d.trace(cmds).inputs).unwrap().1
+}
+
 spec fn result(d: Factory, cmds: Seq<Command>) -> Option<Step> {
     let p = d.program();
     replay(p.header, compiled(lower(p), layout(p)), d.trace(cmds).inputs)
@@ -485,7 +510,8 @@ proof fn make_counter(d: Factory, cmds: Seq<Command>)
     requires d.valid(), d.trace(cmds).allowed
     ensures
         typed(d.program()), layout(d.program()).len() == 1,
-        result(d, cmds) matches Some((e, s)) && e == d.trace(cmds).answer && d.issued(s, d.trace(cmds).made),
+        result(d, cmds) matches Some((e, s)) && e == d.trace(cmds).answer && observe(s) == observe(source_state(d, cmds)),
+        d.issued(source_state(d, cmds), d.trace(cmds).made),
         forall |f: FunctionId| #[trigger] legal(d.program().header, result(d, cmds).unwrap().1, Input::Invoke(f))
             <==> f.index < d.trace(cmds).made * d.views.len()
 {
@@ -494,7 +520,7 @@ proof fn make_counter(d: Factory, cmds: Seq<Command>)
     source_model(d, cmds);
     module(p);
     assert(agrees(p, layout(p), d.trace(cmds).inputs));
-    assert(d.issued(result(d, cmds).unwrap().1, d.trace(cmds).made));
+    assert(d.issued(source_state(d, cmds), d.trace(cmds).made));
 }
 
 spec fn factories(n: nat) -> Seq<Command> { Seq::new(n, |_: int| Command::Make) }
@@ -505,7 +531,8 @@ proof fn arbitrary_activations(d: Factory, n: nat)
         let t = d.trace(factories(n));
         &&& t.allowed && t.made == n
         &&& t.counts == Seq::new(d.size(n), |_: int| 0nat)
-        &&& result(d, factories(n)) matches Some((e, s)) && d.issued(s, n)
+        &&& d.issued(source_state(d, factories(n)), n)
+        &&& result(d, factories(n)) matches Some((e, s)) && observe(s) == observe(source_state(d, factories(n)))
             && (n > 0 ==> e == Event::Publish(d.returned((n - 1) as nat)))
     })
     decreases n
@@ -537,7 +564,8 @@ proof fn object_identity(d: Factory, n: nat, a: nat, b: nat, i: nat, j: nat, k: 
         &&& result(d, factories(n)) is Some
         &&& legal(d.program().header, state, Input::Invoke(f))
         &&& comparison(d, n, f, g, a == b && i == j)
-        &&& f.entry(state.functions).env[k] == g.entry(state.functions).env[r] <==>
+        &&& f.entry(source_state(d, factories(n)).functions).env[k]
+            == g.entry(source_state(d, factories(n)).functions).env[r] <==>
             (a == b || d.scope is Module) && d.views[i as int].slots[k] == d.views[j as int].slots[r]
     })
 {
@@ -556,8 +584,9 @@ proof fn object_identity(d: Factory, n: nat, a: nat, b: nat, i: nat, j: nat, k: 
     let f = d.id(a, i);
     let g = d.id(b, j);
     let state = result(d, cmds).unwrap().1;
-    assert(f.entry(state.functions) == d.entries(a)[i as int]);
-    assert(g.entry(state.functions) == d.entries(b)[j as int]);
+    let objects = source_state(d, cmds).functions;
+    assert(f.entry(objects) == d.entries(a)[i as int]);
+    assert(g.entry(objects) == d.entries(b)[j as int]);
     assert(state.published.contains(f) && state.published.contains(g));
     assert(compares(p.header, compiled(lower(p), layout(p)), d.trace(cmds).inputs, f, g));
 }
@@ -628,8 +657,8 @@ proof fn same_environment(n: nat, first: nat, second: nat)
         let x = start.push(Command::Call(first, 0));
         let y = x.push(Command::Call(second, 0));
         let z = y.push(Command::Call(first, 1));
-        &&& result(d, start) matches Some((_, s)) && s.functions.len() == n && s.store.len() == 1
-            && a.entry(s.functions) == b.entry(s.functions)
+        let s = source_state(d, start);
+        &&& s.functions.len() == n && s.store.len() == 1 && a.entry(s.functions) == b.entry(s.functions)
         &&& a != b && a == c
         &&& comparison(d, n, a, b, false) && comparison(d, n, a, c, true)
         &&& returns(d, x, 1) && returns(d, y, 2) && returns(d, z, 3)
@@ -648,7 +677,7 @@ proof fn same_environment(n: nat, first: nat, second: nat)
     arbitrary_activations(d, second + 1);
     object_identity(d, n, first, second, 0, 0, 0, 0);
     object_identity(d, n, first, first, 0, 0, 0, 0);
-    let s = result(d, start).unwrap().1;
+    let s = source_state(d, start);
     assert(d.id(first, 0).entry(s.functions) == d.entries(first)[0]);
     assert(d.id(second, 0).entry(s.functions) == d.entries(second)[0]);
     assert(d.entries(first)[0].env =~= d.entries(second)[0].env);
@@ -656,6 +685,11 @@ proof fn same_environment(n: nat, first: nat, second: nat)
     make_counter(d, x);
     make_counter(d, y);
     make_counter(d, z);
+}
+
+pub(super) proof fn acceptance() {
+    shared_captures(3, 2, 1);
+    same_environment(2, 0, 1);
 }
 
 }

@@ -14,7 +14,7 @@ pub open spec fn guest(p: Source) -> Machine {
 }
 
 pub open spec fn compiled(m: Mir, l: Layout) -> Machine {
-    |s: State, x: Input| target(m, l, s, x)
+    |s: State, x: Input| slot_step(m, l, s, x)
 }
 
 pub open spec fn logical(m: Mir) -> Machine {
@@ -24,9 +24,9 @@ pub open spec fn logical(m: Mir) -> Machine {
 pub open spec fn system(h: Header, run: Machine) -> System<State> {
     System {
         start: initial(h),
-        accepts: |s: State, x: Input| legal(h, s, x),
+        header: h,
         step: run,
-        observe: |s: State| (status(s), s.pending.dom()),
+        observe: |s: State| observe(s),
     }
 }
 
@@ -34,24 +34,17 @@ pub open spec fn replay(h: Header, run: Machine, xs: History) -> Option<Step> {
     execute(system(h, run), xs)
 }
 
-pub open spec fn seen(h: Header, a: Step, b: Step) -> bool {
-    &&& a.0 == b.0
-    &&& a.1.store == b.1.store
-    &&& a.1.functions == b.1.functions
-    &&& a.1.published == b.1.published
-    &&& status(a.1) == status(b.1)
-    &&& a.1.pending.dom() == b.1.pending.dom()
-    &&& valid(b.1, h.signatures)
+pub open spec fn agrees_at<T>(p: Source, target: System<T>, xs: History) -> bool {
+    replay(p.header, guest(p), xs) matches Some((e, a)) ==>
+        execute(target, xs) matches Some((d, b)) && d == e && (target.observe)(b) == observe(a)
+}
+
+pub open spec fn storage(p: Source, l: Layout) -> System<State> {
+    system(p.header, compiled(lower(p), l))
 }
 
 pub open spec fn agrees(p: Source, l: Layout, xs: History) -> bool {
-    let a = replay(p.header, guest(p), xs);
-    let b = replay(p.header, compiled(lower(p), l), xs);
-    a matches Some(s) ==> b matches Some(t) && seen(p.header, s, t)
-}
-
-pub open spec fn eligible(p: Source, l: Layout) -> bool {
-    l.len() == p.header.regions && forall |xs: History| #[trigger] agrees(p, l, xs)
+    agrees_at(p, storage(p, l), xs)
 }
 
 pub open spec fn same(h: Header) -> Relation<State, State> {
@@ -118,67 +111,92 @@ pub proof fn history(p: Source, xs: History)
 
 pub proof fn inhabited(p: Source)
     requires typed(p)
-    ensures eligible(p, general(p.header.regions))
+    ensures refines(p, storage(p, general(p.header.regions)))
 {
-    assert forall |xs: History| #[trigger] agrees(p, general(p.header.regions), xs) by {
+    assert forall |xs: History| #[trigger] agrees_at(p, storage(p, general(p.header.regions)), xs) by {
         history(p, xs);
     }
 }
 
-pub proof fn continuation(p: Source, l: Layout, xs: History, a: Step, x: Input)
-    requires
-        typed(p), eligible(p, l), replay(p.header, guest(p), xs) == Some(a),
-        legal(p.header, a.1, x)
-    ensures
-        replay(p.header, compiled(lower(p), l), xs) matches Some(b) && legal(p.header, b.1, x),
-        replay(p.header, compiled(lower(p), l), xs.push(x)) matches Some(t)
-            && seen(p.header, source(p, a.1, x), t)
-{
-    let h = p.header;
-    reveal(execute);
-    let more = xs.push(x);
-    assert(agrees(p, l, xs));
-    assert(more.drop_last() =~= xs);
-    assert(more.last() == x);
-    assert(replay(h, guest(p), more) == Some(source(p, a.1, x)));
-    assert(agrees(p, l, more));
+pub open spec fn refines<T>(p: Source, t: System<T>) -> bool {
+    t.header == p.header && forall |xs: History| #[trigger] agrees_at(p, t, xs)
 }
 
-pub proof fn same_protocol(p: Source, l: Layout, xs: History, input: Input)
-    requires typed(p), eligible(p, l)
-    ensures ({
-        let a = replay(p.header, guest(p), xs);
-        let b = replay(p.header, compiled(lower(p), l), xs);
-        &&& a is Some <==> b is Some
-        &&& a matches Some(s) ==> b matches Some(t)
-            && (legal(p.header, s.1, input) <==> legal(p.header, t.1, input))
-    })
-    decreases xs.len()
-{
-    assert(agrees(p, l, xs));
-    reveal(execute);
-    if xs.len() > 0 {
-        same_protocol(p, l, xs.drop_last(), xs.last());
-        assert(agrees(p, l, xs.drop_last()));
+pub open spec fn available<T>(t: System<T>, s: T, x: Input) -> bool {
+    t.accepts(s, x) && (t.step)(s, x) is Some
+}
+
+pub open spec fn can_call<T>(t: System<T>, s: T, i: nat) -> bool {
+    exists |v: Data| #[trigger] available(t, s, Input::Call(i, v))
+}
+
+pub open spec fn progress_at<T>(t: System<T>, xs: History) -> bool {
+    execute(t, xs) matches Some((_, s)) ==> match (t.observe)(s).status {
+        Status::Active => available(t, s, Input::Run),
+        Status::Waiting => exists |id: nat, ok: bool, v: Atom|
+            #[trigger] available(t, s, Input::Complete(id, ok, v)),
+        Status::Idle => forall |i: nat| i < t.header.exports.len() ==> #[trigger] can_call(t, s, i),
     }
 }
 
-pub open spec fn trace(h: Header, run: Machine, xs: History) -> Seq<Option<(Event, Status)>> {
-    Seq::new(xs.len() + 1, |i: int| match replay(h, run, xs.take(i)) {
-        Some((e, s)) => Some((e, status(s))),
+pub proof fn same_protocol<T>(p: Source, t: System<T>, xs: History)
+    requires refines(p, t)
+    ensures
+        replay(p.header, guest(p), xs) is Some <==> execute(t, xs) is Some,
+        agrees_at(p, t, xs)
+    decreases xs.len()
+{
+    reveal(execute);
+    if xs.len() > 0 { same_protocol(p, t, xs.drop_last()); }
+}
+
+pub proof fn target_progress<T>(p: Source, t: System<T>, xs: History)
+    requires typed(p), refines(p, t)
+    ensures progress_at(t, xs)
+{
+    same_protocol(p, t, xs);
+    if let Some((_, s)) = execute(t, xs) {
+        let a = replay(p.header, guest(p), xs).unwrap().1;
+        progress(p.header, a);
+        assert forall |x: Input| legal(p.header, a, x) implies #[trigger] available(t, s, x) by {
+            reveal(execute);
+            let more = xs.push(x);
+            assert(more.last() == x && more.drop_last() =~= xs);
+            assert(agrees_at(p, t, more));
+        }
+        match status(a) {
+            Status::Waiting => {
+                let (id, ok, v) = choose |id: nat, ok: bool, v: Atom|
+                    #[trigger] legal(p.header, a, Input::Complete(id, ok, v));
+                assert(available(t, s, Input::Complete(id, ok, v)));
+            },
+            Status::Idle => {
+                assert forall |i: nat| i < p.header.exports.len() implies #[trigger] can_call(t, s, i) by {
+                    callable(p.header, a, i);
+                    let v = choose |v: Data| #[trigger] legal(p.header, a, Input::Call(i, v));
+                    assert(available(t, s, Input::Call(i, v)));
+                }
+            },
+            _ => (),
+        }
+    }
+}
+
+pub open spec fn trace<T>(sys: System<T>, xs: History) -> Seq<Option<(Event, Observation)>> {
+    Seq::new(xs.len() + 1, |i: int| match execute(sys, xs.take(i)) {
+        Some((e, s)) => Some((e, (sys.observe)(s))),
         None => None,
     })
 }
 
-pub proof fn all_prefixes(p: Source, l: Layout, xs: History)
-    requires typed(p), eligible(p, l)
-    ensures trace(p.header, guest(p), xs) == trace(p.header, compiled(lower(p), l), xs)
+pub proof fn all_prefixes<T>(p: Source, t: System<T>, xs: History)
+    requires refines(p, t)
+    ensures trace(system(p.header, guest(p)), xs) == trace(t, xs)
 {
-    let a = trace(p.header, guest(p), xs);
-    let b = trace(p.header, compiled(lower(p), l), xs);
+    let a = trace(system(p.header, guest(p)), xs);
+    let b = trace(t, xs);
     assert forall |i: int| 0 <= i < a.len() implies #[trigger] a[i] == b[i] by {
-        same_protocol(p, l, xs.take(i), Input::Run);
-        assert(agrees(p, l, xs.take(i)));
+        same_protocol(p, t, xs.take(i));
     }
     assert(a =~= b);
 }
@@ -191,7 +209,7 @@ pub open spec fn retained(h: Header, run: Machine, xs: History, k: int) -> bool 
             && earlier.published.subset_of(end.published)))
 }
 
-proof fn source_growth(p: Source, xs: History, k: int)
+pub proof fn source_growth(p: Source, xs: History, k: int)
     requires typed(p), 0 <= k <= xs.len()
     ensures retained(p.header, guest(p), xs, k)
     decreases xs.len()
@@ -221,20 +239,6 @@ proof fn source_growth(p: Source, xs: History, k: int)
                 crate::allocation::transitive(earlier.functions, s.functions, t.functions);
             }
         }
-    }
-}
-
-pub proof fn frame_preservation(p: Source, l: Layout, xs: History, k: int)
-    requires typed(p), eligible(p, l)
-    ensures
-        retained(p.header, guest(p), xs, k),
-        retained(p.header, compiled(lower(p), l), xs, k)
-{
-    if 0 <= k <= xs.len() {
-        source_growth(p, xs, k);
-        same_protocol(p, l, xs, Input::Run);
-        assert(agrees(p, l, xs));
-        assert(agrees(p, l, xs.take(k)));
     }
 }
 

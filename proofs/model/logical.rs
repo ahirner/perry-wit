@@ -13,7 +13,7 @@ pub open spec fn atoms<A>(accept: spec_fn(A) -> bool) -> Logical<A> {
 pub open spec fn literal<A>(v: Value<A>) -> Logical<A> { ISet::empty().insert(v) }
 
 pub open spec fn tagged<A>(tag: nat, payload: Logical<A>) -> Logical<A> {
-    ISet::new(|v: Value<A>| v matches Value::Variant(k, x) && k == tag && payload.contains(*x))
+    ISet::new(|v: Value<A>| v matches Value::Variant(k, x, _) && k == tag && payload.contains(*x))
 }
 
 pub open spec fn join<A>(a: Logical<A>, b: Logical<A>) -> Logical<A> { a.union(b) }

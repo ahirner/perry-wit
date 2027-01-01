@@ -48,9 +48,9 @@ preserve the chosen value while violating the [time bound](../README.md#time-com
 
 | Law | Level | Owner | Model result | Remaining obligation |
 | --- | --- | --- | --- | --- |
-| Input classes | R2 | Refinement | Preclassified integer tokens | Relate lexical classes to parsed nodes. |
+| Input classes | R2 | Refinement | Preclassified numbers and single-field records | Relate lexical classes to parsed nodes. |
 | Descriptor fields | R3 | Semantics | Field presence | Preserve requiredness through boxing and encode descriptor offsets. |
-| Field and case lookup | R3 | Refinement | Logical field lookup | Connect sorted tables, case lookup and misses to logical lookup. |
+| Field and case lookup | R3 | Refinement | Field lookup and [variant payloads](examples/values.rs) | Connect sorted tables, case lookup and misses to logical lookup. |
 | Scalar matches | R3 | Semantics | Fixed-width token acceptance | Cover literals, input kinds, signed payloads and slot compatibility. |
 | Union selection | R3 | Semantics | Gap | Select a unique preferred interpretation among whole-document matches. |
 | Integer conversion paths | R3 | Semantics | Gap | Order conversion paths independently of key insertion order. |
@@ -61,7 +61,7 @@ preserve the chosen value while violating the [time bound](../README.md#time-com
 | Sequence positions | R2 | Semantics | Prefix, optional slots, rest and suffix | Connect actual-length selection to the element decoder. |
 | Tuple storage and slot joins | R3 | Refinement | Exact union and mixed numeric storage | Preserve wide elements on computed reads, iteration and array conversion. |
 | Absence markers | R3 | Refinement | Absent, undefined and null | Prove every marker encoding preserves these distinctions. |
-| Wide integers | R2 | Refinement | Integer range and abstract round trip | Connect token magnitude and sign to concrete two’s complement bits. |
+| Wide integers | R2 | Refinement | [Declared and dynamic id decoding](examples/replayed.rs) and integer round trips | Connect token magnitude and sign to concrete two’s complement bits. |
 | JSON absence | R3 | Semantics | Logical presence | Specify object omission, array null substitution and target acceptance. |
 
 ## [Bindings](../README.md#bindings-and-calls)
@@ -73,13 +73,13 @@ preserve the chosen value while violating the [time bound](../README.md#time-com
 | Activations | R3 | Semantics | [Arbitrary frame widths and repeated calls at one site](examples/make_counter.rs) | Connect parameter initialization to slot ownership, bounds and capacity. |
 | Loop variables | R2 | Semantics | Fresh captured cells | Transport test, body and update writes across iteration environments. |
 | Block functions | R2 | Semantics | Lexical shadowing | Specify block function instantiation and parameter conflicts. |
-| Call effects | R3 | Semantics | Direct writes, aliases and handlers | Substitute receivers, keys, values and phases through calls and catches. |
+| Call effects | R3 | Semantics | [Persistent signed zero and explicit handlers](examples/replayed.rs) | Substitute receivers, keys, values and phases through calls and catches. |
 
 ## [Scheduling](../README.md#scheduling)
 
 | Law | Level | Owner | Model result | Remaining obligation |
 | --- | --- | --- | --- | --- |
-| Effect delivery | R3 | Analysis | Direct write summaries | Deliver earlier and later interprocedural effects under subsumption. |
+| Effect delivery | R3 | Analysis | [Write provenance](effects.rs) across calls | Deliver earlier and later interprocedural effects under subsumption. |
 | Subscriptions | R3 | Analysis | Guard invalidation example | Prove dependency freshness and restoration after nested evaluation. |
 | MIR demand | R3 | Analysis | Numeric observation demands | Prove least joins, dependent scheduling and queue priority. |
 | MIR revisits | R2 | Analysis | Gap | Restrict incremental revisits to earlier dependents. |

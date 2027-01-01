@@ -61,7 +61,7 @@ spec fn before_await() -> State {
 }
 
 proof fn await_order()
-    ensures target(lower(microtasks()), general(1), before_await(), Input::Run)
+    ensures slot_step(lower(microtasks()), general(1), before_await(), Input::Run)
         matches Some(t) && t.1.ready =~= tasks()
 {
     let p = microtasks();
@@ -180,6 +180,10 @@ proof fn interference()
     module(p);
     assert(agrees(p, layout(p), resume));
     assert(agrees(p, layout(p), resume.push(Input::Run)));
+}
+
+pub(super) proof fn acceptance() {
+    interference();
 }
 
 }

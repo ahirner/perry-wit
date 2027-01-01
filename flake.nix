@@ -442,6 +442,9 @@
         packages = {
           default = perryWitBin;
           verus = import ./proofs/verus.nix { inherit pkgs; };
+          perry-hir = pkgs.runCommand "perry-hir-ir" { } ''
+            ln -s ${perrySource}/crates/perry-hir/src/ir "$out"
+          '';
           perry-wit = perryWitBin;
           perry-wit-release = perryWitRelease;
           perry-wit-wasm = perryWitWasm;

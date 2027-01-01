@@ -26,6 +26,16 @@ impl Projection {
         forall |i: int| 0 <= i < self.slots.len() ==> #[trigger] self.slots[i] < width
     }
 
+    pub open spec fn checked(self, ctx: Context, captures: Store) -> bool {
+        let target = ctx.code[self.pc as int];
+        &&& self.pc < ctx.code.len()
+        &&& target.arg == Shape::Atom
+        &&& self.scoped(captures.len())
+        &&& target.captures.len() == self.slots.len()
+        &&& forall |i: int| 0 <= i < self.slots.len() ==>
+            target.captures[i] == captures[#[trigger] self.slots[i] as int]
+    }
+
     pub open spec fn close(self, env: Env) -> Closure {
         Closure { pc: self.pc, env: Seq::new(self.slots.len(), |i: int| env[self.slots[i] as int]) }
     }
@@ -40,6 +50,7 @@ pub enum Atom {
     Function(FunctionId),
     Alias(Cell),
     Token(Token),
+    IdRecord(Option<Numeric>),
     TypeError,
     RangeError,
 }
@@ -148,6 +159,13 @@ impl Signature {
 pub enum Dest { Local(nat), Closed(Closure) }
 
 impl Dest {
+    pub open spec fn accepts(self, ctx: Context, captures: Store, arg: Shape) -> bool {
+        match self {
+            Self::Local(pc) => pc < ctx.code.len() && ctx.code[pc as int] == Signature { captures, arg },
+            Self::Closed(f) => f.accepts(ctx, arg),
+        }
+    }
+
     pub open spec fn close(self, env: Env) -> Closure {
         match self { Self::Local(pc) => Closure { pc, env }, Self::Closed(f) => f }
     }
@@ -171,9 +189,11 @@ pub enum Event {
     Request(nat, Data),
 }
 
+pub enum Continuation { Pass(Job), Written(Closure, Cell) }
+
 pub struct Effect {
     pub event: Event,
-    pub now: Option<Job>,
+    pub next: Option<Continuation>,
     pub later: Option<Job>,
     pub request: Option<Wait>,
     pub created: Functions,
@@ -182,18 +202,26 @@ pub struct Effect {
 }
 
 impl Effect {
+    pub open spec fn now(self) -> Option<Job> {
+        match self.next {
+            None => None,
+            Some(Continuation::Pass(j)) => Some(j),
+            Some(Continuation::Written(f, c)) => Some(f.bind(Data::Atom(self.writes[c]))),
+        }
+    }
+
     pub open spec fn after(self, store: Store) -> Store {
         if self.bindings.len() == 0 { store } else { store + self.bindings }
     }
 }
 
 pub open spec fn idle() -> Effect {
-    Effect { event: Event::Silent, now: None, later: None, request: None,
+    Effect { event: Event::Silent, next: None, later: None, request: None,
         created: Seq::empty(), bindings: Seq::empty(), writes: Heap::empty() }
 }
 
 pub open spec fn jump(c: Closure, arg: Data) -> Effect {
-    Effect { now: Some(c.bind(arg)), ..idle() }
+    Effect { next: Some(Continuation::Pass(c.bind(arg))), ..idle() }
 }
 
 pub open spec fn raise(v: Data, handler: Option<Closure>) -> Effect {
@@ -249,15 +277,39 @@ pub enum Action {
 }
 
 pub open spec fn store(c: Cell, v: Atom, next: Closure) -> Effect {
-    Effect { writes: Heap::empty().insert(c, v), ..jump(next, Data::Atom(v)) }
+    Effect { writes: Heap::empty().insert(c, v), next: Some(Continuation::Written(next, c)), ..idle() }
 }
 
 impl Action {
-    pub open spec fn scoped(self, width: nat) -> bool {
+    pub open spec fn checked(self, ctx: Context, captures: Store, operand: Shape) -> bool {
+        let pair = operand matches Shape::Field(_, a, b) && *a == Shape::Atom && *b == Shape::Atom;
         match self {
-            Self::Store(i, _) | Self::Compute(i, ..) | Self::Update(i, ..) => i < width,
-            Self::Create(views, _) => forall |i: int| 0 <= i < views.len() ==> #[trigger] views[i].scoped(width),
-            _ => true,
+            Self::Return => true,
+            Self::Transfer(d) | Self::Await(d) => d.accepts(ctx, captures, operand),
+            Self::Queue(job, d) => job.accepts(ctx, captures, operand) && d.accepts(ctx, captures, operand),
+            Self::Request(w, next) => prepared(w, ctx)
+                && (next matches Some(d) ==> d.accepts(ctx, captures, operand)),
+            Self::Throw(h) => h matches Some(f) ==> f.accepts(ctx, operand),
+            Self::Invoke | Self::Same => pair,
+            Self::Enter(bs, pc) => {
+                &&& Dest::Local(pc).accepts(ctx, bs + captures, operand)
+                &&& forall |i: nat| i < bs.len() ==> #[trigger] operand.member(i) == Some(Shape::Atom)
+            },
+            Self::Create(views, d) => d.accepts(ctx, captures, fields(views.len(), 0))
+                && forall |i: int| 0 <= i < views.len() ==> #[trigger] views[i].checked(ctx, captures),
+            Self::Publish(slots) => forall |i: int| 0 <= i < slots.len() ==>
+                operand.member(#[trigger] slots[i]) == Some(Shape::Atom),
+            Self::Store(i, d) => i < captures.len() && operand == Shape::Atom && d.accepts(ctx, captures, operand),
+            Self::ThroughAlias(d) => pair && d.accepts(ctx, captures, Shape::Atom),
+            Self::Decode(_, d, h) | Self::Compute(_, _, d, h) | Self::Update(_, _, d, h) => {
+                &&& match self {
+                    Self::Compute(i, ..) | Self::Update(i, ..) => i < captures.len(),
+                    _ => true,
+                }
+                &&& operand == Shape::Atom
+                &&& d.accepts(ctx, captures, Shape::Atom)
+                &&& h matches Some(f) ==> f.accepts(ctx, Shape::Atom)
+            },
         }
     }
 
@@ -278,7 +330,7 @@ impl Action {
             Self::Return => Effect { event: Event::Return(v), ..idle() },
             Self::Decode(site, d, h) => match v {
                 Data::Atom(Atom::Token(raw)) => match decode(site.resolve(), raw) {
-                    Some(n) => jump(d.close(env), Data::Atom(Atom::Num(n))),
+                    Some(x) => jump(d.close(env), Data::Atom(x)),
                     None => raise(Data::Atom(Atom::TypeError), h),
                 },
                 _ => raise(Data::Atom(Atom::TypeError), h),
@@ -328,7 +380,7 @@ impl Action {
             Self::Await(k) => Effect { later: Some(k.close(env).bind(v)), ..idle() },
             Self::Request(w, d) => Effect {
                 event: Event::Request(id, v), request: Some(w),
-                now: match d { Some(k) => Some(k.close(env).bind(v)), None => None },
+                next: match d { Some(k) => Some(Continuation::Pass(k.close(env).bind(v))), None => None },
                 ..idle()
             },
         }
@@ -338,7 +390,8 @@ impl Action {
 // Pointwise typing of a transfer, without reference to a target, a queue or a history.
 pub open spec fn links(e: Effect, ctx: Context, regions: nat, objects: Functions) -> bool {
     let next = ctx.at(e.after(ctx.store));
-    &&& e.now matches Some(j) ==> j.valid(next)
+    &&& e.next matches Some(Continuation::Written(_, c)) ==> e.writes.contains_key(c)
+    &&& e.now() matches Some(j) ==> j.valid(next)
     &&& e.later matches Some(j) ==> j.valid(next)
     &&& e.request matches Some(w) ==> prepared(w, next)
     &&& callable_objects(e.created, next)
@@ -365,7 +418,7 @@ impl Host {
             Data::Atom(Atom::Alias(c)) => self.aliases.contains(c) && c.live(store),
             Data::Atom(Atom::Function(_) | Atom::Token(_)) => false,
             Data::Field(_, x, tail) => self.allowed(store, *x) && self.allowed(store, *tail),
-            Data::Named(_, x) | Data::Variant(_, x) => self.allowed(store, *x),
+            Data::Named(_, x) | Data::Variant(_, x, _) => self.allowed(store, *x),
             _ => true,
         }
     }
@@ -385,7 +438,7 @@ pub type Mir = Program<Tree<Atom>>;
 pub open spec fn typed_block(p: Source, i: int) -> bool {
     let b = p.code[i];
     let ctx = p.header.signatures;
-    &&& b.action.scoped(ctx.code[i].captures.len())
+    &&& b.action.checked(ctx, ctx.code[i].captures, b.operand.output(ctx.code[i].frame()))
     &&& b.operand.typed(ctx.code[i].frame())
     &&& forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions|
         j.call.pc == i && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live)
@@ -467,7 +520,8 @@ pub open spec fn well_formed(m: Mir) -> bool {
     &&& m.code.len() == ctx.code.len()
     &&& forall |i: int| 0 <= i < m.code.len() ==>
         (#[trigger] m.code[i]).operand.check(ctx.code[i].frame()) is Some
-            && m.code[i].action.scoped(ctx.code[i].captures.len())
+            && m.code[i].action.checked(ctx, ctx.code[i].captures,
+                m.code[i].operand.check(ctx.code[i].frame()).unwrap())
     &&& forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions| extends(ctx.store, live)
         && j.valid(ctx.at(live)) && valid_heap(h, live)
         && callable_objects(objects, ctx.at(live)) ==>
@@ -482,7 +536,8 @@ pub proof fn typed_lowering(p: Source)
     let ctx = m.header.signatures;
     assert forall |i: int| 0 <= i < m.code.len() implies
         (#[trigger] m.code[i]).operand.check(ctx.code[i].frame()) is Some
-            && m.code[i].action.scoped(ctx.code[i].captures.len()) by {
+            && m.code[i].action.checked(ctx, ctx.code[i].captures,
+                m.code[i].operand.check(ctx.code[i].frame()).unwrap()) by {
         assert(typed_block(p, i));
         crate::structure::check_specialization(p.code[i].operand, ctx.code[i].frame());
     }

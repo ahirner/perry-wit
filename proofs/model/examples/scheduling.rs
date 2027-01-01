@@ -13,6 +13,7 @@ spec fn spread_write() -> Term<Atom> {
 
 proof fn spread_target(frame: Data)
     ensures
+        spread_write().output(frame.shape()) == Shape::Field(0, Box::new(Shape::Atom), Box::new(Shape::Atom)),
         spread_write().typed(frame.shape()),
         spread_write().eval(frame) == Data::Field(0, Box::new(atom(Atom::Alias(cell()))), Box::new(atom(big(2))))
 {
@@ -27,7 +28,7 @@ proof fn spread_target(frame: Data)
     }
     reveal_with_fuel(Term::<_>::typed, 3);
     reveal_with_fuel(Term::<_>::eval, 3);
-    reveal_with_fuel(Term::<_>::output, 2);
+    reveal_with_fuel(Term::<_>::output, 3);
 }
 
 spec fn watch() -> Reaction { Reaction { fulfilled: at(4), rejected: at(5) } }
@@ -158,6 +159,11 @@ proof fn resume(ok: bool, v: Atom)
     assert(u.0 == (if ok { Event::Return(atom(big(2))) } else { Event::Throw(atom(v)) }));
     module(p);
     assert(agrees(p, layout(p), xs.push(Input::Run)));
+}
+
+pub(super) proof fn reactions_after_write() {
+    resume(true, Atom::Null);
+    resume(false, Atom::TypeError);
 }
 
 }
