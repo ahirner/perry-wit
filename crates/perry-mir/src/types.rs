@@ -158,6 +158,12 @@ pub struct RecordType {
     kind: RecordKind,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordField {
+    pub index: usize,
+    pub ty: TypeHandle,
+}
+
 #[derive(Debug)]
 struct RecordFields {
     slots: Box<[(String, TypeHandle)]>,
@@ -188,8 +194,8 @@ impl RecordFields {
         })
     }
 
-    fn lookup(&self, field: &str) -> Option<(usize, TypeHandle)> {
-        let slot = match &self.by_name {
+    fn lookup(&self, field: &str) -> Option<RecordField> {
+        let index = match &self.by_name {
             None => self
                 .slots
                 .binary_search_by(|(name, _)| name.as_str().cmp(field))
@@ -203,7 +209,8 @@ impl RecordFields {
                 *indices.get(position)?
             }
         };
-        Some((slot, self.slots.get(slot)?.1))
+        let (_, ty) = self.slots.get(index)?;
+        Some(RecordField { index, ty: *ty })
     }
 }
 
@@ -313,8 +320,8 @@ impl RecordType {
         .then_some(*payload)
     }
 
-    /// Index and type of `field`, if the record is defined and has it.
-    pub fn field(&self, field: &str) -> Option<(usize, TypeHandle)> {
+    /// The index follows declaration order, even when lookup uses a sorted index.
+    pub fn field(&self, field: &str) -> Option<RecordField> {
         self.fields.as_ref()?.lookup(field)
     }
 }

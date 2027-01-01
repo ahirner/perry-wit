@@ -35,7 +35,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut fields = variant.cases().iter().filter_map(|(_, payload)| {
             let ty = (*payload)?.deref(self.ctx);
             if let Some(record) = ty.downcast_ref::<RecordType>() {
-                record.field(field).map(|(_, ty)| ty)
+                record.field(field).map(|field| field.ty)
             } else if (ty.is::<StringType>() || ty.is::<BytesType>()) && field == "length" {
                 Some(FP64Type::get(self.ctx).into())
             } else {

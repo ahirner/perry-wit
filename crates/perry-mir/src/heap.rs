@@ -82,11 +82,10 @@ impl AllocOp {
     }
 }
 
-/// The record type of `reference` and the type of its `field`, or a verification error.
 fn field_type(ctx: &Context, reference: Value, field: &str) -> Result<TypeHandle> {
     let record = record_type(ctx, reference)?;
     match record.field(field) {
-        Some((_, ty)) => Ok(ty),
+        Some(field) => Ok(field.ty),
         None => verify_err_noloc!("record {} has no field {field}", record.name()),
     }
 }

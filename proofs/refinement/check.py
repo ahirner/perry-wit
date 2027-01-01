@@ -89,6 +89,31 @@ def validator_controls(verus, scratch):
     print('Always reject failed the positive witness', flush=True)
 
 
+def compiler_control(validator, workspace):
+    workspace.mkdir()
+    for name in ('Cargo.toml', 'Cargo.lock', 'runtime', 'src', 'build.rs', 'tests', 'proofs'):
+        (workspace / name).symlink_to(ROOT / name)
+    crates = workspace / 'crates'
+    crates.mkdir()
+    for crate in (ROOT / 'crates').iterdir():
+        if crate.name != 'perry-frontend':
+            (crates / crate.name).symlink_to(crate)
+    frontend = crates / 'perry-frontend'
+    shutil.copytree(ROOT / 'crates/perry-frontend', frontend)
+    # Share dependency artifacts, but never let Cargo reuse the mutant as
+    # the real frontend test executable (or vice versa).
+    with (frontend / 'Cargo.toml').open('a') as manifest:
+        manifest.write('\n[lib]\nname = "perry_frontend_mutant"\n')
+    path = frontend / 'src/lower/aggregates/literal.rs'
+    text = path.read_text()
+    call = 'AllocOp::ordered(self.ctx, record, values, order)'
+    if text.count(call) != 1:
+        raise SystemExit('Missing or ambiguous record lowering mutation target')
+    path.write_text(text.replace(call, call.replace('order)', 'order.into_iter().rev().collect())')))
+    tests(validator, WITNESSES, workspace, rejection=True)
+    print('Reversed compiler insertion order failed the positive witness', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=('witnesses', 'mutants'))
@@ -106,6 +131,7 @@ def main():
         else:
             tests(validator, MUTANTS)
             validator_controls(args.verus, scratch)
+            compiler_control(validator, scratch / 'compiler')
 
 
 if __name__ == '__main__':

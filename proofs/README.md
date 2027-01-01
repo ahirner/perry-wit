@@ -101,7 +101,7 @@ The following reads and transport steps are outside the proof.
   return the correct decision. The witness harness checks round trips.
   The [mutations](refinement/extract/mutants.rs) exercise both live Pliron
   edits and changes to extracted programs. [Negative controls](refinement/check.py)
-  challenge the proof and the witness.
+  challenge the proof, the witness and a scratch copy of record lowering.
 
 The theorem assumes no solver result, field selection or correspondence
 between a source expression and an emitted instruction. It ends before

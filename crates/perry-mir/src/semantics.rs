@@ -224,7 +224,7 @@ fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Optio
         .deref(ctx)
         .downcast_ref::<RecordType>()?
         .field(field?.as_str())
-        .map(|(slot, _)| Slot(slot))
+        .map(|field| Slot(field.index))
 }
 
 // Every intrinsic permits a status boundary. The service and operands decide if it can throw.

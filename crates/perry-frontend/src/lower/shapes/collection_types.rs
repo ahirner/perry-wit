@@ -16,14 +16,16 @@ pub(in crate::lower) struct CollectionLayout {
 impl CollectionLayout {
     pub(in crate::lower) fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
         let boxed = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
-        let RecordKind::Iterable(IterableRecord::Collection(kind)) = boxed.deref(ctx).kind() else {
+        let collection = boxed.deref(ctx);
+        let RecordKind::Iterable(IterableRecord::Collection(kind)) = collection.kind() else {
             return None;
         };
-        let entries = perry_mir::typed::<ArrayType>(ctx, boxed.deref(ctx).field("_0")?.1)?;
+        let entries = perry_mir::typed::<ArrayType>(ctx, collection.field("_0")?.ty)?;
         let entry = perry_mir::typed::<RecordType>(ctx, entries.deref(ctx).element())?;
-        let key = entry.deref(ctx).field("_0")?.1;
+        let row = entry.deref(ctx);
+        let key = row.field("_0")?.ty;
         let fields = match kind {
-            CollectionKind::Map => Yield::Pair(key, entry.deref(ctx).field("_1")?.1),
+            CollectionKind::Map => Yield::Pair(key, row.field("_1")?.ty),
             CollectionKind::Set => Yield::Item(key),
         };
         Some(Self {
@@ -52,7 +54,7 @@ pub(in crate::lower) fn dict_entry_types(
     if row.kind() != RecordKind::DictionaryEntry {
         return None;
     }
-    Some((row.field("_0")?.1, row.field("_1")?.1, entry))
+    Some((row.field("_0")?.ty, row.field("_1")?.ty, entry))
 }
 
 impl<T> Shapes<'_, T> {

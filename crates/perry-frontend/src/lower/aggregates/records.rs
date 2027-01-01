@@ -236,8 +236,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     continue;
                 }
             };
-            let ty = field.types.1;
-            let load = FieldGetOp::indexed(self.ctx, source, field.source.1).to_diag(self.ctx)?;
+            let ty = field.target;
+            let load =
+                FieldGetOp::indexed(self.ctx, source, field.source.index).to_diag(self.ctx)?;
             let field = self.field_read(load)?;
             let value = if admits_undefined(self.ctx, field.get_type(self.ctx))
                 && admits_undefined(self.ctx, ty)

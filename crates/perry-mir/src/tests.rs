@@ -353,8 +353,11 @@ fn field_lookup_preserves_declaration_slots() -> Result<()> {
         ("x".into(), number),
     ];
     let record = crate::RecordType::get(ctx, pliron::ident!("Point"), Some(fields.clone()))?;
-    for (i, (name, ty)) in fields.iter().enumerate() {
-        assert_eq!(record.deref(ctx).field(name), Some((i, *ty)));
+    for (index, (name, ty)) in fields.iter().enumerate() {
+        assert_eq!(
+            record.deref(ctx).field(name),
+            Some(crate::RecordField { index, ty: *ty })
+        );
     }
     assert_eq!(record.deref(ctx).field("unknown"), None);
     fields.push(("z".into(), predicate));

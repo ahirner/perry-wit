@@ -590,16 +590,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 continue;
             }
-            let (_, ty) = record.deref(self.ctx).field(&field.name).ok_or_else(|| {
+            let slot = record.deref(self.ctx).field(&field.name).ok_or_else(|| {
                 internal!("missing declared field {} in class layout", field.name)
             })?;
             let assigned = match &field.init {
-                Some(expr) => self.expression_with(expr, Some(ty))?,
+                Some(expr) => self.expression_with(expr, Some(slot.ty))?,
                 None => self
                     .mir
-                    .emit_value(UndefinedOp::with_type(self.ctx, ty), self.ctx),
+                    .emit_value(UndefinedOp::with_type(self.ctx, slot.ty), self.ctx),
             };
-            self.write_reference(reference::Member::definition(field, ty), instance, assigned)?;
+            self.write_reference(
+                reference::Member::definition(field, slot.ty),
+                instance,
+                assigned,
+            )?;
         }
         self.frame.owner = previous;
         Ok(())

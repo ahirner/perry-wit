@@ -18,7 +18,7 @@ pub enum CopySlot {
 impl CopySlot {
     pub fn types(&self) -> TypePair {
         match self {
-            Self::Field(field) => field.types,
+            Self::Field(field) => (field.source.ty, field.target),
             Self::Child(types) => *types,
         }
     }

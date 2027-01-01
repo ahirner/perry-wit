@@ -162,11 +162,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let [value] = written else {
                     return self.record_field(receiver, &name).map(Some);
                 };
-                let (_, ty) = record
+                let field = record
                     .deref(self.ctx)
                     .field(&name)
                     .ok_or_else(|| internal!("missing collection slot {slot}"))?;
-                let value = self.coerced_operand(value, ty)?;
+                let value = self.coerced_operand(value, field.ty)?;
                 self.mir
                     .emit_unchecked(FieldSetOp::new(self.ctx, receiver, name, value), self.ctx);
                 return Ok(None);
@@ -316,7 +316,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     } else {
                         target
                             .and_then(|r| r.deref(self.ctx).field(name))
-                            .map_or(json, |(_, ty)| ty)
+                            .map_or(json, |field| field.ty)
                     };
                     let value = self.expression_with(expr, Some(hint))?;
                     self.intrinsic_void(VoidIntrinsic::JsonSet, vec![object, key, value]);

@@ -124,7 +124,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let mut fits = true;
             for (key, expr) in fields.clone() {
                 let slot = match key {
-                    Key::Name(name) => definition.field(name).map(|(i, _)| i),
+                    Key::Name(name) => definition.field(name).map(|field| field.index),
                     Key::Position(i) => (i < layout.len()).then_some(i),
                 };
                 let erased = self.erased_operand(expr)?;

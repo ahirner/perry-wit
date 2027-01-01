@@ -130,7 +130,8 @@ pub(super) fn constant_memory(abi: &AbiType, ctx: &Context, value: Value) -> Opt
         {
             let record = perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))?;
             let record = record.deref(ctx);
-            let field = |key| record.field(key).map(|(i, _)| op.deref(ctx).get_operand(i));
+            let allocation = op.deref(ctx);
+            let field = |key| Some(allocation.get_operand(record.field(key)?.index));
             let ok = literal_bool(ctx, field(perry_mir::RESULT_TAG)?)?;
             (
                 if ok { "ok" } else { "err" },

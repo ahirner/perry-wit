@@ -1,11 +1,12 @@
-use crate::{Absence, Absent, RecordType, absence};
+use crate::{Absence, Absent, RecordField, RecordType, absence};
 use pliron::r#type::{TypeHandle, TypedHandle};
 use pliron::{context::Context, result::Result};
 
 #[derive(Clone, Copy)]
 pub struct ProjectedField {
-    pub types: (TypeHandle, TypeHandle),
-    pub source: (TypedHandle<RecordType>, usize),
+    pub source_record: TypedHandle<RecordType>,
+    pub source: RecordField,
+    pub target: TypeHandle,
 }
 
 #[derive(Clone, Copy)]
@@ -42,14 +43,17 @@ pub fn project_record(
     let mut copied = 0;
     for (i, (name, ty)) in target.iter().enumerate() {
         let field = match source.get(i) {
-            Some((key, ty)) if policy == Projection::Tuple || key == name => Some((i, *ty)),
+            Some((key, ty)) if policy == Projection::Tuple || key == name => {
+                Some(RecordField { index: i, ty: *ty })
+            }
             _ => src.field(name),
         };
-        slots.push(if let Some((index, source_type)) = field {
+        slots.push(if let Some(source) = field {
             copied += 1;
             RecordSlot::Copy(ProjectedField {
-                types: (source_type, *ty),
-                source: (from, index),
+                source_record: from,
+                source,
+                target: *ty,
             })
         } else {
             let marker = match absence(ctx, *ty) {
