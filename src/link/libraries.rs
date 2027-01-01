@@ -63,6 +63,7 @@ libraries! {
     JsonGraph => "json-graph.wasm",
     JsonCursor => "json-cursor.wasm",
     JsonProjectGraph => "json-project_graph.wasm",
+    JsonProjectIntegers => "json-project_integers.wasm",
     JsonProjectCursor => "json-project_cursor.wasm",
     JsonCopy => "json-copy.wasm",
     Time => "time.wasm",

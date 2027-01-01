@@ -523,7 +523,9 @@ impl<'h> Solver<'h, '_> {
             let mut arms = self.types.alternatives(present).to_vec();
             let present = if let [member] = arms.as_slice() {
                 self.json_slot(*member)
-            } else if let Some(record) = self.types.covering_record(&arms) {
+            } else if let Some(record) = self.types.covering_record(&arms)
+                && !self.types.holds(record, &mut TypeTable::wide_integer)
+            {
                 self.json_schema(record)
             } else {
                 let choice = self.json_alternatives(&arms);
@@ -554,7 +556,9 @@ impl<'h> Solver<'h, '_> {
                 (Layout::Record(_), _) if let TyKind::Literal(name) = s.types.form(field) => {
                     s.types.json_literal(name)
                 }
-                (Layout::Array(_) | Layout::Dictionary(_), _) => s.json_slot(field),
+                (Layout::Array(_) | Layout::Dictionary(_) | Layout::Sequence(..), _) => {
+                    s.json_slot(field)
+                }
                 (Layout::Record(_), Slot::Property(_, prop)) if prop.optional => s.json_slot(field),
                 _ => s.json_schema(field),
             })

@@ -1,6 +1,9 @@
 //! Shared JSON grammar: validation, and parsing into traced JSON graphs.
 #![no_std]
 
+extern crate alloc;
+
+mod choice;
 mod cursor;
 mod parse;
 mod pool;

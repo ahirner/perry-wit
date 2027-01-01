@@ -232,16 +232,21 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
         ("graph", "decode_graph"),
         ("cursor", "decode_cursor"),
         ("graph", "project_graph"),
+        ("graph", "project_integers"),
         ("cursor", "project_cursor"),
         ("copy", "copy"),
     ] {
         let projected = entry.starts_with("project_");
+        let ranked = entry == "project_integers";
         let mut source = source
             .replace("@input.NAME@", entry)
+            .replace("@input.CHILD@", if ranked { "nested" } else { "decode" })
+            .replace("@input.TRIAL@", if ranked { "ranked" } else { "json" })
             .replace("@input.MODE@", name);
         for (section, enabled) in [
             ("PROJECT", projected),
-            ("TRIALS", entry == "project_graph"),
+            ("TRIALS", projected && name == "graph"),
+            ("RANK", ranked),
             ("CURSOR", name == "cursor"),
             ("GRAPH", name == "graph"),
             ("NATIVE", name == "copy"),

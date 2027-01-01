@@ -6,7 +6,7 @@ edition = "2024"
 
 [dependencies]
 arrayvec.workspace = true
-perry-rt-sys.workspace = true
+perry-rt-sys = { workspace = true, features = ["scratch"] }
 
 [lints]
 workspace = true

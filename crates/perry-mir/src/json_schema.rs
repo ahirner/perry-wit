@@ -170,42 +170,6 @@ impl JsonSchema {
             .any(|ty| crate::integer_domain(ctx, ty).is_some_and(|i| i.bits() == 64))
     }
 
-    /// Prefer the original JSON numbers. Break ties between conversions by field path.
-    pub fn integer_paths(ctx: &Context, root: TypeHandle) -> Vec<(Vec<String>, usize)> {
-        let mut paths = Vec::new();
-        if !Self::has_wide_integers(ctx, root) {
-            return paths;
-        }
-        let mut pending = vec![(root, Vec::new())];
-        let mut seen = pliron::utils::table::HMap::new();
-        while let Some((ty, mut path)) = pending.pop() {
-            if crate::integer_domain(ctx, ty).is_some_and(|i| i.bits() == 64) {
-                paths.push((path, 0));
-            } else if let Some(&first) = seen.get(&ty) {
-                // Keep the edge even when a shared or recursive type needs no second expansion.
-                if Self::has_wide_integers(ctx, ty) {
-                    paths.push((path, first));
-                }
-            } else {
-                seen.insert(ty, seen.len() + 1);
-                let t = ty.deref(ctx);
-                if let Some(record) = t.downcast_ref::<RecordType>() {
-                    let mut fields: Vec<_> = record.fields().into_iter().flatten().collect();
-                    fields.sort_unstable_by_key(|(name, _)| name);
-                    for (field, child) in fields.into_iter().rev() {
-                        path.push(field.clone());
-                        pending.push((*child, path.clone()));
-                        path.pop();
-                    }
-                } else if let Some(children) = crate::types::type_children(&*t) {
-                    pending.extend(children.map(|child| (child, path.clone())));
-                }
-            }
-        }
-        paths.sort_unstable();
-        paths
-    }
-
     /// Whether every reachable type can be built directly from the JSON lexer.
     pub fn supports_cursor(ctx: &Context, root: TypeHandle) -> bool {
         Self::supports_input(ctx, root, Usage::Cursor)

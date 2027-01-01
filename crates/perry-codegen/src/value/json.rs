@@ -122,7 +122,6 @@ fn descriptor_for(
     if let Some(choice) = choice {
         let slot = boxed.map_or(storage, Storage::Into);
         arms.extend(choice.members.iter().map(|&m| (m, slot)));
-        arms.sort_by_cached_key(|&(ty, _)| JsonSchema::integer_paths(ctx, ty));
     } else if let Some(JsonSchema::ValueUnion(table)) = schema {
         for (tag, member) in table.deref(ctx).payloads() {
             arms.push((member, project(tag, member)?.0));

@@ -35,7 +35,10 @@ pub(crate) extern "C" fn perry_json_checked(
     schema: u32,
     value: u32,
     result: u32,
-) {
+) -> u32 {
+    if result == u32::MAX {
+        return result;
+    }
     checks.depth -= 1;
     if checks.depth != 0 {
         checks
@@ -43,6 +46,7 @@ pub(crate) extern "C" fn perry_json_checked(
             .get_or_insert_default()
             .insert((schema, value), result);
     }
+    result
 }
 
 #[unsafe(no_mangle)]

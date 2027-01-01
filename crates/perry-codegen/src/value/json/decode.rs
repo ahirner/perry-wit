@@ -47,10 +47,11 @@ pub(crate) fn json_decode(
     } else {
         let text = from.deref(body.ctx).is::<perry_mir::StringType>();
         let cursor = text && JsonSchema::supports_cursor(body.ctx, declared);
+        let wide = !cursor && JsonSchema::has_wide_integers(body.ctx, declared);
         let input = if cursor {
             body.runtime(Runtime::JsonCursorBegin, vec![source])
         } else if text {
-            let parser = if JsonSchema::has_wide_integers(body.ctx, declared) {
+            let parser = if wide {
                 Runtime::JsonParseIntegers
             } else {
                 Runtime::JsonParseString
@@ -67,6 +68,7 @@ pub(crate) fn json_decode(
             (true, false) => Runtime::JsonDescriptorDecodeCursor,
             (false, false) => Runtime::JsonDescriptorDecodeGraph,
             (true, true) => Runtime::JsonDescriptorProjectCursor,
+            (false, true) if wide => Runtime::JsonDescriptorProjectIntegers,
             (false, true) => Runtime::JsonDescriptorProjectGraph,
         };
         let inputs = [bits, zero, zero];
