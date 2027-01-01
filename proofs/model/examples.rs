@@ -92,7 +92,7 @@ proof fn last_step(h: Header, run: Machine, xs: History, x: Input, a: Step)
 
 spec fn stored(x: int, q: Seq<Job>) -> State {
     State {
-        store: seq![shared(), restricted()], published: Set::empty(),
+        store: seq![shared(), restricted()], functions: Seq::empty(), published: Set::empty(),
         heap: Heap::empty().insert(cell(), big(x)), ready: q, issued: 0, pending: Map::empty(),
     }
 }
@@ -127,10 +127,10 @@ proof fn unbounded_execution(n: nat)
     names_become_slots(h.initial, s.heap);
     assert(typed_block(p, 0)) by {
         let b = p.code[0];
-        assert forall |j: Job, heap: Heap, id: nat, live: Store|
+        assert forall |j: Job, heap: Heap, id: nat, live: Store, objects: Functions|
             j.call.pc == 0 && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
-            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live),
-                ctx.at(live), 1) by {
+            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live, objects),
+                ctx.at(live), 1, objects) by {
             names_become_slots(j, heap);
         }
     }

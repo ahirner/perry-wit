@@ -7,14 +7,15 @@ verus! {
 
 pub struct State {
     pub store: Store,
-    pub published: Set<Closure>,
+    pub functions: Functions,
+    pub published: Set<FunctionId>,
     pub heap: Heap,
     pub ready: Seq<Job>,
     pub issued: nat,
     pub pending: Map<nat, Wait>,
 }
 
-pub enum Input { Call(nat, Data), Invoke(Closure), Run, Complete(nat, bool, Atom) }
+pub enum Input { Call(nat, Data), Invoke(FunctionId), Same(FunctionId, FunctionId), Run, Complete(nat, bool, Atom) }
 pub enum Status { Active, Waiting, Idle }
 
 pub open spec fn jobs(q: Seq<Job>, ctx: Context) -> bool {
@@ -28,7 +29,8 @@ pub open spec fn valid(s: State, ctx: Context) -> bool {
     &&& forall |c: Cell| ctx.store.len() <= c.identity < s.store.len() ==>
         #[trigger] s.heap.contains_key(c)
     &&& jobs(s.ready, live)
-    &&& forall |f: Closure| #[trigger] s.published.contains(f) ==> f.accepts(live, Shape::Atom)
+    &&& callable_objects(s.functions, live)
+    &&& forall |f: FunctionId| #[trigger] s.published.contains(f) ==> f.live(s.functions)
     &&& forall |id: nat| #[trigger] s.pending.contains_key(id) ==> {
         &&& id < s.issued
         &&& prepared(s.pending[id], live)
@@ -37,7 +39,7 @@ pub open spec fn valid(s: State, ctx: Context) -> bool {
 
 pub open spec fn initial(h: Header) -> State {
     State {
-        store: h.signatures.store, published: Set::empty(), heap: Heap::empty(),
+        store: h.signatures.store, functions: Seq::empty(), published: Set::empty(), heap: Heap::empty(),
         ready: seq![h.initial], issued: 0, pending: Map::empty(),
     }
 }
@@ -52,6 +54,7 @@ pub open spec fn legal(h: Header, s: State, x: Input) -> bool {
     match x {
         Input::Call(i, v) => status(s) == Status::Idle && argument(h, i, v),
         Input::Invoke(f) => status(s) == Status::Idle && s.published.contains(f),
+        Input::Same(a, b) => status(s) == Status::Idle && s.published.contains(a) && s.published.contains(b),
         Input::Run => s.ready.len() > 0,
         Input::Complete(id, ok, v) => s.ready.len() == 0 && s.pending.contains_key(id)
             && completion(h, ok, v),
@@ -67,6 +70,7 @@ pub open spec fn enqueue(q: Seq<Job>, e: Effect) -> Seq<Job> {
 pub open spec fn commit(s: State, e: Effect) -> State {
     State {
         store: e.after(s.store),
+        functions: if e.created.len() == 0 { s.functions } else { s.functions + e.created },
         published: match e.event {
             Event::Publish(fs) => s.published.union(fs.to_set()),
             _ => s.published,
@@ -102,10 +106,11 @@ pub open spec fn source(p: Source, s: State, x: Input) -> Step {
             ready: seq![p.header.exports[i as int].bind(v)], ..s
         }),
         Input::Invoke(f) => (Event::Silent, State {
-            ready: seq![f.bind(Data::Atom(Atom::Undefined))], ..s
+            ready: seq![f.entry(s.functions).bind(Data::Atom(Atom::Undefined))], ..s
         }),
+        Input::Same(a, b) => (a.same(b), s),
         Input::Run => {
-            let e = source_effect(p, s.ready[0], s.heap, s.issued, s.store);
+            let e = source_effect(p, s.ready[0], s.heap, s.issued, s.store, s.functions);
             (e.event, commit(s, e))
         },
         Input::Complete(id, ok, v) => (Event::Silent, settle(s, id, ok, v)),
@@ -138,10 +143,11 @@ pub proof fn fifo(q: Seq<Job>, e: Effect)
 }
 
 pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
-    requires valid(s, ctx), s.ready.len() > 0, links(e, ctx.at(s.store), n)
+    requires valid(s, ctx), s.ready.len() > 0, links(e, ctx.at(s.store), n, s.functions)
     ensures
         valid(commit(s, e), ctx),
         extends(s.store, commit(s, e).store),
+        extends(s.functions, commit(s, e).functions),
         assigned(s.store, n) ==> assigned(commit(s, e).store, n),
         forall |c: Cell| #[trigger] c.read(commit(s, e).heap) ==
             if e.writes.contains_key(c) { e.writes[c] } else { c.read(s.heap) }
@@ -178,12 +184,21 @@ pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
             assert(q[k] == t.ready[i]);
         }
     }
-    assert forall |f: Closure| #[trigger] t.published.contains(f) implies f.accepts(next, Shape::Atom) by {
-        if s.published.contains(f) { allocation::retain(f, Shape::Atom, old, t.store); }
-        else if let Event::Publish(fs) = e.event {
+    assert(extends(s.functions, t.functions));
+    assert forall |i: int| 0 <= i < t.functions.len() implies
+        #[trigger] t.functions[i].accepts(next, Shape::Atom) by {
+        if i < s.functions.len() {
+            allocation::retain(s.functions[i], Shape::Atom, old, t.store);
+        } else {
+            assert(t.functions[i] == e.created[i - s.functions.len()]);
+        }
+    }
+    assert forall |f: FunctionId| #[trigger] t.published.contains(f) implies f.live(t.functions) by {
+        if !s.published.contains(f) {
+            let fs = e.event->Publish_0;
             assert(fs.contains(f));
             let i = choose |i: int| 0 <= i < fs.len() && fs[i] == f;
-            assert(fs[i].accepts(next, Shape::Atom));
+            assert(fs[i].live(s.functions));
         }
     }
     assert forall |id: nat| #[trigger] t.pending.contains_key(id) implies
@@ -221,6 +236,7 @@ pub proof fn preservation(p: Source, s: State, x: Input)
     requires typed(p), valid(s, p.header.signatures), legal(p.header, s, x)
     ensures valid(source(p, s, x).1, p.header.signatures),
         extends(s.store, source(p, s, x).1.store),
+        extends(s.functions, source(p, s, x).1.functions),
         assigned(s.store, p.header.regions) ==> assigned(source(p, s, x).1.store, p.header.regions),
         s.published.subset_of(source(p, s, x).1.published)
 {
@@ -229,8 +245,8 @@ pub proof fn preservation(p: Source, s: State, x: Input)
         Input::Run => {
             let j = s.ready[0];
             assert(j.valid(ctx.at(s.store)));
-            block_lowering(p, j, s.heap, s.issued, s.store);
-            preserves(s, source_effect(p, j, s.heap, s.issued, s.store), ctx, p.header.regions);
+            block_lowering(p, j, s.heap, s.issued, s.store, s.functions);
+            preserves(s, source_effect(p, j, s.heap, s.issued, s.store, s.functions), ctx, p.header.regions);
         },
         Input::Call(i, v) => {
             let t = source(p, s, x).1;
@@ -238,8 +254,10 @@ pub proof fn preservation(p: Source, s: State, x: Input)
             allocation::retain(f, v.shape(), ctx, s.store);
             assert(t.ready[0] == f.bind(v));
         },
+        Input::Same(..) => (),
         Input::Invoke(f) => {
-            assert(source(p, s, x).1.ready[0] == f.bind(Data::Atom(Atom::Undefined)));
+            assert(f.entry(s.functions).accepts(ctx.at(s.store), Shape::Atom));
+            assert(source(p, s, x).1.ready[0] == f.entry(s.functions).bind(Data::Atom(Atom::Undefined)));
         },
         Input::Complete(id, ok, v) => host_order(s, ctx, id, ok, v),
     }

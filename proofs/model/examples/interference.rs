@@ -33,18 +33,18 @@ proof fn bounded(xs: History)
         let b = p.code[k];
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
         assert(b.operand.typed(ctx.code[k].frame()));
-        assert forall |j: Job, heap: Heap, id: nat, live: Store|
+        assert forall |j: Job, heap: Heap, id: nat, live: Store, objects: Functions|
             j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
-            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live),
-                ctx.at(live), 1) by {}
+            links(#[trigger] b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live, objects),
+                ctx.at(live), 1, objects) by {}
     }
-    assert forall |j: Job, heap: Heap, id: nat, live: Store|
+    assert forall |j: Job, heap: Heap, id: nat, live: Store, objects: Functions|
         extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live)
-        && #[trigger] source_effect(p, j, heap, id, live).writes.contains_key(cell())
-        implies range().gamma().contains(atom(source_effect(p, j, heap, id, live).writes[cell()])) by {
+        && #[trigger] source_effect(p, j, heap, id, live, objects).writes.contains_key(cell())
+        implies range().gamma().contains(atom(source_effect(p, j, heap, id, live, objects).writes[cell()])) by {
         let k = j.call.pc;
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
-        let value = source_effect(p, j, heap, id, live).writes[cell()];
+        let value = source_effect(p, j, heap, id, live, objects).writes[cell()];
         assert(value == big(1) || value == big(4294967296));
         Interval::singleton(1).sound(Interval::singleton(4294967296), 256, value, big(1));
     }
@@ -72,7 +72,7 @@ proof fn await_order()
     assert(s.ready[1].call == at(3));
     assert(j.valid(p.header.signatures));
     assert(p.header.signatures.store[0] == shared());
-    block_lowering(p, j, s.heap, 0, s.store);
+    block_lowering(p, j, s.heap, 0, s.store, s.functions);
 }
 
 proof fn cannot_resume_inline()

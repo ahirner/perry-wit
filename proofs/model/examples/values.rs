@@ -141,7 +141,7 @@ proof fn host_boundary()
         &&& !completion(h, true, Atom::Alias(cell()))
         &&& completion(granted, true, Atom::Alias(cell()))
         &&& !completion(granted, true, Atom::Alias(Cell { identity: 99 }))
-        &&& !completion(granted, false, Atom::Function(at(0)))
+        &&& !completion(granted, false, Atom::Function(FunctionId { index: 0 }))
     })
 {
     let h = null_argument();
@@ -184,9 +184,9 @@ proof fn static_rejection(i: int)
         assert(valid_heap(h, ctx.store));
         assert(j.valid(ctx));
         let b = p.code[0];
-        let out = b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), 0, ctx.store);
+        let out = b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), 0, ctx.store, Seq::empty());
         assert(out.writes.contains_key(byte()) && out.writes[byte()] == v);
-        assert(!links(out, ctx, 1));
+        assert(!links(out, ctx, 1, Seq::empty()));
         assert(!typed_block(p, 0));
     } else {
         assert(p.header.exports[0] == at(0));
@@ -195,10 +195,10 @@ proof fn static_rejection(i: int)
             let b = p.code[k];
             if k != 0 { assert(k == 1); }
             assert(b.operand.typed(ctx.code[k].frame()));
-            assert forall |j: Job, h: Heap, id: nat, live: Store|
+            assert forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions|
                 j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
-                links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
-                    ctx.at(live), 1) by {
+                links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live, objects),
+                    ctx.at(live), 1, objects) by {
                 if k == 0 { assert(b.operand == e); }
             }
         }

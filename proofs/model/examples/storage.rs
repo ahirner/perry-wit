@@ -26,10 +26,10 @@ proof fn saved_typed(mask: bool)
         let b = p.code[i];
         assert(i == 0 || i == 1 || i == 2 || i == 3);
         assert(b.operand.typed(ctx.code[i].frame()));
-        assert forall |j: Job, h: Heap, id: nat, live: Store|
+        assert forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions|
             j.call.pc == i && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
-            links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
-                ctx.at(live), 1) by {
+            links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live, objects),
+                ctx.at(live), 1, objects) by {
             names_become_slots(j, h);
             assert(j.arg.shape() == Shape::Atom);
             assert(i == 0 || i == 1 || i == 2 || i == 3);
@@ -38,7 +38,7 @@ proof fn saved_typed(mask: bool)
 }
 
 spec fn equivalent(a: State, b: State) -> bool {
-    &&& a.store == b.store && a.published == b.published
+    &&& a.store == b.store && a.functions == b.functions && a.published == b.published
     &&& a.ready == b.ready && a.issued == b.issued && a.pending == b.pending
     &&& valid(a, saved(true).header.signatures) && valid(b, saved(true).header.signatures)
     &&& forall |c: Cell| #[trigger] Demand::LowBits(8).agrees(c.read(a.heap), c.read(b.heap))
@@ -65,15 +65,15 @@ proof fn masked_step(a: State, b: State, x: Input)
         let i = j.call.pc;
         let c = j.call.env[0];
         assert(j.valid(ctx.at(a.store)));
-        block_lowering(p, j, b.heap, b.issued, b.store);
-        block_lowering(p, j, a.heap, a.issued, a.store);
+        block_lowering(p, j, b.heap, b.issued, b.store, b.functions);
+        block_lowering(p, j, a.heap, a.issued, a.store, a.functions);
         names_become_slots(j, a.heap);
         names_become_slots(j, b.heap);
         assert(c.binding(a.store) == shared());
         byte_read(c.read(a.heap), c.read(b.heap), big(0));
-        let e = source_effect(p, j, a.heap, a.issued, a.store);
+        let e = source_effect(p, j, a.heap, a.issued, a.store, a.functions);
         assert(i == 0 || i == 1 || i == 2 || i == 3);
-        assert(e == source_effect(p, j, b.heap, b.issued, b.store));
+        assert(e == source_effect(p, j, b.heap, b.issued, b.store, b.functions));
         let out = if i == 0 {
             Effect { writes: Heap::empty().insert(c, big(0)), ..e }
         } else { e };
@@ -214,12 +214,12 @@ proof fn full_read(machine: bool)
     last_step(p.header, r, pre, x, (Event::Silent, s));
     assert(s.ready[0] == at(2).bind(atom(Atom::Null)));
     names_become_slots(s.ready[0], s.heap);
-    block_lowering(p, s.ready[0], s.heap, 0, s.store);
+    block_lowering(p, s.ready[0], s.heap, 0, s.store, s.functions);
     assert(r(s, x).unwrap().1.ready =~= t.ready);
     last_step(p.header, r, pre.push(x), x, (Event::Silent, t));
     assert(t.ready[0] == at(3).bind(atom(big(k))));
     names_become_slots(t.ready[0], t.heap);
-    block_lowering(p, t.ready[0], t.heap, 0, t.store);
+    block_lowering(p, t.ready[0], t.heap, 0, t.store, t.functions);
     assert(pre.push(x).push(x) =~= read_once());
 }
 

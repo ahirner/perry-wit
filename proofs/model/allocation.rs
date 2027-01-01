@@ -26,7 +26,7 @@ pub open spec fn enter(live: Store, bindings: Store, outer: Env, v: Data, pc: na
 pub proof fn activation(s: State, bs: Store, outer: Env, v: Data, pc: nat)
     requires s.ready.len() > 0, initializes(v, bs.len())
     ensures ({
-        let e = Action::Enter(bs, pc).effect(outer, s.heap, v, s.issued, s.store);
+        let e = Action::Enter(bs, pc).effect(outer, s.heap, v, s.issued, s.store, s.functions);
         let t = commit(s, e);
         let locals = fresh(s.store.len(), bs.len());
         &&& t.ready[0].call == (Closure { pc, env: locals + outer })
@@ -58,14 +58,14 @@ pub proof fn sharing(s: State, env: Env, a: Projection, b: Projection, i: int, j
         let left = a.close(env);
         let right = b.close(env);
         let write = Action::Store(i as nat, Dest::Local(left.pc));
-        let t = commit(s, write.effect(left.env, s.heap, Data::Atom(x), s.issued, s.store));
+        let t = commit(s, write.effect(left.env, s.heap, Data::Atom(x), s.issued, s.store, s.functions));
         let c = right.env[j];
         &&& left.env[i] == env[a.slots[i] as int] && c == env[b.slots[j] as int]
         &&& c.read(t.heap) == if left.env[i] == c { x } else { c.read(s.heap) }
     })
 {}
 
-pub proof fn transitive(a: Store, b: Store, c: Store)
+pub proof fn transitive<A>(a: Seq<A>, b: Seq<A>, c: Seq<A>)
     requires extends(a, b), extends(b, c)
     ensures extends(a, c)
 {

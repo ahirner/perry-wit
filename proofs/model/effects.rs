@@ -27,8 +27,8 @@ pub open spec fn covers(kind: Writes, env: Env, v: Data, live: Store, place: Cel
     }
 }
 
-pub proof fn direct(a: Action, env: Env, h: Heap, v: Data, id: nat, live: Store, c: Cell)
-    requires a.effect(env, h, v, id, live).writes.contains_key(c)
+pub proof fn direct(a: Action, env: Env, h: Heap, v: Data, id: nat, live: Store, objects: Functions, c: Cell)
+    requires a.effect(env, h, v, id, live, objects).writes.contains_key(c)
     ensures covers(summary(a), env, v, live, c)
 {
     match a {
@@ -71,8 +71,8 @@ pub proof fn origin(p: Source, xs: History, c: Cell, a: Step)
         } else {
             let j = s.1.ready[0];
             let b = p.code[j.call.pc as int];
-            assert(source_effect(p, j, s.1.heap, s.1.issued, s.1.store).writes.contains_key(c));
-            direct(b.action, j.call.env, s.1.heap, b.operand.eval(j.frame(s.1.heap)), s.1.issued, s.1.store, c);
+            assert(source_effect(p, j, s.1.heap, s.1.issued, s.1.store, s.1.functions).writes.contains_key(c));
+            direct(b.action, j.call.env, s.1.heap, b.operand.eval(j.frame(s.1.heap)), s.1.issued, s.1.store, s.1.functions, c);
             assert(wrote(p, xs, c, xs.len() - 1));
         }
     }

@@ -37,6 +37,7 @@ pub open spec fn replay(h: Header, run: Machine, xs: History) -> Option<Step> {
 pub open spec fn seen(h: Header, a: Step, b: Step) -> bool {
     &&& a.0 == b.0
     &&& a.1.store == b.1.store
+    &&& a.1.functions == b.1.functions
     &&& a.1.published == b.1.published
     &&& status(a.1) == status(b.1)
     &&& a.1.pending.dom() == b.1.pending.dom()
@@ -71,7 +72,7 @@ pub proof fn structural_pass(p: Source)
             preservation(p, a, x);
             if x is Run {
                 assert(a.ready[0].valid(h.signatures.at(a.store)));
-                block_lowering(p, a.ready[0], a.heap, a.issued, a.store);
+                block_lowering(p, a.ready[0], a.heap, a.issued, a.store, a.functions);
             }
             assert(mir_step(lower(p), b, x) == source(p, a, x));
         }
@@ -186,6 +187,7 @@ pub open spec fn retained(h: Header, run: Machine, xs: History, k: int) -> bool 
     0 <= k <= xs.len() ==> (replay(h, run, xs) matches Some((_, end)) ==>
         (replay(h, run, xs.take(k)) matches Some((_, earlier))
             && assigned(end.store, h.regions) && extends(earlier.store, end.store)
+            && extends(earlier.functions, end.functions)
             && earlier.published.subset_of(end.published)))
 }
 
@@ -214,7 +216,9 @@ proof fn source_growth(p: Source, xs: History, k: int)
                 history(p, pre);
                 preservation(p, s, xs.last());
                 let earlier = replay(h, run, pre.take(k)).unwrap().1;
-                crate::allocation::transitive(earlier.store, s.store, source(p, s, xs.last()).1.store);
+                let t = source(p, s, xs.last()).1;
+                crate::allocation::transitive(earlier.store, s.store, t.store);
+                crate::allocation::transitive(earlier.functions, s.functions, t.functions);
             }
         }
     }
@@ -232,6 +236,24 @@ pub proof fn frame_preservation(p: Source, l: Layout, xs: History, k: int)
         assert(agrees(p, l, xs));
         assert(agrees(p, l, xs.take(k)));
     }
+}
+
+pub open spec fn compares(h: Header, run: Machine, xs: History, a: FunctionId, b: FunctionId) -> bool {
+    let before = replay(h, run, xs);
+    let after = replay(h, run, xs.push(Input::Same(a, b)));
+    &&& after is Some <==> (before matches Some((_, s)) && status(s) == Status::Idle
+        && s.published.contains(a) && s.published.contains(b))
+    &&& after matches Some((e, t)) ==> before matches Some((_, s)) && t == s
+        && e == Event::Return(Data::Atom(Atom::Bool(a == b)))
+}
+
+pub proof fn comparisons(p: Source, l: Layout, xs: History, a: FunctionId, b: FunctionId)
+    ensures compares(p.header, guest(p), xs, a, b),
+        compares(p.header, compiled(lower(p), l), xs, a, b)
+{
+    reveal(execute);
+    let next = xs.push(Input::Same(a, b));
+    assert(next.last() == Input::Same(a, b) && next.drop_last() =~= xs);
 }
 
 }

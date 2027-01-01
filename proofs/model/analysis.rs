@@ -91,10 +91,10 @@ impl Interval {
 
     pub proof fn writes(self, p: Source, c: Cell)
         requires
-            forall |j: Job, heap: Heap, id: nat, live: Store| extends(p.header.signatures.store, live)
+            forall |j: Job, heap: Heap, id: nat, live: Store, objects: Functions| extends(p.header.signatures.store, live)
                 && j.valid(p.header.signatures.at(live)) && valid_heap(heap, live)
-                ==> (#[trigger] source_effect(p, j, heap, id, live).writes.contains_key(c)
-                    ==> self.gamma().contains(Data::Atom(source_effect(p, j, heap, id, live).writes[c])))
+                ==> (#[trigger] source_effect(p, j, heap, id, live, objects).writes.contains_key(c)
+                    ==> self.gamma().contains(Data::Atom(source_effect(p, j, heap, id, live, objects).writes[c])))
         ensures inductive(p, self.covers(c))
     {
         let holds = self.covers(c);
@@ -102,7 +102,7 @@ impl Interval {
             && legal(p.header, s, x) implies #[trigger] holds(source(p, s, x).1) by {
             if x is Run {
                 assert(s.ready[0].valid(p.header.signatures.at(s.store)));
-                let e = source_effect(p, s.ready[0], s.heap, s.issued, s.store);
+                let e = source_effect(p, s.ready[0], s.heap, s.issued, s.store, s.functions);
                 if e.writes.contains_key(c) { assert(self.gamma().contains(Data::Atom(e.writes[c]))); }
             }
         }

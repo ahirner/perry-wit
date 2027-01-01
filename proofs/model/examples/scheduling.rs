@@ -62,10 +62,10 @@ proof fn delayed_typed()
         let b = p.code[k];
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
         assert(b.operand.typed(ctx.code[k].frame()));
-        assert forall |j: Job, h: Heap, id: nat, live: Store|
+        assert forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions|
             j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
-            links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
-                ctx.at(live), 1) by {
+            links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live, objects),
+                ctx.at(live), 1, objects) by {
             spread_target(j.frame(h));
             names_become_slots(j, h);
         }

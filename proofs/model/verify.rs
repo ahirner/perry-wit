@@ -9,6 +9,7 @@ mod demand;
 mod logical;
 mod allocation;
 mod language;
+mod functions;
 mod jobs;
 mod physical;
 mod observation;

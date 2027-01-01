@@ -30,7 +30,7 @@ preserve the chosen value while violating the [time bound](../README.md#time-com
 | Optional values | R2 | Refinement | Logical presence | Encode all absences with a consistent payload type. |
 | Structured clone | R2 | Refinement | Independent cells | Prove copy selection preserves graph sharing and fresh identities. |
 | Conversions | R2 | Refinement | Numeric conversion | Establish that the native operation cannot be overridden. |
-| Function IDs and helper selection | R2 | Refinement | Closure code addresses | Prove fresh IDs and consistent helper dispatch. |
+| Function IDs and helper selection | R2 | Refinement | [Function object identity](functions.rs) and closure code addresses | Relate compiler IDs and helper dispatch to code entries. Distinguish repeated creations at the same entry. |
 
 ## [Properties](../README.md#property-access)
 

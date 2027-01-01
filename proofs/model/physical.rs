@@ -130,10 +130,11 @@ pub open spec fn mir_step(m: Mir, s: State, x: Input) -> Step {
             ready: seq![m.header.exports[i as int].bind(v)], ..s
         }),
         Input::Invoke(f) => (Event::Silent, State {
-            ready: seq![f.bind(Data::Atom(Atom::Undefined))], ..s
+            ready: seq![f.entry(s.functions).bind(Data::Atom(Atom::Undefined))], ..s
         }),
+        Input::Same(a, b) => (Event::Return(Data::Atom(Atom::Bool(a == b))), s),
         Input::Run => {
-            let e = target_effect(m, s.ready[0], s.heap, s.issued, s.store);
+            let e = target_effect(m, s.ready[0], s.heap, s.issued, s.store, s.functions);
             (e.event, commit(s, e))
         },
         Input::Complete(id, ok, v) => (Event::Silent, settle(s, id, ok, v)),
@@ -142,9 +143,9 @@ pub open spec fn mir_step(m: Mir, s: State, x: Input) -> Step {
 
 pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
     match x {
-        Input::Call(..) | Input::Invoke(_) => Some(mir_step(m, s, x)),
+        Input::Call(..) | Input::Invoke(_) | Input::Same(..) => Some(mir_step(m, s, x)),
         Input::Run => {
-            let e = target_effect(m, s.ready[0], s.heap, s.issued, s.store);
+            let e = target_effect(m, s.ready[0], s.heap, s.issued, s.store, s.functions);
             match pack(s.store, l, e) {
                 Some(out) => Some((out.event, dispatch(s, out))),
                 None => None,
@@ -165,8 +166,8 @@ pub proof fn faithful_step(m: Mir, s: State, x: Input)
             let j = s.ready[0];
             let n = m.header.regions;
             assert(j.valid(ctx.at(s.store)));
-            let e = target_effect(m, j, s.heap, s.issued, s.store);
-            assert(links(e, ctx.at(s.store), n));
+            let e = target_effect(m, j, s.heap, s.issued, s.store, s.functions);
+            assert(links(e, ctx.at(s.store), n, s.functions));
             let next = e.after(s.store);
             assert forall |c: Cell| #[trigger] e.writes.contains_key(c) implies
                 encode(next, general(n), c, e.writes[c]) == Some(Word::General(e.writes[c])) by {
@@ -182,8 +183,10 @@ pub proof fn faithful_step(m: Mir, s: State, x: Input)
             crate::allocation::retain(f, v.shape(), ctx, s.store);
             assert(mir_step(m, s, x).1.ready[0] == f.bind(v));
         },
+        Input::Same(..) => (),
         Input::Invoke(f) => {
-            assert(mir_step(m, s, x).1.ready[0] == f.bind(Data::Atom(Atom::Undefined)));
+            assert(f.entry(s.functions).accepts(ctx.at(s.store), crate::structure::Shape::Atom));
+            assert(mir_step(m, s, x).1.ready[0] == f.entry(s.functions).bind(Data::Atom(Atom::Undefined)));
         },
         Input::Complete(id, ok, v) => host_order(s, ctx, id, ok, v),
     }

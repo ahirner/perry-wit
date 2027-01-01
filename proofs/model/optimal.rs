@@ -94,6 +94,9 @@ pub proof fn module(p: Source)
         forall |xs: History, k: int| #[trigger] retained(p.header, compiled(lower(p), layout(p)), xs, k),
         forall |xs: History| #[trigger] trace(p.header, compiled(lower(p), layout(p)), xs)
             == trace(p.header, guest(p), xs),
+        forall |xs: History, a: FunctionId, b: FunctionId|
+            #[trigger] compares(p.header, compiled(lower(p), layout(p)), xs, a, b)
+            && compares(p.header, guest(p), xs, a, b),
         forall |other: Layout| #[trigger] improves(other, layout(p)) ==>
             exists |xs: History| #[trigger] loses_at(p, other, xs)
 {
@@ -110,6 +113,11 @@ pub proof fn module(p: Source)
     assert forall |xs: History| #[trigger] trace(p.header, compiled(lower(p), layout(p)), xs)
         == trace(p.header, guest(p), xs) by {
         all_prefixes(p, layout(p), xs);
+    }
+    assert forall |xs: History, a: FunctionId, b: FunctionId|
+        #[trigger] compares(p.header, compiled(lower(p), layout(p)), xs, a, b)
+        && compares(p.header, guest(p), xs, a, b) by {
+        comparisons(p, layout(p), xs, a, b);
     }
     assert forall |other: Layout| #[trigger] improves(other, layout(p)) implies
         exists |xs: History| #[trigger] loses_at(p, other, xs) by {

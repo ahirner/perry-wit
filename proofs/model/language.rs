@@ -3,6 +3,7 @@ use crate::structure::{Shape, Term, Tree, Value};
 use crate::numbers::{Float, Integer, Numeric, Width, magnitude, unit};
 use crate::logical::{Logical, atoms};
 use crate::schemes::tuple;
+pub use crate::functions::{Functions, FunctionId, callable_objects};
 use vstd::prelude::*;
 
 verus! {
@@ -11,7 +12,7 @@ pub struct Cell { pub identity: nat }
 pub struct Binding { pub region: nat, pub domain: Logical<Atom> }
 pub type Store = Seq<Binding>;
 
-pub open spec fn extends(base: Store, live: Store) -> bool {
+pub open spec fn extends<A>(base: Seq<A>, live: Seq<A>) -> bool {
     &&& base.len() <= live.len()
     &&& forall |i: int| 0 <= i < base.len() ==> #[trigger] live[i] == base[i]
 }
@@ -36,7 +37,7 @@ pub enum Atom {
     Bool(bool),
     Text(Seq<u16>),
     Num(Numeric),
-    Function(Closure),
+    Function(FunctionId),
     Alias(Cell),
     Token(Token),
     TypeError,
@@ -165,7 +166,7 @@ pub open spec fn prepared(w: Wait, ctx: Context) -> bool {
 pub enum Event {
     Silent,
     Return(Data),
-    Publish(Seq<Closure>),
+    Publish(Seq<FunctionId>),
     Throw(Data),
     Request(nat, Data),
 }
@@ -175,6 +176,7 @@ pub struct Effect {
     pub now: Option<Job>,
     pub later: Option<Job>,
     pub request: Option<Wait>,
+    pub created: Functions,
     pub bindings: Store,
     pub writes: Heap,
 }
@@ -187,7 +189,7 @@ impl Effect {
 
 pub open spec fn idle() -> Effect {
     Effect { event: Event::Silent, now: None, later: None, request: None,
-        bindings: Seq::empty(), writes: Heap::empty() }
+        created: Seq::empty(), bindings: Seq::empty(), writes: Heap::empty() }
 }
 
 pub open spec fn jump(c: Closure, arg: Data) -> Effect {
@@ -234,7 +236,9 @@ pub enum Action {
     Transfer(Dest),
     Invoke,
     Enter(Store, nat),
-    Publish(Seq<Projection>),
+    Create(Seq<Projection>, Dest),
+    Publish(Seq<nat>),
+    Same,
     Store(nat, Dest),
     ThroughAlias(Dest),
     Compute(nat, Arithmetic, Dest, Option<Closure>),
@@ -252,7 +256,7 @@ impl Action {
     pub open spec fn scoped(self, width: nat) -> bool {
         match self {
             Self::Store(i, _) | Self::Compute(i, ..) | Self::Update(i, ..) => i < width,
-            Self::Publish(views) => forall |i: int| 0 <= i < views.len() ==> #[trigger] views[i].scoped(width),
+            Self::Create(views, _) => forall |i: int| 0 <= i < views.len() ==> #[trigger] views[i].scoped(width),
             _ => true,
         }
     }
@@ -264,11 +268,11 @@ impl Action {
         }
     }
 
-    pub proof fn resolution(self, env: Env, h: Heap, v: Data, id: nat, live: Store)
-        ensures self.resolve().effect(env, h, v, id, live) == self.effect(env, h, v, id, live)
+    pub proof fn resolution(self, env: Env, h: Heap, v: Data, id: nat, live: Store, objects: Functions)
+        ensures self.resolve().effect(env, h, v, id, live, objects) == self.effect(env, h, v, id, live, objects)
     {}
 
-    pub open spec fn effect(self, env: Env, heap: Heap, v: Data, id: nat, live: Store) -> Effect {
+    pub open spec fn effect(self, env: Env, heap: Heap, v: Data, id: nat, live: Store, objects: Functions) -> Effect {
         let error = raise(Data::Atom(Atom::TypeError), None);
         match self {
             Self::Return => Effect { event: Event::Return(v), ..idle() },
@@ -283,14 +287,21 @@ impl Action {
             Self::Transfer(d) => jump(d.close(env), v),
             Self::Invoke => match v {
                 Data::Field(_, f, arg) => match *f {
-                    Data::Atom(Atom::Function(k)) => jump(k, *arg),
+                    Data::Atom(Atom::Function(k)) if k.live(objects) => jump(k.entry(objects), *arg),
                     _ => error,
                 },
                 _ => error,
             },
             Self::Enter(bindings, pc) => crate::allocation::enter(live, bindings, env, v, pc),
-            Self::Publish(views) => Effect {
-                event: Event::Publish(Seq::new(views.len(), |i: int| views[i].close(env))), ..idle()
+            Self::Create(views, d) => crate::functions::create(objects, env, views, d),
+            Self::Publish(slots) => crate::functions::publish(objects, v, slots),
+            Self::Same => match v {
+                Data::Field(_, a, b) => match (*a, *b) {
+                    (Data::Atom(Atom::Function(x)), Data::Atom(Atom::Function(y)))
+                        if x.live(objects) && y.live(objects) => Effect { event: x.same(y), ..idle() },
+                    _ => error,
+                },
+                _ => error,
             },
             Self::Store(i, d) => match v {
                 Data::Atom(x) => store(env[i as int], x, d.close(env)),
@@ -325,13 +336,14 @@ impl Action {
 }
 
 // Pointwise typing of a transfer, without reference to a target, a queue or a history.
-pub open spec fn links(e: Effect, ctx: Context, regions: nat) -> bool {
+pub open spec fn links(e: Effect, ctx: Context, regions: nat, objects: Functions) -> bool {
     let next = ctx.at(e.after(ctx.store));
     &&& e.now matches Some(j) ==> j.valid(next)
     &&& e.later matches Some(j) ==> j.valid(next)
     &&& e.request matches Some(w) ==> prepared(w, next)
+    &&& callable_objects(e.created, next)
     &&& e.event matches Event::Publish(fs) ==> forall |i: int| 0 <= i < fs.len() ==>
-        #[trigger] fs[i].accepts(next, Shape::Atom)
+        #[trigger] fs[i].live(objects)
     &&& forall |c: Cell| #[trigger] e.writes.contains_key(c) ==>
         c.admits(next.store, e.writes[c]) && c.binding(next.store).region < regions
     &&& forall |c: Cell| ctx.store.len() <= c.identity < next.store.len() ==>
@@ -375,10 +387,11 @@ pub open spec fn typed_block(p: Source, i: int) -> bool {
     let ctx = p.header.signatures;
     &&& b.action.scoped(ctx.code[i].captures.len())
     &&& b.operand.typed(ctx.code[i].frame())
-    &&& forall |j: Job, h: Heap, id: nat, live: Store|
-        j.call.pc == i && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) ==>
-        links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live),
-            ctx.at(live), p.header.regions)
+    &&& forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions|
+        j.call.pc == i && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live)
+        && callable_objects(objects, ctx.at(live)) ==>
+        links(#[trigger] b.action.effect(j.call.env, h, b.operand.eval(j.frame(h)), id, live, objects),
+            ctx.at(live), p.header.regions, objects)
 }
 
 pub open spec fn argument(h: Header, i: nat, v: Data) -> bool {
@@ -421,30 +434,31 @@ pub open spec fn lower(p: Source) -> Mir {
     }) }
 }
 
-pub open spec fn source_effect(p: Source, j: Job, heap: Heap, id: nat, live: Store) -> Effect {
+pub open spec fn source_effect(p: Source, j: Job, heap: Heap, id: nat, live: Store, objects: Functions) -> Effect {
     let b = p.code[j.call.pc as int];
-    b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live)
+    b.action.effect(j.call.env, heap, b.operand.eval(j.frame(heap)), id, live, objects)
 }
 
-pub open spec fn target_effect(m: Mir, j: Job, heap: Heap, id: nat, live: Store) -> Effect {
+pub open spec fn target_effect(m: Mir, j: Job, heap: Heap, id: nat, live: Store, objects: Functions) -> Effect {
     let b = m.code[j.call.pc as int];
-    b.action.effect(j.call.env, heap, b.operand.run(j.frame(heap)), id, live)
+    b.action.effect(j.call.env, heap, b.operand.run(j.frame(heap)), id, live, objects)
 }
 
-pub proof fn block_lowering(p: Source, j: Job, h: Heap, id: nat, live: Store)
+pub proof fn block_lowering(p: Source, j: Job, h: Heap, id: nat, live: Store, objects: Functions)
     requires typed(p), extends(p.header.signatures.store, live),
-        j.valid(p.header.signatures.at(live)), valid_heap(h, live)
+        j.valid(p.header.signatures.at(live)), valid_heap(h, live),
+        callable_objects(objects, p.header.signatures.at(live))
     ensures
         j.call.pc < lower(p).code.len(),
-        source_effect(p, j, h, id, live) == target_effect(lower(p), j, h, id, live),
-        links(source_effect(p, j, h, id, live), p.header.signatures.at(live), p.header.regions)
+        source_effect(p, j, h, id, live, objects) == target_effect(lower(p), j, h, id, live, objects),
+        links(source_effect(p, j, h, id, live, objects), p.header.signatures.at(live), p.header.regions, objects)
 {
     let i = j.call.pc as int;
     assert(typed_block(p, i));
     tuple_shape(j.captures(h), 1);
     assert(j.frame(h).shape() == p.header.signatures.code[i].frame());
     crate::structure::specialize(p.code[i].operand, j.frame(h));
-    p.code[i].action.resolution(j.call.env, h, p.code[i].operand.eval(j.frame(h)), id, live);
+    p.code[i].action.resolution(j.call.env, h, p.code[i].operand.eval(j.frame(h)), id, live, objects);
 }
 
 pub open spec fn well_formed(m: Mir) -> bool {
@@ -454,9 +468,10 @@ pub open spec fn well_formed(m: Mir) -> bool {
     &&& forall |i: int| 0 <= i < m.code.len() ==>
         (#[trigger] m.code[i]).operand.check(ctx.code[i].frame()) is Some
             && m.code[i].action.scoped(ctx.code[i].captures.len())
-    &&& forall |j: Job, h: Heap, id: nat, live: Store| extends(ctx.store, live)
-        && j.valid(ctx.at(live)) && valid_heap(h, live) ==>
-        links(#[trigger] target_effect(m, j, h, id, live), ctx.at(live), m.header.regions)
+    &&& forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions| extends(ctx.store, live)
+        && j.valid(ctx.at(live)) && valid_heap(h, live)
+        && callable_objects(objects, ctx.at(live)) ==>
+        links(#[trigger] target_effect(m, j, h, id, live, objects), ctx.at(live), m.header.regions, objects)
 }
 
 pub proof fn typed_lowering(p: Source)
@@ -471,10 +486,11 @@ pub proof fn typed_lowering(p: Source)
         assert(typed_block(p, i));
         crate::structure::check_specialization(p.code[i].operand, ctx.code[i].frame());
     }
-    assert forall |j: Job, h: Heap, id: nat, live: Store| extends(ctx.store, live)
-        && j.valid(ctx.at(live)) && valid_heap(h, live) implies
-        links(#[trigger] target_effect(m, j, h, id, live), ctx.at(live), m.header.regions) by {
-        block_lowering(p, j, h, id, live);
+    assert forall |j: Job, h: Heap, id: nat, live: Store, objects: Functions| extends(ctx.store, live)
+        && j.valid(ctx.at(live)) && valid_heap(h, live)
+        && callable_objects(objects, ctx.at(live)) implies
+        links(#[trigger] target_effect(m, j, h, id, live, objects), ctx.at(live), m.header.regions, objects) by {
+        block_lowering(p, j, h, id, live, objects);
     }
 }
 
