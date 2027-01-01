@@ -1,4 +1,4 @@
-use crate::{adapters::{before, items}, form::{Content, admits, alternatives, canonical, held, identified, keeps, kind_of, single, widening}, law::Order};
+use crate::{adapters::{before, items}, form::{Content, admits, alternatives, canonical, held, scalar, keeps, kind_of, single, widening}, law::Order};
 verus! {
 broadcast use { crate::form::laws::lists, crate::adapters::unique };
 pub(super) open spec fn merges(s: Seq<Ty>, from: Seq<Ty>, z: Seq<Ty>) -> bool { canonical(z) && forall |v: Content| #[trigger] held(z, v) == (held(s, v) || held(from, v)) }
@@ -13,9 +13,6 @@ pub(super) open spec fn listed(t: &TypeTable, ty: Ty, result: Option<Ty>) -> boo
         _ => result is None,
     }
 }
-pub(super) open spec fn scalar(ty: Ty) -> bool {
-    forall |v| #[trigger] admits(ty,v) ==> !identified(v)
-}
 pub(super) open spec fn uniform(s: Seq<Ty>) -> bool {
     forall |i:int| 0 <= i < s.len() ==> #[trigger] s[i] == s[0]
 }
@@ -24,7 +21,7 @@ pub(crate) open spec fn shared_element(s: Seq<Ty>, out: Ty) -> bool {
 }
 pub(crate) open spec fn array_element(s: Seq<Ty>, out: Ty) -> bool {
     &&& shared_element(s, out)
-    &&& s.len() > 0 && uniform(s) && (kind_of(s[0]) matches TyKind::Integer(d) && d.bits() == 64) ==> out == Ty::DYNAMIC
+    &&& s.len() > 0 && uniform(s) && !kind_of(s[0]).widenable() ==> out == Ty::DYNAMIC
 }
 pub(super) open spec fn elements(t: &TypeTable, s: Seq<Ty>, out: Ty) -> bool {
     &&& keeps(s, seq![out]) && out != Ty::BOTTOM && shared_element(s, out)

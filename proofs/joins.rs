@@ -1,6 +1,6 @@
 use crate::{adapters::{Kind, ObjectProp, PropertiesId, items, outgrown, props}, form::{Content, admits, held, identified, joins, kind_of, within}, records::carries};
 verus! {
-broadcast use crate::form::laws::lists;
+broadcast use {crate::form::laws::lists, crate::adapters::unique};
 pub(crate) use laws::{stores, stores_all, types};
 use laws::boxed;
 spec fn frame(l: Layout) -> Layout {
@@ -39,7 +39,9 @@ pub(crate) mod laws {
     pub(crate) open spec fn boxed(ty: Ty) -> bool {
         ty == Ty::DYNAMIC || forall |v: Content| #[trigger] admits(ty, v) && identified(v) ==> exists |kept: Ty| #[trigger] outgrown(kept) && kept != Ty::DYNAMIC && admits(kept, v)
     }
-    pub(crate) open spec fn stores(x: Ty, y: Ty) -> bool { within(x, y) && (y == Ty::DYNAMIC ==> boxed(x)) }
+    pub(crate) open spec fn stores(x: Ty, y: Ty) -> bool {
+        within(x, y) && if y == Ty::DYNAMIC { boxed(x) } else { x == y || kind_of(x).widenable() }
+    }
     pub(crate) open spec fn stores_all(x: Seq<Ty>, y: Ty) -> bool { forall |i: int| 0 <= i < x.len() ==> stores(#[trigger] x[i], y) }
     pub(crate) open spec fn types(fields: PropertiesId) -> Seq<Ty> { props(fields).map_values(|field: ObjectProp| field.ty) }
 }

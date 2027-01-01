@@ -12,6 +12,9 @@ pub(crate) open spec fn distinct(f: Seq<ObjectProp>) -> bool { forall |i: int, j
 pub(crate) open spec fn single(ty: Ty) -> bool { !(kind_of(ty) is Union) && ty != Ty::BOTTOM && ty != Ty::NEVER }
 pub(crate) open spec fn canonical(s: Seq<Ty>) -> bool { ordered(s) && forall |i: int| 0 <= i < s.len() ==> single(#[trigger] s[i]) }
 impl TyKind {
+    pub(crate) open spec fn widenable(self) -> bool {
+        !(self is Dynamic) && !(self matches TyKind::Integer(d) && d.bits() == 64)
+    }
     pub(crate) open spec fn positional(self) -> bool {
         self matches TyKind::Layout(Layout::Array(_) | Layout::Tuple(_) | Layout::Sequence(..))
     }
@@ -81,6 +84,9 @@ proof fn observed(ty: Ty, v: Content)
 {}
 pub(crate) open spec fn lacking(states: Option<Absence>, v: Content) -> bool { states matches Some(s) && (v is Undefined && !(s is Null) || v is Null && !(s is Undefined)) }
 pub(crate) open spec fn every(ty: Ty, p: spec_fn(TyKind) -> bool) -> bool { forall |i: int| 0 <= i < alternatives(ty).len() ==> p(kind_of(#[trigger] alternatives(ty)[i])) }
+pub(crate) open spec fn scalar(ty: Ty) -> bool {
+    kind_of(ty).widenable() && forall |v| #[trigger] admits(ty,v) ==> !(identified(v) || v is Symbol)
+}
 pub(crate) open spec fn nullish(ty: Ty) -> bool { every(ty, |kind: TyKind| kind is Void || kind is Null) }
 pub(crate) open spec fn refers(ty: Ty) -> bool { !every(ty, |kind: TyKind| !kind.refers()) }
 pub(crate) open spec fn identified(v: Content) -> bool { v is Regex || v is Caught || v is Object || v is Other }

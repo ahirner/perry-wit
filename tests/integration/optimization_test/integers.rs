@@ -322,6 +322,14 @@ export function run(rawId: u64, delta: s64, u: number) {
         let matches = 0;
         for (const value of ids) if (value === rawId) matches++;
         if (matches !== 2) return -7;
+        const parts: [[string, number], [number, u64]] = JSON.parse('[["a",3],[1,9007199254740993]]');
+        const together: any[] = [];
+        together.push(parts[0], parts[1]);
+        if (together[1][1] !== rawId) return -8;
+        const fields: [{k: number}, {a: u64}] = JSON.parse('[{"k":3},{"a":9007199254740993}]');
+        const records: any[] = [];
+        records.push(fields[0], fields[1]);
+        if (records[1] !== fields[1] || records[1].a !== rawId) return -9;
     } catch (e) {
         if (e instanceof TypeError) return -1;
         throw e;

@@ -42,7 +42,7 @@ impl TypeTable {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
         out == every(self.now(ty), |kind: TyKind| !kind.refers() && !(kind is Symbol)),
-        out ==> forall |v: Content| #[trigger] admits(ty, v) ==> !(identified(v) || v is Symbol)))]
+        out ==> crate::form::scalar(ty)))]
     pub(crate) fn scalar_or_absent(&self, ty: Ty) -> bool {
         self.alternatives(ty).iter().all(
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(self.look(*ty).refers() || self.look(*ty) is Symbol)))]
