@@ -304,6 +304,15 @@ function makeArith(x: number): ArithRec { return { v: x * 2, opt: x * 3 }; }
 export function run(rawId: u64, delta: s64, u: number) {
     const input: Packet = { id: id(rawId), delta };
     const parsed = JSON.parse<Packet>(JSON.stringify(input));
+    const text = '{"id":9007199254740993,"delta":-9007199254740993}';
+    try {
+        const union = JSON.parse<Packet | { other: boolean }>(text);
+        const view: any = union;
+        if (view.id !== rawId || view.delta !== delta || JSON.stringify(union) !== text) return -2;
+    } catch (e) {
+        if (e instanceof TypeError) return -1;
+        throw e;
+    }
     const rec: ArithRec = { v: u * 2, opt: u * 3 };
     const arr: number[] = [u * 2];
     const viaHelper = makeArith(u);
