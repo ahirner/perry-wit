@@ -108,7 +108,7 @@ fn json_number(value: *mut u8) -> Option<f64> {
     (tag(value) == NUMBER).then(|| unsafe { value.add(8).cast::<f64>().read() })
 }
 
-const DECLARED_INTEGER: usize = 12;
+use perry_rt_sys::json::DECLARED_INTEGER;
 
 fn exact_bits(integer: &crate::integers::Integer, signed: bool) -> Option<u64> {
     let bits = integer.bits();

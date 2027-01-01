@@ -40,7 +40,9 @@
 | Decision | [Level](#verification-boundary) | Guarantee |
 | --- | --- | --- |
 | [Input classes](native.rs) | R2 | The first token and the parsed node agree on the input class for valid JSON. |
-| [Union candidates](native.rs) | R3 | Skipping incompatible input classes preserves every possible result. This leaves the choice between matching members open. |
+| [Union selection](native.rs) | R3 | Given correct input classes, matches and priorities, the [scan](../runtime/abi/src/layout/native.rs) returns a best match or rejects if none exists. |
+| [Integer conversion paths](native.rs) | R2 | Given the first differing key and which sides have later conversions, the comparison agrees with lexicographic path order. Finding those keys is outside the proof. |
+| [Array elements](native.rs) | R2 | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. |
 | [Open record unions](records.rs) | R2 | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. |
 | [Record projections](record.rs) | R3 | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. |
 | [Sequence positions](sequence.rs) | R2 | Array storage uses the actual length for rest and suffix positions. At exact width, fixed slots agree on acceptance, presence and values given the same element decoders. |
@@ -66,6 +68,12 @@
 | [Subscriptions](subscriptions.rs) | R3 | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. |
 | [MIR demand](requirements.rs) | R3 | Changes reach registered dependents. Unfixed demands grow by [least joins](../runtime/abi/src/join.rs). Ordinary jobs precede deferred calls. |
 | [MIR revisits](requirements.rs) | R2 | A change can reschedule only dependent operations before the first-pass cursor. |
+
+### Time complexity
+
+#### Runtime
+
+For a union of `m` members, the [selector](native.rs) requests at most `m` validations, one per matching table entry until it finds a match that needs no conversion. This bounds requests, excluding the cost of checking subtrees and comparing paths.
 
 ### Space complexity
 

@@ -54,6 +54,21 @@ file = "runtime/abi/src/layout/range.rs"
 correct = '!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)'
 defective = 'false'
 
+["the first match hides a member that needs no conversion"]
+file = "runtime/abi/src/layout/native.rs"
+correct = 'if reader.unchanged(result) {'
+defective = 'if true {'
+
+["a shorter path prefix wins despite a conversion in a later field"]
+file = "runtime/abi/src/layout/native.rs"
+correct = 'Self::LeftPrefix if left => Self::RightFirst,'
+defective = 'Self::LeftPrefix if left => Self::LeftPrefix,'
+
+["a numeric array element stores its node address instead of its bits"]
+file = "runtime/abi/src/layout/native.rs"
+correct = 'NUMBER => data,'
+defective = 'NUMBER => node as u64,'
+
 ["the longest dense length counts as an index"]
 file = "runtime/abi/src/layout/native.rs"
 correct = 'dense_lengths().upper - 1'

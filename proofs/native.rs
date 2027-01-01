@@ -7,7 +7,7 @@ pub open spec fn stored(slots: int) -> bool { (slots * 8 + 8 + 1023) / 1024 * 10
 pub open spec fn dense(i: Interval, needed: int) -> bool { i.lower == 0 && i.upper >= 0 && stored(i.upper + needed) && !stored(i.upper + needed + 1) }
 type Arms = Seq<[u32; 2]>;
 
-pub proof fn json_class(b:u8, tag:u32)
+pub proof fn json_class(b:u8, tag: u32)
     requires match tag {
         crate::json::kind::NULL => b == b'n',
         crate::json::kind::BOOLEAN => b == b't' || b == b'f',
@@ -23,38 +23,93 @@ pub proof fn json_class(b:u8, tag:u32)
         ValueClass::from_token(b) matches Some(c) && (member_head(c) is Some <==> tag != crate::json::kind::NULL),
 {}
 
-
 pub open spec fn first(arms: Arms, head: Option<u32>, start: int, i: int) -> bool {
     &&& start <= i <= arms.len()
     &&& i < arms.len() ==> Some(arms[i][0]) == head
     &&& forall |j:int| start <= j < i ==> Some((#[trigger] arms[j])[0]) != head
 }
 
-pub open spec fn yields<V>(arms: Arms, start: int, read: spec_fn(u32) -> Option<V>, value: V) -> bool {
-    exists |j:int| start <= j < arms.len() && read((#[trigger] arms[j])[1]) == Some(value)
+// Each ordinal denotes one converted path in lexicographic order on this input.
+pub open spec fn follows(a: Seq<int>, n: int, b: Seq<int>, m: int) -> bool {
+    n < a.len() ==> forall |i:int| 0 <= i < m ==> #[trigger] b[i] < a[n]
 }
 
-// For each possible observation, selection preserves every way to read it.
-pub proof fn union_observation<V>(arms: Arms, head: Option<u32>, start: int, i: int, read: spec_fn(u32) -> Option<V>, value: V)
-    requires 0 <= start, first(arms,head,start,i),
-        forall |j:int| start <= j < arms.len() && read((#[trigger] arms[j])[1]) is Some ==> Some(arms[j][0]) == head,
-    ensures
-        yields(arms,start,read,value) <==> i < arms.len() && (read(arms[i][1]) == Some(value) || yields(arms,i+1,read,value)),
-        forall |j:int| start <= j < arms.len() && Some((#[trigger] arms[j])[0]) == head ==> i <= j,
-        forall |j:int| start <= j < arms.len() && Some((#[trigger] arms[j])[0]) == head &&
-            (forall |k:int| start <= k < arms.len() && Some((#[trigger] arms[k])[0]) == head ==> k == j)
-            ==> i == j && (yields(arms,start,read,value) <==> read(arms[j][1]) == Some(value)),
-{
-    if yields(arms,start,read,value) {
-        let j = choose |j:int| start <= j < arms.len() && read(arms[j][1]) == Some(value);
-        assert(i <= j);
-    }
-    if yields(arms,i+1,read,value) {
-        let j = choose |j:int| i < j < arms.len() && read(arms[j][1]) == Some(value);
-        assert(read(arms[j][1]) == Some(value));
+impl PathOrder {
+    pub open spec fn compares(self, a: Seq<int>, n: int, b: Seq<int>, m: int, k: int) -> bool {
+        &&& 0 <= k <= n <= a.len() && k <= m <= b.len()
+        &&& a.take(k) == b.take(k)
+        &&& match self {
+            Self::Equal => k == n && k == m,
+            Self::LeftPrefix => k == n && k < m,
+            Self::RightPrefix => k < n && k == m,
+            Self::LeftFirst => k < n && k < m && a[k] < b[k],
+            Self::RightFirst => k < n && k < m && b[k] < a[k],
+        }
     }
 }
 
+#[verifier::reject_recursive_types(T)]
+pub struct Choices<T> {
+    pub accepts: spec_fn(u32) -> Set<T>,
+    pub rank: spec_fn(T) -> nat,
+}
+
+pub trait Judgments {
+    spec fn choices<T>(&self) -> Choices<T>;
+    spec fn tested(&self) -> Seq<u32>;
+}
+
+impl<T> Choices<T> {
+    pub open spec fn selects(self, arm: u32, result: Option<T>) -> bool {
+        &&& result matches Some(r) ==> (self.accepts)(arm).contains(r)
+        &&& forall |v| #[trigger] (self.accepts)(arm).contains(v) ==> (result matches Some(r) && (self.rank)(r) <= (self.rank)(v))
+    }
+
+    pub open spec fn classified(self, arms: Arms, head: Option<u32>) -> bool {
+        forall |i:int| 0 <= i < arms.len() && (self.accepts)((#[trigger] arms[i])[1]) != Set::empty() ==> Some(arms[i][0]) == head
+    }
+
+    pub open spec fn wins(self, arms: Arms, n: int, result: Option<T>) -> bool {
+        &&& result matches Some(r) ==> exists |i:int| 0 <= i < n && (self.accepts)((#[trigger] arms[i])[1]).contains(r)
+        &&& forall |i:int, v| 0 <= i < n && #[trigger] (self.accepts)(arms[i][1]).contains(v)
+            ==> (result matches Some(r) && (self.rank)(r) <= (self.rank)(v))
+    }
+}
+
+pub open spec fn visits(arms: Arms, head: Option<u32>, n: int) -> Seq<u32> decreases n {
+    if n <= 0 || head is None { Seq::empty() } else {
+        let v = visits(arms, head, n-1);
+        if Some(arms[n-1][0]) == head { v.push(arms[n-1][1]) } else { v }
+    }
+}
+
+impl Repr {
+    pub open spec fn can_store(self, tag: u32, marker: bool) -> bool {
+        use crate::json::kind::*;
+        match self {
+            Self::Ref => true,
+            Self::Integer(_) => false,
+            _ if tag == NULL => marker,
+            Self::Bool => tag == BOOLEAN,
+            Self::F64 => tag == NUMBER,
+            Self::Boxed => tag == NUMBER || tag == BOOLEAN || tag == STRING || tag == BIGINT,
+        }
+    }
+
+    pub open spec fn reads_node(self, tag: u32, marker: bool, node: u32, data: u64, word: u64) -> bool {
+        use crate::json::kind::*;
+        if marker && tag == NULL { Absent::Null.stored(self, word) }
+        else if self is Ref { word == node }
+        else {
+            self.stores(marker, true, match tag {
+                NUMBER => Member::Number(data),
+                BOOLEAN => Member::Boolean(data as u32 != 0),
+                BIGINT => Member::Reference(ValueClass::BigInt, data as u32),
+                _ => Member::Reference(ValueClass::String, node),
+            }, word)
+        }
+    }
+}
 pub enum Member { Number(u64), Boolean(bool), Reference(ValueClass, u32), Absent(Absent) }
 pub open spec fn is_nan(bits: u64) -> bool { bits % 0x8000_0000_0000_0000 > 0x7ff0_0000_0000_0000 }
 pub open spec fn packed(head: u32, payload: u64) -> u64 { (head * 0x1_0000_0000 + payload) as u64 }

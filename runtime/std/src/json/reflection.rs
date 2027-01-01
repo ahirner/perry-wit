@@ -996,10 +996,7 @@ pub(super) extern "C" fn box_slot(mut payload: u64, mut schema: *mut u8) -> Json
         if let descriptor::Repr::Integer(domain) = repr
             && domain.bits() == 64
         {
-            let integer = perry_rt_sys::new_integer(bits, domain.signed());
-            let value = scalar_node(BIGINT, address(integer.cast()));
-            set_word(value, DECLARED_INTEGER, 1);
-            return value;
+            return perry_rt_sys::json::declared_integer(bits, domain.signed());
         }
         if let Some(number) = repr.number(bits) {
             return std_json_from_number(number);

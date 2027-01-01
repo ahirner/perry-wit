@@ -474,6 +474,24 @@ pub unsafe fn append_reference(array: *mut u8, value: *mut u8) {
     unsafe { imports::perry_append_slot(array, References as u32, value as u64) }
 }
 
+/// # Safety
+/// Every word must have the element representation selected by `kind`. The producer receives indices in reverse order.
+pub unsafe fn dense_array(
+    kind: layout::array::Elements,
+    len: u32,
+    mut bits: impl FnMut(u32) -> u64,
+) -> *mut u8 {
+    // SAFETY: this exclusive allocation has room for exactly these writes.
+    unsafe {
+        let array = imports::perry_array_new_typed(len, kind as u32).cast::<ArrayHeader>();
+        for i in (0..len).rev() {
+            (*array).data.add(i as usize).write(bits(i));
+        }
+        (*array).len = len;
+        array.cast()
+    }
+}
+
 /// An exclusively owned dense array of guest references, traced through its live storage.
 pub struct ReferenceArray(&'static mut ArrayHeader);
 

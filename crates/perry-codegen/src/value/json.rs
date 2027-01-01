@@ -117,11 +117,29 @@ fn descriptor_for(
         };
         Ok((storage.child(|_| member), member))
     };
+    let source = perry_mir::typed::<RecordType>(ctx, ty);
+    let dictionary = matches!(schema, Some(JsonSchema::Dictionary { .. }));
+    let array_target = target
+        .and_then(|t| perry_mir::typed::<ArrayType>(ctx, t))
+        .map(|a| a.deref(ctx).element());
+    let array_item = array_target.or(boxed.filter(|_| !dictionary));
     let choice = definition.downcast_ref::<perry_mir::JsonChoiceType>();
+    let tagged = target.filter(|t| t.deref(ctx).is::<perry_mir::ValueUnionType>());
+    let select = choice.is_some() && tagged.is_none();
     let mut arms = Vec::new();
     if let Some(choice) = choice {
-        let slot = boxed.map_or(storage, Storage::Into);
-        arms.extend(choice.members.iter().map(|&m| (m, slot)));
+        for &member in &choice.members {
+            let slot = if let Some(union) = tagged {
+                let (_, payload) = perry_mir::union_member(ctx, union, member)
+                    .ok_or_else(|| Diagnostic::internal("missing JSON tag"))?;
+                Storage::Into(payload)
+            } else if array_target.is_some() {
+                Storage::Boxed
+            } else {
+                boxed.map_or(storage, Storage::Into)
+            };
+            arms.push((member, slot));
+        }
     } else if let Some(JsonSchema::ValueUnion(table)) = schema {
         for (tag, member) in table.deref(ctx).payloads() {
             arms.push((member, project(tag, member)?.0));
@@ -129,12 +147,6 @@ fn descriptor_for(
     } else if let Some((_, member)) = target.and_then(|t| perry_mir::union_member(ctx, t, ty)) {
         arms.push((ty, Storage::Into(member)));
     }
-    let source = perry_mir::typed::<RecordType>(ctx, ty);
-    let dictionary = matches!(schema, Some(JsonSchema::Dictionary { .. }));
-    let array_item = target
-        .and_then(|t| perry_mir::typed::<ArrayType>(ctx, t))
-        .map(|a| a.deref(ctx).element())
-        .or(boxed.filter(|_| !dictionary));
     let sequence = source
         .filter(|r| {
             matches!(
@@ -150,7 +162,7 @@ fn descriptor_for(
         .transpose()?;
     let count = layout.as_ref().map_or(0, |layout| layout.fields.len());
     let bytes = if !arms.is_empty() {
-        8 + 8 * arms.len()
+        8 + 8 * arms.len() + 4 * usize::from(select)
     } else if sequence.is_some() {
         24 + 4 * count
     } else if layout.is_some() {
@@ -168,7 +180,7 @@ fn descriptor_for(
         !perry_mir::admits_undefined(ctx, t) && !t.deref(ctx).is::<JsonType>()
     };
     let words = if !arms.is_empty() {
-        let kind = if choice.is_some() {
+        let kind = if select {
             descriptor::JSON_CHOICE
         } else {
             descriptor::JSON_VALUE_UNION
@@ -180,6 +192,12 @@ fn descriptor_for(
                     .ok_or_else(|| Diagnostic::internal("unclassified JSON member"))?,
                 descriptor_for(state, ctx, arm, slot)?,
             ]);
+        }
+        if select {
+            words.push(match array_target {
+                Some(ty) => descriptor_for(state, ctx, ty, Storage::Native)?,
+                _ => 0,
+            });
         }
         words
     } else if let (Some(item), Some(layout)) = (sequence, &layout) {

@@ -6,54 +6,6 @@ pub(crate) extern "C" fn perry_boxed_word(head: u32, payload: u64) -> u64 {
     d::boxed_word(head, payload)
 }
 
-// A choice can run twice only under another choice.
-#[repr(C)]
-pub(crate) struct Checks {
-    depth: u32,
-    #[expect(
-        clippy::box_collection,
-        reason = "The decoder lends a single eight-byte result slot"
-    )]
-    memo: Option<alloc::boxed::Box<alloc::collections::BTreeMap<(u32, u32), u32>>>,
-}
-
-#[cfg(target_arch = "wasm32")]
-const _: () = assert!(size_of::<Checks>() == size_of::<u64>());
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_json_known(checks: &mut Checks, schema: u32, value: u32) -> u32 {
-    if let Some(&answer) = checks.memo.as_ref().and_then(|c| c.get(&(schema, value))) {
-        return answer;
-    }
-    checks.depth += 1;
-    u32::MAX
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_json_checked(
-    checks: &mut Checks,
-    schema: u32,
-    value: u32,
-    result: u32,
-) -> u32 {
-    if result == u32::MAX {
-        return result;
-    }
-    checks.depth -= 1;
-    if checks.depth != 0 {
-        checks
-            .memo
-            .get_or_insert_default()
-            .insert((schema, value), result);
-    }
-    result
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_json_finish(checks: &mut Checks) {
-    checks.memo = None;
-}
-
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn perry_json_position(
     desc: *const u32,

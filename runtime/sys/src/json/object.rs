@@ -221,7 +221,7 @@ pub unsafe fn slot(object: *mut u8, member: Member) -> *mut u8 {
 
 /// # Safety
 /// As [key]; `value` is a live node or null.
-unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
+pub unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
     unsafe {
         set_word(
             pointer(object, SLOTS),

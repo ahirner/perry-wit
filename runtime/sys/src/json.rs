@@ -2,6 +2,16 @@
 pub use perry_abi::json::*;
 pub mod object;
 
+pub const DECLARED_INTEGER: usize = 12;
+pub fn declared_integer(bits: u64, signed: bool) -> *mut u8 {
+    let value = new_node(kind::BIGINT);
+    unsafe {
+        set_word(value, 8, address(crate::new_integer(bits, signed).cast()));
+        set_word(value, DECLARED_INTEGER, 1);
+    }
+    value
+}
+
 /// The unused half of a number node is zero (live) or holds the lexical integer.
 ///
 /// # Safety

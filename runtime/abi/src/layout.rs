@@ -362,8 +362,9 @@ pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
     pub use super::native::{
-        COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD, Repr, Sentinel,
-        UNDEFINED_BITS, UNDEFINED_BOOL, UnionKey, boxed_word, json_float, member_head, unbox_word,
+        Alternatives, COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD,
+        PathOrder, Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL, UnionKey, boxed_word,
+        json_float, member_head, unbox_word,
     };
     use super::{array::Elements, numeric::Integer};
     pub use crate::json::Absent;

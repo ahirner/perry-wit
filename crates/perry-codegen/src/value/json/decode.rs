@@ -68,7 +68,6 @@ pub(crate) fn json_decode(
             (true, false) => Runtime::JsonDescriptorDecodeCursor,
             (false, false) => Runtime::JsonDescriptorDecodeGraph,
             (true, true) => Runtime::JsonDescriptorProjectCursor,
-            (false, true) if wide => Runtime::JsonDescriptorProjectIntegers,
             (false, true) => Runtime::JsonDescriptorProjectGraph,
         };
         let inputs = [bits, zero, zero];
