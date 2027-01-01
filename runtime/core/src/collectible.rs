@@ -152,8 +152,9 @@ impl Page {
     }
 
     /// Free unmarked allocations and clear the marks of this collection.
-    fn sweep(&mut self) {
+    fn sweep(&mut self, reclaimed: &mut usize) {
         let dead = self.allocated & !self.marked;
+        *reclaimed += dead.count_ones() as usize * self.cell;
         if self.poison {
             let mut remaining = dead;
             while remaining != 0 {
@@ -300,6 +301,7 @@ pub(crate) struct Collector {
     available: [Vec<NonNull<Page>>; CLASSES],
     vacant: Vec<usize>,
     work: Vec<*mut u8>,
+    /// Allocated cell bytes, including headers and size-class padding.
     volume: usize,
     threshold: usize,
     pressure_threshold: usize,
@@ -356,7 +358,7 @@ impl Collector {
                 required.next_multiple_of(core::mem::align_of::<Header>()),
             )
         };
-        self.volume = self.volume.saturating_add(size);
+        self.volume = self.volume.saturating_add(cell);
         self.counters.allocations += 1;
         self.counters.live_bytes += size;
         if let Some(class) = class {
@@ -440,6 +442,7 @@ impl Collector {
         // SAFETY: directory pages are owned by this collector; no other page reference is live.
         let page = unsafe { &mut *page };
         let header = unsafe { &mut *object.sub(HEADER).cast::<Header>() };
+        let old_cell = page.cell;
         let old_size = header.size;
         if size <= old_size {
             return size == old_size;
@@ -484,7 +487,7 @@ impl Collector {
         // SAFETY: the old payload survived growth; the new range is owned and unobserved.
         unsafe { ptr::write_bytes(object.add(old_size), 0, size - old_size) };
         header.size = size;
-        self.volume = self.volume.saturating_add(size - old_size);
+        self.volume = self.volume.saturating_add(page.cell - old_cell);
         self.counters.live_bytes += size - old_size;
         true
     }
@@ -692,11 +695,12 @@ impl Collector {
         // Empty small pages kept for the allocations before the next collection. Releasing
         // the rest keeps each collection's page walk proportional to the live heap.
         let mut spare = threshold.div_ceil(PAYLOAD);
+        let mut reclaimed = 0;
         for (index, entry) in self.pages.iter_mut().enumerate() {
             let Some(page) = entry else {
                 continue;
             };
-            page.sweep();
+            page.sweep(&mut reclaimed);
             let small = page.cell <= MAX_SMALL;
             if page.allocated == 0 && (!small || spare == 0) {
                 for offset in (0..page.layout.size()).step_by(PAGE) {
@@ -716,7 +720,6 @@ impl Collector {
         }
         // Back off unproductive pressure collections with the traced graph's size. Opaque
         // payloads cost one mark; a retained byte buffer must not delay header reclamation.
-        let reclaimed = self.counters.live_bytes.saturating_sub(live);
         self.recycles = live == 0 || reclaimed >= (self.volume / 2).max(2048);
         self.pressure_threshold = if self.recycles {
             4096
@@ -852,13 +855,17 @@ mod tests {
         let mut heap = Collector::new();
         // SAFETY: opaque payloads contain no pointers and are dead before each collection.
         unsafe {
-            for _ in 0..200_000 {
-                heap.allocate(24, ptr::null());
-                if heap.due() {
-                    heap.collect(&[]);
+            let count = MIN_THRESHOLD.div_ceil(cell_of(class_of(HEADER + 1)));
+            for _ in 0..3 {
+                for _ in 0..count {
+                    assert!(!heap.due());
+                    let slot = heap.allocate(1, ptr::null());
+                    assert!(heap.grow_in_place(slot, 2));
                 }
+                assert!(heap.due());
+                assert_eq!(heap.counters().live_bytes, 2 * count);
+                heap.collect(&[]);
             }
-            heap.collect(&[]);
         }
         assert!(heap.counters().collections > 1);
         assert_eq!(heap.counters().live_bytes, 0);
