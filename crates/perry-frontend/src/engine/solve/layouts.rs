@@ -37,13 +37,6 @@ impl<'h> Solver<'h, '_> {
         realized
     }
 
-    pub(super) fn storage_layout(&mut self, ty: Ty, layout: Layout) -> Layout {
-        match layout {
-            Layout::Sequence(..) => Layout::Array(self.types.element(ty)),
-            other => other,
-        }
-    }
-
     fn realize_within(
         &mut self,
         current: Ty,
@@ -74,9 +67,9 @@ impl<'h> Solver<'h, '_> {
             TyKind::Layout(layout) if !self.types.is_partial(ty) => layout,
             _ => return ty,
         };
-        let layout = self.storage_layout(ty, layout);
+        let layout = self.types.storage_layout(layout, parsed);
         match layout {
-            Layout::Record(_) if parsed => {}
+            Layout::Record(_) | Layout::Dictionary(_) if parsed => {}
             Layout::Record(_) | Layout::Dictionary(_) => {
                 if let Some(object) = self.types.declared(ty) {
                     return object;
@@ -103,8 +96,9 @@ impl<'h> Solver<'h, '_> {
         }
         let peer = (self.types.alternatives(current).iter().copied())
             .find(|&arm| self.types.object_of(arm).is_some() && self.types.pairs(ty, arm));
-        let object = peer.unwrap_or_else(|| self.types.allocate(None, ty));
-        self.types.annotate(object, ty);
+        let declared = if parsed { self.declared_type(ty) } else { ty };
+        let object = peer.unwrap_or_else(|| self.types.allocate(None, declared));
+        self.types.annotate(object, declared);
         within.push((ty, object));
         let held = self.types.layout(object);
         let layout = TypeTable::map_slots(self, layout, held, |solver, slot, held| {

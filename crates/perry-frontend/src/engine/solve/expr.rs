@@ -935,8 +935,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .and_then(|ty| self.types.literal_context(ty))
                         .unwrap_or(Ty::DYNAMIC)
                 };
-                let shape = self.declared_type(declared);
-                let schema = self.json_schema(shape);
+                let schema = self.json_schema(declared);
                 self.record_site(s.inst, expr, SiteResolution::ResultType(schema));
                 Ok(schema)
             }

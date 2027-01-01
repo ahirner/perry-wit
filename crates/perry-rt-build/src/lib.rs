@@ -236,7 +236,14 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
         ("copy", "copy"),
     ] {
         let projected = entry.starts_with("project_");
+        // The cursor accumulates a boolean per field. Graph decoding propagates exceptions.
+        let mismatch = if name == "cursor" {
+            1
+        } else {
+            layout::descriptor::SCHEMA_FAILURE
+        };
         let mut source = source
+            .replace("@input.MISMATCH@", &mismatch.to_string())
             .replace("@input.NAME@", entry)
             .replace("@input.MODE@", name);
         for (section, enabled) in [

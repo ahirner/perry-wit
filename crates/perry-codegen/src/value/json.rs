@@ -65,6 +65,11 @@ fn descriptor_for(
     if let Some(&address) = state.layout_descriptors.get(&key) {
         return Ok(address);
     }
+    let optional = perry_mir::optional_parts(ctx, ty);
+    let flags = optional.map_or(0, |(_, absence)| {
+        (u32::from(absence.admits(perry_mir::Absent::Undefined)) * UNDEFINED_ALLOWED)
+            | (u32::from(absence.admits(perry_mir::Absent::Null)) * NULL_ALLOWED)
+    });
     if let Storage::Into(target) = storage
         && perry_mir::present_type(ctx, target)
             .deref(ctx)
@@ -72,30 +77,25 @@ fn descriptor_for(
         && !ty.deref(ctx).is::<JsonType>()
         && !ty.deref(ctx).is::<perry_mir::JsonChoiceType>()
     {
-        let address = state.data.append(4, &[0; 8]);
-        state.layout_descriptors.insert(key, address);
-        let child = descriptor_for(state, ctx, ty, Storage::Boxed)?;
-        state
-            .data
-            .fill(address, vec![descriptor::JSON_VALUE, child]);
+        let base = state.data.append(4, &[0; 8]);
         // A JSON null lives in the payload unless the target has a separate null marker.
         let marker = perry_mir::absence_holder(ctx, target, perry_mir::Absent::Null)
             == Some(perry_mir::Holder::Marker);
-        let address = address | (child & (UNDEFINED_ALLOWED | (u32::from(marker) * NULL_ALLOWED)));
+        let address = base | (flags & (UNDEFINED_ALLOWED | (u32::from(marker) * NULL_ALLOWED)));
         state.layout_descriptors.insert(key, address);
+        let child = descriptor_for(state, ctx, ty, Storage::Boxed)?;
+        state.data.fill(base, vec![descriptor::JSON_VALUE, child]);
         return Ok(address);
     }
     let storage = storage.child(|s| perry_mir::present_type(ctx, s));
-    if let Some((inner, absence)) = perry_mir::optional_parts(ctx, ty) {
+    if let Some((inner, _)) = optional {
         ensure_internal!(
             descriptor::Absent::Undefined
                 .bits(repr(ctx, inner)?)
                 .is_some(),
             "optional integer lacks sentinel representation"
         );
-        let address = descriptor_for(state, ctx, inner, storage)?
-            | (u32::from(absence.admits(perry_mir::Absent::Undefined)) * UNDEFINED_ALLOWED)
-            | (u32::from(absence.admits(perry_mir::Absent::Null)) * NULL_ALLOWED);
+        let address = descriptor_for(state, ctx, inner, storage)? | flags;
         state.layout_descriptors.insert(key, address);
         return Ok(address);
     }
@@ -106,9 +106,12 @@ fn descriptor_for(
     };
     let boxed = (storage == Storage::Boxed).then(|| JsonType::get(ctx).into());
     let schema = JsonSchema::of(ctx, ty);
+    let dest_record = target.and_then(|t| perry_mir::typed::<RecordType>(ctx, t));
+    let payload = dest_record.and_then(|r| r.deref(ctx).tagged_payload(ctx));
     let project = |name: &str, field| -> Result<_> {
         let member = match target {
             None => field,
+            Some(_) if let Some(slot) = payload => slot,
             Some(dest) => perry_mir::VariantType::of(ctx, dest)
                 .to_diag(ctx)?
                 .case(name)
@@ -155,9 +158,8 @@ fn descriptor_for(
             )
         })
         .and(array_item);
-    let layout = target
-        .and_then(|s| perry_mir::typed::<RecordType>(ctx, s))
-        .or(source)
+    let layout = source
+        .map(|r| dest_record.unwrap_or(r))
         .map(|record| state.record_layouts.get(ctx, record))
         .transpose()?;
     let count = layout.as_ref().map_or(0, |layout| layout.fields.len());
@@ -168,7 +170,7 @@ fn descriptor_for(
     } else if layout.is_some() {
         24 + 12 * count
     } else if let Some(JsonSchema::Variant(variant)) = schema {
-        20 + 12 * variant.deref(ctx).cases().len()
+        20 + 12 * variant.deref(ctx).cases().len() + 4 * usize::from(storage != Storage::Native)
     } else if definition.is::<ArrayType>() {
         if storage == Storage::Native { 12 } else { 28 }
     } else {
@@ -261,24 +263,38 @@ fn descriptor_for(
     } else if let Some(JsonSchema::Variant(variant)) = schema {
         let variant = variant.deref(ctx);
         let mut words = vec![JSON_VARIANT, variant.cases().len() as u32];
-        for (name, payload) in variant.cases() {
+        for (name, case) in variant.cases() {
             words.push(state.data.string(name));
-            if let Some(field) = payload {
-                let (slot, member) = project(name, *field)?;
+            if let Some(field) = case.or(payload) {
+                let (slot, member) = project(name, field)?;
                 words.extend([
-                    descriptor_for(state, ctx, *field, slot)?,
+                    descriptor_for(state, ctx, field, slot)?,
                     u32::from(is_traced(ctx, member)?),
                 ]);
             } else {
                 words.extend([0, 0]);
             }
         }
-        let shape = state.data.pointer_shape(&[
-            perry_abi::layout::variant::OWNER,
-            perry_abi::layout::variant::JSON,
-        ]);
+        let (shape, size) = if let Some(record) = dest_record {
+            ensure_internal!(payload.is_some(), "invalid variant record");
+            (
+                state.static_table(ctx, StaticTable::PointerShape(record, true))?,
+                state.record_layouts.get(ctx, record)?.size,
+            )
+        } else {
+            (
+                state.data.pointer_shape(&[
+                    perry_abi::layout::variant::OWNER,
+                    perry_abi::layout::variant::JSON,
+                ]),
+                0,
+            )
+        };
         let table = state.data.field_names(["tag", "val"].into_iter());
         words.extend([shape, table, u32::from(state.retains_json)]);
+        if storage != Storage::Native {
+            words.push(size);
+        }
         words
     } else if let Some(literal) = definition.downcast_ref::<perry_mir::JsonLiteralType>() {
         vec![descriptor::STRING, state.data.string(literal.text.as_ref())]

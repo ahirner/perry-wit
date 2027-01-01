@@ -149,3 +149,13 @@ defective = '(ty, Needs::of(Reach::Named, edit, types))'
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = '(ty, Needs::of(reach, edit, types))'
 defective = '(ty, Needs::of(Reach::Dynamic, edit, types))'
+
+["a null tuple element gets the floating-point marker in a boolean array (cab2926bf)"]
+file = "runtime/abi/src/json/sequence.rs"
+correct = 'Repr::Bool => 1,'
+defective = 'Repr::Bool => 0,'
+
+["a parsed sequence decodes distinct record shapes as one element type (cab2926bf)"]
+file = "crates/perry-frontend/src/engine/types/unions.rs"
+correct = 'if parsed && !slots.is_empty()'
+defective = 'if false'

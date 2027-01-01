@@ -282,6 +282,17 @@ impl RecordType {
         }
     }
 
+    pub fn tagged_payload(&self, ctx: &Context) -> Option<TypeHandle> {
+        let [(tag, name), (val, payload)] = self.fields().ok()? else {
+            return None;
+        };
+        (self.kind == RecordKind::Object
+            && tag == "tag"
+            && val == "val"
+            && name.deref(ctx).is::<StringType>())
+        .then_some(*payload)
+    }
+
     /// Index and type of `field`, if the record is defined and has it.
     pub fn field(&self, field: &str) -> Option<(usize, TypeHandle)> {
         self.fields

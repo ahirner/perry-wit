@@ -105,7 +105,7 @@
     @input.GRAPH@
     (if (local.get $tuple)
       (then (if (i32.ne (call $graph-length (local.get $source)) (local.get $count))
-        (then (return (i64.const 0) (i32.const 1))))))
+        (then (return (i64.const 0) (i32.const @input.MISMATCH@))))))
     @input.END_GRAPH@
     (local.set $metadata (call $metadata (local.get $schema)))
     (local.set $table (i32.load offset=8 (local.get $metadata)))
@@ -169,7 +169,7 @@
           (if (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93))
             (then (local.set $remaining (i32.const 1)) (br $fields-done)))
           (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 2))
-          (if (i32.eq (call $cursor-byte (local.get $source)) (i32.const 44))
+          (if (i32.ne (call $cursor-byte (local.get $source)) (i32.const 93))
             (then (call $cursor-consume (local.get $source) (i32.const 44))))
           (br $decoded)
           @input.END_CURSOR@
@@ -298,7 +298,7 @@
               (br $item)
               @input.END_CURSOR@
               @input.GRAPH@
-              (return (i64.const 0) (i32.const 1))
+              (return (i64.const 0) (i32.const @input.MISMATCH@))
               @input.END_GRAPH@))
           @input.END_PROJECT@
           (block $read
@@ -326,7 +326,7 @@
               (then
                 @input.PROJECT@
                 (if (i32.eqz (call $position-schema (local.get $schema) (local.get $length) (local.get $count) (i32.const 1)))
-                  (then (return (i64.const 0) (i32.const 1))))
+                  (then (return (i64.const 0) (i32.const @input.MISMATCH@))))
                 @input.END_PROJECT@
                 (call $array-hole (local.get $array) (i32.load offset=@array.LEN@ (local.get $array)) (local.get $elements))
                 (local.set $position (i32.add (local.get $position) (i32.const 1)))
@@ -361,7 +361,7 @@
     @input.END_CURSOR@
     @input.PROJECT@
     (if (i32.eqz (call $position-schema (local.get $schema) (i32.load offset=@array.LEN@ (local.get $array)) (local.get $count) (i32.const 2)))
-      (then (local.set $errors (i32.const 1))))
+      (then (local.set $errors (i32.const @input.MISMATCH@))))
     @input.END_PROJECT@
     (i64.extend_i32_u (local.get $array)) (local.get $errors))
 
@@ -399,9 +399,13 @@
   (func $variant (param $schema i32) (param $source i32) (param $mode i32) (result i64 i32)
     (local $metadata i32) (local $table i32) (local $case i32) (local $cached i32) (local $position i32)
     (local $child i32) (local $bits i64) (local $failed i32) (local $tag i32) (local $residue i32)
-    (local $key i32) (local $saved i32) (local $plan i32) (local $input i32)
+    (local $key i32) (local $saved i32) (local $plan i32) (local $input i32) (local $record i32)
     (local.set $metadata (call $metadata (local.get $schema)))
     (local.set $table (i32.load offset=4 (local.get $metadata)))
+    @input.PROJECT@
+    (if (local.tee $record (i32.load offset=12 (local.get $metadata)))
+      (then (local.set $record (call $allocate (local.get $record) (i32.load (local.get $metadata))))))
+    @input.END_PROJECT@
     @input.CURSOR@
     ;; The final tag owns validation; only a payload decoded for that case is reusable.
     (block $close
@@ -444,7 +448,9 @@
                 (if (local.get $child) (then
                   (call $missing (local.get $child) (i32.const 0))
                   local.set $failed local.set $bits))))))))
-    (local.set $residue (call $cursor-graph (local.get $source) (local.get $table)))
+    (if (local.get $record)
+      (then (call $cursor-record (local.get $source) (local.get $record)))
+      (else (local.set $residue (call $cursor-graph (local.get $source) (local.get $table)))))
     (call $cursor-consume (local.get $source) (i32.const 125))
     @input.END_CURSOR@
     @input.IMMEDIATE@
@@ -480,6 +486,17 @@
     @input.END_GRAPH@
     @input.END_IMMEDIATE@
     (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
+    @input.PROJECT@
+    (if (local.get $record)
+      (then
+        @input.GRAPH@
+        (i64.store (local.get $record) (i64.const 0))
+        (call $record-retain (local.get $record) (local.get $source) (local.get $table) (i32.const 2))
+        @input.END_GRAPH@
+        (i64.store offset=@record.HEADER@ (local.get $record) (i64.extend_i32_u (i32.load (local.get $case))))
+        (i64.store offset=@record.HEADER@ (i32.add (local.get $record) (i32.const @array.SLOT@)) (local.get $bits))
+        (return (i64.extend_i32_u (local.get $record)) (i32.const 0))))
+    @input.END_PROJECT@
     (call $variant-object (i32.load (local.get $metadata)) (i32.load (local.get $case)) (local.get $bits)
       (select (i32.wrap_i64 (local.get $bits)) (i32.const 0) (i32.load offset=8 (local.get $case))) (local.get $residue))
     (i32.const 0))
@@ -572,7 +589,8 @@
         (then
           (local.set $entry (i32.load offset=4 (local.get $schema)))
           (if (local.get $entry)
-            (then (local.set $failed (i32.ne (call $string-compare (i32.wrap_i64 (local.get $payload)) (local.get $entry)) (i32.const 0)))))))
+            (then (local.set $failed (select (i32.const @input.MISMATCH@) (i32.const 0)
+              (call $string-compare (i32.wrap_i64 (local.get $payload)) (local.get $entry))))))))
       @input.END_PROJECT@
       (return (local.get $payload) (local.get $failed)))
     (local.set $choice (i32.eq (local.get $kind) (i32.const @descriptor.JSON_CHOICE@)))
@@ -583,7 +601,8 @@
         (if (local.get $choice)
           (then
             (local.set $result (call $select (local.get $mode) (local.get $schema) (local.get $source)))
-            (return (i64.extend_i32_u (local.get $result)) (i32.eqz (local.get $result)))))
+            (return (i64.extend_i32_u (local.get $result))
+              (select (i32.const 0) (i32.const @input.MISMATCH@) (local.get $result)))))
         @input.END_SELECT@
         (local.set $index (call $candidate (local.get $schema) (local.get $source) (i32.const 0)))
         (if (i32.ge_u (local.get $index) (local.get $count))
@@ -591,7 +610,7 @@
             @input.CURSOR@
             (call $cursor-discard (local.get $source))
             @input.END_CURSOR@
-            (return (i64.const 0) (i32.const 1))))
+            (return (i64.const 0) (i32.const @input.MISMATCH@))))
         (local.set $entry (i32.add (local.get $schema) (i32.shl (local.get $index) (i32.const 3))))
         (call $decode (i32.load offset=12 (local.get $entry)) (local.get $bits) (local.get $mode) (local.get $position))
         local.set $failed local.set $payload

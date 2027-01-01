@@ -80,6 +80,15 @@ impl Relation {
                 return crate::union_member(ctx, target, source)
                     .is_some_and(|(_, member)| self.accepts(ctx, source, member, seen));
             }
+            if let Some(variant) = a.downcast_ref::<VariantType>()
+                && let Some(record) = b.downcast_ref::<RecordType>()
+                && let Some(slot) = record.tagged_payload(ctx)
+            {
+                return variant.cases().iter().all(|(_, source)| match source {
+                    Some(source) => self.accepts(ctx, *source, slot, seen),
+                    None => crate::admits_undefined(ctx, slot),
+                });
+            }
             if let Some(record) = a.downcast_ref::<RecordType>()
                 && matches!(
                     record.kind(),

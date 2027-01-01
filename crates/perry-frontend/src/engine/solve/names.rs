@@ -518,6 +518,9 @@ impl<'h> Solver<'h, '_> {
         if let Some(&known) = self.names.schemas.get(&ty) {
             return known;
         }
+        if let TyKind::Literal(name) = self.types.form(ty) {
+            return self.types.json_literal(name);
+        }
         if let TyKind::Union(_) = self.types.form(ty) {
             let (present, absence) = self.types.strip_nullish(ty);
             let mut arms = self.types.alternatives(present).to_vec();
@@ -553,9 +556,6 @@ impl<'h> Solver<'h, '_> {
         });
         let Ok(fields) = TypeTable::try_map_slots(self, layout, |s, slot, field| {
             Ok::<_, std::convert::Infallible>(match (layout, slot) {
-                (Layout::Record(_), _) if let TyKind::Literal(name) = s.types.form(field) => {
-                    s.types.json_literal(name)
-                }
                 (Layout::Array(_) | Layout::Dictionary(_) | Layout::Sequence(..), _) => {
                     s.json_slot(field)
                 }
@@ -569,7 +569,9 @@ impl<'h> Solver<'h, '_> {
         } else if fields == layout {
             declared
         } else {
-            self.types.describe(fields)
+            let schema = self.types.allocate(fields, declared);
+            self.names.schemas.insert(ty, schema);
+            schema
         }
     }
 
@@ -583,10 +585,11 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn json_alternatives(&self, arms: &[Ty]) -> bool {
-        if arms
-            .iter()
-            .any(|&a| self.types.kind(a).list_or_dictionary() || self.types.wide_integer(a))
-        {
+        if arms.iter().any(|&a| {
+            self.types.kind(a).list_or_dictionary()
+                || self.types.wide_integer(a)
+                || matches!(self.types.kind(a), TyKind::Literal(_))
+        }) {
             return true;
         }
         arms.iter()
@@ -596,7 +599,12 @@ impl<'h> Solver<'h, '_> {
             && self
                 .types
                 .tagged_cases(arms, &self.index.capture_free_templates)
-                .is_none()
+                .is_none_or(|cases| {
+                    cases
+                        .values()
+                        .flatten()
+                        .any(|&v| self.types.wide_integer(v))
+                })
     }
 
     pub(super) fn declare_layout(&mut self, object: Ty, declared: Ty) {
@@ -618,7 +626,7 @@ impl<'h> Solver<'h, '_> {
                 _ => self.types.declare(declared, object),
             }
         }
-        let layout = self.storage_layout(declared, layout);
+        let layout = self.types.storage_layout(layout, false);
         let layout = TypeTable::map_layout(self, layout, |solver, slot| {
             solver.realize(Ty::BOTTOM, slot)
         });

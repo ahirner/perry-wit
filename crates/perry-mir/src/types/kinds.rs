@@ -31,6 +31,7 @@ macro_rules! value_types {
             pub fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
                 let ty = ty.deref(ctx);
                 if ty.is::<FP64Type>() { return Some(Self::Number); }
+                if ty.is::<crate::JsonLiteralType>() { return Some(Self::String); }
                 if let Some(integer) = ty.downcast_ref::<IntegerType>() {
                     return match integer.width() {
                         1 => Some(Self::Boolean),

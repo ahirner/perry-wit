@@ -247,6 +247,8 @@ export function lists() {
  for (const s of ['[1,2,3]', '[1,"x"]', '["x",1]', '[1,"x",2]']) {
   if (!agrees<Pair,Numbers>(s)) return 1;
  }
+ const rows='[{"kind":"a","val":1},{"kind":"b","val":"s"}]';
+ if (!agrees<{kind:"a";val:number}[],{kind:"b";val:string}[]>(rows)) return 4;
  return 0;
 }
 interface Branch { name:string; child?:Branch }
@@ -254,6 +256,7 @@ export function objects() {
  const nested='{"root":{"name":"a","child":{"name":"b"}}}';
  if (read<{root?:Branch}|number[]>(nested)!==nested) return 2;
  if (read<{k:"x"|null}>('{"k":"z"}') || read<["x",number]>('["z",1]') || read<"x"[]>('["z"]')) return 3;
+ if (read<"x"|"y">('"z"') || read<"x"|"y">('"y"')!=='"y"') return 4;
  for (const s of ['{"a":1,"b":2}', '{"a":1}', '{"a":1,"b":"x"}', '{}']) {
   if (!agrees<Full,Base>(s)) return 1;
  }
@@ -329,6 +332,11 @@ function nullable(s:string) {
 function mark(_first:unknown, next:any, ...tail:unknown[]) {if(next)next.n=1;}
 interface Cells {kind:"row"; cells:[number,string?]; next?:Entry}
 type Entry = Cells | {kind:"end"; offset:number};
+function bump(input:string) {
+ const result:Result<number>=JSON.parse(input);
+ if(result.tag==="ok")result.val++;
+ return JSON.stringify(result);
+}
 export function tuples() {
  const entry:Entry=JSON.parse('{"kind":"row","cells":[1],"next":{"kind":"end","offset":2}}');
  if(entry.kind!=="row" || entry.cells.length!==1 || entry.next?.kind!=="end")return 24;
@@ -342,7 +350,7 @@ export function tuples() {
  catch(error) { if(!(error instanceof TypeError))return 21; }
  const flags:[boolean,null?]=JSON.parse('[false,null]');
  if(flags[1]!==null || JSON.stringify(flags)!=='[false,null]')return 27;
- const records:[{a:number},...{b:string}[]]=JSON.parse('[{"a":1},{"b":"s"}]');
+ const records:[{kind:"a";a:number},...{kind:"b";b:string}[]]=JSON.parse('[{"kind":"a","a":1},{"kind":"b","b":"s"}]');
  if(records[0].a!==1 || records[1].b!=="s")return 28;
  const tuple:[number,string?]=JSON.parse('[1]');
  const target={n:0};
@@ -361,9 +369,10 @@ export function tuples() {
  try { const invalid:[number,...string[]]=JSON.parse('[1,"a",2]'); return invalid.length+23; }
  catch(error) { if(!(error instanceof TypeError))return 23; }
  if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
- const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');
- if(result.tag==="ok")result.val++;
- if(JSON.stringify(result)!=='{"extra":true,"val":8,"tag":"ok"}')return 4;
+ if(bump('{"extra":true,"val":7,"tag":"ok"}')!=='{"extra":true,"val":8,"tag":"ok"}')return 4;
+ for(const invalid of ['{"tag":"ok","val":"s"}','{"tag":"other","val":1}']) {
+  try { bump(invalid);return 29; } catch(e) { if(!(e instanceof TypeError))return 30; }
+ }
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
  if(JSON.stringify(empty)!=='{"val":{"n":2},"tag":"empty","extra":7}')return 5;
  const pair:[number,number|undefined]=[1,2];

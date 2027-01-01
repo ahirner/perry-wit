@@ -1,4 +1,4 @@
-use super::{Layout, Ty, TyKind, TypeTable};
+use super::{Layout, Ty, TyKind, TypeListId, TypeTable};
 use perry_mir::{RegexShape, join::Monotone};
 
 impl TypeTable {
@@ -33,15 +33,46 @@ impl TypeTable {
             TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
             TyKind::Layout(Layout::Array(element)) => element,
             TyKind::Layout(Layout::Tuple(span) | Layout::Sequence(span, _)) => {
-                let slots = self.ty_slice(span);
-                if slots.len() == 1 && slots[0] != Ty::BOTTOM {
-                    return self.canonical(slots[0]);
-                }
-                let mut flat = std::mem::take(&mut self.scratch);
-                self.flatten_union(self.ty_slice(span), &mut flat);
-                self.finish_union(flat)
+                self.slot_union(span, false)
             }
             _ => Ty::DYNAMIC,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures elements(old(self), items(span), parsed, out)))]
+    pub(super) fn slot_union(&mut self, span: TypeListId, parsed: bool) -> Ty {
+        let slots = self.ty_slice(span);
+        // Joining two record schemas registers them for shared storage, even if the result is discarded.
+        if parsed && !slots.is_empty() {
+            let first = slots[0];
+            if slots.iter().all(
+                #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (*slot == first)))]
+                |slot: &Ty| -> bool { *slot == first },
+            ) {
+                return first;
+            }
+            if !slots.iter().all(
+                #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> scalar(*slot)))]
+                |slot: &Ty| -> bool { self.scalar_or_absent(*slot) },
+            ) {
+                return Ty::DYNAMIC;
+            }
+        }
+        if slots.len() == 1 && slots[0] != Ty::BOTTOM {
+            return self.canonical(slots[0]);
+        }
+        let mut flat = std::mem::take(&mut self.scratch);
+        self.flatten_union(self.ty_slice(span), &mut flat);
+        self.finish_union(flat)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match layout {
+        Layout::Sequence(span, _) => out matches Layout::Array(item) && elements(old(self), items(span), parsed, item),
+        _ => out == layout }))]
+    pub(in crate::engine) fn storage_layout(&mut self, layout: Layout, parsed: bool) -> Layout {
+        match layout {
+            Layout::Sequence(span, _) => Layout::Array(self.slot_union(span, parsed)),
+            _ => layout,
         }
     }
 

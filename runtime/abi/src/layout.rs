@@ -536,7 +536,7 @@ pub mod descriptor {
 
     pub const VARIANT_TAG: i32 = -1;
     pub const TYPE_MISMATCH: i32 = -2;
-    pub const COPY_MISMATCH: i32 = -3;
+    pub const SCHEMA_FAILURE: i32 = -3;
     pub const SCHEMA_MISMATCH: &str = "JSON value does not match the declared schema";
     pub const NOT_NUMBER: &str = "JSON value is not a number";
     pub const fn failure_messages(graph_numbers: bool) -> [&'static str; 3] {

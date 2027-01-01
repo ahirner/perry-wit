@@ -96,6 +96,6 @@ pub(crate) unsafe extern "C" fn perry_copy_value(
         unsafe { out.write(sentinel.payload()) };
         0
     } else {
-        d::COPY_MISMATCH
+        d::SCHEMA_FAILURE
     }
 }

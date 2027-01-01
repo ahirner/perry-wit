@@ -3,15 +3,23 @@ use crate::layout::descriptor::Repr;
 /// The empty schema rejects every present value. Its second word specifies
 /// the carrier for null, undefined and omission.
 #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(
-    ensures forall |a| !(_target is Integer) ==> #[trigger] reads_marker(empty_detail(_target), _target, a),
-    returns empty_detail(_target)))]
-pub fn empty_detail(_target: Repr) -> u32 {
-    0
+    ensures forall |a| !(target is Integer) ==> #[trigger] reads_marker(empty_detail(target), target, a),
+    returns empty_detail(target)))]
+pub fn empty_detail(target: Repr) -> u32 {
+    match target {
+        Repr::Bool => 1,
+        Repr::Ref => 2,
+        _ => 0,
+    }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns empty_repr(_detail)))]
-pub fn empty_repr(_detail: u32) -> Repr {
-    Repr::F64
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns empty_repr(detail)))]
+pub fn empty_repr(detail: u32) -> Repr {
+    match detail {
+        1 => Repr::Bool,
+        2 => Repr::Ref,
+        _ => Repr::F64,
+    }
 }
 
 /// The required count includes any suffix after the rest element.

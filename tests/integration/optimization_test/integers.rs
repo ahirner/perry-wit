@@ -315,6 +315,9 @@ export function run(rawId: u64, delta: s64, u: number) {
         if (quoted.a.b !== 9n || quoted["a.b"] !== 7) return -4;
         const rows: [number[], [number, u64]?] = JSON.parse('[[],[1,9007199254740993]]');
         if (rows[1]?.[1] !== rawId) return -5;
+        const result: { tag: "ok"; val: u64 } | { tag: "err"; val: string } =
+            JSON.parse('{"tag":"ok","val":9007199254740992}');
+        if (result.tag !== "ok" || ++result.val !== rawId) return -6;
     } catch (e) {
         if (e instanceof TypeError) return -1;
         throw e;

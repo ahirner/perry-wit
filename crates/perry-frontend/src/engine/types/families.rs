@@ -32,14 +32,18 @@ impl TypeTable {
         if arms.iter().all(|&arm| self.kind(arm).lists()) {
             let mut items = arms.to_vec();
             for arm in &mut items {
-                *arm = self.element(*arm);
+                *arm = match self.kind(*arm) {
+                    TyKind::Layout(Layout::Tuple(span) | Layout::Sequence(span, _)) => {
+                        self.slot_union(span, true)
+                    }
+                    _ => self.element(*arm),
+                };
+                if !self.scalar_or_absent(*arm) {
+                    return self.array(Ty::DYNAMIC);
+                }
             }
             let item = self.union(&items);
-            return self.array(if self.scalar_or_absent(item) {
-                item
-            } else {
-                Ty::DYNAMIC
-            });
+            return self.array(item);
         }
         let objects = arms.iter().filter(|&&arm| !self.scalar_or_absent(arm));
         if arms.len() > 1 && objects.count() == 1 && !arms.iter().any(|&a| self.wide_integer(a)) {

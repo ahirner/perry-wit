@@ -45,7 +45,8 @@
 | [Array elements](native.rs) | R2 | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. |
 | [Open record unions](records.rs) | R2 | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. |
 | [Record projections](record.rs) | R3 | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. |
-| [Sequence positions](sequence.rs) | R2 | Array storage uses the actual length for rest and suffix positions. At exact width, fixed slots agree on acceptance, presence and values given the same element decoders. |
+| [Sequence positions](sequence.rs) | R2 | For any element decoder, arrays select the declared slot at the actual length, including after a rest. Fixed slots agree at exact width. |
+| [Sequence storage](unions.rs) and [absence markers](sequence.rs) | R3 | Parsed sequences with distinct object types use dynamic elements. The [descriptor](../runtime/abi/src/json/sequence.rs) for an absence-only slot preserves null, undefined and omission in every carrier with markers. |
 | [Wide integers](numeric.rs) | R2 | An exact magnitude and sign convert to two’s complement bits precisely in the declared 64-bit range. Decimal parsing is outside this proof. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | MIR checks whether the target admits each [serialized absence](native.rs). Null survives. Undefined becomes null in arrays and disappears from objects. |
 
