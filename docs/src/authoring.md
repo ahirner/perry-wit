@@ -67,7 +67,7 @@ wasmtime run -S p3=y -W component-model-async=y --dir . app.wasm
 `console` writes to WASI standard output and error, `process.env` reads the WASI environment, and `process.exitCode` or `process.exit(code)` sets the exit status.
 Commands drain pending timers and host-backed async operations before exiting.
 
-If the module also exports functions or resources, top-level statements initialize the module once instead. Without top-level `await`, the initializer runs synchronously on first entry to any export or command. With top-level `await`, commands and async exports await it once and synchronous exports are rejected. Work that they start without awaiting it must finish before the async export that runs them returns. A module with such work has async exports only.
+If the module also exports functions or resources, top-level statements initialize the module once instead. Without top-level `await`, the initializer runs synchronously on first entry to any export or command. With top-level `await`, commands and async exports await it once and synchronous exports are rejected. Unawaited top-level work must finish before the async export that runs the initializer returns. A module with such work can have async exports only.
 
 ## HTTP Handlers
 

@@ -21,10 +21,6 @@ commands. Update it with each law.
   `broadcast use` of its proof file.
 - Trusted contracts belong in `proofs/adapters.rs`. Verus rejects one elsewhere.
 - Proof code is the content of `proofs/` and these attributes.
-- Guarantees reach level R3 only if a law connects the producer of a fact to its
-  consumer. *Dense arrays* verified while the frontend dropped a constant loop
-  limit and boxed the whole array, because its boundary trusted the frontend's
-  bounds.
 
 ## Topics
 
@@ -35,20 +31,10 @@ commands. Update it with each law.
 | Variables | `crates/perry-frontend/src/engine/solve/variables.rs`, `crates/perry-input/src/hir_compat/iterations.rs` |
 | Types | `crates/perry-frontend/src/engine/types/{fields,algebra,arguments,slots,storage,unions,joins,records}.rs`, `crates/perry-frontend/src/engine/types/idx/{form,dense}.rs` |
 
-## Mutation
-
-`proofs/accepted.txt` is the baseline of `scripts/mutate.py`.
-
-- `--accepted FILE...` judges the listed mutants of these files and drops the
-  newly rejected ones from the list.
-- `FILE...` judges the others and fails if the proofs accept one.
-- `proofs/defects.toml` holds past bugs that cargo-mutants cannot generate.
-
 ## References
 
 - Node is the reference for observable behavior.
-- After a solver or lowering change, run `scripts/check.sh upstream`. These
-  programs have failed on trees whose proofs and tests all passed.
+- After a solver or lowering change, run `scripts/check.sh upstream`.
 - Test262 is held out. Run its workflow on the branch for regressed and gained cases.
   Take defects from the laws, the language specification and our own programs,
   not from its cases or its inventory. Before a push, state for each
