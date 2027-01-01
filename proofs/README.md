@@ -46,7 +46,8 @@
 | [Open record unions](records.rs) | R2 | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. |
 | [Record projections](record.rs) | R3 | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. |
 | [Sequence positions](sequence.rs) | R2 | For any element decoder, arrays select the declared slot at the actual length, including after a rest. Fixed slots agree at exact width. |
-| [Sequence storage](unions.rs) and [absence markers](sequence.rs) | R3 | Mixed tuple slots that can hold objects use a dynamic element for variable indices and iteration. A tuple of 64-bit integers also uses dynamic elements when converted to an array. The [descriptor](../runtime/abi/src/json/sequence.rs) for an absence-only slot preserves null, undefined and omission in every carrier with markers. |
+| [Tuple storage](unions.rs) and [slot joins](joins.rs) | R3 | Mixed slots that can hold objects use dynamic elements for computed reads and iteration. Joining fixed slots keeps a raw 64-bit integer’s type or uses dynamic storage. Converting a tuple of 64-bit integers to an array uses dynamic elements. |
+| [Absence markers](sequence.rs) | R3 | An [absence-only descriptor](../runtime/abi/src/json/sequence.rs) preserves null, undefined and omission in every carrier with markers. |
 | [Wide integers](numeric.rs) | R2 | An exact magnitude and sign convert to two’s complement bits precisely in the declared 64-bit range. Decimal parsing is outside this proof. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | MIR checks whether the target admits each [serialized absence](native.rs). Null survives. Undefined becomes null in arrays and disappears from objects. |
 

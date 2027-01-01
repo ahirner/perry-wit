@@ -41,7 +41,10 @@ impl TypeTable {
             return self.array(item);
         }
         let objects = arms.iter().filter(|&&arm| !self.scalar_or_absent(arm));
-        if arms.len() > 1 && objects.count() == 1 && !arms.iter().any(|&a| self.wide_integer(a)) {
+        if arms.len() > 1
+            && objects.count() == 1
+            && !arms.iter().any(|&a| self.kind(a).wide_integer())
+        {
             let members = arms.to_vec();
             return self.union(&members);
         }

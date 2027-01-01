@@ -137,6 +137,11 @@ impl TyKind {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches TyKind::Integer(d) && d.bits() == 64))]
+    pub(in crate::engine) fn wide_integer(self) -> bool {
+        matches!(self, Self::Integer(d) if d.bits() == 64)
+    }
+
     pub(in crate::engine) fn is_promise(&self) -> bool {
         matches!(self, Self::Layout(Layout::Promise(..)))
     }

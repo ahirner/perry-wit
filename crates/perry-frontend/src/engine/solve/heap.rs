@@ -46,6 +46,12 @@ impl Heap {
         })
     }
 
+    pub(super) fn may_have_undeclared_fields(&self, object: Ty) -> bool {
+        self.objects
+            .get(&object)
+            .is_some_and(|history| history.edits.contains(&(Change::Undeclared, Property::Any)))
+    }
+
     pub(super) fn may_redefine(&self, object: Ty) -> bool {
         self.objects.get(&object).is_some_and(|history| {
             history.exposed

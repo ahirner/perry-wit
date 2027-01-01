@@ -31,16 +31,33 @@ impl TypeTable {
         self.intern_kind(TyKind::Layout(Layout::Promise(inner, boxed_reason(reason))))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        out == (fixed == Some(ty) || crate::form::every(self.now(ty), |k: TyKind| k.widenable())),
+        out ==> fixed == Some(ty) || kind_of(ty).widenable()))]
+    fn fits_storage(&self, ty: Ty, fixed: Option<Ty>) -> bool {
+        fixed == Some(ty) || self.alternatives(ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == kind_of(self.now(*arm)).widenable()))]
+            |arm: &Ty| -> bool {
+                let kind = self.form(*arm);
+                !matches!(kind, TyKind::Dynamic) && !kind.wide_integer()
+            },
+        )
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(slot, value, out), stores(slot, out), stores(value, out)))]
     pub(in crate::engine) fn grow(&mut self, slot: Ty, value: Ty) -> Ty {
         let outer = self.enter_write(true);
-        let next = self.join(slot, value);
+        let joined = self.join(slot, value);
+        let fits = joined != Ty::DYNAMIC
+            && self.fits_storage(slot, Some(joined))
+            && self.fits_storage(value, Some(joined));
         self.enter_write(outer);
-        if next == Ty::DYNAMIC {
-            self.outgrow(slot);
-            self.outgrow(value);
+        if fits {
+            return joined;
         }
-        next
+        self.outgrow(slot);
+        self.outgrow(value);
+        Ty::DYNAMIC
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures boxed(ty)))]
@@ -97,7 +114,7 @@ impl TypeTable {
     fn join_items(&mut self, slots: TypeListId, element: Ty) -> Ty {
         let item = self.slot_union(slots);
         // Fixed slots hold raw 64-bit integers. Array elements hold BigInt references.
-        if item != Ty::DYNAMIC && !self.wide_integer(item) {
+        if self.fits_storage(item, None) {
             return self.grow(element, item);
         }
         self.outgrow(element);

@@ -527,7 +527,9 @@ impl<'h> Solver<'h, '_> {
             let present = if let [member] = arms.as_slice() {
                 self.json_slot(*member)
             } else if let Some(record) = self.types.covering_record(&arms)
-                && !self.types.holds(record, &mut TypeTable::wide_integer)
+                && !self
+                    .types
+                    .holds(record, &mut |types, ty| types.kind(ty).wide_integer())
             {
                 self.json_schema(record)
             } else {
@@ -577,7 +579,7 @@ impl<'h> Solver<'h, '_> {
 
     /// Missing slots need a marker. A full-width integer uses every bit pattern.
     fn json_slot(&mut self, field: Ty) -> Ty {
-        if self.types.wide_integer(field) {
+        if self.types.kind(field).wide_integer() {
             self.types.json_choice(&[field])
         } else {
             self.json_schema(field)
@@ -586,9 +588,8 @@ impl<'h> Solver<'h, '_> {
 
     fn json_alternatives(&self, arms: &[Ty]) -> bool {
         if arms.iter().any(|&a| {
-            self.types.kind(a).list_or_dictionary()
-                || self.types.wide_integer(a)
-                || matches!(self.types.kind(a), TyKind::Literal(_))
+            let kind = self.types.kind(a);
+            kind.list_or_dictionary() || kind.wide_integer() || matches!(kind, TyKind::Literal(_))
         }) {
             return true;
         }
@@ -603,7 +604,7 @@ impl<'h> Solver<'h, '_> {
                     cases
                         .values()
                         .flatten()
-                        .any(|&v| self.types.wide_integer(v))
+                        .any(|&v| self.types.kind(v).wide_integer())
                 })
     }
 

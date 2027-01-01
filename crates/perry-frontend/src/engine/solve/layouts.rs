@@ -225,8 +225,14 @@ impl<'h> Solver<'h, '_> {
                 self.types.object_of(a).is_some() && self.types.closed_record(a).is_some()
             })
             && self.types.result_payloads(&arms, capture_free).is_none()
-            && (arms.iter().any(|&a| self.types.keeps_record(a))
-                || self.types.tagged_cases(&arms, capture_free).is_none());
+            && if self.types.tagged_cases(&arms, capture_free).is_some() {
+                arms.iter().any(|&a| self.types.keeps_record(a))
+            } else {
+                !arms.iter().any(|&a| {
+                    self.heap
+                        .may_have_undeclared_fields(self.types.canonical(a))
+                })
+            };
         if shared { arms } else { Vec::new() }
     }
 
@@ -457,12 +463,7 @@ impl<'h> Solver<'h, '_> {
     fn slot_layout(&mut self, (declared, stored): (Ty, Ty), value: Ty) -> Ty {
         let value = self.stored_layout(declared, value);
         let value = self.realize(stored, value);
-        let joined = self.types.join(stored, value);
-        let joined = if joined != stored && self.types.wide_integer(stored) {
-            self.types.grow(joined, Ty::DYNAMIC)
-        } else {
-            joined
-        };
+        let joined = self.types.grow(stored, value);
         self.share_slot(joined);
         joined
     }
