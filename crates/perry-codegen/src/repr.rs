@@ -39,6 +39,8 @@ pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
         return Ok(Repr::VALUE_UNION);
     }
     if is_reference_type(ctx, ty)
+        || deref.is::<perry_mir::JsonChoiceType>()
+        || deref.is::<perry_mir::JsonLiteralType>()
         || deref.is::<ByteInputType>()
         || deref.is::<TransferType>()
         || deref.is::<SlotType>()

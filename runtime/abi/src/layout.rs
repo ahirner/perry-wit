@@ -363,10 +363,16 @@ pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 pub mod descriptor {
     pub use super::native::{
         COPY_ELEMENT, COPY_FIELD, COPY_ROOT, FIRST_HEAD, HEADS, NUMBER_HEAD, Repr, Sentinel,
-        UNDEFINED_BITS, UNDEFINED_BOOL, boxed_word, json_float, member_head, unbox_word,
+        UNDEFINED_BITS, UNDEFINED_BOOL, UnionKey, boxed_word, json_float, member_head, unbox_word,
     };
     use super::{array::Elements, numeric::Integer};
     pub use crate::json::Absent;
+
+    /// # Safety
+    /// The descriptor holds a count followed by that many (class head, schema) pairs.
+    pub unsafe fn union_members<'a>(schema: *const u32) -> &'a [[u32; 2]] {
+        unsafe { core::slice::from_raw_parts(schema.add(2).cast(), *schema.add(1) as usize) }
+    }
 
     #[derive(Copy, Clone)]
     pub enum Codec {
@@ -429,6 +435,7 @@ pub mod descriptor {
         JSON_DATE = 16 => Self::Ref, Opaque;
         JSON_BIGINT = 17 => Self::Ref, Opaque;
         JSON_VALUE_UNION = 18 => Self::VALUE_UNION, Aggregate;
+        JSON_CHOICE = 49 => Self::Ref, Aggregate;
         JSON_MAP = 19 => Self::Ref, Opaque;
         JSON_SET = 20 => Self::Ref, Opaque;
         JSON_BYTES = 21 => Self::Ref, Opaque;

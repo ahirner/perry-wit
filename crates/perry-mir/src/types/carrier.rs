@@ -33,15 +33,22 @@ impl<T: Eq + Copy> Carrier<T> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires exact::<T>(), finite(cases), ensures out@ == projection(self, cases.remaining())))]
-    pub(crate) fn project<K>(self, cases: impl Iterator<Item = (K, Option<Self>)>) -> Vec<(K, bool)>
-    where
-        T: Copy,
-    {
+    pub(crate) fn project<K>(
+        self,
+        cases: impl Iterator<Item = (K, Option<Self>)>,
+    ) -> Vec<(K, Option<T>)> {
         let mut tags = Vec::new();
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), tags@ == projection(self, it.seq().take(it.index@ as int))))]
         for (tag, ty) in cases {
             if self.admits_payload(ty) {
-                tags.push((tag, ty.is_some()));
+                tags.push((
+                    tag,
+                    if ty.is_some() {
+                        Some(self.present)
+                    } else {
+                        None
+                    },
+                ));
             }
         }
         tags

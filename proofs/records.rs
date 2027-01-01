@@ -11,6 +11,44 @@ pub(super) closed spec fn normalized(x: ObjectProp, y: ObjectProp) -> bool {
 pub(super) closed spec fn normalizes(x: Seq<ObjectProp>, y: Seq<ObjectProp>, n: int) -> bool {
     x.len() == y.len() && forall |i: int| 0 <= i < x.len() ==> if i < n { normalized(x[i], #[trigger] y[i]) } else { x[i] == y[i] }
 }
+spec fn fields(t: TypeTable, ty: Ty) -> Seq<ObjectProp> {
+    match t.look(ty) { TyKind::Layout(Layout::Record(p)) => props(p), _ => seq![] }
+}
+spec fn includes_fields(x: Seq<ObjectProp>, n: int, y: Seq<ObjectProp>) -> bool {
+    forall |i:int| 0 <= i < n ==> y.contains(#[trigger] x[i])
+}
+spec fn narrowest(t: TypeTable, s: Seq<Ty>, n: int, c: Option<(Ty,usize)>) -> bool {
+    match c {
+        None => n == 0,
+        Some((a,len)) => s.contains(a) && fields(t,a).len() == len &&
+            forall |j:int| 0 <= j < n ==> (t.look(#[trigger] s[j]) matches TyKind::Layout(Layout::Record(_))) && len <= fields(t,s[j]).len(),
+    }
+}
+pub(super) closed spec fn cover(t: TypeTable, s: Seq<Ty>, out: Option<Ty>) -> bool {
+    match out {
+        Some(a) => s.contains(a) && forall |i:int| 0 <= i < s.len() ==> (t.look(#[trigger] s[i]) matches TyKind::Layout(Layout::Record(_)))
+            && includes_fields(fields(t,a),fields(t,a).len() as int,fields(t,s[i])),
+        None => s.len() == 0 || exists |j:int| 0 <= j < s.len() && (!(t.look(#[trigger] s[j]) matches TyKind::Layout(Layout::Record(_))) ||
+            exists |a:Ty,n:usize| #[trigger] narrowest(t,s,s.len() as int,Some((a,n))) && !includes_fields(fields(t,a),n as int,fields(t,s[j]))),
+    }
+}
+spec fn accepts(row: Seq<ObjectProp>, check: spec_fn(ObjectProp) -> bool) -> bool {
+    forall |p| #[trigger] row.contains(p) ==> check(p)
+}
+proof fn record_observation(t: TypeTable, s: Seq<Ty>, a: Ty, check: spec_fn(ObjectProp) -> bool)
+    requires cover(t,s,Some(a)),
+    ensures accepts(fields(t,a),check) <==> exists |j:int| 0 <= j < s.len() && accepts(fields(t,#[trigger] s[j]),check),
+{
+    if accepts(fields(t,a),check) {
+        assert(accepts(fields(t,s[s.index_of(a)]),check));
+    } else {
+        let p = choose |p| fields(t,a).contains(p) && !check(p);
+        let i = fields(t,a).index_of(p);
+        assert forall |j:int| 0 <= j < s.len() implies !accepts(fields(t,#[trigger] s[j]),check) by {
+            assert(fields(t,s[j]).contains(fields(t,a)[i]));
+        }
+    }
+}
 pub(super) closed spec fn target(t: TypeTable, object: Ty, key: Option<NameId>, i: int) -> bool {
     match t.look(object) {
         TyKind::Layout(Layout::Dictionary(_)) => i == 0,

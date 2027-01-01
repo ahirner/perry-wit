@@ -386,13 +386,17 @@ impl TypeTable {
 
     fn excludes(&self, left: Ty, right: Ty) -> bool {
         let [left, right] = [left, right].map(|ty| self.alternatives(ty));
-        let literal = |&ty: &Ty| {
-            matches!(
-                self.form(ty),
-                TyKind::Literal(_) | TyKind::NumberLiteral(_) | TyKind::BooleanLiteral(_)
-            )
+        let literal = |&ty: &Ty| match self.form(ty) {
+            TyKind::JsonLiteral(name) => Some(TyKind::Literal(name)),
+            kind @ (TyKind::Literal(_) | TyKind::NumberLiteral(_) | TyKind::BooleanLiteral(_)) => {
+                Some(kind)
+            }
+            _ => None,
         };
-        left.iter().chain(right).all(literal) && !left.iter().any(|ty| right.contains(ty))
+        left.iter().chain(right).all(|t| literal(t).is_some())
+            && !left
+                .iter()
+                .any(|a| right.iter().any(|b| literal(a) == literal(b)))
     }
 
     pub(super) fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> Option<Ty> {

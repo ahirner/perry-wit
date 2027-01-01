@@ -3,7 +3,7 @@ use super::*;
 use crate::engine::Observation;
 use carriers::DisplayMode;
 use perry_input::services::Runtime;
-use perry_mir::join::Monotone;
+use perry_mir::{VariantType, join::Monotone};
 
 enum Primitive {
     Guest(Value),
@@ -33,10 +33,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = present_type(self.ctx, value.get_type(self.ctx));
         let scalar = |ty| Kind::of(self.ctx, ty).is_none_or(|kind| kind.scalar().is_some());
         let native = match Kind::of(self.ctx, ty) {
-            Some(Kind::ValueUnion) => (perry_mir::variant_cases(self.ctx, ty)
+            Some(Kind::ValueUnion) => VariantType::of(self.ctx, ty)
                 .to_diag(self.ctx)?
-                .iter())
-            .all(|(_, payload)| payload.is_none_or(scalar)),
+                .payloads()
+                .all(|(_, ty)| scalar(ty)),
             kind => kind.is_none_or(Kind::converts_natively),
         };
         if native {
@@ -252,16 +252,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if ty != source {
             return self.fit_present(value, target, Self::fit);
         }
-        if crate::lower::value_unions::is_value_union(self.ctx, wanted)
-            && let Some(tag) = perry_mir::value_tag(self.ctx, ty)
-        {
-            let payload = perry_mir::VariantType::of(self.ctx, wanted)
-                .to_diag(self.ctx)?
-                .case(tag)
-                .flatten()
-                .ok_or_else(|| {
-                    Diagnostic::new(codes::TYPE_MISMATCH, "value is outside the finite union")
-                })?;
+        if let Some((tag, payload)) = perry_mir::union_member(self.ctx, wanted, ty) {
             ensure_diag!(
                 tag != "object" || ty == payload || perry_mir::can_widen(self.ctx, ty, payload),
                 codes::TYPE_MISMATCH,
@@ -538,19 +529,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(converted) = self.boundary_alternative(value, wanted, side)? {
             return self.fit(converted, target);
         }
-        if ty != wanted
-            && [ty, wanted]
-                .iter()
-                .all(|&ty| Kind::of(self.ctx, ty) == Some(Kind::Variant))
-        {
-            let cases = perry_mir::variant_cases(self.ctx, ty).to_diag(self.ctx)?;
+        let kinds = [ty, wanted].map(|ty| Kind::of(self.ctx, ty));
+        if ty != wanted && kinds == [Some(Kind::Variant); 2] {
+            let cases = VariantType::of(self.ctx, ty)
+                .to_diag(self.ctx)?
+                .cases()
+                .to_vec();
             let tag = self
                 .mir
                 .emit_value(perry_mir::VariantTagOp::new(self.ctx, value), self.ctx);
             let converted = self.boundary_variant(value, tag, &cases, wanted, side)?;
             return self.fit(converted, target);
         }
-        let kinds = [ty, wanted].map(|ty| Kind::of(self.ctx, ty));
         if ty != wanted
             && matches!(
                 kinds,
@@ -606,7 +596,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.fit(value, target);
         };
         let convert = |b: &mut Self| {
-            let wanted = perry_mir::VariantType::of(b.ctx, target)
+            let wanted = VariantType::of(b.ctx, target)
                 .to_diag(b.ctx)?
                 .case(name)
                 .flatten();

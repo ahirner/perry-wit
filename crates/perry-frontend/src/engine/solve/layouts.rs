@@ -62,6 +62,32 @@ impl<'h> Solver<'h, '_> {
                 }
                 return self.types.union(&arms);
             }
+            TyKind::JsonLiteral(name) => {
+                return self.types.literal(self.ctx, name.get(self.ctx).as_str());
+            }
+            TyKind::JsonChoice(span) => {
+                if !self
+                    .types
+                    .ty_slice(span)
+                    .iter()
+                    .all(|&arm| self.types.kind(arm).lists())
+                {
+                    return Ty::DYNAMIC;
+                }
+                let mut slots = self.types.ty_slice(span).to_vec();
+                for ty in &mut slots {
+                    *ty = self.types.element(*ty);
+                }
+                let item = self.types.union(&slots);
+                let item = if self.types.scalar_or_absent(item) {
+                    item
+                } else {
+                    Ty::DYNAMIC
+                };
+                let layout = self.types.array(item);
+                return self.realize_within(current, layout, within, parsed);
+            }
+            TyKind::At(_) if parsed && let Some(layout) = self.types.layout(ty) => layout,
             TyKind::Layout(Layout::Function(_)) => return Ty::BOTTOM,
             TyKind::Layout(layout) if !self.types.is_partial(ty) => layout,
             _ => return ty,
@@ -217,20 +243,14 @@ impl<'h> Solver<'h, '_> {
     fn record_arms(&self, union: Ty) -> Vec<Ty> {
         let mut arms = self.types.alternatives(union).to_vec();
         arms.retain(|arm| arm.absence().is_none());
-        let records: Option<Vec<_>> = (arms.iter())
-            .map(|&arm| {
-                self.types.object_of(arm)?;
-                self.types.closed_record(arm)
-            })
-            .collect();
         let capture_free = &self.index.capture_free_templates;
-        let shared = records.is_some_and(|records| {
-            records.len() > 1
-                && self.types.result_payloads(&records, capture_free).is_none()
-                && (arms.iter().any(|&arm| self.types.keeps_record(arm))
-                    || !(records.iter())
-                        .all(|&arm| self.types.variant_case(arm, capture_free).is_some()))
-        });
+        let shared = arms.len() > 1
+            && arms.iter().all(|&a| {
+                self.types.object_of(a).is_some() && self.types.closed_record(a).is_some()
+            })
+            && self.types.result_payloads(&arms, capture_free).is_none()
+            && (arms.iter().any(|&a| self.types.keeps_record(a))
+                || self.types.tagged_cases(&arms, capture_free).is_none());
         if shared { arms } else { Vec::new() }
     }
 

@@ -971,18 +971,28 @@ pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
 }
 
 #[unsafe(export_name = "std_json_box")]
-pub(super) extern "C" fn box_slot(bits: u64, desc: *mut u8) -> Json {
-    let flags = address(desc) & descriptor::ABSENCE_MASK;
+pub(super) extern "C" fn box_slot(mut payload: u64, mut schema: *mut u8) -> Json {
     unsafe {
-        let (kind, repr) = descriptor::header(address(desc));
-        let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
-        let bits = repr.normalize(bits);
-        if let Some(absent) = repr.absence(bits, flags) {
-            return match absent {
-                descriptor::Absent::Null => new_node(NULL),
-                descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
+        let (kind, repr, desc, bits) = loop {
+            let (kind, repr) = descriptor::header(address(schema));
+            let desc = node(address(schema) & descriptor::SCHEMA_MASK as u32);
+            let bits = repr.normalize(payload);
+            if let Some(absent) = repr.absence(bits, address(schema) & descriptor::ABSENCE_MASK) {
+                return match absent {
+                    descriptor::Absent::Null => new_node(NULL),
+                    descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
+                };
+            }
+            if kind != descriptor::JSON_VALUE_UNION {
+                break (kind, repr, desc, bits);
+            }
+            let (head, value) = descriptor::unbox_word(bits);
+            let Some(member) = view::union_schema(desc, head) else {
+                return null_mut();
             };
-        }
+            schema = member;
+            payload = value;
+        };
         if let descriptor::Repr::Integer(domain) = repr
             && domain.bits() == 64
         {
@@ -1016,10 +1026,8 @@ pub(super) extern "C" fn box_slot(bits: u64, desc: *mut u8) -> Json {
             | descriptor::JSON_VARIANT
             | descriptor::JSON_MAP..=descriptor::JSON_PROMISE
             | descriptor::JSON_DATE => native_view(bits as u32, address(desc)),
-            descriptor::JSON_VALUE => node(bits as u32),
+            descriptor::JSON_VALUE | descriptor::JSON_CHOICE => node(bits as u32),
             descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),
-            descriptor::JSON_VALUE_UNION => view::union_case(desc, bits)
-                .map_or(null_mut(), |(schema, payload)| box_slot(payload, schema)),
             descriptor::EXCEPTION => std_json_from_exception(node(bits as u32)),
             code if perry_rt_sys::layout::ElementKind::from_descriptor(code).is_some() => {
                 native_view(bits as u32, address(desc))

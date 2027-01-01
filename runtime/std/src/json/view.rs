@@ -162,28 +162,16 @@ unsafe fn native_tuple(schema: *mut u8) -> *mut u8 {
     }
 }
 
-fn union_cases(schema: *mut u8) -> impl Iterator<Item = *mut u8> {
-    // SAFETY: the compiler supplies a live union descriptor.
-    unsafe { (0..word(schema, 4)).map(move |index| field_descriptor(schema, index)) }
-}
-
-pub(super) fn union_case(schema: *mut u8, union: u64) -> Option<(*mut u8, u64)> {
-    let (head, payload) = d::unbox_word(union);
-    // SAFETY: each case holds its name, schema and head.
-    unsafe {
-        let case = union_cases(schema).find(|&case| word(case, 8) == head)?;
-        Some((pointer(case, 4), payload))
-    }
+pub(super) fn union_schema(schema: *mut u8, head: u32) -> Option<*mut u8> {
+    let members = unsafe { d::union_members(schema.cast()) };
+    let &[_head, child] = members.get(d::UnionKey::Native(head).next_member(members, 0))?;
+    Some(child as *mut u8)
 }
 
 fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
-    let name = string_bytes(std_json_type_of(value));
-    // SAFETY: each case holds its name, schema and head.
-    unsafe {
-        let case = union_cases(schema).find(|&case| bytes(pointer(case, 0)) == name)?;
-        let bits = word_bits(pointer(case, 4), value)?;
-        Some(d::boxed_word(word(case, 8), bits))
-    }
+    let head = d::member_head(value_class(value)?)?;
+    let bits = word_bits(union_schema(schema, head)?, value)?;
+    Some(d::boxed_word(head, bits))
 }
 
 /// An array that a reflective write reaches: a JSON array, or the compiled array a view shows.
@@ -914,15 +902,14 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                 let Some(case) = variant_case(origin, schema) else {
                     return null_mut();
                 };
+                let extra = variant_graph(origin, schema);
+                if !extra.is_null() {
+                    return extra;
+                }
                 let graph = new_node(OBJECT);
                 append(graph, null_mut(), keys::TAG.node());
                 if word(case, 4) != 0 {
                     append(graph, null_mut(), keys::VAL.node());
-                }
-                let extra = variant_graph(origin, schema);
-                for (member, entry) in members(extra) {
-                    let key = perry_rt_sys::json::object::key(extra, member);
-                    properties::put_member(graph, key, entry.data(), entry.attributes);
                 }
                 graph
             }

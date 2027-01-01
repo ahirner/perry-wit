@@ -64,6 +64,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## JSON
 
 - `JSON.parse` decodes into the expected static target type (retaining extra object properties for serialization) or into a dynamic JSON value. Reviver callbacks are compile errors.
+- A typed union accepts a JSON value if at least one member accepts the whole value. For example, `[number, string] | number[]` accepts `[1,2,3]` and rejects `[1,"x",3]`. An object keeps its extra fields even when another member would reject them.
 - Typed tuples accept exactly the declared lengths. For `[number, string | undefined]` the second slot is required, so `[1]` raises a `TypeError`. Use `[number, string?]` for one or two elements and `[number, ...string[]]` for any number of strings after the first number. Every supplied element must match its position.
 - Only an expected type at the `JSON.parse` call validates the document, as in `const config: Config = JSON.parse(text)` or `JSON.parse(text) as Config`. A cast (`value as T`) or typed binding of an existing dynamic value keeps the object, so identity and mutations stay shared. A later read returns what the object holds, whatever `T` declares.
 - `JSON.stringify` accepts a synchronous replacer or an array of property names. The third argument sets indentation to at most ten spaces or the first ten UTF-16 code units of a string.

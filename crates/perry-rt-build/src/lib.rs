@@ -216,7 +216,7 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
                 &layout::$module::$name.to_string());
         )+ };
     }
-    constants!(descriptor: NUMBER, BOOLEAN, STRING, RECORD, ARRAY, JSON_VALUE, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION,
+    constants!(descriptor: NUMBER, BOOLEAN, STRING, RECORD, ARRAY, JSON_VALUE, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION, JSON_CHOICE,
         JSON_DICTIONARY, TYPE_MISMATCH, UNDEFINED_ALLOWED, NULL_ALLOWED, ABSENCE_MASK, SCHEMA_MASK, COPY_CHILDREN, COPY_FIELD, COPY_ELEMENT,
         VARIANT_TAG, UNDEFINED_REF, NULL_REF, OMITTED_REF, FIELDS, FIELD_SIZE, FIELD_SCHEMA, FIELD_OFFSET,
         DICTIONARY_VALUE_SCHEMA, DICTIONARY_VALUE_OFFSET);
@@ -241,6 +241,7 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
             .replace("@input.MODE@", name);
         for (section, enabled) in [
             ("PROJECT", projected),
+            ("TRIALS", entry == "project_graph"),
             ("CURSOR", name == "cursor"),
             ("GRAPH", name == "graph"),
             ("NATIVE", name == "copy"),

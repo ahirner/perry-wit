@@ -20,7 +20,7 @@ impl TyKind {
     pub(super) fn components(self, types: &Members) -> Components<'_> {
         match self {
             Self::Layout(layout) => layout.components(types),
-            Self::Union(id) => (&types.lists[id], &[], None),
+            Self::Union(id) | Self::JsonChoice(id) => (&types.lists[id], &[], None),
             Self::Caught(ty) => (&[], &[], Some(ty)),
             _ => (&[], &[], None),
         }

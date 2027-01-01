@@ -70,6 +70,7 @@ fn descriptor_for(
             .deref(ctx)
             .is::<JsonType>()
         && !ty.deref(ctx).is::<JsonType>()
+        && !ty.deref(ctx).is::<perry_mir::JsonChoiceType>()
     {
         let address = state.data.append(4, &[0; 8]);
         state.layout_descriptors.insert(key, address);
@@ -99,31 +100,38 @@ fn descriptor_for(
         return Ok(address);
     }
     let definition = ty.deref(ctx);
-    if let Storage::Into(dest) = storage
-        && dest.deref(ctx).is::<perry_mir::ValueUnionType>()
-        && let Some((tag, member)) = perry_mir::union_member(ctx, dest, ty)
-    {
-        let address = state.data.append(4, &[0; 20]);
-        state.layout_descriptors.insert(key, address);
-        let name = state.data.string(tag);
-        let child = descriptor_for(state, ctx, ty, Storage::Into(member))?;
-        let head = variants::member_head(ctx, member)?;
-        state.data.fill(
-            address,
-            vec![descriptor::JSON_VALUE_UNION, 1, name, child, head],
-        );
-        return Ok(address);
-    }
-    let union = definition.is::<perry_mir::ValueUnionType>();
-    let variant_schema = match JsonSchema::of(ctx, ty) {
-        Some(JsonSchema::Variant(variant) | JsonSchema::ValueUnion(variant)) => Some(variant),
-        _ => None,
-    };
-    let source = perry_mir::typed::<RecordType>(ctx, ty);
     let target = match storage {
-        Storage::Into(s) => Some(s),
+        Storage::Into(dest) => Some(dest),
         _ => None,
     };
+    let schema = JsonSchema::of(ctx, ty);
+    let project = |name: &str, field| -> Result<_> {
+        let member = match target {
+            None => field,
+            Some(dest) => perry_mir::VariantType::of(ctx, dest)
+                .to_diag(ctx)?
+                .case(name)
+                .flatten()
+                .ok_or_else(|| Diagnostic::internal("missing JSON payload"))?,
+        };
+        Ok((storage.child(|_| member), member))
+    };
+    let choice = definition.downcast_ref::<perry_mir::JsonChoiceType>();
+    let mut arms = Vec::new();
+    if let Some(choice) = choice {
+        let slot = match storage {
+            Storage::Boxed => Storage::Into(JsonType::get(ctx).into()),
+            _ => storage,
+        };
+        arms.extend(choice.members.iter().map(|&m| (m, slot)));
+    } else if let Some(JsonSchema::ValueUnion(table)) = schema {
+        for (tag, member) in table.deref(ctx).payloads() {
+            arms.push((member, project(tag, member)?.0));
+        }
+    } else if let Some((_, member)) = target.and_then(|t| perry_mir::union_member(ctx, t, ty)) {
+        arms.push((ty, Storage::Into(member)));
+    }
+    let source = perry_mir::typed::<RecordType>(ctx, ty);
     let array_item = target
         .and_then(|s| perry_mir::typed::<ArrayType>(ctx, s))
         .map(|a| a.deref(ctx).element());
@@ -144,12 +152,14 @@ fn descriptor_for(
         .map(|record| state.record_layouts.get(ctx, record))
         .transpose()?;
     let count = layout.as_ref().map_or(0, |layout| layout.fields.len());
-    let bytes = if sequence.is_some() {
+    let bytes = if !arms.is_empty() {
+        8 + 8 * arms.len()
+    } else if sequence.is_some() {
         24 + 4 * count
     } else if layout.is_some() {
         24 + 12 * count
-    } else if let Some(variant) = variant_schema {
-        8 + 12 * (variant.deref(ctx).cases().len() + usize::from(!union))
+    } else if let Some(JsonSchema::Variant(variant)) = schema {
+        20 + 12 * variant.deref(ctx).cases().len()
     } else if definition.is::<ArrayType>() {
         if storage == Storage::Native { 12 } else { 28 }
     } else {
@@ -160,7 +170,21 @@ fn descriptor_for(
     let required = |ctx: &Context, t: TypeHandle| {
         !perry_mir::admits_undefined(ctx, t) && !t.deref(ctx).is::<JsonType>()
     };
-    let words = if let (Some(item), Some(layout)) = (sequence, &layout) {
+    let words = if !arms.is_empty() {
+        let kind = if choice.is_some() {
+            descriptor::JSON_CHOICE
+        } else {
+            descriptor::JSON_VALUE_UNION
+        };
+        let mut words = vec![kind, arms.len() as u32];
+        for (arm, slot) in arms {
+            words.extend([
+                variants::member_head(ctx, arm)?,
+                descriptor_for(state, ctx, arm, slot)?,
+            ]);
+        }
+        words
+    } else if let (Some(item), Some(layout)) = (sequence, &layout) {
         let elements = repr(ctx, item)?.elements() as u32;
         let mut words = Vec::with_capacity(bytes / 4);
         let bounds = match layout.record.deref(ctx).kind() {
@@ -207,41 +231,20 @@ fn descriptor_for(
         let table = state.static_table(ctx, StaticTable::FieldNames(layout.record))?;
         words.extend([layout.size, shape, table, needed]);
         words
-    } else if let Some(variant) = variant_schema {
+    } else if let Some(JsonSchema::Variant(variant)) = schema {
         let variant = variant.deref(ctx);
-        let kind = if union {
-            descriptor::JSON_VALUE_UNION
-        } else {
-            JSON_VARIANT
-        };
-        let mut words = vec![kind, variant.cases().len() as u32];
+        let mut words = vec![JSON_VARIANT, variant.cases().len() as u32];
         for (name, payload) in variant.cases() {
-            let label = state.data.string(name);
-            let (child, detail) = if let Some(field) = payload {
-                let member = if let Some(dest) = target {
-                    perry_mir::VariantType::of(ctx, dest)
-                        .to_diag(ctx)?
-                        .case(name)
-                        .flatten()
-                        .ok_or_else(|| Diagnostic::internal("missing JSON payload"))?
-                } else {
-                    *field
-                };
-                let child = descriptor_for(state, ctx, *field, storage.child(|_| member))?;
-                let tag = if union {
-                    variants::member_head(ctx, member)?
-                } else {
-                    u32::from(is_traced(ctx, member)?)
-                };
-                (child, tag)
+            words.push(state.data.string(name));
+            if let Some(field) = payload {
+                let (slot, member) = project(name, *field)?;
+                words.extend([
+                    descriptor_for(state, ctx, *field, slot)?,
+                    u32::from(is_traced(ctx, member)?),
+                ]);
             } else {
-                (0, 0)
-            };
-            words.extend([label, child, detail]);
-        }
-        if union {
-            state.data.fill(address, words);
-            return Ok(address);
+                words.extend([0, 0]);
+            }
         }
         let shape = state.data.pointer_shape(&[
             perry_abi::layout::variant::OWNER,
@@ -250,6 +253,8 @@ fn descriptor_for(
         let table = state.data.field_names(["tag", "val"].into_iter());
         words.extend([shape, table, u32::from(state.retains_json)]);
         words
+    } else if let Some(literal) = definition.downcast_ref::<perry_mir::JsonLiteralType>() {
+        vec![descriptor::STRING, state.data.string(literal.text.as_ref())]
     } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, ty) {
         vec![
             descriptor::JSON_PROMISE,
@@ -257,14 +262,10 @@ fn descriptor_for(
         ]
     } else if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
         let element = array.deref(ctx).element();
-        let kind = repr(ctx, array_item.unwrap_or(element))?.elements() as u32;
-        let element = descriptor_for(
-            state,
-            ctx,
-            element,
-            storage.child(|_| array_item.unwrap_or(element)),
-        )?;
-        let dictionary = matches!(JsonSchema::of(ctx, ty), Some(JsonSchema::Dictionary { .. }));
+        let dest = array_item.unwrap_or(element);
+        let kind = repr(ctx, dest)?.elements() as u32;
+        let element = descriptor_for(state, ctx, element, storage.child(|_| dest))?;
+        let dictionary = matches!(schema, Some(JsonSchema::Dictionary { .. }));
         let mut words = vec![
             if dictionary { JSON_DICTIONARY } else { ARRAY },
             element,

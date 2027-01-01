@@ -109,6 +109,8 @@ pub(crate) enum TyKind {
     /// An exception owner carrying a source-level thrown value.
     Caught(Ty),
     Union(TypeListId),
+    JsonChoice(TypeListId),
+    JsonLiteral(TypeName),
 }
 
 impl TyKind {

@@ -5,6 +5,56 @@ pub open spec fn held(total: int, unit: StringUnit) -> Option<u32> {
 }
 pub open spec fn stored(slots: int) -> bool { (slots * 8 + 8 + 1023) / 1024 * 1024 <= i32::MAX }
 pub open spec fn dense(i: Interval, needed: int) -> bool { i.lower == 0 && i.upper >= 0 && stored(i.upper + needed) && !stored(i.upper + needed + 1) }
+type Arms = Seq<[u32; 2]>;
+
+pub proof fn json_class(b:u8, tag:u32)
+    requires match tag {
+        crate::json::kind::NULL => b == b'n',
+        crate::json::kind::BOOLEAN => b == b't' || b == b'f',
+        crate::json::kind::NUMBER => b == b'-' || b'0' <= b <= b'9',
+        crate::json::kind::STRING => b == b'"',
+        crate::json::kind::ARRAY => b == b'[',
+        crate::json::kind::OBJECT => b == b'{',
+        _ => false,
+    },
+    ensures UnionKey::Token(b).head() == UnionKey::Graph(tag).head(),
+        UnionKey::Graph(tag).head() == member_head(ValueClass::from_tag(tag)->0),
+        ValueClass::from_token(b) == ValueClass::from_tag(tag),
+        ValueClass::from_token(b) matches Some(c) && (member_head(c) is Some <==> tag != crate::json::kind::NULL),
+{}
+
+
+pub open spec fn first(arms: Arms, head: Option<u32>, start: int, i: int) -> bool {
+    &&& start <= i <= arms.len()
+    &&& i < arms.len() ==> Some(arms[i][0]) == head
+    &&& forall |j:int| start <= j < i ==> Some((#[trigger] arms[j])[0]) != head
+}
+
+pub open spec fn yields<V>(arms: Arms, start: int, read: spec_fn(u32) -> Option<V>, value: V) -> bool {
+    exists |j:int| start <= j < arms.len() && read((#[trigger] arms[j])[1]) == Some(value)
+}
+
+// For each possible observation, selection preserves every way to read it.
+pub proof fn union_observation<V>(arms: Arms, head: Option<u32>, start: int, i: int, read: spec_fn(u32) -> Option<V>, value: V)
+    requires 0 <= start, first(arms,head,start,i),
+        forall |j:int| start <= j < arms.len() && read((#[trigger] arms[j])[1]) is Some ==> Some(arms[j][0]) == head,
+    ensures
+        yields(arms,start,read,value) <==> i < arms.len() && (read(arms[i][1]) == Some(value) || yields(arms,i+1,read,value)),
+        forall |j:int| start <= j < arms.len() && Some((#[trigger] arms[j])[0]) == head ==> i <= j,
+        forall |j:int| start <= j < arms.len() && Some((#[trigger] arms[j])[0]) == head &&
+            (forall |k:int| start <= k < arms.len() && Some((#[trigger] arms[k])[0]) == head ==> k == j)
+            ==> i == j && (yields(arms,start,read,value) <==> read(arms[j][1]) == Some(value)),
+{
+    if yields(arms,start,read,value) {
+        let j = choose |j:int| start <= j < arms.len() && read(arms[j][1]) == Some(value);
+        assert(i <= j);
+    }
+    if yields(arms,i+1,read,value) {
+        let j = choose |j:int| i < j < arms.len() && read(arms[j][1]) == Some(value);
+        assert(read(arms[j][1]) == Some(value));
+    }
+}
+
 pub enum Member { Number(u64), Boolean(bool), Reference(ValueClass, u32), Absent(Absent) }
 pub open spec fn is_nan(bits: u64) -> bool { bits % 0x8000_0000_0000_0000 > 0x7ff0_0000_0000_0000 }
 pub open spec fn packed(head: u32, payload: u64) -> u64 { (head * 0x1_0000_0000 + payload) as u64 }
@@ -48,6 +98,7 @@ pub open spec fn preserves(out: Option<Member>, expected: Option<Member>) -> boo
 
 pub proof fn union_readback()
     ensures
+        forall |h| #[trigger] UnionKey::Native(h).head() == Some(h),
         forall |class: ValueClass| class is Number || class is Boolean || class is String || class is BigInt || class is Object ==> #[trigger] member_head(class) is Some,
         forall |a: ValueClass, b: ValueClass| #[trigger] member_head(a) == #[trigger] member_head(b) ==> a == b || member_head(a) is None,
         forall |a,b| a == b ==> #[trigger] preserves(a,b),

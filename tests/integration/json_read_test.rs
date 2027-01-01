@@ -131,7 +131,7 @@ export function duplicates() {
  const duplicate:Envelope=JSON.parse('{"result":{"val":false,"tag":false,"tag":"ok","val":{"n":5}}}');
  if(duplicate.result.tag !== 'ok') return 2;
  if(duplicate.result.val.n !== 5) return 2;
- if(JSON.stringify(duplicate)!=='{"result":{"tag":"ok","val":{"n":5}}}')return 3;
+ if(JSON.stringify(duplicate)!=='{"result":{"val":{"n":5},"tag":"ok"}}')return 3;
  const overwritten:Envelope=JSON.parse('{"result":{"tag":"missing"},"result":{"tag":"err","val":"yes"}}');
  if(overwritten.result.tag !== 'err') return 4;
  if(overwritten.result.val !== 'yes') return 4;
@@ -157,6 +157,10 @@ export function duplicates() {
  const dictSpread:Record<string,string> = { ...base, ...update };
  const closedSpread:{y:string;a:string;b:string} = { ...base, ...update };
  if (dictLiteral.x !== 'hello' || closedLiteral.x !== 'hello' || dictSpread.y !== 'hello' || dictSpread.a !== '2' || dictSpread.b !== '3' || closedSpread.a !== '2') return 18;
+ type Rows = Record<string,{tag:"ok";val?:number}|{tag:"empty"}>;
+ try {const bad:Rows=JSON.parse('{"r":{}}');return 19;}catch(e){if(!(e instanceof TypeError))return 20;}
+ const rows:Rows=JSON.parse('{"r":{"tag":"ok"}}');
+ if(JSON.stringify(rows)!=='{"r":{"tag":"ok"}}') return 21;
  return fixed.inner.n - 4;
 }
 "#;
@@ -324,9 +328,9 @@ export function tuples() {
  catch(error) { if(!(error instanceof TypeError))return 23; }
  if(JSON.stringify(copied)!==JSON.stringify(extra))return 10;
  const result:Result<number>=JSON.parse('{"extra":true,"val":7,"tag":"ok"}');
- if(JSON.stringify(result)!=='{"tag":"ok","val":7,"extra":true}')return 4;
+ if(JSON.stringify(result)!=='{"extra":true,"val":7,"tag":"ok"}')return 4;
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
- if(JSON.stringify(empty)!=='{"tag":"empty","val":{"n":2},"extra":7}')return 5;
+ if(JSON.stringify(empty)!=='{"val":{"n":2},"tag":"empty","extra":7}')return 5;
  const pair:[number,number|undefined]=[1,2];
  delete pair[1];
  if(pair.length!==2 || 1 in pair || count(...pair)!==2 || JSON.stringify(pair)!=='[1,null]')return 11;
@@ -874,17 +878,16 @@ export function retained() {
    const graph = JSON.parse(input);
    const held:Choice = graph;
    for(const choice of [cursor,held]) {
-     const text = choice===held ? expected : '{"tag":"ok","val":{"n":1},"extra":7}';
-     if(JSON.stringify(choice,(key,value) => value)!==text) return 1;
+     if(JSON.stringify(choice,(key,value) => value)!==expected) return 1;
      const boxed:Box = {value:choice};
-     if(JSON.stringify(Object.keys(boxed.value))!==(choice===held ? keys : '["tag","val","extra"]')) return 2;
+     if(JSON.stringify(Object.keys(boxed.value))!==keys) return 2;
      const same:Choice = boxed.value;
-     if(same!==choice || JSON.stringify(same)!==text) return 3;
+     if(same!==choice || JSON.stringify(same)!==expected) return 3;
    }
    if(held!==graph) return 9;
  }
  const empty:MaybeChoice = JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
- if(JSON.stringify(empty,(key,value) => value)!=='{"tag":"empty","val":{"n":2},"extra":7}') return 4;
+ if(JSON.stringify(empty,(key,value) => value)!=='{"val":{"n":2},"tag":"empty","extra":7}') return 4;
  const numeric:Choice = JSON.parse('{"tag":"ok","val":{"n":1},"2":2,"1":1,"extra":7}');
  const numericBox:Box = {value:numeric};
  if(JSON.stringify(Object.keys(numericBox.value))!=='["1","2","tag","val","extra"]') return 5;

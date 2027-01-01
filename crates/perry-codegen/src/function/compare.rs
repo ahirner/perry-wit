@@ -6,7 +6,7 @@ use crate::{
 };
 use perry_abi::layout::descriptor;
 use perry_mir::{Absence, CompareKind, PlironResultExt as _, StringType};
-use perry_wit_diagnostics::{Diagnostic, Result, bail_unsupported, ensure_internal};
+use perry_wit_diagnostics::{Result, bail_unsupported, ensure_internal};
 use pliron::{context::Ptr, operation::Operation, r#type::TypeHandle, value::Value};
 use pliron_wasm::attrs::NumOpcode;
 
@@ -95,8 +95,12 @@ fn value_union_equal(body: &mut Body<'_, '_>, ty: TypeHandle, unions: [Value; 2]
     let heads = unions.map(|union| variants::union_head(body, union));
     let words = unions.map(|union| body.slot_bits(union));
     let mut identical = body.num(NumOpcode::I64Eq, words.to_vec());
-    for (_, member) in perry_mir::variant_cases(body.ctx, ty).to_diag(body.ctx)? {
-        let member = member.ok_or_else(|| Diagnostic::internal("union member without a type"))?;
+    let types = perry_mir::VariantType::of(body.ctx, ty)
+        .to_diag(body.ctx)?
+        .payloads()
+        .map(|(_, ty)| ty)
+        .collect::<Vec<_>>();
+    for member in types {
         let head = member_head(body.ctx, member)?;
         if head == descriptor::NUMBER_HEAD {
             let boxed = variants::holds_member(body, heads[0], head);

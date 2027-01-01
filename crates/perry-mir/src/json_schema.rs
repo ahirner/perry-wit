@@ -93,6 +93,15 @@ impl JsonSchema {
             {
                 return true;
             }
+            if let Some(choice) = ty.deref(ctx).downcast_ref::<crate::JsonChoiceType>() {
+                let mut heads = std::collections::HashSet::new();
+                return usage == Usage::Graph
+                    || usage == Usage::Cursor
+                        && choice
+                            .members
+                            .iter()
+                            .all(|&m| crate::member_head(ctx, m).is_some_and(|h| heads.insert(h)));
+            }
             let schema = if usage == Usage::Box {
                 crate::typed::<RecordType>(ctx, ty)
                     .map(Self::Record)
@@ -143,7 +152,7 @@ impl JsonSchema {
             Self::Boolean
         } else if let Some(domain) = crate::integer_domain(ctx, ty) {
             Self::Integer(domain)
-        } else if definition.is::<StringType>() {
+        } else if definition.is::<StringType>() || definition.is::<crate::JsonLiteralType>() {
             Self::String
         } else if let Some(optional) = definition.downcast_ref::<OptionalType>() {
             Self::Optional(optional.value())

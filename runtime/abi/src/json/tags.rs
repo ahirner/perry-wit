@@ -98,6 +98,7 @@ macro_rules! type_names {
         pub enum ValueClass { Null, $($name),+ }
 
         impl ValueClass {
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::from_tag(tag)))]
             pub fn from_tag(tag: u32) -> Option<Self> {
                 use kind::*;
                 match tag { NULL => Some(Self::Null), $($raw => Some(Self::$name),)+ _ => None }
@@ -139,6 +140,18 @@ type_names! {
 }
 
 impl ValueClass {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::from_token(byte)))]
+    pub fn from_token(byte: u8) -> Option<Self> {
+        match byte {
+            b'"' => Some(Self::String),
+            b'[' | b'{' => Some(Self::Object),
+            b't' | b'f' => Some(Self::Boolean),
+            b'-' | b'0'..=b'9' => Some(Self::Number),
+            b'n' => Some(Self::Null),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.constant_truth()))]
     pub fn constant_truth(self) -> Option<bool> {
         match self {

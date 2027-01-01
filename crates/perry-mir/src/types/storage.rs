@@ -84,8 +84,16 @@ pub fn union_member(
     union: TypeHandle,
     source: TypeHandle,
 ) -> Option<(&'static str, TypeHandle)> {
+    let table = crate::typed::<crate::ValueUnionType>(ctx, union)?
+        .deref(ctx)
+        .variants();
     let tag = value_tag(ctx, source)?;
-    Some((tag, crate::VariantType::of(ctx, union).ok()?.case(tag)??))
+    Some((tag, crate::VariantType::of(ctx, table).ok()?.case(tag)??))
+}
+
+pub fn member_head(ctx: &Context, member: TypeHandle) -> Option<u32> {
+    let class = ValueKind::of(ctx, member)?.class()?;
+    perry_abi::layout::descriptor::member_head(class)
 }
 
 pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {

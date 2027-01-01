@@ -55,6 +55,34 @@ impl TypeTable {
         }
     }
 
+    /// Open records accept extra keys. A member requiring only constraints
+    /// common to every arm therefore accepts the entire union.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures cover(*self,members@,out)))]
+    pub(in crate::engine) fn covering_record(&self, members: &[Ty]) -> Option<Ty> {
+        let mut candidate = None;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant narrowest(*self,members@,it.index@ as int,candidate)))]
+        for &member in members {
+            let width = self.object_slice(self.closed_record(member)?).len();
+            if !matches!(candidate, Some((_, n)) if n <= width) {
+                candidate = Some((member, width));
+            }
+        }
+        let (ty, _) = candidate?;
+        let common = self.object_slice(self.closed_record(ty)?);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |k:int| 0 <= k < it.index@ ==> includes_fields(common@, common.len() as int, fields(*self,#[trigger] members@[k]))))]
+        for &member in members {
+            let other = self.object_slice(self.closed_record(member)?);
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant includes_fields(common@,it.index@ as int,other@)))]
+            for (i, key) in common.iter().enumerate() {
+                if other.get(field_index(other, i, key.name)?)? != key {
+                    return None;
+                }
+            }
+        }
+        Some(ty)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.look(ty) { TyKind::Layout(Layout::Record(p)) => Some(p), _ => None }))]
     pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
         match self.layout(ty) {
             Some(Layout::Record(props)) => Some(props),

@@ -184,6 +184,25 @@ impl Shapes<'_, Preparing<'_>> {
             TyKind::Layout(Layout::Collection { class, slots }) => {
                 self.collection_carrier(ctx, class, slots, visiting)?
             }
+            TyKind::JsonLiteral(name) => perry_mir::JsonLiteralType::get(
+                ctx,
+                pliron::builtin::attributes::StringAttr::from(name.get(ctx).as_str()),
+            )
+            .into(),
+            TyKind::JsonChoice(span) => {
+                let arms = self.types.source.ty_slice(span).to_vec();
+                let members = arms
+                    .into_iter()
+                    .map(|arm| match self.types.source.layout(arm) {
+                        Some(Layout::Dictionary(item)) => dict(self, item, visiting),
+                        _ => Ok(self.project_type(ctx, arm, visiting)?.carrier),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                match members.as_slice() {
+                    [member] => *member,
+                    _ => perry_mir::JsonChoiceType::get(ctx, members).into(),
+                }
+            }
             TyKind::Union(span) => {
                 let members = self.types.source.ty_slice(span).to_vec();
                 self.solved_union(ctx, &members, visiting)?

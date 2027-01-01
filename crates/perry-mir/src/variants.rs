@@ -18,10 +18,6 @@ use pliron::{
 use pliron_control::op_schema;
 use std::hash::Hash;
 
-pub fn variant_cases(ctx: &Context, ty: TypeHandle) -> Result<Vec<(String, Option<TypeHandle>)>> {
-    Ok(VariantType::of(ctx, ty)?.cases().to_vec())
-}
-
 op_schema! {
     pub VariantNewOp(..operands) -> infallible;
     name = "perry.variant_new";
@@ -71,7 +67,7 @@ pub fn projected_cases(
     ctx: &Context,
     source: TypeHandle,
     result: TypeHandle,
-) -> Result<Vec<(String, bool)>> {
+) -> Result<Vec<(String, Option<TypeHandle>)>> {
     let subset = [source, result]
         .iter()
         .all(|ty| ty.deref(ctx).is::<crate::ValueUnionType>());
@@ -85,7 +81,7 @@ pub fn projected_cases(
         {
             return pliron::verify_err_noloc!(InvalidVariant);
         }
-        return Ok(members.iter().map(|(tag, _)| (tag.clone(), true)).collect());
+        return Ok(members.to_vec());
     }
     let cases = source
         .cases()

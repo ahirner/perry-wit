@@ -507,23 +507,49 @@ impl<'h> Solver<'h, '_> {
     /// Follow the declaration also at recursive references. The live object may
     /// already use array storage where the schema still requires a tuple prefix.
     pub(super) fn json_schema(&mut self, ty: Ty) -> Ty {
+        let shape = self.json_shape(ty);
+        match self.types.layout(shape) {
+            Some(Layout::Dictionary(Ty::DYNAMIC)) => self.types.json_choice(&[shape]),
+            _ => shape,
+        }
+    }
+
+    fn json_shape(&mut self, ty: Ty) -> Ty {
         if let Some(&known) = self.names.schemas.get(&ty) {
             return known;
         }
-        // Joining arms can make a field optional only within this union.
         if let TyKind::Union(_) = self.types.form(ty) {
-            let schema = TypeTable::map_children(self, ty, |solver, arm| {
-                let schema = solver.json_schema(arm);
-                match solver.types.layout(schema) {
-                    Some(layout @ Layout::Record(_)) => solver.types.allocate(layout, arm),
-                    _ => schema,
+            let (present, absence) = self.types.strip_nullish(ty);
+            let mut arms = self.types.alternatives(present).to_vec();
+            let present = if let [member] = arms.as_slice() {
+                self.json_schema(*member)
+            } else if let Some(record) = self.types.covering_record(&arms) {
+                self.json_schema(record)
+            } else {
+                let choice = self.json_alternatives(&arms);
+                for arm in &mut arms {
+                    *arm = self.json_shape(*arm);
                 }
-            });
+                if choice {
+                    self.types.json_choice(&arms)
+                } else {
+                    self.types.union(&arms)
+                }
+            };
+            let schema = self.types.with_absences(present, absence);
             self.names.schemas.insert(ty, schema);
             return schema;
         }
+        let record = self.types.closed_record(ty).is_some();
+        let child = |s: &mut Self, field| {
+            if record && let TyKind::Literal(name) = s.types.form(field) {
+                s.types.json_literal(name)
+            } else {
+                s.json_schema(field)
+            }
+        };
         if self.types.object_of(ty).is_none() {
-            return TypeTable::map_children(self, ty, Self::json_schema);
+            return TypeTable::map_children(self, ty, child);
         }
         let declared = self.types.annotation(ty);
         let Some(layout) = self.types.layout(declared) else {
@@ -531,9 +557,26 @@ impl<'h> Solver<'h, '_> {
         };
         let schema = self.types.allocate(None, declared);
         self.names.schemas.insert(ty, schema);
-        let fields = TypeTable::map_layout(self, layout, Self::json_schema);
+        let fields = TypeTable::map_layout(self, layout, child);
         self.types.store(schema, fields);
         schema
+    }
+
+    fn json_alternatives(&self, arms: &[Ty]) -> bool {
+        if arms.iter().any(|&a| {
+            self.types.kind(a).lists()
+                || matches!(self.types.layout(a), Some(Layout::Dictionary(_)))
+        }) {
+            return true;
+        }
+        arms.iter()
+            .filter_map(|&a| self.types.closed_record(a))
+            .nth(1)
+            .is_some()
+            && self
+                .types
+                .tagged_cases(arms, &self.index.capture_free_templates)
+                .is_none()
     }
 
     pub(super) fn declare_layout(&mut self, object: Ty, declared: Ty) {

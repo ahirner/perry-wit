@@ -306,6 +306,15 @@ impl TypeTable {
         self.members.lists.intern(items)
     }
 
+    pub(in crate::engine) fn json_literal(&mut self, name: crate::shapes::TypeName) -> Ty {
+        self.intern_kind(TyKind::JsonLiteral(name))
+    }
+
+    pub(in crate::engine) fn json_choice(&mut self, arms: &[Ty]) -> Ty {
+        let span = self.type_list(arms);
+        self.intern_kind(TyKind::JsonChoice(span))
+    }
+
     pub(crate) fn tuple(&mut self, items: &[Ty]) -> Ty {
         let span = self.type_list(items);
         self.describe(Layout::Tuple(span))

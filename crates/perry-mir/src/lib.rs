@@ -159,7 +159,5 @@ pub use pipeline::canonicalize;
 pub use regex::{RegexConstOp, RegexLiteral, RegexShape};
 pub use scalar::{BinaryOp, CompareOp, NumericCastOp};
 pub use types::*;
-pub use variants::{
-    VariantNewOp, VariantPayloadOp, VariantTagOp, common_carrier, projected_cases, variant_cases,
-};
+pub use variants::{VariantNewOp, VariantPayloadOp, VariantTagOp, common_carrier, projected_cases};
 pub use views::{AggregateViewOp, accepts_import_input, can_widen};

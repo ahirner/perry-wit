@@ -150,6 +150,43 @@ impl Repr {
     }
 }
 
+pub enum UnionKey {
+    Token(u8),
+    Graph(u32),
+    Native(u32),
+}
+
+impl UnionKey {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.head()))]
+    pub fn head(&self) -> Option<u32> {
+        use crate::json::ValueClass;
+        match *self {
+            Self::Native(head) => Some(head),
+            Self::Token(b) => match ValueClass::from_token(b) {
+                Some(c) => member_head(c),
+                None => None,
+            },
+            Self::Graph(t) => match ValueClass::from_tag(t) {
+                Some(c) => member_head(c),
+                None => None,
+            },
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(i => requires start <= members.len(), ensures first(members@, self.head(), start as int, i as int)))]
+    pub fn next_member(self, members: &[[u32; 2]], start: usize) -> usize {
+        let Some(head) = self.head() else {
+            return members.len();
+        };
+        let mut i = start;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant start <= i <= members.len(), forall |j:int| start <= j < i ==> (#[trigger] members@[j])[0] != head, decreases members.len() - i))]
+        while i < members.len() && members[i][0] != head {
+            i += 1;
+        }
+        i
+    }
+}
+
 pub const NUMBER_HEAD: u32 = 0;
 pub const FIRST_HEAD: u32 = 0x7ff0_0001;
 pub const HEADS: u32 = 4;

@@ -8,17 +8,24 @@ use super::{
 };
 use arrayvec::ArrayVec;
 use core::mem::offset_of;
-use perry_rt_sys as runtime;
 use perry_rt_sys::json::{
-    PACKED_FIELDS, append_field, field_index, field_name, member, object, set_word,
+    PACKED_FIELDS, ValueClass, append_field, field_index, field_name, member, object, set_word,
 };
+use perry_rt_sys::{self as runtime, layout::descriptor as d};
 
-/// The first-byte class a scalar decoder accepts.
-#[derive(Clone, Copy)]
-enum Token {
-    Number,
-    String,
-    Boolean,
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn json_member(
+    schema: *const u32,
+    observed: u32,
+    cursor: bool,
+    from: usize,
+) -> usize {
+    let key = if cursor {
+        d::UnionKey::Token(observed as u8)
+    } else {
+        d::UnionKey::Graph(observed)
+    };
+    key.next_member(unsafe { d::union_members(schema) }, from)
 }
 
 struct Container {
@@ -77,17 +84,12 @@ impl Cursor {
     }
     fn scalar<T: Default>(
         &mut self,
-        token: Token,
+        token: ValueClass,
         parse: impl FnOnce(&mut Reader<'static>) -> Result<Option<T>, Error>,
     ) -> T {
         let accepted = self.read_token(false, |r| {
             r.whitespace();
-            Ok(matches!(
-                (token, r.peek()),
-                (Token::Number, Some(b'-' | b'0'..=b'9'))
-                    | (Token::String, Some(b'"'))
-                    | (Token::Boolean, Some(b't' | b'f'))
-            ))
+            Ok(r.peek().and_then(ValueClass::from_token) == Some(token))
         });
         self.scalar_depth();
         if !accepted {
@@ -221,15 +223,15 @@ pub(crate) unsafe extern "C" fn json_cursor_consume(value: u32, byte: u32) {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_number(value: u32) -> f64 {
-    unsafe { cursor(value) }.scalar(Token::Number, |r| r.numeric().map(Some))
+    unsafe { cursor(value) }.scalar(ValueClass::Number, |r| r.numeric().map(Some))
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_i64(value: u32) -> i64 {
-    unsafe { cursor(value) }.scalar(Token::Number, Reader::signed_integer)
+    unsafe { cursor(value) }.scalar(ValueClass::Number, Reader::signed_integer)
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_u64(value: u32) -> u64 {
-    unsafe { cursor(value) }.scalar(Token::Number, Reader::unsigned_integer)
+    unsafe { cursor(value) }.scalar(ValueClass::Number, Reader::unsigned_integer)
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_failed(value: u32) -> u32 {
@@ -237,7 +239,7 @@ pub(crate) unsafe extern "C" fn json_cursor_failed(value: u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_boolean(value: u32) -> u32 {
-    unsafe { cursor(value) }.scalar(Token::Boolean, |r| {
+    unsafe { cursor(value) }.scalar(ValueClass::Boolean, |r| {
         let yes = r.peek() == Some(b't');
         r.keyword(if yes { b"true" } else { b"false" })?;
         Ok(Some(u32::from(yes)))
@@ -245,17 +247,12 @@ pub(crate) unsafe extern "C" fn json_cursor_boolean(value: u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_string(value: u32) -> u32 {
-    unsafe { cursor(value) }.scalar(Token::String, |r| {
+    unsafe { cursor(value) }.scalar(ValueClass::String, |r| {
         Ok(Some(pool::text::<true>(r)?.decoded() as usize as u32))
     })
 }
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_cursor_key(
-    value: u32,
-    table: *const u32,
-    count: u32,
-    ordered: u32,
-) -> u32 {
+pub(crate) unsafe extern "C" fn json_cursor_key(value: u32, table: *const u32, count: u32) -> u32 {
     let c = unsafe { cursor(value) };
     c.key = c.read_token(None, |r| {
         r.whitespace();
@@ -268,60 +265,73 @@ pub(crate) unsafe extern "C" fn json_cursor_key(
         return count;
     };
     let index = unsafe { field_index(table, count, |bytes| key.compare(bytes)) };
-    if ordered != 0 {
-        let (frame, outer) = c
-            .containers
-            .split_last_mut()
-            .expect("record key inside object");
-        if frame.graph.is_null() && count as usize <= PACKED_FIELDS && index < count {
-            frame.order = append_field(frame.order, index);
-        } else {
-            // Declared fields hold their values natively: the graph only records their order.
-            let declared = member::ENUMERABLE | member::NATIVE_FIELD;
-            if frame.graph.is_null() {
-                let archetype = outer
-                    .last()
-                    .map_or(core::ptr::null_mut(), |up| up.archetype);
-                // SAFETY: archetypes are layouts of graphs this cursor finished.
-                frame.graph = unsafe { object::building(archetype, core::ptr::null_mut()) };
-                while frame.order != 0 {
-                    let field = (frame.order & 15) - 1;
-                    // A compiled field name is a string, so it is its own key node.
-                    let name = unsafe { field_name(table, count, field) };
-                    unsafe { object::build(frame.graph, name, declared, core::ptr::null_mut()) };
-                    frame.order >>= 4;
-                }
-            }
-            if index < count {
-                let name = pool::json_text(key, &mut c.residue);
-                unsafe { object::build(frame.graph, name, declared, core::ptr::null_mut()) };
-            }
+    let frame = c.containers.last_mut().expect("record key inside object");
+    if frame.graph.is_null() && count as usize <= PACKED_FIELDS && index < count {
+        frame.order = append_field(frame.order, index);
+    } else {
+        let graph = unsafe { c.key_graph(table, count) };
+        if index < count {
+            let name = pool::json_text(key, &mut c.residue);
+            unsafe { object::build(graph, name, DECLARED, core::ptr::null_mut()) };
         }
     }
     index
 }
 
-/// Consume an undeclared record member into its frame's ordered graph.
+// The declared fields store values natively. This graph only records their order.
+const DECLARED: u32 = member::ENUMERABLE | member::NATIVE_FIELD;
+
+impl Cursor {
+    unsafe fn key_graph(&mut self, table: *const u32, count: u32) -> *mut u8 {
+        let (frame, outer) = self.containers.split_last_mut().expect("object frame");
+        if frame.graph.is_null() {
+            let archetype = outer
+                .last()
+                .map_or(core::ptr::null_mut(), |up| up.archetype);
+            frame.graph = unsafe { object::building(archetype, core::ptr::null_mut()) };
+            while frame.order != 0 {
+                let name = unsafe { field_name(table, count, (frame.order & 15) - 1) };
+                unsafe { object::build(frame.graph, name, DECLARED, core::ptr::null_mut()) };
+                frame.order >>= 4;
+            }
+        }
+        frame.graph
+    }
+}
+
+/// A payload that the final tag does not declare is an ordinary extra member.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_cursor_extra(value: u32) {
+pub(crate) unsafe extern "C" fn json_cursor_extra(value: u32, variant: *const u32) {
     let c = unsafe { cursor(value) };
     let key = c.key;
     let item = c.value();
     if c.error.is_some() {
         return;
     }
-    let key = pool::json_text(key.expect("successful current member key"), &mut c.residue);
-    let frame = c.containers.last_mut().expect("object frame");
-    if frame.graph.is_null() {
-        frame.graph = object::new_object(core::ptr::null_mut());
-    }
-    unsafe { object::build(frame.graph, key, member::ENUMERABLE, item) };
+    let (graph, name) = if variant.is_null() {
+        let graph = c.containers.last().expect("object frame").graph;
+        (
+            graph,
+            pool::json_text(key.expect("current member key"), &mut c.residue),
+        )
+    } else {
+        unsafe { (c.key_graph(variant, 2), field_name(variant, 2, 1)) }
+    };
+    unsafe { object::build(graph, name, member::ENUMERABLE, item) };
 }
 
 /// Finish this record or variant's extra properties before its closing brace pops the frame.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_cursor_graph(value: u32) -> *mut u8 {
+pub(crate) unsafe extern "C" fn json_cursor_graph(value: u32, variant: *const u32) -> *mut u8 {
     let c = unsafe { cursor(value) };
+    // Variants omit the packed order word. Preserve a leading payload in the graph.
+    if !variant.is_null()
+        && c.containers
+            .last()
+            .is_some_and(|frame| frame.order & 15 == 2)
+    {
+        unsafe { c.key_graph(variant, 2) };
+    }
     let (frame, outer) = c.containers.split_last_mut().expect("object frame");
     if !frame.graph.is_null() {
         let archetype = unsafe { object::finish_parsed(frame.graph) };
@@ -335,7 +345,7 @@ pub(crate) unsafe extern "C" fn json_cursor_graph(value: u32) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_record(value: u32, native: *mut u8) {
     unsafe {
-        let graph = json_cursor_graph(value);
+        let graph = json_cursor_graph(value, core::ptr::null());
         let frame = cursor(value).containers.last().expect("record frame");
         set_word(native, runtime::layout::record::ORDER as usize, frame.order);
         set_word(

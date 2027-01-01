@@ -93,34 +93,24 @@ impl Shapes<'_, Preparing<'_>> {
             }
         }
         let capture_free = &self.specialization.capture_free;
-        let records = members
-            .iter()
-            .map(|&ty| {
-                self.types.source.closed_record(ty).ok_or_else(|| {
-                    Diagnostic::new(
-                        codes::UNSUPPORTED_TYPE,
-                        "unions other than tagged object types are not supported yet",
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if let Some(payloads) = self.types.source.result_payloads(&records, capture_free) {
+        let types = &self.types.source;
+        if members.iter().any(|&ty| types.closed_record(ty).is_none()) {
+            return Err(Diagnostic::new(
+                codes::UNSUPPORTED_TYPE,
+                "unions other than tagged object types are not supported yet",
+            ));
+        }
+        if let Some(payloads) = types.result_payloads(members, capture_free) {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) = known(&mut members.iter().map(|&arm| self.types.source.carrier(arm))) {
+        if let Some(props) = known(&mut members.iter().map(|&arm| types.carrier(arm))) {
             return self.structural_record(ctx, props);
         }
-        let mut cases = indexmap::IndexMap::with_capacity(records.len());
-        for props in records {
-            let Some((tag, payload)) = self.types.source.variant_case(props, capture_free) else {
-                return Ok(perry_mir::JsonType::get(ctx).into());
-            };
-            if cases.insert(tag, payload).is_some() {
-                return Ok(perry_mir::JsonType::get(ctx).into());
-            }
+        match types.tagged_cases(members, capture_free) {
+            Some(cases) => self.variant_layout(ctx, cases, visiting),
+            None => Ok(perry_mir::JsonType::get(ctx).into()),
         }
-        self.variant_layout(ctx, cases, visiting)
     }
 
     pub(super) fn variant_layout(

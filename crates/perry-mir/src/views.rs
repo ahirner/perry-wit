@@ -55,8 +55,21 @@ impl Relation {
         }
         let (a, b) = (source.deref(ctx), target.deref(ctx));
         if self == Self::Decode {
-            if b.is::<crate::JsonType>() || a.is::<crate::NeverType>() {
+            if crate::present_type(ctx, target)
+                .deref(ctx)
+                .is::<crate::JsonType>()
+                || a.is::<crate::NeverType>()
+            {
                 return true;
+            }
+            if a.is::<crate::JsonLiteralType>() && b.is::<crate::StringType>() {
+                return true;
+            }
+            if let Some(choice) = a.downcast_ref::<crate::JsonChoiceType>() {
+                return choice
+                    .members
+                    .iter()
+                    .all(|&arm| self.accepts(ctx, arm, target, seen));
             }
             if let Some(union) = b.downcast_ref::<crate::ValueUnionType>()
                 && !a.is::<OptionalType>()

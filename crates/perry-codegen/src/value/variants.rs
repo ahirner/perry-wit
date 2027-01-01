@@ -17,9 +17,7 @@ pub(crate) enum Tag {
 }
 
 pub(crate) fn member_head(ctx: &Context, member: TypeHandle) -> Result<u32> {
-    perry_mir::ValueKind::of(ctx, member)
-        .and_then(perry_mir::ValueKind::class)
-        .and_then(descriptor::member_head)
+    perry_mir::member_head(ctx, member)
         .ok_or_else(|| Diagnostic::internal("value union member without a head"))
 }
 
@@ -87,9 +85,12 @@ pub(crate) fn union_type_name(
 ) -> Result<Value> {
     let head = union_head(body, union);
     let mut name = body.i32_const(0);
-    for (tag, member) in perry_mir::variant_cases(body.ctx, ty).to_diag(body.ctx)? {
-        let member = member.ok_or_else(|| Diagnostic::internal("union member without a type"))?;
-        let text = body.state.data.string(&tag);
+    let members = perry_mir::VariantType::of(body.ctx, ty)
+        .to_diag(body.ctx)?
+        .payloads()
+        .map(|(tag, ty)| (body.state.data.string(tag), ty))
+        .collect::<Vec<_>>();
+    for (text, member) in members {
         let text = body.i32_const(text as i32);
         let member = member_head(body.ctx, member)?;
         let holds = holds_member(body, head, member);
@@ -106,29 +107,15 @@ pub(crate) fn union_member(
 ) -> Result<Value> {
     let head = union_head(body, union);
     let mut admitted = body.i32_const(0);
-    let mut present = admitted;
-    for (tag, carries) in perry_mir::projected_cases(body.ctx, ty, result).to_diag(body.ctx)? {
-        let member = perry_mir::VariantType::of(body.ctx, ty)
-            .to_diag(body.ctx)?
-            .case(&tag)
-            .flatten()
-            .ok_or_else(|| Diagnostic::internal("union member without a type"))?;
+    for (_, member) in perry_mir::projected_cases(body.ctx, ty, result).to_diag(body.ctx)? {
+        let member = member.ok_or_else(|| Diagnostic::internal("union member without a type"))?;
         let member = member_head(body.ctx, member)?;
         let holds = holds_member(body, head, member);
         admitted = body.num(NumOpcode::I32Or, vec![admitted, holds]);
-        if carries {
-            present = body.num(NumOpcode::I32Or, vec![present, holds]);
-        }
     }
     let invalid = body.num(NumOpcode::I32Eqz, vec![admitted]);
     exceptions::throw_if(body, invalid, perry_mir::ErrorKind::TypeError);
-    let value = body.repack_bits(union, wasm_type(body.ctx, result)?);
-    if perry_mir::admits_undefined(body.ctx, result) {
-        let undefined = sentinel::undefined(body, result)?;
-        Ok(body.select(present, value, undefined))
-    } else {
-        Ok(value)
-    }
+    Ok(body.repack_bits(union, wasm_type(body.ctx, result)?))
 }
 
 pub(crate) fn variant_new(
@@ -176,7 +163,7 @@ pub(crate) fn variant_payload(
     let tag = body.load(MemKind::I32, object, variant::TAG);
     let names = cases
         .iter()
-        .map(|(name, present)| (usize::from(*present), name.as_str()));
+        .map(|(name, payload)| (usize::from(payload.is_some()), name.as_str()));
     let present = case_index(body, names, Tag::Interned(tag));
     let invalid = body.i32_const(-1);
     let invalid = body.num(NumOpcode::I32Eq, vec![present, invalid]);

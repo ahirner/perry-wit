@@ -73,7 +73,12 @@ pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHa
             .iter()
             .map(|(_, field)| *field)
             .chain(cases.iter().filter_map(|(_, payload)| *payload))
-            .chain(payload),
+            .chain(payload)
+            .chain(
+                ty.downcast_ref::<JsonChoiceType>()
+                    .into_iter()
+                    .flat_map(|u| u.members.iter().copied()),
+            ),
     )
 }
 
@@ -494,6 +499,29 @@ impl OptionalType {
     }
 }
 
+#[pliron_type(
+    name = "perry.json_literal",
+    generate_get = true,
+    format = "`<` $text `>`",
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug)]
+pub struct JsonLiteralType {
+    pub text: StringAttr,
+}
+
+/// Alternative contracts for a single JSON value, before choosing storage.
+#[pliron_type(
+    name = "perry.json_choice",
+    generate_get = true,
+    format = "`<` vec($members, CharSpace(`,`)) `>`",
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug)]
+pub struct JsonChoiceType {
+    pub members: Vec<TypeHandle>,
+}
+
 /// A finite union of JavaScript values, using variant storage without exposing tag/val properties.
 #[pliron_type(
     name = "perry.value_union",
@@ -612,7 +640,7 @@ impl VariantType {
             .map_err(|_| pliron::verify_error_noloc!(crate::types::InvalidVariant))
     }
 
-    pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
+    pub fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
         self.cases()
             .iter()
             .filter_map(|(name, ty)| ty.map(|t| (name.as_str(), t)))

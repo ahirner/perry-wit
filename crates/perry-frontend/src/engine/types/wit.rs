@@ -71,28 +71,30 @@ impl TypeTable {
         &self,
         props: PropertiesId,
         capture_free: &BitSet,
-    ) -> impl Iterator<Item = (&str, Ty)> {
+    ) -> impl Iterator<Item = (&str, &ObjectProp)> {
         self.object_slice(props)
             .iter()
             .filter(|p| !self.is_zero_sized_func(p.ty, capture_free))
-            .map(|p| (self.name_str(p.name), p.ty))
+            .map(|p| (self.name_str(p.name), p))
     }
 
     pub(crate) fn result_payloads(
         &self,
-        alternatives: &[PropertiesId],
+        alternatives: &[Ty],
         capture_free: &BitSet,
     ) -> Option<[Option<Ty>; 2]> {
         use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
         if alternatives.len() != 2
-            && !matches!(alternatives, [props] if self.runtime_properties(*props, capture_free).count() == 1)
+            && !matches!(alternatives, [props] if self.runtime_properties(self.closed_record(*props)?, capture_free).count() == 1)
         {
             return None;
         }
         let mut payloads = [None; 2];
-        for &props in alternatives {
+        for &record in alternatives {
             let mut tagged = false;
-            for (name, ty) in self.runtime_properties(props, capture_free) {
+            for (name, field) in self.runtime_properties(self.closed_record(record)?, capture_free)
+            {
+                let ty = field.ty;
                 if name == RESULT_TAG && ty == Ty::BOOLEAN {
                     tagged = true;
                 } else {
@@ -110,21 +112,31 @@ impl TypeTable {
         Some(payloads)
     }
 
-    pub(crate) fn variant_case(
+    pub(crate) fn tagged_cases(
         &self,
-        props: PropertiesId,
+        members: &[Ty],
         capture_free: &BitSet,
-    ) -> Option<VariantCase> {
-        let mut tag = None;
-        let mut payload = None;
-        for (name, ty) in self.runtime_properties(props, capture_free) {
-            match (name, self.kind(ty)) {
-                ("tag", TyKind::Literal(name)) => tag = Some(name),
-                ("val", _) => payload = Some(ty),
-                _ => return None,
+    ) -> Option<indexmap::IndexMap<shapes::TypeName, Option<Ty>>> {
+        let mut cases = indexmap::IndexMap::new();
+        for &member in members {
+            let mut tag = None;
+            let mut payload = None;
+            for (name, field) in self.runtime_properties(self.closed_record(member)?, capture_free)
+            {
+                if field.optional {
+                    return None;
+                }
+                match (name, self.kind(field.ty)) {
+                    ("tag", TyKind::Literal(name) | TyKind::JsonLiteral(name)) => tag = Some(name),
+                    ("val", _) => payload = Some(field.ty),
+                    _ => return None,
+                }
+            }
+            if cases.insert(tag?, payload).is_some() {
+                return None;
             }
         }
-        Some((tag?, payload))
+        Some(cases)
     }
 
     pub(crate) fn result_record(&mut self, payloads: [Option<Ty>; 2]) -> Ty {
