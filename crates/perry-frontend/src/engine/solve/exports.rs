@@ -1,6 +1,6 @@
 //! Select guest roots and adapt their solved results to the selected world.
 use super::*;
-use crate::engine::types::{ChildPairs, ExportParams, TypeListId, WitView};
+use crate::engine::types::{ChildPairs, ExportParams, WitView};
 use crate::wit::{ResourceId, WitValue};
 use hir_compat::{ExportDeclaration, Target, Witness, Witnesses};
 
@@ -12,28 +12,13 @@ struct Position {
 
 type Parameters = Pool<ExportParams, Position>;
 
-pub(super) enum Seed {
-    Ready(ExportRoot),
-    Check {
-        id: InstanceId,
-        params: TypeListId,
-        result: Ty,
-    },
-    Infer {
-        target: Target<InstanceId>,
-        params: TypeListId,
-        result: LocId,
-    },
-}
-
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn seed_roots<'r: 'h>(
         &mut self,
         witnesses: Vec<hir_compat::SourceWitness<'r>>,
         mut pending: hir_compat::ResourceClasses<ClassId>,
-    ) -> Result<(InstanceId, Witnesses<'r, Seed>)> {
+    ) -> Result<(InstanceId, Witnesses<'r, ExportRoot>)> {
         let init_inst = self.request_instance(InstanceReq::new(TemplateId::INIT, &[], None))?;
-        self.facts.origins.module = Some(init_inst);
         let mut constructors = HashMap::default();
         let mut bindings = Vec::with_capacity(witnesses.len());
         let mut inputs = Parameters::default();
@@ -67,18 +52,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ),
                     ExportDeclaration::Source(_) => (inputs.extend([]), None),
                 };
-                match target {
-                    Target::Constructor(owner) => {
-                        constructors.entry(owner).or_insert(params);
-                    }
-                    Target::Function(id) if self.index.returns_empty_list.contains(id.index()) => {
-                        let ty = result.map(|r| r.ty);
-                        let previous = self.list_exports.entry(id).or_insert(ty);
-                        if *previous != ty {
-                            *previous = None;
-                        }
-                    }
-                    _ => {}
+                if let Target::Constructor(owner) = target {
+                    constructors.entry(owner).or_insert(params);
                 }
                 Ok((target, params, result))
             })?);
@@ -108,13 +83,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         target: Target<TemplateId>,
         inputs: &[Position],
         output: Option<Position>,
-    ) -> Result<Seed> {
-        let result = output.map(|p| p.ty);
-        let result_class = output
-            .and_then(|p| self.resources.get(&p.resource?))
-            .is_some();
-        let mut list_result = false;
-        let mut adapter = result_class || !matches!(target, Target::Function(_));
+    ) -> Result<ExportRoot> {
         let receiver = match target {
             Target::Method(owner, _) | Target::Destructor(owner, _) => {
                 Some(Receiver::Class(*self.resources.get(&owner).ok_or_else(
@@ -124,204 +93,249 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => None,
         };
         let mut args = Vec::with_capacity(inputs.len());
+        let mut params: Vec<_> = inputs.iter().map(|p| p.ty).collect();
         let target = target.try_map(|tid| {
             let view = self.index.view(tid);
+            let mut witness = Export::Wit;
             match decl {
-                ExportDeclaration::Source(_) => args = self.declared_arguments(tid)?,
+                ExportDeclaration::Source(name) => {
+                    args = self.declared_arguments(tid)?;
+                    witness = Export::Source(name);
+                }
                 ExportDeclaration::Destructor(_) => (),
                 ExportDeclaration::Function(..) => {
-                    // A callback can return a list with wider physical storage.
-                    // Preserve that list until the boundary converts its elements.
-                    list_result = view.explicit_return && self.types.kind(view.result).is_array();
-                    for (i, &p) in inputs
-                        .iter()
-                        .skip(usize::from(receiver.is_some()))
-                        .enumerate()
-                    {
+                    let first = usize::from(receiver.is_some());
+                    for (i, &p) in inputs.iter().skip(first).enumerate() {
                         let ty = if let Some(resource) =
                             p.resource.and_then(|id| self.resources.get(&id))
                         {
-                            adapter = true;
-                            self.types.class_inst(*resource)
-                        } else if let Some(local) = view
-                            .params
-                            .get(i)
-                            .and_then(|param| self.index.locals.row(param.id))
-                            && local.flags.contains(LocalFlags::PARAM_ANNOTATED)
+                            self.class_insts[*resource].ty
+                        } else if let Some(local) =
+                            (view.params.get(i)).and_then(|param| self.index.local_idx(param.id))
+                            && let flags = self.index.locals.rows[local].flags
+                            && flags.contains(LocalFlags::PARAM_ANNOTATED)
                         {
-                            local.declared
+                            let declared = self.declared_local(None, local);
+                            params[first + i] = self.inbound(declared, p.ty);
+                            declared
                         } else {
                             p.ty
                         };
-                        args.push(self.instantiate_annotated_class(ty, 0, None)?);
+                        args.push(self.realize(Ty::BOTTOM, ty));
                     }
                 }
             }
             let mut request = InstanceReq::new(tid, &args, None).receiver(receiver);
-            if !adapter && !list_result {
-                request.witness = Some(match decl {
-                    ExportDeclaration::Source(name) => Export::Source(name),
-                    _ => Export::Wit(result),
-                });
-            }
+            request.witness = Some(witness);
             self.request_instance(request)
         })?;
-        let mut params = || {
-            args.clear();
-            args.extend(inputs.iter().map(|p| p.ty));
-            self.types.type_list(&args)
-        };
-        if let Target::Function(id) = target
-            && !adapter
-        {
-            return Ok(match result {
-                Some(result) if list_result || self.instances[id].declared_result.is_none() => {
-                    Seed::Check {
-                        id,
-                        params: params(),
-                        result,
-                    }
-                }
-                _ => Seed::Ready(ExportRoot::Function(id)),
-            });
-        }
-        let params = params();
-        if !result_class
-            && result.is_some()
-            && let Some(id) = target.result_function()
-        {
-            return Ok(Seed::Infer {
+        Ok(match (decl, target) {
+            (ExportDeclaration::Source(_), Target::Function(id)) => ExportRoot::Source(id),
+            _ => ExportRoot::Wit {
                 target,
-                params,
-                result: self.instances[id].return_loc,
-            });
-        }
-        Ok(Seed::Ready(ExportRoot::Adapter {
-            target,
-            params,
-            result: result.unwrap_or(Ty::VOID),
-        }))
-    }
-
-    /// Convert dynamic results after the guest call, once per WIT declaration.
-    pub(super) fn boundary_adapters<'r>(
-        &mut self,
-        exports: Witnesses<'r, Seed>,
-    ) -> Witnesses<'r, ExportRoot> {
-        let mut bound = Vec::with_capacity(exports.len());
-        for witness in exports {
-            bound.push(match witness {
-                Witness::Command(entry) => Witness::Command(entry),
-                Witness::Export(decl, seed) => Witness::Export(decl, self.bind_export(seed)),
-            });
-        }
-        // One implementation can back a direct export and an adapted one.
-        for witness in &bound {
-            if let Witness::Export(_, ExportRoot::Function(id)) = witness {
-                self.instances[*id].is_witness = true;
-            }
-        }
-        bound
-    }
-
-    fn bind_export(&mut self, seed: Seed) -> ExportRoot {
-        match seed {
-            Seed::Ready(root) => root,
-            Seed::Infer {
-                target,
-                params,
-                result,
-            } => ExportRoot::Adapter {
-                target,
-                params,
-                result: self.facts[result],
+                params: self.types.type_list(&params),
+                result: output.map_or(Ty::VOID, |p| p.ty),
             },
-            Seed::Check { id, params, result } => {
-                let inferred = self.facts[self.instances[id].return_loc];
-                let inferred = self.awaited_type(id, inferred);
-                let normalized = self.resolve_tracked_arrays(inferred, &mut Vec::new());
-                let result = self.instances[id]
-                    .declared_result
-                    .unwrap_or_else(|| self.boundary_type(normalized, result));
-                if result == normalized || self.types.is_open(normalized) {
-                    return ExportRoot::Function(id);
-                }
-                self.instances[id].is_witness = false;
-                ExportRoot::Adapter {
-                    target: Target::Function(id),
-                    params,
-                    result,
-                }
-            }
-        }
-    }
-
-    fn resolve_tracked_arrays(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
-        if let Some(loc) = self.types.array_storage_loc(ty) {
-            let (root, elem) = self.facts.resolve(loc);
-            if visiting.contains(&root) {
-                return Ty::OPEN;
-            }
-            visiting.push(root);
-            let elem = self.resolve_tracked_arrays(elem, visiting);
-            visiting.pop();
-            return self.types.array(elem);
-        }
-        self.map_children(ty, |solver, child| {
-            solver.resolve_tracked_arrays(child, visiting)
         })
     }
 
-    /// Adapt dynamic parts at the boundary. The guest can keep its own storage,
-    /// including an ordinary number array for WIT `list<u8>`.
-    fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
-        if inferred == Ty::NEVER {
-            return declared;
-        }
-        let (present, absence) = self.types.strip_nullish(inferred);
-        let dynamic = present == Ty::DYNAMIC;
-        let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(declared)
-            .unwrap_or(declared);
-        if !dynamic
-            && absence == Some(Absence::Undefined)
-            && present != Ty::NEVER
-            && (self.types.kind(wit).scalar().is_some()
-                || matches!(
-                    self.types.kind(wit),
-                    TyKind::Array(_) | TyKind::Object { .. }
-                ))
-        {
-            return self.boundary_type(present, declared);
-        }
-        match (self.types.kind(inferred), self.types.kind(wit)) {
-            // A mutable slot can carry several scalar kinds. Check its active value at the
-            // boundary without narrowing internal callers or relaxing explicit annotations.
-            (_, TyKind::Number | TyKind::Boolean | TyKind::String)
-                if let TyKind::Union(members) = self.types.kind(present)
-                    && self.types.ty_slice(members).contains(&wit) =>
-            {
-                declared
+    pub(super) fn bind_results(&mut self, exports: &mut Witnesses<'_, ExportRoot>) {
+        for witness in exports {
+            let Witness::Export(
+                ExportDeclaration::Function(entry, _),
+                ExportRoot::Wit { target, result, .. },
+            ) = witness
+            else {
+                continue;
+            };
+            let Some(id) = target.result_function() else {
+                continue;
+            };
+            let mut returned = self.held(self.instances[id].return_loc);
+            if self.index.view(self.instances[id].template).is_async {
+                returned = self.awaited_type(returned);
             }
-            (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
-                let item = self.boundary_type(item, Ty::NUMBER);
+            let contract = (entry.function.result)
+                .and_then(|ty| perry_contract::result_type(entry.resolve, ty));
+            let host = match contract {
+                Some(contract) if returned != Ty::DYNAMIC && !self.is_explicit_result(returned) => {
+                    contract.ok.map_or(Ty::VOID, |ty| {
+                        let value = WitValue {
+                            resolve: entry.resolve,
+                            ty,
+                        }
+                        .canonical();
+                        self.types.wit_type(self.ctx, value, WitView::Reference)
+                    })
+                }
+                _ => *result,
+            };
+            self.plan_gained(id, returned, host);
+            *result = self.outbound(returned, host);
+        }
+    }
+
+    fn is_explicit_result(&self, ty: Ty) -> bool {
+        self.types.alternatives(ty).iter().any(|&arm| {
+            self.types.closed_record(arm).is_some_and(|props| {
+                (self.types.object_slice(props).iter())
+                    .any(|field| self.types.name_str(field.name) == perry_mir::RESULT_TAG)
+            })
+        })
+    }
+
+    fn inbound(&mut self, ty: Ty, host: Ty) -> Ty {
+        let written = self.declared_type(ty);
+        if self.types.is_text_or_bytes(written) {
+            return host;
+        }
+        match self.types.kind(written) {
+            TyKind::Union(_)
+            | TyKind::Layout(Layout::Array(_) | Layout::Record(_) | Layout::Dictionary(_)) => {
+                self.map_pairs(written, host, Self::inbound)
+            }
+            _ => ty,
+        }
+    }
+
+    fn outbound(&mut self, ty: Ty, host: Ty) -> Ty {
+        let (present, absence) = self.types.strip_nullish(ty);
+        let (wanted, admitted) = self.types.strip_nullish(host);
+        if host == Ty::VOID {
+            return ty;
+        }
+        if present == Ty::NEVER || matches!(self.types.kind(wanted), TyKind::WitCarrier(_)) {
+            return host;
+        }
+        let form = self.outbound_present(present, wanted);
+        self.types
+            .with_absences(form, admitted.map(|state| absence.unwrap_or(state)))
+    }
+
+    fn outbound_present(&mut self, ty: Ty, host: Ty) -> Ty {
+        let boxed = self.is_boxed(ty);
+        match (self.types.kind(ty), self.types.kind(host)) {
+            (_, TyKind::Native(Home::Uint8ArrayPrototype))
+                if boxed || self.types.is_text_or_bytes(ty) =>
+            {
+                self.types.host_bytes(self.ctx)
+            }
+            (TyKind::Layout(Layout::Array(item)), TyKind::Native(Home::Uint8ArrayPrototype)) => {
+                let item = self.outbound(item, Ty::NUMBER);
                 self.types.array(item)
             }
-            (_, TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_))
-                if dynamic =>
-            {
-                self.map_children(wit, |solver, part| solver.boundary_type(Ty::DYNAMIC, part))
+            (TyKind::String | TyKind::Literal(_), TyKind::Native(Home::Uint8ArrayPrototype)) => ty,
+            _ if boxed || !self.admits(host, ty) => {
+                self.map_children(host, |solver, part| solver.outbound(Ty::DYNAMIC, part))
             }
-            _ if dynamic => declared,
-            (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
-                if let Some(pairs) = ChildPairs::new(left, right) =>
-            {
-                pairs.map_left(self, inferred, None, |solver, value, target, _| {
-                    solver.boundary_type(value, target)
+            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(ty, |solver, arm| {
+                let choices = solver.types.alternatives(host).iter().copied();
+                let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
+                peer.map_or(arm, |peer| solver.outbound(arm, peer))
+            }),
+            _ => self.map_pairs(host, ty, |solver, host, ty| solver.outbound(ty, host)),
+        }
+    }
+
+    fn admits(&self, host: Ty, ty: Ty) -> bool {
+        let types = &self.types;
+        let (arms, choices) = (types.alternatives(ty), types.alternatives(host));
+        if let ([arm], [choice]) = (arms, choices) {
+            return self.admits_arm(*choice, *arm);
+        }
+        arms.iter().all(|&arm| {
+            choices.iter().any(|&choice| {
+                arm == choice
+                    || types.widened(arm) == choice
+                    || self.names_choice(choice, arm) && self.admits_arm(choice, arm)
+            })
+        })
+    }
+
+    fn names_choice(&self, choice: Ty, ty: Ty) -> bool {
+        let types = &self.types;
+        let (TyKind::Layout(Layout::Record(own)), TyKind::Layout(Layout::Record(wanted))) =
+            (types.kind(ty), types.kind(choice))
+        else {
+            return types.pairs(ty, choice);
+        };
+        types.object_slice(wanted).iter().all(|field| {
+            types.widened(field.ty) == field.ty
+                || (types.object_slice(own).iter())
+                    .any(|own| own.name == field.name && own.ty == field.ty)
+        })
+    }
+
+    fn admits_arm(&self, host: Ty, ty: Ty) -> bool {
+        let types = &self.types;
+        match (types.kind(ty), types.kind(host)) {
+            (TyKind::Layout(Layout::Record(own)), TyKind::Layout(Layout::Record(wanted))) => {
+                let absent = |field: &ObjectProp| {
+                    field.optional || types.may_be_absent(field.ty, Absence::Both)
+                };
+                types.object_slice(wanted).iter().all(|field| {
+                    let own = types
+                        .object_slice(own)
+                        .iter()
+                        .find(|own| own.name == field.name);
+                    own.is_some_and(|own| !own.optional || absent(field))
                 })
             }
-            _ => inferred,
+            (kind, target) => {
+                !kind.lists() || !target.lists() || kind.is_array() == target.is_array()
+            }
         }
+    }
+
+    fn map_pairs(&mut self, ty: Ty, host: Ty, map: fn(&mut Self, Ty, Ty) -> Ty) -> Ty {
+        match (self.types.kind(ty), self.types.kind(host)) {
+            (TyKind::Layout(layout), TyKind::Layout(other))
+                if ChildPairs::new(layout, other).is_some() =>
+            {
+                let optional: Vec<_> = match layout {
+                    Layout::Record(props) => (self.types.object_slice(props).iter())
+                        .map(|field| field.optional)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut optional = optional.into_iter();
+                let mapped = self.declared_slots(ty, layout);
+                let mapped = self.map_slots(mapped, Some(other), |solver, slot, part| {
+                    let optional = optional.next() == Some(true);
+                    let Some(part) = part else {
+                        return slot;
+                    };
+                    if !optional {
+                        return map(solver, slot, part);
+                    }
+                    let (present, absence) = solver.types.strip_nullish(slot);
+                    let wanted = solver.types.strip_nullish(part).0;
+                    let present = map(solver, present, wanted);
+                    solver.types.with_absences(present, absence)
+                });
+                if mapped == layout {
+                    ty
+                } else {
+                    self.types.describe(mapped)
+                }
+            }
+            (TyKind::Union(_), TyKind::Union(_)) => self.map_children(ty, |solver, arm| {
+                let choices = solver.types.alternatives(host).iter().copied();
+                let peer = { choices }.find(|&choice| solver.types.pairs(arm, choice));
+                peer.map_or(arm, |peer| map(solver, arm, peer))
+            }),
+            _ => ty,
+        }
+    }
+
+    fn declared_slots(&mut self, ty: Ty, layout: Layout) -> Layout {
+        let declared = self.types.layout(self.types.annotation(ty));
+        self.map_slots(layout, declared, |solver, slot, declared| match declared {
+            Some(ty) if !solver.types.may_be_absent(ty, Absence::Both) => {
+                solver.types.exclude_absences(slot, Absence::Both)
+            }
+            _ => slot,
+        })
     }
 
     fn exported_class(
@@ -346,7 +360,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(id)
                         if let Some(&(_, class)) = active.iter().find(|(key, _)| *key == id) =>
                     {
-                        self.index.class(class).ty
+                        let instance = self.class_instance(class, &[], None);
+                        self.class_insts[instance].ty
                     }
                     Some(id) if let Some(declaration) = pending.remove(&id) => {
                         let instance = self.exported_class(
@@ -357,10 +372,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             inputs,
                             active,
                         )?;
-                        self.types.class_inst(instance)
+                        self.class_insts[instance].ty
                     }
                     Some(id) if let Some(done) = self.resources.get(&id) => {
-                        self.types.class_inst(*done)
+                        self.class_insts[*done].ty
                     }
                     _ => position.ty,
                 };

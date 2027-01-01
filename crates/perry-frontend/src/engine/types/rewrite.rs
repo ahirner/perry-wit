@@ -1,7 +1,7 @@
-use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{Callee, Layout, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
-pub(in crate::engine) struct ChildPairs<T = TyKind> {
+pub(in crate::engine) struct ChildPairs<T = Layout> {
     left: T,
     right: T,
     next: usize,
@@ -14,18 +14,30 @@ pub(in crate::engine) enum Slot {
     Terminal,
 }
 
+type Components<'a> = (&'a [Ty], &'a [ObjectProp], Option<Ty>);
+
 impl TyKind {
-    pub(super) fn components(self, types: &TypeTable) -> (&[Ty], &[ObjectProp], Option<Ty>) {
+    pub(super) fn components(self, types: &TypeTable) -> Components<'_> {
         match self {
-            Self::Array(ty) | Self::Caught(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
-            Self::Object { props, index } => (&[], types.object_slice(props), index),
-            Self::Signature { params, result, .. } => {
+            Self::Layout(layout) => layout.components(types),
+            Self::Union(id) => (types.ty_slice(id), &[], None),
+            Self::Caught(ty) => (&[], &[], Some(ty)),
+            _ => (&[], &[], None),
+        }
+    }
+}
+
+impl Layout {
+    fn components(self, types: &TypeTable) -> Components<'_> {
+        match self {
+            Self::Array(ty) | Self::Dictionary(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
+            Self::Record(props) => (&[], types.object_slice(props), None),
+            Self::Instance { fields, .. } => (&[], types.object_slice(fields), None),
+            Self::Function(Callee::Declared { params, result, .. }) => {
                 (&[], types.object_slice(params), Some(result))
             }
-            Self::Tuple(id) | Self::Union(id) | Self::Generic { args: id, .. } => {
-                (types.ty_slice(id), &[], None)
-            }
-            _ => (&[], &[], None),
+            Self::Function(_) => (&[], &[], None),
+            Self::Tuple(id) | Self::Collection { slots: id, .. } => (types.ty_slice(id), &[], None),
         }
     }
 
@@ -33,7 +45,8 @@ impl TyKind {
         use Slot::*;
         let (items, props, last) = self.components(types);
         match slot {
-            Property(i, name) if matches!(self, Self::Object { .. }) => {
+            Property(..) if matches!(self, Self::Dictionary(_)) => last,
+            Property(i, name) if !matches!(self, Self::Function(_)) => {
                 Some(props[super::records::field_index(props, i, name)?].ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
@@ -44,15 +57,16 @@ impl TyKind {
 }
 
 impl ChildPairs {
-    pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
-        use crate::engine::types::TyKind::*;
+    pub(in crate::engine) fn new(left: Layout, right: Layout) -> Option<Self> {
+        use Layout::*;
         match (left, right) {
             (Array(_), Array(_))
             | (Promise(..), Promise(..))
-            | (Object { .. }, Object { .. })
+            | (Record(_) | Dictionary(_), Record(_) | Dictionary(_))
             | (Tuple(_), Tuple(_))
-            | (Signature { .. }, Signature { .. }) => {}
-            (Generic { base: a, .. }, Generic { base: b, .. }) if a == b => {}
+            | (Function(Callee::Declared { .. }), Function(Callee::Declared { .. })) => {}
+            (Collection { class: a, .. }, Collection { class: b, .. }) if a == b => {}
+            (Instance { class: a, .. }, Instance { class: b, .. }) if a == b => {}
             _ => return None,
         }
         Some(Self {
@@ -65,7 +79,7 @@ impl ChildPairs {
     pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
         let (items, props, last) = self.left.components(types);
         let (others, params, tail) = self.right.components(types);
-        let n = if matches!(self.left, TyKind::Signature { .. }) {
+        let n = if matches!(self.left, Layout::Function(_)) {
             props.len().min(params.len())
         } else {
             props.len()
@@ -96,27 +110,6 @@ impl ChildPairs {
             right,
             next: 0,
         }
-    }
-
-    /// Rebuild only positions of the left type. Look up both inputs by slot,
-    /// so extra fields and parameters on either side cannot shift later matches.
-    pub(in crate::engine) fn map_left<C: TypeContext>(
-        self,
-        ctx: &mut C,
-        left: Ty,
-        previous: Option<Self>,
-        mut map: impl FnMut(&mut C, Ty, Ty, Option<Ty>) -> Ty,
-    ) -> Ty {
-        let Ok(mapped) = try_map_slots(ctx, left, |ctx, slot, child| {
-            let Some(other) = self.right.at(ctx.types(), slot) else {
-                return Ok(child);
-            };
-            let prior = previous
-                .as_ref()
-                .and_then(|p| p.right.at(ctx.types(), slot));
-            Ok::<_, std::convert::Infallible>(map(ctx, child, other, prior))
-        });
-        mapped
     }
 }
 
@@ -152,60 +145,90 @@ pub(in crate::engine) trait TypeContext {
         ty: Ty,
         mut map: impl FnMut(&mut Self, Ty) -> Result<Ty, E>,
     ) -> Result<Ty, E> {
-        try_map_slots(self, ty, |ctx, _, child| map(ctx, child))
+        Ok(match self.types().form(ty) {
+            TyKind::Union(span) => {
+                let mut members = self.types().ty_slice(span).to_vec();
+                for member in &mut members {
+                    *member = map(self, *member)?;
+                }
+                let types = self.types();
+                if members == types.ty_slice(span) {
+                    ty
+                } else {
+                    types.union(&members)
+                }
+            }
+            TyKind::Layout(layout) => {
+                let mapped = try_map_slots(self, layout, |ctx, _, child| map(ctx, child))?;
+                if mapped == layout {
+                    ty
+                } else {
+                    self.types().describe(mapped)
+                }
+            }
+            _ => ty,
+        })
+    }
+
+    fn map_layout(&mut self, layout: Layout, mut map: impl FnMut(&mut Self, Ty) -> Ty) -> Layout {
+        self.map_slots(layout, None, |ctx, slot, _| map(ctx, slot))
+    }
+
+    fn map_slots(
+        &mut self,
+        layout: Layout,
+        other: Option<Layout>,
+        mut map: impl FnMut(&mut Self, Ty, Option<Ty>) -> Ty,
+    ) -> Layout {
+        let Ok(mapped) = try_map_slots(self, layout, |ctx, slot, child| {
+            let peer = other.and_then(|other| other.at(ctx.types(), slot));
+            Ok::<_, std::convert::Infallible>(map(ctx, child, peer))
+        });
+        mapped
+    }
+
+    fn map_object(&mut self, object: Ty, map: impl FnMut(&mut Self, Ty) -> Ty) -> bool {
+        let Some(layout) = self.types().layout(object) else {
+            return false;
+        };
+        let mapped = self.map_layout(layout, map);
+        if mapped != layout {
+            self.types().store(object, mapped);
+        }
+        mapped != layout
     }
 }
 
-pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
+fn try_map_slots<C: TypeContext + ?Sized, E>(
     ctx: &mut C,
-    ty: Ty,
+    mut layout: Layout,
     mut map: impl FnMut(&mut C, Slot, Ty) -> Result<Ty, E>,
-) -> Result<Ty, E> {
-    let original = ctx.types().kind(ty);
-    let mut kind = original;
-    if let TyKind::Object { props, .. } | TyKind::Signature { params: props, .. } = &mut kind {
+) -> Result<Layout, E> {
+    if let Layout::Record(props)
+    | Layout::Instance { fields: props, .. }
+    | Layout::Function(Callee::Declared { params: props, .. }) = &mut layout
+    {
         let mut fields = ctx.types().object_slice(*props).to_vec();
         for (i, field) in fields.iter_mut().enumerate() {
             field.ty = map(ctx, Slot::Property(i, field.name), field.ty)?;
         }
         *props = ctx.types().intern_properties(&fields);
     }
-    match &mut kind {
-        TyKind::Array(inner)
-        | TyKind::Promise(inner, _)
-        | TyKind::Signature { result: inner, .. } => *inner = map(ctx, Slot::Terminal, *inner)?,
-        TyKind::Object {
-            index: Some(index), ..
-        } => *index = map(ctx, Slot::Terminal, *index)?,
-        TyKind::Tuple(span) | TyKind::Union(span) | TyKind::Generic { args: span, .. } => {
+    match &mut layout {
+        Layout::Array(slot)
+        | Layout::Promise(slot, _)
+        | Layout::Function(Callee::Declared { result: slot, .. })
+        | Layout::Dictionary(slot) => *slot = map(ctx, Slot::Terminal, *slot)?,
+        Layout::Tuple(span) | Layout::Collection { slots: span, .. } => {
             let mut items = ctx.types().ty_slice(*span).to_vec();
             for (i, item) in items.iter_mut().enumerate() {
                 *item = map(ctx, Slot::Item(i), *item)?;
             }
-            let types = ctx.types();
-            if items == types.ty_slice(*span) {
-                return Ok(ty);
-            }
-            if matches!(original, TyKind::Union(_)) {
-                return Ok(types.union(&items));
-            }
-            *span = types.members.intern(items.as_slice());
+            *span = ctx.types().type_list(&items);
         }
         _ => {}
     }
-    Ok(ctx.types().rebuild(ty, original, kind))
-}
-
-impl TypeTable {
-    pub(super) fn rebuild(&mut self, ty: Ty, original: TyKind, kind: TyKind) -> Ty {
-        if original == kind {
-            ty
-        } else if let Some(loc) = self.entries[ty].layout {
-            self.intern(super::TypeKey::Layout(kind, loc))
-        } else {
-            self.intern_kind(kind)
-        }
-    }
+    Ok(layout)
 }
 
 impl TypeContext for TypeTable {
@@ -215,35 +238,26 @@ impl TypeContext for TypeTable {
 }
 
 impl TypeTable {
-    pub(in crate::engine) fn paired_tuples(
-        &self,
-        left: TyKind,
-        right: TyKind,
-    ) -> Option<ChildPairs> {
-        let (TyKind::Tuple(a), TyKind::Tuple(b)) = (left, right) else {
-            return None;
-        };
-        if self.ty_slice(a).len() != self.ty_slice(b).len() {
-            return None;
-        }
-        ChildPairs::new(left, right)
-    }
-
     /// The storage that the explicit annotation `ty` of a local binding names. The solver infers
     /// a bare `any` and the element of a bare `any[]` from what the binding stores; an `any`
     /// anywhere else outside a function type holds any value, as `unknown` does.
     pub(in crate::engine) fn local_annotation(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
-            TyKind::Open | TyKind::Array(Ty::OPEN) => ty,
+            TyKind::Open | TyKind::Layout(Layout::Array(Ty::OPEN)) => ty,
             _ => self.dynamic_any(ty),
         }
     }
 
-    fn dynamic_any(&mut self, ty: Ty) -> Ty {
+    pub(in crate::engine) fn dynamic_any(&mut self, ty: Ty) -> Ty {
         if ty == Ty::OPEN {
             return Ty::DYNAMIC;
         }
-        if !self.is_open(ty) || matches!(self.kind(ty), TyKind::Signature { .. }) {
+        if !self.is_open(ty)
+            || matches!(
+                self.layout(ty),
+                Some(Layout::Function(Callee::Declared { .. }))
+            )
+        {
             return ty;
         }
         self.map_children(ty, Self::dynamic_any)
@@ -258,12 +272,12 @@ fn unmatched_parameters_never_consume_a_result() {
             .iter()
             .map(|&ty| types.property("x", ty, false))
             .collect::<Vec<_>>();
-        TyKind::Signature {
+        Layout::Function(Callee::Declared {
             params: types.intern_properties(&params),
             result,
             is_async: false,
             is_generator: false,
-        }
+        })
     };
     let long = signature(&[Ty::NUMBER, Ty::BOOLEAN], Ty::STRING);
     let short = signature(&[Ty::INT32], Ty::VOID);
@@ -272,42 +286,41 @@ fn unmatched_parameters_never_consume_a_result() {
     assert_eq!(pairs.next_match(&types), Some((Ty::STRING, Ty::VOID)));
     assert_eq!(pairs.next_match(&types), None);
 
-    let declared = types.intern_kind(short);
-    let source = ChildPairs::new(short, long).expect("two signatures");
-    let prior = ChildPairs::new(short, short);
-    let mapped = source.map_left(&mut types, declared, prior, |_, left, right, previous| {
-        assert_eq!(previous, Some(left));
-        right
-    });
-    assert!(
-        types
-            .children(types.kind(mapped))
-            .eq([Ty::NUMBER, Ty::STRING])
-    );
+    let mapped = types.map_slots(short, Some(long), |_, slot, peer| peer.unwrap_or(slot));
+    assert!(types.children(mapped).eq([Ty::NUMBER, Ty::STRING]));
 }
 
 #[test]
-fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
+fn records_join_the_fields_of_one_name() {
     let mut types = TypeTable::new();
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);
-    let extra = types.property("extra", Ty::BOOLEAN, false);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
-    assert!(types.same_shape(left, right, false));
-    assert_eq!(types.join(left, right), left);
+    assert_eq!(types.join(left, right), types.union(&[left, right]));
+    let [one, other] = [left, right].map(|record| {
+        let layout = types.layout(record);
+        types.allocate(layout, Ty::OPEN)
+    });
+    let joined = types.join(one, other);
+    assert_eq!(types.canonical(other), joined);
+    assert_eq!(types.layout(joined), types.layout(left));
     let missing_label = types.property("label", Ty::NULL, true);
     let missing_id = types.property("id", Ty::NULL, false);
     let a = types.object(&[id, missing_label], None);
     let b = types.object(&[label, missing_id], None);
     for (first, second) in [(a, b), (b, a)] {
+        let [first, second] = [first, second].map(|record| {
+            let layout = types.layout(record);
+            types.allocate(layout, Ty::OPEN)
+        });
         let joined = types.join(first, second);
         let props = types.closed_record(joined).unwrap();
         let fields = types.object_slice(props);
         for expected in [label, id] {
             let actual = fields.iter().find(|f| f.name == expected.name).unwrap();
             assert_eq!(actual.optional, expected.optional);
-            let cases = types.alternatives(&actual.ty);
+            let cases = types.alternatives(actual.ty);
             assert!(
                 cases.contains(&expected.ty),
                 "lost present field {expected:?} in {cases:?}"
@@ -315,22 +328,4 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
             assert!(cases.contains(&Ty::NULL), "lost absent field in {cases:?}");
         }
     }
-
-    let more = types.object(&[extra, label, id], None);
-    assert!(!types.same_shape(left, more, true));
-    let mut required = label;
-    required.optional = false;
-    let required = types.object(&[required, id], None);
-    assert!(!types.same_shape(left, required, true));
-
-    let a = types.object(&[id, label], Some(Ty::INT32));
-    let b = types.object(&[extra, id], Some(Ty::DYNAMIC));
-    let mut pairs = ChildPairs::new(types.kind(a), types.kind(b)).expect("two records");
-    assert!(
-        std::iter::from_fn(|| pairs.next_match(&types))
-            .eq([(Ty::NUMBER, Ty::NUMBER), (Ty::INT32, Ty::DYNAMIC)])
-    );
-    let projection = ChildPairs::new(types.kind(a), types.kind(b)).unwrap();
-    let mapped = projection.map_left(&mut types, a, None, |_, _, other, _| other);
-    assert_eq!(mapped, types.object(&[id, label], Some(Ty::DYNAMIC)));
 }

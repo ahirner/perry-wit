@@ -1,8 +1,5 @@
-use crate::{Absence, join::Monotone};
-use std::{
-    collections::{HashMap, HashSet},
-    hash::Hash,
-};
+use crate::{Absence, Absent, join::Monotone};
+use std::{collections::HashSet, hash::Hash};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Carrier<T> {
@@ -10,8 +7,23 @@ pub(crate) struct Carrier<T> {
     pub absent: Option<Absence>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Marker,
+    Payload,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Eq + Copy> Carrier<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(Holder::Marker) => holds(self.absent, value), Some(Holder::Payload) => boxed, None => !boxed && !holds(self.absent, value) }))]
+    pub(crate) fn holder(self, boxed: bool, value: Absent) -> Option<Holder> {
+        match self.absent {
+            Some(states) if states.admits(value) => Some(Holder::Marker),
+            _ if boxed => Some(Holder::Payload),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(requires exact::<T>(), returns admitted(Some(self.present), self.absent, payload)))]
     pub(crate) fn admits_payload(self, payload: Option<Self>) -> bool {
         match payload {
@@ -63,19 +75,4 @@ impl<T: Eq + Copy> Carrier<T> {
         }
         Some(result)
     }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires hash_map_inv(slots), ensures out@ == placements(cases@, slots@, cases.len() as int)))]
-pub(crate) fn payload_layouts<T: Copy, V: Copy>(
-    cases: &[(String, Option<T>)],
-    slots: &HashMap<String, V>,
-) -> Vec<(usize, T, V)> {
-    let mut placed = Vec::new();
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant placed@ == placements(cases@, slots@, it.index@ as int)))]
-    for (i, (tag, payload)) in cases.iter().enumerate() {
-        if let (Some(ty), Some(&slot)) = (payload, slots.get(tag)) {
-            placed.push((i, *ty, slot));
-        }
-    }
-    placed
 }

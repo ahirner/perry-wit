@@ -74,9 +74,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                 continue;
             };
             expect_flag(ctx, name, field)?;
-            let value = self
-                .load_slot_value(ctx, object, field.offset, field.ty)?
-                .scalar()?;
+            let value = self.load_slot_value(ctx, object, field.offset, field.ty)?;
             let one = self.i32_const(ctx, 1);
             let set = self.num(ctx, NumOpcode::I32Eq, vec![value, one]);
             let shift = self.i32_const(ctx, bit as i32);

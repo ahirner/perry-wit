@@ -38,7 +38,7 @@ pub(crate) fn export(
                 .map(|record| state.record_layouts.get(ctx, record))
                 .transpose()?;
             !layout
-                .and_then(|layout| sums::TaggedResult::of(ctx, layout))
+                .and_then(|layout| sums::TaggedRecord::result(ctx, layout))
                 .is_some_and(|result| {
                     perry_mir::RESULT_PAYLOADS
                         .into_iter()
@@ -145,10 +145,11 @@ pub(crate) fn export(
         b.block = normal;
     }
     let payload = if let Some((&ty, &value)) = mir_results.first().zip(values.first()) {
-        if b.state.collectible && repr(ctx, ty)? == Repr::Ref {
-            b.runtime(ctx, Runtime::GcPin, vec![value]);
+        if b.state.collectible && is_traced(ctx, ty)? {
+            let reference = b.traced_reference(ctx, value);
+            b.runtime(ctx, Runtime::GcPin, vec![reference]);
         }
-        Some((ty, Carriers::Scalar(value)))
+        Some((ty, value))
     } else {
         None
     };
@@ -418,7 +419,7 @@ fn async_export(
                     let inner_mir = mir_ty.unwrap_or_else(|| perry_mir::void_type(ctx));
                     let promise_mir: TypeHandle =
                         perry_mir::PromiseType::get(ctx, inner_mir).into();
-                    Some((promise_mir, Carriers::Scalar(promise)))
+                    Some((promise_mir, promise))
                 } else if let Some(mir_ty) = mir_ty {
                     let value =
                         b.load_slot_value(ctx, promise, perry_abi::layout::promise::VALUE, mir_ty)?;
@@ -586,7 +587,7 @@ fn async_export(
                 .lower_return(
                     ctx,
                     ty,
-                    BoundaryValue::Native(promise_mir, Carriers::Scalar(promise)),
+                    BoundaryValue::Native(promise_mir, promise),
                     indirect,
                 )
                 .map_err(|error| {

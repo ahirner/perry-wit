@@ -1,7 +1,8 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
+use crate::engine::solve::SiteResolution;
 use crate::lower::classes::StaticField;
-use perry_mir::join::Monotone;
+use perry_mir::Holder;
 
 mod instances;
 mod members;
@@ -27,6 +28,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         match self.instance_operand(ctx, expr, expected, true)? {
             Some(value) => Ok(value),
+            None if expected.is_some_and(|ty| ty.deref(ctx).is::<NeverType>()) => {
+                Ok(self.never_value(ctx))
+            }
             None => self.absent_literal(ctx, Absent::Undefined, expected),
         }
     }
@@ -43,9 +47,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(value) => self.instance_operand(ctx, value, expected, required)?,
                 None => None,
             };
-            let slot = self.local(ctx, local)?;
-            let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
-            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            let binding = self.local_binding(ctx, local)?;
+            if let Some(guard) = binding.cell.and_then(|cell| cell.guard) {
+                let cell = self.load(ctx, binding.slot)?;
+                self.check_initialized(ctx, guard, cell)?;
+            } else {
+                let ready =
+                    self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, binding.slot), ctx);
+                let missing = self.not(ctx, ready);
+                self.raise_if(
+                    ctx,
+                    missing,
+                    ErrorKind::ReferenceError,
+                    &hir_compat::tdz_message(name),
+                );
+            }
             return Ok(result);
         }
         if hir_compat::redundant_brand(expr) {
@@ -374,10 +390,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, [left, right], [None; 2])?,
-            Expr::IsUndefinedOrBareNan(value) => {
-                let value = self.expression(ctx, value)?;
-                self.absence_match(ctx, value, Absence::Undefined)?
-            }
             Expr::Logical {
                 op, left, right, ..
             } => self.logical(ctx, op, left, right, expected)?,
@@ -389,22 +401,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
             Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
-            Expr::ArrayPush {
-                array_id, value, ..
-            } => {
-                let array = self.load_local(ctx, *array_id)?;
-                let array = self.defined(ctx, array)?;
-                self.append_slot(ctx, array, value)?;
-                self.array_length(ctx, array)
-            }
-            Expr::ArrayPushSpread { array_id, source } => {
-                let array = self.load_local(ctx, *array_id)?;
-                let array = self.defined(ctx, array)?;
-                let elem = self.array_element(ctx, array)?;
-                self.array_argument(ctx, elem, (source, true))?
-                    .append_to(self, ctx, array);
-                self.array_length(ctx, array)
-            }
             expr if let Some((op, args)) = crate::engine::boundary::numeric_call(expr) => {
                 if matches!(args, Arguments::OneSpread(_)) {
                     let packed = self.pack_arguments(ctx, args)?;
@@ -425,18 +421,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::JsonParse(text) => self.parse_json_text(ctx, text, expected)?,
             Expr::JsonParseTyped { text, ty, .. } => {
-                let target = if matches!(ty, HirType::Any | HirType::Unknown) {
-                    expected.unwrap_or_else(|| JsonType::get(ctx).into())
-                } else {
-                    self.shapes
-                        .resolved_binding(
-                            self.shapes
-                                .specialization
-                                .instances
-                                .expressions()
-                                .annotation(expr)?,
-                        )?
-                        .expected_type(ctx)
+                let target = match self.site(expr)?.resolution {
+                    Some(SiteResolution::ResultType(target))
+                        if !matches!(ty, HirType::Any | HirType::Unknown) =>
+                    {
+                        self.shapes.resolved_binding(target)?.expected_type(ctx)
+                    }
+                    _ => expected.unwrap_or_else(|| JsonType::get(ctx).into()),
                 };
                 let parsed = self.parse_json_text(ctx, text, Some(target))?;
                 let decoded = self.fit(ctx, parsed, target)?;
@@ -464,34 +455,35 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, value)?;
                 self.type_of(ctx, value)?
             }
-            Expr::ErrorNew(message) => {
+            Expr::ErrorNew(message, _) => {
                 let message = match message {
                     Some(message) => self.error_message(ctx, message)?,
                     None => self.no_error_message(ctx),
                 };
                 self.emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, message), ctx)
             }
-            Expr::TypeErrorNew(message)
-            | Expr::RangeErrorNew(message)
-            | Expr::ReferenceErrorNew(message)
-            | Expr::SyntaxErrorNew(message) => {
+            Expr::TypeErrorNew(message, _)
+            | Expr::RangeErrorNew(message, _)
+            | Expr::ReferenceErrorNew(message, _)
+            | Expr::SyntaxErrorNew(message, _) => {
                 let kind = match expr {
-                    Expr::TypeErrorNew(_) => ErrorKind::TypeError,
-                    Expr::RangeErrorNew(_) => ErrorKind::RangeError,
-                    Expr::ReferenceErrorNew(_) => ErrorKind::ReferenceError,
+                    Expr::TypeErrorNew(..) => ErrorKind::TypeError,
+                    Expr::RangeErrorNew(..) => ErrorKind::RangeError,
+                    Expr::ReferenceErrorNew(..) => ErrorKind::ReferenceError,
                     _ => ErrorKind::SyntaxError,
                 };
                 let message = self.error_message(ctx, message)?;
                 self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx)
             }
             // Literal causes keep their authored value through the shared cause conversion.
-            Expr::ErrorNewWithCause { message, cause } => {
+            Expr::ErrorNewWithCause { message, cause, .. } => {
                 self.error_with_cause(ctx, ErrorKind::Any, message, cause)?
             }
             Expr::ErrorNewWithOptions {
                 kind: error_kind,
                 message,
                 options,
+                ..
             } => self.error_with_options(ctx, *error_kind, message, options)?,
             Expr::InstanceOf {
                 expr: value,
@@ -512,16 +504,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     "new AbortController takes no arguments"
                 );
                 self.intrinsic(ctx, Intrinsic::AbortControllerNew, vec![])
-            }
-            Expr::New {
-                class_name, args, ..
-            } if matches!(class_name.as_str(), "Headers" | "Response" | "Request")
-                && self.shapes.is_builtin(expr) =>
-            {
-                self.web_new(ctx, class_name, args)?
-            }
-            Expr::NativeMethodCall { args, .. } if hir_compat::is_response_json(expr) => {
-                self.response_json(ctx, args)?
             }
             Expr::NativeMethodCall { args, .. } if hir_compat::is_writable_to_web(expr) => {
                 self.writable_to_web(ctx, args)?
@@ -580,7 +562,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Expr::New { byte_offset, .. }
-                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) =>
+                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance) =>
             {
                 self.class_new(ctx, class, expr)
                     .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?
@@ -656,35 +638,31 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.intern_symbol(ctx, text, false)
     }
 
-    pub(super) fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
-        use pliron::utils::apint::{APInt, bw};
-        let text = text.trim_end_matches('n').replace('_', "");
-        let (radix, digits) =
-            if let Some(n) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-                (16, n)
-            } else if let Some(n) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-                (8, n)
-            } else if let Some(n) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-                (2, n)
-            } else {
-                (10, text.as_str())
-            };
-        let value = match u64::from_str_radix(digits, radix) {
-            Ok(value) => APInt::from_u64(value, bw(64)),
-            Err(_) => {
-                let width = digits
-                    .len()
-                    .checked_mul(4)
-                    .ok_or_else(|| Diagnostic::unsupported("bigint literal too large"))?;
-                APInt::from_str(digits, width, radix as u8)
-                    .map_err(|_| Diagnostic::new(codes::PARSE_ERROR, "invalid bigint literal"))?
-            }
-        };
-        let width = u32::try_from(value.bw())
+    pub(super) fn bigint_literal(&mut self, ctx: &mut Context, digits: &str) -> Result<Value> {
+        if let Ok(value) = digits.parse() {
+            return Ok(self.bigint_constant(ctx, value));
+        }
+        let width = u32::try_from(digits.len() * 4)
             .map_err(|_| Diagnostic::unsupported("bigint literal too large"))?;
+        let value = pliron::utils::apint::APInt::from_str(digits, width as usize, 10)
+            .map_err(|_| Diagnostic::new(codes::PARSE_ERROR, "invalid bigint literal"))?;
+        Ok(self.bigint_magnitude(ctx, width, value))
+    }
+
+    pub(super) fn bigint_constant(&mut self, ctx: &mut Context, value: u64) -> Value {
+        use pliron::utils::apint::{APInt, bw};
+        self.bigint_magnitude(ctx, u64::BITS, APInt::from_u64(value, bw(64)))
+    }
+
+    fn bigint_magnitude(
+        &mut self,
+        ctx: &mut Context,
+        width: u32,
+        value: pliron::utils::apint::APInt,
+    ) -> Value {
         let ty = IntegerType::get(ctx, width, Signedness::Unsigned);
         let magnitude = IntegerAttr::new(ty, value);
-        Ok(self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx))
+        self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx)
     }
 
     /// Without a contextual type, the literal has no present payload.
@@ -694,26 +672,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         marker: Absent,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        if expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
-            let literal = match marker {
-                Absent::Null => Intrinsic::JsonNull,
-                Absent::Undefined | Absent::Omitted => Intrinsic::JsonUndefined,
-            };
-            return Ok(self.intrinsic(ctx, literal, vec![]));
-        }
-        let state = Absence::matching(marker, false);
         let ty = expected.unwrap_or_else(|| {
+            let state = Absence::matching(marker, false);
             perry_mir::OptionalType::get_with(ctx, NeverType::get(ctx).into(), state).into()
         });
-        ensure_diag!(
-            absence(ctx, ty).is_some_and(|states| state.is_subset_of(states)),
-            codes::TYPE_MISMATCH,
-            "{} is not admitted by the declared type",
-            marker.text()
-        );
-        let op = perry_mir::new_absent(ctx, marker, ty);
-        self.append_operation(ctx, op);
-        Ok(op.deref(ctx).get_result(0))
+        match perry_mir::absence_holder(ctx, ty, marker) {
+            Some(Holder::Marker) => {
+                let op = perry_mir::new_absent(ctx, marker, ty);
+                self.append_operation(ctx, op);
+                Ok(op.deref(ctx).get_result(0))
+            }
+            Some(Holder::Payload) => {
+                let literal = match marker {
+                    Absent::Null => Intrinsic::JsonNull,
+                    Absent::Undefined | Absent::Omitted => Intrinsic::JsonUndefined,
+                };
+                let value = self.intrinsic(ctx, literal, vec![]);
+                self.fit(ctx, value, ty)
+            }
+            None => bail_diag!(
+                codes::TYPE_MISMATCH,
+                "{} is not admitted by the declared type",
+                marker.text()
+            ),
+        }
     }
 
     fn assign_binding(
@@ -724,7 +706,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if matches!(
             self.local_storage(id),
-            Some(crate::engine::Storage::ErasedFunction(_))
+            Some(crate::engine::Storage::ErasedFunction { .. })
         ) {
             self.discard_function_operand(ctx, value)?;
             return Ok(None);
@@ -837,11 +819,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn await_(&mut self, ctx: &mut Context, promise: &'s Expr) -> Result<Value> {
         ensure_unsupported!(self.is_async, "await is only valid in async functions");
         let promise = self.expression(ctx, promise)?;
-        let present = present_type(ctx, promise.get_type(ctx));
-        ensure_unsupported!(
-            !present.deref(ctx).is::<JsonType>(),
-            "await does not support dynamic values yet"
-        );
         let promise = self.as_promise_value(ctx, promise)?;
         self.adopt(ctx, promise)
     }

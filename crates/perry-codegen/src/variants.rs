@@ -1,19 +1,26 @@
 //! Compact finite variants: tag string, traced payload owner, and one eight-byte value slot.
 use crate::{
     function::FunctionLowering,
-    repr::{Repr, i32_type, repr, slot_kind},
+    repr::{Repr, i32_type, repr, slot_kind, wasm_type},
     runtime::Runtime,
 };
-use perry_abi::layout::variant;
+use perry_abi::layout::{descriptor, variant};
 use perry_mir::{CompareKind, PlironResultExt as _};
 use perry_wit_diagnostics::{Diagnostic, Result};
-use pliron::{context::Context, r#type::TypeHandle, value::Value};
+use pliron::{builtin::types::FP64Type, context::Context, r#type::TypeHandle, value::Value};
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
 /// A native variant stores an interned case name. A WIT enum accepts any string with that text.
 pub(crate) enum Tag {
     Interned(Value),
     Text(Value),
+}
+
+pub(crate) fn member_head(ctx: &Context, member: TypeHandle) -> Result<u32> {
+    perry_mir::ValueKind::of(ctx, member)
+        .and_then(perry_mir::ValueKind::class)
+        .and_then(descriptor::member_head)
+        .ok_or_else(|| Diagnostic::internal("value union member without a head"))
 }
 
 impl FunctionLowering<'_, '_> {
@@ -41,40 +48,129 @@ impl FunctionLowering<'_, '_> {
         tag
     }
 
+    fn union_head(&mut self, ctx: &mut Context, union: Value) -> Value {
+        let bits = self.slot_bits(ctx, union);
+        let shift = self.i64_const(ctx, 32);
+        let high = self.num(ctx, NumOpcode::I64ShrU, vec![bits, shift]);
+        self.num(ctx, NumOpcode::I32WrapI64, vec![high])
+    }
+
+    fn holds_member(&mut self, ctx: &mut Context, head: Value, member: u32) -> Value {
+        if member == descriptor::NUMBER_HEAD {
+            let first = self.i32_const(ctx, descriptor::FIRST_HEAD as i32);
+            let offset = self.num(ctx, NumOpcode::I32Sub, vec![head, first]);
+            let heads = self.i32_const(ctx, descriptor::HEADS as i32);
+            self.num(ctx, NumOpcode::I32GeU, vec![offset, heads])
+        } else {
+            let member = self.i32_const(ctx, member as i32);
+            self.num(ctx, NumOpcode::I32Eq, vec![head, member])
+        }
+    }
+
+    pub(super) fn union_new(
+        &mut self,
+        ctx: &mut Context,
+        member: TypeHandle,
+        value: Value,
+    ) -> Result<Value> {
+        let head = member_head(ctx, member)?;
+        if head == descriptor::NUMBER_HEAD {
+            return Ok(value);
+        }
+        let payload = self.slot_bits(ctx, value);
+        let head = self.i64_const(ctx, descriptor::boxed_word(head, 0));
+        let word = self.num(ctx, NumOpcode::I64Or, vec![payload, head]);
+        Ok(self.repack_bits(ctx, word, FP64Type::get(ctx).into()))
+    }
+
+    pub(super) fn union_type_name(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+        union: Value,
+    ) -> Result<Value> {
+        let head = self.union_head(ctx, union);
+        let mut name = self.i32_const(ctx, 0);
+        for (tag, member) in perry_mir::variant_cases(ctx, ty).to_diag(ctx)? {
+            let member =
+                member.ok_or_else(|| Diagnostic::internal("union member without a type"))?;
+            let text = self.state.data.string(&tag);
+            let text = self.i32_const(ctx, text as i32);
+            let member = member_head(ctx, member)?;
+            let holds = self.holds_member(ctx, head, member);
+            name = self.select(ctx, holds, text, name);
+        }
+        Ok(name)
+    }
+
+    pub(super) fn union_member(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+        union: Value,
+        result: TypeHandle,
+    ) -> Result<Value> {
+        let head = self.union_head(ctx, union);
+        let mut admitted = self.i32_const(ctx, 0);
+        let mut present = admitted;
+        for (tag, carries) in perry_mir::projected_cases(ctx, ty, result).to_diag(ctx)? {
+            let member = perry_mir::VariantType::of(ctx, ty)
+                .to_diag(ctx)?
+                .case(&tag)
+                .flatten()
+                .ok_or_else(|| Diagnostic::internal("union member without a type"))?;
+            let member = member_head(ctx, member)?;
+            let holds = self.holds_member(ctx, head, member);
+            admitted = self.num(ctx, NumOpcode::I32Or, vec![admitted, holds]);
+            if carries {
+                present = self.num(ctx, NumOpcode::I32Or, vec![present, holds]);
+            }
+        }
+        let invalid = self.num(ctx, NumOpcode::I32Eqz, vec![admitted]);
+        self.throw_if(ctx, invalid, perry_mir::ErrorKind::TypeError);
+        let value = self.repack_bits(ctx, union, wasm_type(ctx, result)?);
+        if perry_mir::admits_undefined(ctx, result) {
+            let undefined = self.undefined(ctx, result)?;
+            Ok(self.select(ctx, present, value, undefined))
+        } else {
+            Ok(value)
+        }
+    }
+
     pub(super) fn value_union_equal(
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
-        a: Value,
-        b: Value,
+        unions: [Value; 2],
     ) -> Result<Value> {
-        let result_type = i32_type(ctx);
-        let done = self.new_block(ctx, vec![result_type]);
-        let tag_a = self.load(ctx, MemKind::I32, a, variant::TAG);
-        let tag_b = self.load(ctx, MemKind::I32, b, variant::TAG);
-        let same_tag = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag_b]);
-        let no = self.i32_const(ctx, 0);
-        self.br_unless(ctx, same_tag, (done, vec![no]));
-        let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
-        for (index, (tag, payload)) in cases.iter().enumerate() {
-            let payload =
-                payload.ok_or_else(|| Diagnostic::internal("value union without a payload"))?;
-            let next = (index + 1 < cases.len()).then(|| {
-                let tag = self.state.data.string(tag);
-                let tag = self.i32_const(ctx, tag as i32);
-                let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag]);
-                self.enter_if(ctx, matches)
-            });
-            let kind = slot_kind(ctx, payload)?;
-            let values = [a, b].map(|v| self.load(ctx, kind, v, variant::VALUE));
-            let equal = self.compare_payload(ctx, payload, CompareKind::Eq, values, None)?;
-            self.br(ctx, done, vec![equal]);
-            if let Some(next) = next {
+        let i32 = i32_type(ctx);
+        let done = self.new_block(ctx, vec![i32]);
+        let heads = unions.map(|union| self.union_head(ctx, union));
+        let words = unions.map(|union| self.slot_bits(ctx, union));
+        let mut identical = self.num(ctx, NumOpcode::I64Eq, words.to_vec());
+        for (_, member) in perry_mir::variant_cases(ctx, ty).to_diag(ctx)? {
+            let member =
+                member.ok_or_else(|| Diagnostic::internal("union member without a type"))?;
+            let head = member_head(ctx, member)?;
+            if head == descriptor::NUMBER_HEAD {
+                let boxed = self.holds_member(ctx, heads[0], head);
+                let boxed = self.num(ctx, NumOpcode::I32Eqz, vec![boxed]);
+                let same = self.num(ctx, NumOpcode::I32And, vec![identical, boxed]);
+                let numeric = self.num(ctx, NumOpcode::F64Eq, unions.to_vec());
+                identical = self.num(ctx, NumOpcode::I32Or, vec![same, numeric]);
+            } else if member.deref(ctx).is::<perry_mir::StringType>()
+                || member.deref(ctx).is::<perry_mir::BigIntType>()
+            {
+                let [left, right] = heads.map(|value| self.holds_member(ctx, value, head));
+                let both = self.num(ctx, NumOpcode::I32And, vec![left, right]);
+                let next = self.enter_if(ctx, both);
+                let values = unions.map(|union| self.traced_reference(ctx, union));
+                let equal = self.compare_payload(ctx, member, CompareKind::Eq, values, None)?;
+                self.br(ctx, done, vec![equal]);
                 self.block = next;
             }
         }
-        self.block = done;
-        Ok(done.deref(ctx).get_argument(0))
+        Ok(self.join_value(ctx, done, identical))
     }
 
     pub(super) fn variant_new(

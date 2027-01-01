@@ -27,7 +27,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     }
 
     pub(super) fn prepare_helper(&mut self, id: HelperId) -> Result<()> {
-        let fid = crate::engine::fresh_func_id(&mut self.last_func_id)?;
+        let fid = self.function_ids.assign(None)?;
         self.plans.targets.helpers.insert(id, fid);
         let helpers = &self.solved.helpers;
         let function = |label: &str, params, result, is_async, body| NativeFunction {

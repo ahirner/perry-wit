@@ -14,14 +14,13 @@ pub(super) enum ResultDomain {
 pub(super) enum ArgumentDomain {
     Original,
     Integer(Integer),
-    Numeric,
 }
 
 impl ArgumentDomain {
     pub(super) fn integer(self) -> Option<Integer> {
         match self {
             Self::Integer(integer) => Some(integer),
-            Self::Original | Self::Numeric => None,
+            Self::Original => None,
         }
     }
 }
@@ -45,6 +44,7 @@ impl ResultDomain {
         self,
         mut value: ValueFacts,
         declared: Option<Integer>,
+        kind: Argument,
         external: bool,
     ) -> (ValueFacts, Demand) {
         let demand = match (self, declared) {
@@ -52,20 +52,24 @@ impl ResultDomain {
                 value.domain = Fact::Original;
                 Demand::Observed(None)
             }
-            (_, Some(width)) => {
+            (_, Some(width)) if kind != Argument::BigInt => {
                 value.range = value.domain.cast_range(value.range, width);
                 value.domain = Fact::Integer(width);
                 Demand::Truncated(Width::Fixed(width))
             }
-            (Self::Integer(width), None) => {
+            (Self::Integer(width), _) => {
                 if value.domain == Fact::Literal {
-                    let declared = ValueFacts::numeric(Fact::Integer(width), Range::Bottom);
-                    value.domain = value.joined_domain(declared);
+                    let required = ValueFacts::numeric(Fact::Integer(width), Range::Bottom);
+                    value.domain = value.joined_domain(required);
                 }
-                Demand::Truncated(Width::Fixed(width))
+                if declared.is_some() {
+                    Demand::Observed(Some(Width::Fixed(width)))
+                } else {
+                    Demand::Truncated(Width::Fixed(width))
+                }
             }
-            (Self::Inferred, None) if external => Demand::Observed(None),
-            (Self::Inferred, None) => Demand::None,
+            (Self::Inferred, _) if external => Demand::Observed(None),
+            (Self::Inferred, _) => Demand::None,
         };
         (value, demand)
     }
@@ -106,17 +110,14 @@ impl Contract<'_> {
             return ArgumentDomain::Integer(width);
         }
         let facts = state.facts();
-        if !self.asynchronous && kind != Promise && facts.domain.needs_numeric(kind != Optional) {
-            return ArgumentDomain::Numeric;
-        }
-        let base = match kind {
-            Promise | Optional => return ArgumentDomain::Original,
-            BigInt => Integer::I64,
-            Number => Integer::I32,
-        };
-        match (facts.domain, facts.range) {
-            (Fact::Literal, Range::Bounds(interval)) => {
-                interval.include(state.demand().register().unwrap_or(base))
+        let demanded = state.demand().register();
+        match (facts.domain, facts.range, kind) {
+            (_, _, Promise | Optional) => None,
+            (Fact::Literal, Range::Bounds(held), BigInt) => {
+                held.register(demanded.unwrap_or(Integer::I64))
+            }
+            (Fact::Literal, Range::Bounds(held), Number) => {
+                held.include(demanded.unwrap_or(Integer::I32))
             }
             _ => facts.domain.integer(),
         }

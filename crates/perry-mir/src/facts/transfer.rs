@@ -1,14 +1,13 @@
 use super::{
-    Constraint, Demand, Fact, Integer, Interval, MirInteger, Outcomes, Presence, Range,
-    Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
-    comparison_domain, declared, guards::orders, integral,
+    Argument, ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger,
+    ObservedBits, Operand, Operator, Outcomes, Precision, Presence, Range, Representation, Solver,
+    ValueFacts, Width, Work, arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
     control::CondBrOp,
     intrinsics::{BuiltinContract, Intrinsic},
     join::Monotone,
-    scalar::NumericCastOp,
     semantics::{OperationKind, Projection},
     types::PromiseType,
 };
@@ -20,57 +19,6 @@ use pliron::{
     r#type::Typed,
     value::Value,
 };
-
-/// Arithmetic may wrap only when every consumer explicitly truncates its result.
-fn wrapping_domain(ctx: &Context, result: Value) -> Option<Integer> {
-    let mut domain: Option<Integer> = None;
-    for usage in result.uses(ctx).iter() {
-        let user = usage.user_op();
-        Operation::get_op::<NumericCastOp>(user, ctx)?;
-        let integer = Integer::from_type(ctx, user.deref(ctx).get_result(0).get_type(ctx))?;
-        domain = domain.join(Some(integer));
-    }
-    domain
-}
-
-/// Constant operands can use scalar arithmetic when both inputs and the result fit.
-fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -> Option<Integer> {
-    let [Some(a), Some(b)] =
-        inputs.map(|value| integral(ctx, value.defining_op()?).map(Integral::interval))
-    else {
-        return None;
-    };
-    let range = match kind {
-        BinaryKind::Div | BinaryKind::Rem => {
-            let value = if kind == BinaryKind::Div {
-                a.lower.checked_div(b.lower)?
-            } else {
-                a.lower.checked_rem(b.lower)?
-            };
-            Interval::point(value)
-        }
-        _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b), None) {
-            Range::Bounds(range) => range,
-            _ => return None,
-        },
-    };
-    [Integer::I64, Integer::U64]
-        .into_iter()
-        .find(|&domain| a.join(b).join(range).is_subset_of(domain.limits()))
-}
-
-fn magnitude(i: Interval) -> Option<Interval> {
-    let a = i.lower.checked_abs()?;
-    let b = i.upper.checked_abs()?;
-    Some(Interval {
-        lower: if i.lower <= 0 && i.upper >= 0 {
-            0
-        } else {
-            a.min(b)
-        },
-        upper: a.max(b),
-    })
-}
 
 impl Solver {
     fn fail(&mut self, ctx: &Context, id: usize, op: Ptr<Operation>, escapes: bool) {
@@ -122,11 +70,12 @@ impl Solver {
         let body = self.analysis.body(child);
         let parameter = body.parameters[position];
         let fixed = declared(body.declared_args(), position);
-        self.update(
-            child,
-            parameter,
-            self.analysis.states[id].value(input).parameter(),
-        );
+        let mut supplied = self.analysis.states[id].value(input);
+        if let ArgumentDomain::Integer(integer) = self.analysis.keys[child].signature.args[position]
+        {
+            supplied.range = supplied.domain.cast_range(supplied.range, integer);
+        }
+        self.update(child, parameter, supplied.parameter());
         if has_aggregate {
             self.heap_alias(
                 ctx,
@@ -150,7 +99,12 @@ impl Solver {
     pub(super) fn update(&mut self, id: usize, value: Value, incoming: ValueFacts) {
         let entry = self.analysis.states[id].values.entry(value).or_default();
         let before = *entry;
-        let (changed, widened) = entry.update(incoming, self.analysis.keys[id].specialize);
+        let representation = if value.defining_op().is_some() {
+            Representation::Computed
+        } else {
+            Representation::Merged
+        };
+        let (changed, widened) = entry.update(incoming, representation);
         self.analysis.range_widenings += usize::from(widened);
         if changed {
             let after = *entry;
@@ -198,65 +152,6 @@ impl Solver {
         );
     }
 
-    fn guarded_arithmetic_ranges(
-        &self,
-        ctx: &Context,
-        id: usize,
-        op: Ptr<Operation>,
-        inputs: [Value; 2],
-    ) -> [Range; 2] {
-        let mut ranges = inputs.map(|input| self.analysis.states[id].range(input));
-        let Some(origin) = op.deref(ctx).get_parent_block() else {
-            return ranges;
-        };
-        let mut block = origin;
-        let order = loop {
-            if block.num_preds(ctx) != 1 {
-                return ranges;
-            }
-            let predecessor = block.get_pred(ctx, 0);
-            let Some(terminator) = predecessor.deref(ctx).get_terminator(ctx) else {
-                return ranges;
-            };
-            let operation = terminator.deref(ctx);
-            if let Some(branch) = Operation::get_op::<CondBrOp>(terminator, ctx) {
-                let Some(order) = orders(ctx, &branch)
-                    .into_iter()
-                    .flatten()
-                    .find(|order| order.target == block)
-                else {
-                    return ranges;
-                };
-                break order;
-            }
-            if operation.get_num_successors() != 1 || predecessor == origin {
-                return ranges;
-            }
-            block = predecessor;
-        };
-        for (input, range) in inputs.into_iter().zip(&mut ranges) {
-            if !matches!(range, Range::Bounds(_)) {
-                continue;
-            }
-            let bound = if input == order.smaller {
-                order.larger
-            } else if input == order.larger {
-                order.smaller
-            } else {
-                continue;
-            };
-            let Some(bound) = bound
-                .defining_op()
-                .and_then(|op| integral(ctx, op))
-                .map(Integral::interval)
-            else {
-                continue;
-            };
-            *range = order.constrain(input, *range, bound);
-        }
-        ranges
-    }
-
     /// Compute the fact and range of integer arithmetic `result` of `inputs`, whose operand
     /// `ranges` combine according to `kind`. A literal remains non-negative while its range stays non-negative.
     fn arithmetic_result(
@@ -270,33 +165,34 @@ impl Solver {
     ) -> ValueFacts {
         let mut fact = self.arithmetic(ctx, id, inputs.iter().copied(), result);
         let [lhs, rhs] = ranges;
-        let exact = arithmetic_range(kind, lhs, rhs, None);
+        let precision = precision(ctx, result);
+        let range = arithmetic_range(kind, lhs, rhs, precision);
+        if fact == Fact::Literal
+            && precision == Precision::Double
+            && kind.operator().may_return_negative_zero(lhs, rhs)
+        {
+            self.require(id, result, Demand::Original);
+            fact = Fact::Original;
+        }
         if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
             && let Some(integer) = fact.integer()
-            && matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
         {
-            let may_produce_negative_zero = kind == BinaryKind::Mul
-                && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
-                    if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
-                        || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
-            let state = &self.analysis.states[id];
-            let settled = |domain| {
-                domain == integer
-                    || state.fact(result) == Fact::Integer(domain)
-                    || !inputs.iter().any(|&input| state.value(input).expanded)
+            let observed = match self.analysis.states[id].usage(result) {
+                Demand::Observed(_) => ObservedBits::All,
+                Demand::Truncated(_) => ObservedBits::Low,
+                Demand::None | Demand::Original => {
+                    return ValueFacts::numeric(Fact::Literal, range);
+                }
             };
-            let register = exact
-                .interval()
-                .filter(|_| !may_produce_negative_zero)
-                .and_then(|range| range.include(integer))
-                .filter(|&domain| settled(domain));
+            let register = kind
+                .operator()
+                .register(lhs, rhs, integer, precision, observed);
             fact = register.map_or(Fact::Original, Fact::Integer);
             if register.is_none() {
                 self.require(id, result, Demand::Original);
             }
         }
-        let range = arithmetic_range(kind, lhs, rhs, fact.integer());
-        ValueFacts::numeric(fact, range)
+        ValueFacts::numeric(fact, range.clamp(fact.integer()))
     }
 
     /// Compute the fact and range of the result of `op` for a service with a numeric `contract`.
@@ -306,7 +202,6 @@ impl Solver {
         ctx: &Context,
         id: usize,
         op: Ptr<Operation>,
-        intrinsic: Intrinsic,
         contract: BuiltinContract,
     ) -> Option<(Fact, Range)> {
         let operation = op.deref(ctx);
@@ -314,104 +209,109 @@ impl Solver {
         let inputs = operation.operands();
         let range = |solver: &Self, input: Value| solver.analysis.states[id].range(input);
         Some(match contract {
-            BuiltinContract::Round => {
+            BuiltinContract::IntegerIdentity => {
                 let input = operation.get_operand(0);
-                let state = &self.analysis.states[id];
-                let fact = match (state.fact(input), state.width(result)) {
-                    (Fact::Integer(integer), _) | (_, Some(integer)) => Fact::Integer(integer),
-                    (Fact::Numeric, None) if self.analysis.keys[id].specialize => Fact::Numeric,
-                    _ => Fact::Original,
-                };
-                let range = match range(self, input) {
-                    Range::Unknown => Range::of(fact.integer()),
-                    known => known,
-                };
-                (fact, range)
+                let required = self.analysis.states[id].usage(result).requirement();
+                self.require(id, input, Demand::Observed(required));
+                let value = self.analysis.states[id].value(input);
+                let rounds = [input, result].map(|value| precision(ctx, value))
+                    == [Precision::Exact, Precision::Double];
+                if !rounds || value.range.fits_exact_number() {
+                    (value.domain, value.range)
+                } else {
+                    (Fact::Original, Range::Unknown)
+                }
             }
             BuiltinContract::Abs | BuiltinContract::Min | BuiltinContract::Max => {
                 let required = self.analysis.states[id].usage(result).requirement();
                 for input in inputs.clone() {
                     self.require(id, input, Demand::Observed(required));
                 }
+                let zero = Range::Bounds(Interval::point(0));
+                let first = range(self, operation.get_operand(0));
+                let range = if contract == BuiltinContract::Abs {
+                    let negated = zero.combine(Operator::Sub, first, Precision::Exact);
+                    first.extreme(negated, true).extreme(zero, true)
+                } else {
+                    let second = range(self, operation.get_operand(1));
+                    first.extreme(second, contract == BuiltinContract::Max)
+                };
                 let mut fact = self.arithmetic(ctx, id, inputs.clone(), result);
-                if matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
-                    && fact.integer().is_some_and(|integer| integer.bits() <= 32)
+                if !result.get_type(ctx).deref(ctx).is::<IntegerType>()
+                    && let Some(integer) = fact.integer()
                 {
-                    fact = Fact::Original;
+                    let held = inputs.fold(range, |held, input| {
+                        held.join(self.analysis.states[id].range(input))
+                    });
+                    fact = held.register(integer).map_or(Fact::Original, Fact::Integer);
                 }
-                let choose = |a: i128, b: i128| {
-                    if contract == BuiltinContract::Max {
-                        a.max(b)
-                    } else {
-                        a.min(b)
-                    }
-                };
-                let range = inputs
-                    .map(|input| range(self, input))
-                    .reduce(|a, b| match (a, b) {
-                        (Range::Bottom, _) | (_, Range::Bottom) => Range::Bottom,
-                        (Range::Bounds(a), Range::Bounds(b)) => Range::Bounds(Interval {
-                            lower: choose(a.lower, b.lower),
-                            upper: choose(a.upper, b.upper),
-                        }),
-                        _ => Range::Unknown,
-                    })
-                    .unwrap_or(Range::Unknown);
-                let range = match range {
-                    Range::Bounds(i) if contract == BuiltinContract::Abs => {
-                        magnitude(i).map_or(Range::Unknown, Range::Bounds)
-                    }
-                    r => r,
-                };
                 (fact, range.clamp(fact.integer()))
             }
-            BuiltinContract::UnsignedCount
-            | BuiltinContract::ByteValue
-            | BuiltinContract::Signed32 => {
-                if intrinsic.int32_operands() {
-                    // Only the low 32 bits of each operand reach the result.
-                    for input in inputs {
-                        let unsigned = self.analysis.states[id]
-                            .fact(input)
-                            .integer()
-                            .is_some_and(|integer| !integer.signed());
-                        let required = if unsigned { Integer::U32 } else { Integer::I32 };
-                        self.require(id, input, Demand::Truncated(Width::Fixed(required)));
-                    }
-                }
-                let integer = match contract {
-                    BuiltinContract::ByteValue => Integer::U8,
-                    BuiltinContract::Signed32 => Integer::I32,
-                    _ => Integer::U32,
-                };
-                (Fact::Integer(integer), Range::of(Some(integer)))
+            BuiltinContract::ByteLength => (
+                Fact::Integer(Integer::U32),
+                Range::Bounds(crate::byte_lengths()),
+            ),
+            BuiltinContract::ByteValue => {
+                (Fact::Integer(Integer::U8), Range::of(Some(Integer::U8)))
             }
             BuiltinContract::Predicate => return None,
-            BuiltinContract::NumberOnly => {
-                let numeric = if self.analysis.keys[id].specialize {
-                    Fact::Numeric
-                } else {
-                    Fact::Original
-                };
-                if intrinsic != Intrinsic::ParseInt {
-                    (Fact::Original, Range::Unknown)
-                } else if let Some(parsed) = super::domains::const_parsed_int(ctx, op) {
-                    match parsed.integer() {
-                        Some(value) => {
-                            let fact = if value as f64 as i128 == value {
-                                Fact::Literal
-                            } else {
-                                numeric
-                            };
-                            (fact, Range::Bounds(Interval::point(value)))
-                        }
-                        None => (Fact::Original, Range::Unknown),
-                    }
-                } else {
-                    (numeric, Range::Unknown)
+            BuiltinContract::NumberOnly => match integral(ctx, op) {
+                Some(Integral::Literal(value)) => {
+                    (Fact::Literal, Range::Bounds(Interval::point(value)))
                 }
-            }
+                _ => (Fact::Original, Range::Unknown),
+            },
         })
+    }
+
+    fn require_bits(&mut self, id: usize, operator: Operator, inputs: [Value; 2], usage: Demand) {
+        let observed = match usage {
+            Demand::None => return,
+            Demand::Truncated(_) => usage.register(),
+            Demand::Observed(_) | Demand::Original => None,
+        };
+        let [lhs, rhs] = inputs;
+        let ranges = inputs.map(|input| self.analysis.states[id].range(input));
+        let [left, right] = ranges;
+        if ranges.contains(&Range::Bottom) {
+            return;
+        }
+        let operands = [
+            (lhs, Operand::Left, left, right),
+            (rhs, Operand::Right, right, left),
+        ];
+        for (input, operand, range, other) in operands {
+            let demand = match operator.read_bits(operand, other, observed) {
+                Some(bits) => Demand::Truncated(Width::Fixed(bits)),
+                None => {
+                    let register = range
+                        .interval()
+                        .and_then(|held| held.register(Integer::I64));
+                    let register = register.unwrap_or(Integer::I64);
+                    Demand::Observed(Some(Width::Fixed(register)))
+                }
+            };
+            self.require(id, input, demand);
+        }
+    }
+
+    fn word_result(
+        &mut self,
+        id: usize,
+        inputs: impl Iterator<Item = Value>,
+        operator: Operator,
+        word: Integer,
+    ) -> ValueFacts {
+        let mut ranges = [Range::point(-1); 2];
+        for (input, range) in inputs.zip(&mut ranges) {
+            let state = &self.analysis.states[id];
+            *range = state.range(input);
+            let unsigned = matches!(state.fact(input).integer(), Some(i) if !i.signed());
+            let required = if unsigned { Integer::U32 } else { Integer::I32 };
+            self.require(id, input, Demand::Truncated(Width::Fixed(required)));
+        }
+        let [lhs, rhs] = ranges;
+        ValueFacts::numeric(Fact::Integer(word), lhs.combine_words(operator, rhs, word))
     }
 
     fn flow(&mut self, id: usize, result: Value, input: Value) {
@@ -436,9 +336,6 @@ impl Solver {
                     let (a, b) = (state.fact(from), state.fact(to));
                     if a == Fact::Original
                         || b == Fact::Original
-                        || (a != Fact::Bottom
-                            && b != Fact::Bottom
-                            && (a == Fact::Numeric) != (b == Fact::Numeric))
                         || a.integer().zip(b.integer()).is_some_and(|(x, y)| x != y)
                     {
                         self.require(id, to, Demand::Original);
@@ -542,10 +439,12 @@ impl Solver {
                 | OperationKind::PromiseValue
         ) && kind.integer_arithmetic().is_none()
             && kind.promise_payload().is_none()
-            && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.int32_operands())
+            && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.word_operator().is_some())
         {
-            for input in operation.operands() {
-                self.require(id, input, Demand::Observed(None));
+            for (position, input) in operation.operands().enumerate() {
+                let indexes = kind.element_index() == Some(position);
+                let width = indexes.then_some(Width::Fixed(Integer::I32));
+                self.require(id, input, Demand::Observed(width));
             }
         }
         if kind == OperationKind::Return {
@@ -553,24 +452,20 @@ impl Solver {
             for (position, value) in operation.operands().enumerate() {
                 let key = &self.analysis.keys[id];
                 let body = &self.analysis.bodies[key.body];
-                let declared = declared(body.declared_results(), position).filter(|_| {
-                    !value
-                        .get_type(ctx)
-                        .deref(ctx)
-                        .is::<crate::types::BigIntType>()
-                });
+                let declared = declared(body.declared_results(), position);
                 let required = key.signature.results[position];
                 let (incoming, demand) = required.return_value(
                     self.analysis.states[id].value(value),
                     declared,
+                    Argument::of(ctx, value),
                     body.external,
                 );
                 self.require(id, value, demand);
-                let specialize =
-                    self.analysis.keys[id].specialize && required != ResultDomain::Original;
-                let (updated, widened) = self.analysis.states[id].results[position]
-                    .facts
-                    .join(incoming, Representation::Value { specialize });
+                let result = &mut self.analysis.states[id].results[position];
+                let (updated, widened) =
+                    result
+                        .facts
+                        .merge(incoming, result.demand, Representation::Merged);
                 changed |= updated;
                 self.analysis.range_widenings += usize::from(widened);
             }
@@ -660,76 +555,48 @@ impl Solver {
             return facts;
         }
         if kind == OperationKind::Project(Projection::ToNumber) {
-            // An absent operand can yield NaN even when every present value is an integer.
             let input = operation.get_operand(0);
             let value = self.analysis.states[id].value(input);
+            if value.presence.absent.is_none() {
+                return ValueFacts::numeric(value.domain, value.range);
+            }
+            // An absent operand can yield NaN even when every present value is an integer.
             let domain = value.joined_domain(ValueFacts::numeric(Fact::Original, Range::Unknown));
             return ValueFacts::numeric(domain, Range::Unknown);
         }
         if let Some((kind, bigint)) = kind.integer_arithmetic() {
             let (lhs, rhs) = (operation.get_operand(0), operation.get_operand(1));
+            let usage = self.analysis.states[id].usage(result);
             if bigint {
-                // A WIT input bounds its value, not the result of arbitrary-precision arithmetic.
-                let domain = self.analysis.keys[id]
-                    .specialize
-                    .then(|| {
-                        constant_bigint_domain(ctx, kind, [lhs, rhs]).or_else(|| {
-                            kind.is_ring_operation()
-                                .then(|| wrapping_domain(ctx, result))
-                                .flatten()
-                        })
+                self.require_bits(id, kind.operator(), [lhs, rhs], usage);
+            } else {
+                let remainder = kind == BinaryKind::Rem;
+                let width = usage.requirement();
+                let width = width.or(remainder.then_some(Width::Fixed(Integer::I32)));
+                for input in [lhs, rhs] {
+                    self.require(id, input, Demand::Observed(width));
+                }
+            }
+            let state = &self.analysis.states[id];
+            let orders = self.analysis.body(id).dominating_orders.get(&op);
+            let ranges = [lhs, rhs].map(|input| {
+                orders
+                    .into_iter()
+                    .flatten()
+                    .fold(state.range(input), |range, order| {
+                        order.constrain(input, range, |bound| state.range(bound))
                     })
-                    .flatten();
-                return ValueFacts::numeric(
-                    domain.map_or(Fact::Original, Fact::Integer),
-                    Range::of(domain),
-                );
-            }
-            let width = self.analysis.states[id].usage(result).requirement();
-            for input in [lhs, rhs] {
-                self.require(id, input, Demand::Observed(width));
-            }
-            let ranges = self.guarded_arithmetic_ranges(ctx, id, op, [lhs, rhs]);
+            });
             return self.arithmetic_result(ctx, id, kind, &[lhs, rhs], ranges, result);
         }
-        if matches!(
-            kind,
-            OperationKind::Binary {
-                op: BinaryKind::Rem,
-                ..
-            }
-        ) {
-            let lhs = operation.get_operand(0);
-            let rhs = operation.get_operand(1);
-            let fact = if self.analysis.keys[id].specialize
-                && (self.analysis.states[id].fact(lhs).needs_lossless_64()
-                    || self.analysis.states[id].fact(rhs).needs_lossless_64())
-            {
-                Fact::Numeric
-            } else {
-                Fact::Original
-            };
-            let range = arithmetic_range(
-                BinaryKind::Rem,
-                self.analysis.states[id].range(lhs),
-                self.analysis.states[id].range(rhs),
-                None,
-            );
-            return ValueFacts::numeric(fact, range);
-        }
-        if kind == OperationKind::Intrinsic(Intrinsic::BigIntNegate) {
-            let domain = self.analysis.keys[id]
-                .specialize
-                .then(|| wrapping_domain(ctx, result))
-                .flatten();
-            return ValueFacts::numeric(
-                domain.map_or(Fact::Original, Fact::Integer),
-                Range::of(domain),
-            );
+        if let OperationKind::Intrinsic(intrinsic) = kind
+            && let Some((operator, word)) = intrinsic.word_operator()
+        {
+            return self.word_result(id, operation.operands(), operator, word);
         }
         if let OperationKind::Intrinsic(intrinsic) = kind
             && let Some(contract) = intrinsic.policy().numeric
-            && let Some((fact, range)) = self.contract_result(ctx, id, op, intrinsic, contract)
+            && let Some((fact, range)) = self.contract_result(ctx, id, op, contract)
         {
             let mut facts = ValueFacts::numeric(fact, range);
             facts.outcome = Outcomes::unknown(ctx, result.get_type(ctx));
@@ -743,20 +610,23 @@ impl Solver {
                 let range = input.domain.cast_range(input.range, integer);
                 return ValueFacts::numeric(Fact::Integer(integer), range);
             }
-            if let Some(integer) = Integer::from_type(ctx, operand.get_type(ctx)) {
-                return ValueFacts::numeric(
-                    Fact::Integer(integer),
-                    self.analysis.states[id].range(operand),
-                );
+            let range = self.analysis.states[id].range(operand);
+            let ty = operand.get_type(ctx);
+            if let Some(integer) = Integer::from_type(ctx, ty) {
+                return ValueFacts::numeric(Fact::Integer(integer), range);
+            }
+            if ty.deref(ctx).is::<IntegerType>() && range != Range::Unknown {
+                return ValueFacts::numeric(Fact::Literal, range);
             }
         }
+        let known = heap_facts.or_else(|| {
+            let index = kind.aliased_operand()?;
+            Some(self.analysis.states[id].value(operation.get_operand(index)))
+        });
         let outcome = match kind {
             OperationKind::Rejected => Outcomes::REJECTED,
-            OperationKind::Combine(_) => heap_facts
-                .unwrap_or_default()
-                .outcome
-                .join(Outcomes::PENDING),
-            _ => heap_facts.map_or_else(
+            OperationKind::Combine(_) => known.unwrap_or_default().outcome.join(Outcomes::PENDING),
+            _ => known.map_or_else(
                 || Outcomes::unknown(ctx, result.get_type(ctx)),
                 |facts| facts.outcome,
             ),
@@ -770,21 +640,19 @@ impl Solver {
             Fact::Literal
         } else if let Some(integer) = Integer::from_type(ctx, result.get_type(ctx)) {
             Fact::Integer(integer)
-        } else if let Some(facts) = heap_facts {
+        } else if let Some(facts) = known {
             facts.domain
         } else {
             Fact::Original
         };
-        let range = if let Some(facts) = heap_facts {
+        let range = if let Some(facts) = known {
             facts.range
         } else if let Some(value) = number {
             Range::Bounds(value.interval()).clamp(fact.integer())
-        } else if matches!(
-            kind,
-            OperationKind::ArrayLength | OperationKind::StringLength
-        ) || kind == OperationKind::Intrinsic(Intrinsic::BytesLength)
-        {
-            Range::of(Some(Integer::U32))
+        } else if kind == OperationKind::ArrayLength {
+            Range::Bounds(crate::dense_lengths())
+        } else if kind == OperationKind::StringLength {
+            Range::Bounds(crate::byte_lengths())
         } else if fact.integer().is_some() {
             Range::of(fact.integer())
         } else if kind == OperationKind::NumericCast {
@@ -835,11 +703,11 @@ impl OperationKind {
     }
 
     pub(super) fn reads_demand(self) -> bool {
-        use BuiltinContract::{Abs, Max, Min, Round};
+        use BuiltinContract::{Abs, IntegerIdentity, Max, Min};
         self.promise_input().is_some()
-            || matches!(self.integer_arithmetic(), Some((_, false)))
+            || self.integer_arithmetic().is_some()
             || matches!(self, Self::Call { .. })
             || matches!(self, Self::Intrinsic(i)
-                if matches!(i.policy().numeric, Some(Round | Min | Max | Abs)))
+                if matches!(i.policy().numeric, Some(IntegerIdentity | Min | Max | Abs)))
     }
 }

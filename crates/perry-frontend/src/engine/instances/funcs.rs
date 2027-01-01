@@ -3,7 +3,8 @@ use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::TemplateKind;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use perry_wit_diagnostics::{Result, codes, diag};
+use crate::hir_compat::Binding;
+use perry_wit_diagnostics::{Result, codes, diag, unsupported};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     pub(super) fn local_value(
@@ -31,16 +32,21 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         for &local in caps {
             let binding = self.index.locals.rows[local];
             let cap_id = binding.id;
+            let suspended_pattern = matches!(binding.role, Some(Binding::Guard));
             let cap_ty = match self.local_value(ident.capture_owner, local) {
-                Some((_, ty)) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
+                Some((_, ty)) if !suspended_pattern && !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
-                    let err = self.annotate_local(
+                    let reason = if suspended_pattern {
+                        unsupported!(
+                            "yield inside an array pattern of a declaration or an object pattern"
+                        )
+                    } else {
                         diag!(
                             codes::MISSING_TYPE_ANNOTATION,
                             "the value type cannot be inferred"
-                        ),
-                        cap_id,
-                    );
+                        )
+                    };
+                    let err = self.annotate_local(reason, cap_id);
                     return Err(match ident.capture_owner.instance() {
                         Some(owner) => self.attach_inst_chain(err, owner),
                         None => err,
@@ -97,11 +103,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         }
         let fields = match self.index.view(ident.template).kind {
             TemplateKind::Settler { site, .. } => {
-                let loc =
+                let promise =
                     super::SiteEntry::promise(&self.solved.inst_sites, ident.capture_owner, site)?;
-                let elem = self.solved.locations[loc];
-
-                vec![EnvironmentField::Settler(elem)]
+                vec![EnvironmentField::Settler(promise)]
             }
             _ => self.capture_fields(ident)?,
         };

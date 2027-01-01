@@ -14,7 +14,7 @@ mod symbols;
 mod view;
 mod writer;
 
-use perry_rt_sys::{number::Number, static_text};
+use perry_rt_sys::static_text;
 pub(crate) use properties::{ErrorField, error_field};
 pub(crate) use reflection::std_json_display;
 pub(crate) use symbols::unregistered_symbol;
@@ -103,54 +103,31 @@ pub(crate) fn is_object(value: *mut u8) -> bool {
     properties::read::is_object(tag(value))
 }
 
-/// Graph nodes carry the same three numeric representations as generated code.
-fn json_number(value: *mut u8) -> Option<Number> {
-    let tag = match tag(value) {
-        NUMBER => perry_rt_sys::layout::numeric::Tag::Float,
-        INT64 => perry_rt_sys::layout::numeric::Tag::Signed,
-        UINT64 => perry_rt_sys::layout::numeric::Tag::Unsigned,
-        _ => return None,
-    };
-    // Numeric node tags guarantee an initialized 64-bit payload at offset 8.
-    Some(Number::from_numeric(tag, unsafe {
-        value.add(8).cast::<u64>().read()
-    }))
+fn json_number(value: *mut u8) -> Option<f64> {
+    // SAFETY: a number node holds an initialized double at offset 8.
+    (tag(value) == NUMBER).then(|| unsafe { value.add(8).cast::<f64>().read() })
 }
 
-fn numeric_node(number: Number) -> *mut u8 {
-    if let Number::Float(value) = number
-        && let Some(node) = object::small_integer(value)
-    {
-        return node;
-    }
-    let kind = match number {
-        Number::Float(_) => NUMBER,
-        Number::Signed(_) => INT64,
-        Number::Unsigned(_) => UINT64,
-    };
-    let node = new_node(kind);
-    unsafe {
-        node.add(8).cast::<u64>().write(number.into_numeric().1);
-    }
-    node
+const DECLARED_INTEGER: usize = 12;
+
+fn exact_bits(integer: &crate::integers::Integer, signed: bool) -> Option<u64> {
+    let bits = integer.bits();
+    (crate::integers::Integer::from_bits(bits, signed) == *integer).then_some(bits)
 }
 
-fn json_integer<T: TryFrom<i64> + TryFrom<u64> + Default>(value: Json) -> T {
-    json_number(value)
-        .and_then(|value| match value {
-            Number::Signed(value) => T::try_from(value).ok(),
-            Number::Unsigned(value) => T::try_from(value).ok(),
-            Number::Float(value)
-                if value.abs() <= (1u64 << 53) as f64 && (value as i64) as f64 == value =>
-            {
-                T::try_from(value as i64).ok()
-            }
-            Number::Float(_) => None,
-        })
-        .unwrap_or_else(|| {
-            raise(TYPE_ERROR, static_text!(descriptor::SCHEMA_MISMATCH));
-            T::default()
-        })
+fn json_integer(value: Json, signed: bool) -> u64 {
+    match reflection::bigint(value) {
+        Some(integer) => exact_bits(integer, signed),
+        None => json_number(value)
+            .filter(|_| reflection::std_json_is_safe_integer(value))
+            .map(|number| number as i64)
+            .filter(|&number| signed || number >= 0)
+            .map(|number| number as u64),
+    }
+    .unwrap_or_else(|| {
+        raise(TYPE_ERROR, static_text!(descriptor::SCHEMA_MISMATCH));
+        0
+    })
 }
 
 /// A string node retaining its immutable UTF-8 payload through the exact pointer map.
@@ -391,6 +368,14 @@ fn array_slot(value: Json, index: u32) -> Option<Json> {
     (tag(data(element)) != ABSENT).then_some(element)
 }
 
+fn dense_element(array: Json, key: Json) -> Option<(u32, Json)> {
+    if tag(array) != ARRAY {
+        return None;
+    }
+    let index = perry_rt_sys::json::numeric_index(json_number(key)?)?;
+    Some((index, array_slot(array, index)?))
+}
+
 fn own_array_element(value: Json, index: u32) -> Option<Json> {
     array_slot(value, index)
         .map(member_value)
@@ -545,10 +530,11 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_array_constructor_length(value: *mut u8) -> f64 {
-    let Some(length) = json_number(value).map(Number::as_f64) else {
+    let Some(length) = json_number(value) else {
         return -1.0;
     };
-    view::valid_length(length).map_or(0.0, f64::from)
+    let longest = perry_rt_sys::layout::array::dense_lengths().upper as u32;
+    view::valid_length(length, longest).map_or(0.0, f64::from)
 }
 
 /// Packed calls store initialized JSON references, including explicit `undefined`.
@@ -599,7 +585,7 @@ pub(crate) extern "C" fn std_json_array_construct(
     if items.len() == 1
         && let Some(length) = items.clone().next().and_then(json_number)
     {
-        if let Some(length) = view::valid_length(length.as_f64()) {
+        if let Some(length) = view::valid_length(length, u32::MAX) {
             // SAFETY: a fresh `ARRAY` node.
             unsafe { object::set_length(array, length) };
         }
@@ -631,7 +617,7 @@ perry_rt_sys::wasm_imports!("__perry_helper";
 fn primitive_number(value: Json) -> Option<f64> {
     let value = reflection::std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
-        return Some(number.as_f64());
+        return Some(number);
     }
     Some(match tag(value) {
         UNDEFINED | ABSENT => f64::NAN,
@@ -705,7 +691,7 @@ pub(crate) fn to_number(value: Json) -> Option<f64> {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_require_number(value: *mut u8) -> f64 {
     if let Some(number) = json_number(value) {
-        return number.as_f64();
+        return number;
     }
     raise(TYPE_ERROR, static_text!(descriptor::NOT_NUMBER));
     0.0
@@ -713,12 +699,12 @@ pub(crate) unsafe extern "C" fn std_json_require_number(value: *mut u8) -> f64 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_i64(value: Json) -> i64 {
-    json_integer(value)
+    json_integer(value, true) as i64
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_u64(value: Json) -> u64 {
-    json_integer(value)
+    json_integer(value, false)
 }
 
 /// A JSON string used as `string`.
@@ -756,7 +742,7 @@ pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
     unsafe {
         match class {
             ValueClass::Number => {
-                let n = json_number(value).unwrap().as_f64();
+                let n = json_number(value).unwrap();
                 u32::from(n != 0.0 && !n.is_nan())
             }
             ValueClass::Boolean => word(value, 8),
@@ -864,7 +850,12 @@ pub(crate) extern "C" fn std_regex_properties(array: Json, index: f64, input: Js
 
 /// A number as a JSON value.
 pub(crate) fn std_json_from_number(value: f64) -> *mut u8 {
-    numeric_node(Number::Float(value))
+    if let Some(node) = object::small_integer(value) {
+        return node;
+    }
+    let node = new_node(NUMBER);
+    unsafe { node.add(8).cast::<f64>().write(value) };
+    node
 }
 
 fn native_view(origin: u32, schema: u32) -> Json {

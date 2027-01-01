@@ -8,10 +8,11 @@ use proptest::test_runner::{Config, RngSeed, TestCaseError, TestError, TestRunne
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,13 +58,8 @@ impl Settings {
 #[serde(rename_all = "snake_case")]
 enum Status {
     NotRun,
-    Running,
     Passed,
     Failed,
-    /// Unlisted failing contract tracked as pending work in the campaign summary.
-    Pending,
-    /// Listed in `deferred.txt` as outside the accepted domain.
-    Deferred,
 }
 #[derive(Serialize)]
 struct PartitionResult {
@@ -82,6 +78,15 @@ struct ContractResult {
     generated_cases: u32,
     executions: u32,
     error: Option<String>,
+}
+impl ContractResult {
+    fn failed(self, error: String) -> Self {
+        Self {
+            status: Status::Failed,
+            error: Some(error),
+            ..self
+        }
+    }
 }
 #[derive(Serialize)]
 struct Report<'a> {
@@ -237,14 +242,116 @@ fn save_case(path: &Path, contract: &str, case: Case, settings: &Settings) -> Re
     )
 }
 
+fn check_contract(
+    contract: &Contract,
+    settings: &Settings,
+    directory: &Path,
+) -> Result<ContractResult> {
+    let entry = contract.catalog()?;
+    let mut result = ContractResult {
+        id: contract.id,
+        description: entry.description,
+        specification: entry.specification,
+        domain: entry.domain,
+        expected_outcomes: entry.expected_outcomes,
+        status: Status::Passed,
+        partitions: contract
+            .witnesses
+            .iter()
+            .map(|witness| PartitionResult {
+                id: witness.partition,
+                status: Status::NotRun,
+            })
+            .collect(),
+        generated_cases: 0,
+        executions: 0,
+        error: None,
+    };
+    let executor = Executor::new(settings.limits);
+    let artifacts = directory.join(contract.id);
+    fs::create_dir_all(&artifacts)?;
+    eprintln!("Checking {}", contract.id);
+    executor.begin_typecheck_batch()?;
+    for (witness, partition) in contract.witnesses.iter().zip(&mut result.partitions) {
+        let directory = artifacts.join(witness.partition);
+        result.executions += 1;
+        if let Err(error) = evaluate(contract, &witness.case, &executor, &directory) {
+            let _ = executor.flush_typecheck_batch(&artifacts);
+            partition.status = Status::Failed;
+            let saved = artifacts.join("failure.json");
+            save_case(&saved, contract.id, witness.case.clone(), settings)?;
+            return Ok(result.failed(format!("{error:#}")));
+        }
+        partition.status = Status::Passed;
+    }
+    let attempts = Cell::new(0u32);
+    let passed = RefCell::new(
+        contract
+            .witnesses
+            .iter()
+            .map(|witness| witness.case.clone())
+            .collect::<Vec<_>>(),
+    );
+    let outcome = TestRunner::new(Config {
+        cases: settings.cases,
+        max_shrink_iters: settings.shrink_limit,
+        rng_seed: RngSeed::Fixed(settings.seed),
+        failure_persistence: None,
+        ..Config::default()
+    })
+    .run(&contract.strategy, |case| {
+        if passed.borrow().contains(&case) {
+            return Ok(());
+        }
+        let directory = artifacts.join(format!("generated-{}", attempts.get()));
+        attempts.set(attempts.get() + 1);
+        evaluate(contract, &case, &executor, &directory)
+            .map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
+        passed.borrow_mut().push(case);
+        Ok(())
+    });
+    result.executions += attempts.get();
+    let typechecked = executor.flush_typecheck_batch(&artifacts);
+    if let Err(error) = outcome {
+        let message = error.to_string();
+        if let TestError::Fail(_, case) = error {
+            save_case(&artifacts.join("minimal.json"), contract.id, case, settings)?;
+        }
+        return Ok(result.failed(message));
+    }
+    if let Err(error) = typechecked {
+        return Ok(result.failed(format!("{error:#}")));
+    }
+    result.generated_cases = settings.cases;
+    Ok(result)
+}
+
+fn check_contracts(settings: &Settings, directory: &Path) -> Result<Vec<ContractResult>> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut contracts = registry::contracts(settings.depth)?;
+        contracts.retain(|contract| contract.id.starts_with(&settings.select));
+        let mut results = Vec::new();
+        while let Some(contract) = contracts.get(next.fetch_add(1, Ordering::Relaxed)) {
+            results.push(check_contract(contract, settings, directory)?);
+        }
+        Ok(results)
+    };
+    let count = std::thread::available_parallelism()?.get();
+    let results = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..count).map(|_| scope.spawn(worker)).collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("conformance worker panicked"))
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let mut results: Vec<_> = results.into_iter().flatten().collect();
+    results.sort_unstable_by_key(|result| result.id);
+    Ok(results)
+}
+
 pub fn campaign(settings: Settings) -> Result<PathBuf> {
     settings.validate()?;
-    let contracts = registry::contracts(settings.depth)?;
-    ensure!(
-        contracts.iter().any(|c| c.id.starts_with(&settings.select)),
-        "no contracts match {}",
-        settings.select
-    );
     let output = evidence_directory()?;
     fs::create_dir_all(&output)?;
     let directory = tempfile::Builder::new()
@@ -252,182 +359,37 @@ pub fn campaign(settings: Settings) -> Result<PathBuf> {
         .tempdir_in(&output)?
         .keep();
     eprintln!("Conformance evidence: {}", directory.display());
-    write_json(
-        &output.join("catalog.json"),
-        &contracts
-            .iter()
-            .map(Contract::catalog)
-            .collect::<Result<Vec<_>>>()?,
-    )?;
     let (source_sha256, revision) = identity()?;
-    let mut report = Report {
+    let contracts = check_contracts(&settings, &directory)?;
+    ensure!(
+        !contracts.is_empty(),
+        "no contracts match {}",
+        settings.select
+    );
+    let source_unchanged = identity()?.0 == source_sha256;
+    let failed: Vec<_> = contracts
+        .iter()
+        .filter_map(|contract| Some(format!("{}: {}", contract.id, contract.error.as_ref()?)))
+        .collect();
+    let report = Report {
         schema: 1,
         settings: &settings,
         source_sha256,
         revision,
         versions: versions()?,
-        source_unchanged: false,
-        contracts: contracts
-            .iter()
-            .map(|c| {
-                let entry = c.catalog()?;
-                Ok(ContractResult {
-                    id: c.id,
-                    description: entry.description,
-                    specification: entry.specification,
-                    domain: entry.domain,
-                    expected_outcomes: entry.expected_outcomes,
-                    status: Status::NotRun,
-                    partitions: c
-                        .witnesses
-                        .iter()
-                        .map(|w| PartitionResult {
-                            id: w.partition,
-                            status: Status::NotRun,
-                        })
-                        .collect(),
-                    generated_cases: 0,
-                    executions: 0,
-                    error: None,
-                })
-            })
-            .collect::<Result<_>>()?,
+        source_unchanged,
+        contracts,
     };
-    let executor = Executor::new(settings.limits);
-    write_json(&output.join("report.json"), &report)?;
-    for (index, contract) in contracts.iter().enumerate() {
-        let result = &mut report.contracts[index];
-        if !contract.id.starts_with(&settings.select) {
-            continue;
-        }
-        if let Some(reason) = crate::deferred(contract.id) {
-            result.status = Status::Deferred;
-            result.error = Some(reason.to_string());
-            eprintln!("{}: deferred ({reason})", contract.id);
-            continue;
-        }
-        result.status = Status::Running;
-        let artifacts = directory.join(contract.id);
-        fs::create_dir_all(&artifacts)?;
-        eprintln!("Checking {}", contract.id);
-        executor.begin_typecheck_batch()?;
-        for (witness, partition) in contract.witnesses.iter().zip(result.partitions.iter_mut()) {
-            let outcome = evaluate(
-                contract,
-                &witness.case,
-                &executor,
-                &artifacts.join(witness.partition),
-            );
-            result.executions += 1;
-            if let Err(error) = outcome {
-                let _ = executor.flush_typecheck_batch(&artifacts);
-                partition.status = Status::Failed;
-                result.status = Status::Failed;
-                result.error = Some(format!("{error:#}"));
-                save_case(
-                    &artifacts.join("failure.json"),
-                    contract.id,
-                    witness.case.clone(),
-                    &settings,
-                )?;
-                break;
-            }
-            partition.status = Status::Passed;
-        }
-        if result.status != Status::Failed {
-            let attempts = Cell::new(0u32);
-            let passed = std::cell::RefCell::new(
-                contract
-                    .witnesses
-                    .iter()
-                    .map(|witness| witness.case.clone())
-                    .collect::<Vec<_>>(),
-            );
-            // Shrinking explains regressions; a pending contract only needs its first failure.
-            let shrink = if crate::passing(contract.id) {
-                settings.shrink_limit
-            } else {
-                0
-            };
-            let mut runner = TestRunner::new(Config {
-                cases: settings.cases,
-                max_shrink_iters: shrink,
-                rng_seed: RngSeed::Fixed(settings.seed),
-                failure_persistence: None,
-                ..Config::default()
-            });
-            let outcome = runner.run(&contract.strategy, |case| {
-                if passed.borrow().contains(&case) {
-                    return Ok(());
-                }
-                let index = attempts.get();
-                attempts.set(index + 1);
-                evaluate(
-                    contract,
-                    &case,
-                    &executor,
-                    &artifacts.join(format!("generated-{index}")),
-                )
-                .map_err(|error| TestCaseError::fail(format!("{error:#}")))?;
-                passed.borrow_mut().push(case);
-                Ok(())
-            });
-            result.executions += attempts.get();
-            match outcome {
-                Ok(()) => {
-                    if let Err(error) = executor.flush_typecheck_batch(&artifacts) {
-                        result.status = Status::Failed;
-                        result.error = Some(format!("{error:#}"));
-                    } else {
-                        result.generated_cases = settings.cases;
-                        result.status = Status::Passed;
-                    }
-                }
-                Err(error) => {
-                    let _ = executor.flush_typecheck_batch(&artifacts);
-                    result.status = Status::Failed;
-                    result.error = Some(error.to_string());
-                    if let TestError::Fail(_, case) = error {
-                        save_case(
-                            &artifacts.join("minimal.json"),
-                            contract.id,
-                            case,
-                            &settings,
-                        )?;
-                    }
-                }
-            }
-        }
-        // The ratchet: listed contracts must pass, and a newly passing one must be listed.
-        match (crate::passing(contract.id), result.status) {
-            (false, Status::Failed) => {
-                result.status = Status::Pending;
-                eprintln!("{}: pending (not in passing.txt)", contract.id);
-            }
-            (false, Status::Passed) => {
-                result.status = Status::Failed;
-                result.error = Some(format!(
-                    "passes but is not listed; add {} to crates/conformance/passing.txt",
-                    contract.id
-                ));
-            }
-            _ => {}
-        }
-        if let Some(error) = &result.error {
-            eprintln!("{}: {error}", contract.id);
-        }
-    }
-    report.source_unchanged = identity()?.0 == report.source_sha256;
     write_json(&directory.join("report.json"), &report)?;
-    write_json(&output.join("report.json"), &report)?;
     ensure!(
-        report.source_unchanged,
+        source_unchanged,
         "source changed during campaign; report cannot establish current evidence"
     );
     ensure!(
-        report.contracts.iter().all(|c| c.status != Status::Failed),
-        "contract failures; see {}",
-        directory.display()
+        failed.is_empty(),
+        "contract failures; see {}\n{}",
+        directory.display(),
+        failed.join("\n")
     );
     Ok(directory)
 }

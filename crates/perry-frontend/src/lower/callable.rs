@@ -1,11 +1,10 @@
 //! MIR representations and operations for finite sets of function identities.
 use super::*;
-use crate::engine::ClosureValue;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
 use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
-use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
+use crate::engine::solve::{ArmLink, CallTarget, Runtime};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
 
 #[derive(Clone, Copy)]
@@ -30,49 +29,6 @@ impl IteratorCall {
                 Some(Self::Next)
             }
             _ => None,
-        }
-    }
-}
-
-impl ValueCoercion {
-    pub(super) fn emit<'s, 'm>(
-        self,
-        b: &mut FunctionBuilder<'s, 'm>,
-        ctx: &mut Context,
-        read: impl FnOnce(
-            &mut FunctionBuilder<'s, 'm>,
-            &mut Context,
-            Option<TypeHandle>,
-        ) -> Result<Value>,
-    ) -> Result<Value> {
-        match self {
-            Self::Tag(id, to) => {
-                let target = b.shapes.resolved_binding(to)?.carrier;
-                b.function_value(ctx, id, None, Some(target))
-            }
-            Self::Widen { from, to } => {
-                let ty = b.shapes.callable_type(from)?;
-                let value = read(b, ctx, ty)?;
-                b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
-            }
-            Self::Elements(array) => {
-                let array = b.shapes.resolved_binding(array)?.carrier;
-                let value = read(b, ctx, Some(array))?;
-                // A tuple narrowed to present, as an optional chain's is, is stored optional.
-                let value = if b.is_optional(ctx, value) && perry_mir::absence(ctx, array).is_none()
-                {
-                    b.defined(ctx, value)?
-                } else {
-                    value
-                };
-                match perry_mir::typed::<ArrayType>(ctx, array) {
-                    Some(target) => {
-                        let element = target.deref(ctx).element();
-                        b.array_of(ctx, value, element)
-                    }
-                    None => b.fit(ctx, value, array),
-                }
-            }
         }
     }
 }
@@ -106,7 +62,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         arm: BoxedId,
-        env: Option<ClosureValue>,
+        env: Option<FuncIdentity>,
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
         let (_, dispatch) = spec.instances.boxed_arm(arm)?;
@@ -347,6 +303,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             statics.insert(home.name(), object);
         }
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        let mut getter = ("", absent);
         for &crate::engine::InstalledBuiltin { builtin, arm } in &spec.builtins {
             let value = if let Some(id) = arm {
                 let value = self.builtin_function(ctx, id, builtin)?;
@@ -407,12 +364,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     key => self.string(ctx, key.name()),
                 };
-                let flags = match builtin.data() {
-                    _ if key.is_getter() => perry_mir::property_flags::ACCESSOR,
-                    Some(constant) => constant.flags(),
-                    None => 0,
+                let accessor = perry_mir::property_flags::ACCESSOR;
+                let (value, setter, flags) = match (key, builtin.data()) {
+                    (BuiltinKey::Setter(name), _) => {
+                        let read = if getter.0 == name { getter.1 } else { absent };
+                        (read, Some(value), accessor)
+                    }
+                    _ if key.is_getter() => {
+                        getter = (key.name(), value);
+                        (value, None, accessor)
+                    }
+                    (_, Some(constant)) => (value, None, constant.flags()),
+                    (_, None) => (value, None, 0),
                 };
-                self.define_member(ctx, object, name, value, None, flags);
+                self.define_member(ctx, object, name, value, setter, flags);
             }
         }
         if install_to_string_tags {
@@ -646,6 +611,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    fn require_receiver(
+        &mut self,
+        ctx: &mut Context,
+        receiver: Value,
+        (home, key): (Home, BuiltinKey),
+    ) -> Result<()> {
+        let accepted = self.new_block(ctx, "receiver");
+        let rejected = self.new_block(ctx, "incompatible_receiver");
+        if home == Home::TypedArrayPrototype {
+            let valid = self.intrinsic(ctx, Intrinsic::JsonIsTypedArray, vec![receiver]);
+            self.branch(ctx, valid, accepted, rejected);
+            self.switch_to(rejected);
+            self.raise_error(ctx, ErrorKind::TypeError, "this is not a typed array.");
+        } else {
+            let brand = self.string(ctx, home.name());
+            let valid = self.intrinsic(ctx, Intrinsic::JsonHasBrand, vec![receiver, brand]);
+            self.branch(ctx, valid, accepted, rejected);
+            self.switch_to(rejected);
+            let get = if matches!(key, BuiltinKey::Getter(_)) {
+                "get "
+            } else {
+                ""
+            };
+            let member = self.string(
+                ctx,
+                &format!("{get}{}.prototype.{}", home.name(), key.name()),
+            );
+            self.runtime_call(ctx, Runtime::IncompatibleReceiver, &[receiver, member])?;
+        }
+        if !self.terminated(ctx) {
+            let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+            self.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
+        }
+        self.switch_to(accepted);
+        Ok(())
+    }
+
     pub(super) fn boxed_dispatch(&mut self, ctx: &mut Context, args: &[Value]) -> Result<()> {
         let arms = &self.shapes.specialization.instances.boxed;
         let &[callee, this, packed, construct] = args else {
@@ -699,13 +701,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             self.runtime_arm = Some(arm.target);
             let mut values = Vec::new();
-            if !arm.identity.capture_owner.is_none() {
-                let ty = self.shapes.environment(arm.identity)?.record.into();
+            if let Some(ty) = self.shapes.callable_environment(arm.identity) {
                 values.push(
                     self.emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
                 );
             }
             let signature = self.signatures.solved.instance(arm.target)?;
+            if let TemplateKind::Builtin(builtin) = view.kind
+                && let Some(home) = builtin.receiver()
+            {
+                self.require_receiver(ctx, this, (home, builtin.key))?;
+            }
             if arm.receiver {
                 let mut receiver = this;
                 if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.declaration.constructor.is_none())

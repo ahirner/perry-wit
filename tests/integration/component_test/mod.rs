@@ -18,6 +18,39 @@ macro_rules! boundary {
 mod flags;
 
 #[test]
+fn push_preserves_the_declared_variant_across_payload_sources() -> Result<()> {
+    boundary!(
+        r#"
+package test:lists;
+world boundary {
+    variant item { names(list<string>), label(string) }
+    export run: func(text: string, bits: list<bool>) -> list<item>;
+}
+"#
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+import type { Item } from './types/world';
+export function run(text: string, bits: boolean[]): Item[] {
+    const items: Item[] = [];
+    items.push({ tag: "names", val: JSON.parse(text) });
+    items.push({ tag: "names", val: bits.map(b => String(b)) });
+    return items;
+}
+"#,
+    )?;
+    guest.check(
+        "run",
+        (r#"["a"]"#, vec![false, true]),
+        &vec![
+            Item::Names(vec!["a".into()]),
+            Item::Names(vec!["false".into(), "true".into()]),
+        ],
+    )
+}
+
+#[test]
 fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {
     let wit = "package test:shadow; interface math {run:func()->u32;} world api {export math;}";
     for parameter in ["math", "other"] {
@@ -462,16 +495,20 @@ fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
 interface types { record entry { name: option<string> } }
 world boundary { use types.{entry}; export entries: func() -> list<entry>; }"#
     );
-    for declaration in [
-        "interface Entry { name?: string }",
-        "import type { Entry } from 'test:projection/types';",
+    for (declaration, result) in [
+        ("interface Entry { name?: string }", ": Entry[]"),
+        (
+            "import type { Entry } from 'test:projection/types';",
+            ": Entry[]",
+        ),
+        ("", ""),
     ] {
         for expression in [r#"[make("x")]"#, r#"["x"].map(make)"#] {
             let source = format!(
                 r#"
                 {declaration}
                 function make(name: string): {{ name: string }} {{ return {{ name }} }}
-                export function entries(): Entry[] {{ return {expression} }}
+                export function entries(){result} {{ return {expression} }}
             "#
             );
             let mut guest = Instance::compile(WIT, &source)?;
@@ -576,10 +613,12 @@ world boundary {
   export extremes: func() -> list<s64>;
   export describe-wide: func(value: u64) -> string;
   export throw-wide: func(value: s64) -> result<s64, s64>;
+  record cell { byte: u8, small: s16, count: u32, wide: u64 }
+  export assign: func(value: cell, exact: bool) -> result<cell, string>;
 }"#
     );
     let source = r#"
-import type { Point } from './types/world';
+import type { Cell, Point } from './types/world';
 interface Packet { signed: bigint; unsigned: bigint; optional: bigint | undefined }
 type Answer = { ok: true; value: Packet } | { ok: false; error: string };
 export function echo(value: Packet) {
@@ -595,6 +634,14 @@ export function onAxis(x: number | null): Point | null {
 }
 export function describeWide(value: bigint) { return typeof value + ':' + String(value); }
 export function throwWide(value: bigint): bigint { throw -value; }
+export function assign(value: Cell, exact: boolean): Cell {
+  const view: any = value;
+  view.byte = view.byte;
+  view.small = -7;
+  view.count = 4294967295;
+  view.wide = exact ? 9n : 9;
+  return value;
+}
 "#;
     let mut instance = Instance::compile(WIT, source)?;
     for optional in [None, Some(9_007_199_254_740_993)] {
@@ -626,6 +673,16 @@ export function throwWide(value: bigint): bigint { throw -value; }
         (9_007_199_254_740_993i64,),
         &Err::<i64, _>(-9_007_199_254_740_993i64),
     )?;
+    let cell = |small, count, wide| Cell {
+        byte: 2,
+        small,
+        count,
+        wide,
+    };
+    for (exact, expected) in [(true, Some(cell(-7, u32::MAX, 9))), (false, None)] {
+        let result: Result<Cell, String> = instance.call("assign", (cell(3, 1, 4), exact))?;
+        assert_eq!(result.ok(), expected);
+    }
     Ok(())
 }
 
@@ -945,6 +1002,184 @@ export function encode(text: string, bytes: Uint8Array, textFirst: boolean) {
 }
 
 #[test]
+fn parts_from_a_slot_of_several_layouts_reach_the_host() -> Result<()> {
+    boundary!(
+        r#"
+package test:mixed;
+world boundary {
+    record point { x: f64 }
+    record parts {
+        bytes: list<u8>, numbers: list<f64>, pair: tuple<f64, string>,
+        point: point, maybe: option<list<f64>>,
+    }
+    export split: func(plain: bool) -> list<parts>;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Parts, WitInput } from './types/world';
+export function split(plain: boolean): WitInput<Parts>[] {
+    const other = new Map<string, number>([["size", 1]]);
+    const text: string | Map<string, number> = plain ? "ab" : other;
+    const list: number[] | Map<string, number> = plain ? [5, 6] : other;
+    const pair: [number, string] | Map<string, number> = plain ? [7, "x"] : other;
+    const point: { x: number } | Date = plain ? { x: 8 } : new Date(9);
+    return [{
+        bytes: typeof text === "string" ? text : "map",
+        numbers: list instanceof Map ? [list.size] : list,
+        pair: pair instanceof Map ? [pair.size, "map"] : pair,
+        point: point instanceof Date ? { x: point.getTime() } : point,
+        maybe: list instanceof Map ? null : list,
+    }];
+}
+"#,
+    )?;
+    for (plain, text, numbers, pair, x) in [
+        (true, "ab", vec![5., 6.], (7., "x"), 8.),
+        (false, "map", vec![1.], (1., "map"), 9.),
+    ] {
+        component.check(
+            "split",
+            (plain,),
+            &vec![Parts {
+                bytes: text.as_bytes().to_vec(),
+                maybe: plain.then(|| numbers.clone()),
+                numbers,
+                pair: (pair.0, pair.1.to_owned()),
+                point: Point { x },
+            }],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn properties_outside_a_layout_reach_the_host() -> Result<()> {
+    boundary!(
+        r#"
+package test:edited;
+world boundary {
+    record row { x: option<f64>, y: f64 }
+    export stored: func() -> list<row>;
+    export parsed: func(text: string) -> row;
+    export computed: func() -> row;
+    export keyed: func() -> list<row>;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+const own = { y: 1 };
+const view: { x?: number; y: number } = own;
+view.x = 5;
+export function stored(): { x?: number; y: number }[] { return [view, own, { y: 2 }]; }
+export function parsed(text: string): { x?: number; y: number } {
+    return JSON.parse(text) as { y: number };
+}
+export function computed(): { x?: number; y: number } {
+    const row: { x?: number; y: number } = { y: 3 };
+    let reads = 0;
+    Object.defineProperty(row, "x", { get() { return ++reads; } });
+    return row;
+}
+type Keyed = { y: number; [name: string]: number };
+const bare: Keyed = { y: 4 }, full: Keyed = { y: 5 };
+full.x = 6;
+export function keyed(): { x?: number; y: number }[] { return [bare, full]; }
+"#,
+    )?;
+    let row = |x, y| Row { x, y };
+    component.check(
+        "stored",
+        (),
+        &vec![row(Some(5.), 1.), row(Some(5.), 1.), row(None, 2.)],
+    )?;
+    component.check("parsed", (r#"{"y":1,"x":7}"#,), &row(Some(7.), 1.))?;
+    component.check("computed", (), &row(Some(1.), 3.))?;
+    component.check("keyed", (), &vec![row(None, 4.), row(Some(6.), 5.)])
+}
+
+#[test]
+fn a_payload_keeps_its_case_when_only_the_type_checker_narrows_it() -> Result<()> {
+    boundary!(
+        r#"
+package test:cases;
+world boundary {
+    variant value { numbers(list<f64>), number(f64), text(string) }
+    export instance: func(plain: bool) -> value;
+    export guarded: func(plain: bool) -> value;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Value } from './types/world';
+export function instance(plain: boolean): Value {
+    const value: number[] | Map<string, number> = plain ? [5] : new Map();
+    if (value instanceof Map) return { tag: "text", val: "map" };
+    return { tag: "numbers", val: value };
+}
+const isNumber = (value: number | string): value is number => typeof value === "number";
+export function guarded(plain: boolean): Value {
+    const value = plain ? 6 : "six";
+    return isNumber(value) ? { tag: "number", val: value } : { tag: "text", val: value };
+}
+"#,
+    )?;
+    for (export, plain, expected) in [
+        ("instance", true, Value::Numbers(vec![5.])),
+        ("instance", false, Value::Text("map".into())),
+        ("guarded", true, Value::Number(6.)),
+        ("guarded", false, Value::Text("six".into())),
+    ] {
+        component.check(export, (plain,), &expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_class_keeps_its_members_in_a_value_of_several_types() -> Result<()> {
+    boundary!(
+        r#"
+package test:held;
+world boundary {
+    record answers { instance: bool, half: f64 }
+    export ask: func(count: f64) -> answers;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Answers } from './types/world';
+class Counter {
+    count: number;
+    constructor(count: number) { this.count = count; }
+    get half(): number { return this.count / 2; }
+}
+type Held = { tag: "counter"; val: Counter } | { tag: "date"; val: Date };
+const hold = (val: Counter): Held => ({ tag: "counter", val });
+export function ask(count: number): Answers {
+    const held = hold(new Counter(count));
+    return { instance: held.val instanceof Counter, half: (held.val as Counter).half };
+}
+"#,
+    )?;
+    component.check(
+        "ask",
+        (6.,),
+        &Answers {
+            instance: true,
+            half: 3.,
+        },
+    )
+}
+
+#[test]
 fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
     boundary!(
         r#"
@@ -954,6 +1189,7 @@ world boundary {
     record packet { bytes: list<u8>, parts: list<list<u8>> }
     record named { name: option<string>, bytes: option<list<u8>> }
     export decode: func(text: string) -> result<string, string>;
+    export parse: func(text: string) -> result<string, string>;
     export fields: func(text: string) -> fields;
     export packet: func(text: string) -> packet;
     export maybe: func(text: string) -> option<list<u8>>;
@@ -998,10 +1234,17 @@ export function decode(text: string) {
         return JSON.stringify(decoded) + ":" + JSON.stringify(again);
     } catch (e) { throw "invalid schema"; }
 }
+export function parse(text: string) {
+    try {
+        const parsed: Document = JSON.parse(text);
+        return JSON.stringify(parsed);
+    } catch (e) { throw "invalid schema"; }
+}
 "#,
     )?;
     let good = r#"{"rows":[{"count":1,"label":"é","active":true}],"title":"ok"}"#;
-    component.check("decode", (good,), &Ok::<_, String>(r#"{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}:{"rows":[{"count":1,"label":"é","active":true}],"title":"ok"}"#.to_owned()))?;
+    component.check("decode", (good,), &Ok::<_, String>(r#"{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}:{"rows":[{"count":99,"label":"é","active":true}],"title":"ok"}"#.to_owned()))?;
+    component.check("parse", (good,), &Ok::<_, String>(good.to_owned()))?;
     let invalid_schema = Err::<String, _>("invalid schema".to_owned());
     for invalid in [
         "null",
@@ -1011,7 +1254,7 @@ export function decode(text: string) {
         r#"{"rows":[{"count":null,"label":"x","active":true}],"title":"x"}"#,
         r#"{"rows":[{"count":1,"label":false,"active":true}],"title":"x"}"#,
     ] {
-        component.check("decode", (invalid,), &invalid_schema)?;
+        component.check("parse", (invalid,), &invalid_schema)?;
     }
     let fields = Fields {
         names: vec!["a".into(), "é".into()],
@@ -1154,7 +1397,7 @@ fn variant_payloads_share_numeric_storage_across_tags() -> Result<()> {
         "#,
     )?;
     let data = Sample::Data(Series { values: vec![3.25] });
-    let wide = "9007199254740993";
+    let wide = "9007199254740992";
     component.check("adjust", (&data, wide), &format!("3.25,{wide}"))?;
     component.check("adjust", (&Sample::Empty, wide), &wide.to_owned())?;
     component.check("extended", ("abc",), &"3,0.5".to_owned())?;
@@ -1176,6 +1419,10 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
             type fallback-value = value;
             record packet { values: list<value>, optional: option<value>, current: value }
             variant only { wide(tuple<u64, s64>) }
+            variant token { word(string), flag(bool), count(u32), start, end }
+            export settled: func(token: token) -> string;
+            export renamed: func(label: string) -> value;
+            export edge: func(first: bool) -> token;
             export single: func(v: option<only>) -> option<only>;
             variant narrow { small(f32), word(u32) }
             variant outer { narrow(narrow), wide(f64), empty }
@@ -1192,9 +1439,19 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     let mut component = Instance::compile(
         WIT,
         r#"
-        import type { FallbackValue, Only, Outer, Packet, Point, Value, WitInput } from './types/world';
+        import type { FallbackValue, Only, Outer, Packet, Point, Token, Value, WitInput } from './types/world';
         export function single(v: Only | null) { return v; }
         export function joined(value: Outer) { return value; }
+        export function settled(token: Token): string {
+            while (token.tag === 'count' || token.tag === 'start' || token.tag === 'end') token = { tag: 'word', val: 'end' };
+            return token.tag === 'word' ? token.val : String(token.val);
+        }
+        export function renamed(label: string): Value {
+            const value: Value = { tag: 'point', val: { x: 1, label: '' } };
+            value.val.label = label;
+            return value;
+        }
+        export function edge(first: boolean): Token { return { tag: first ? 'start' : 'end' }; }
         export function echo(values: Value[]) { return values; }
         export function inspect(value: Packet) { return value; }
         export function choose(packet: Packet, fallback: FallbackValue, useCurrent: boolean): Value {
@@ -1240,6 +1497,20 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     for value in [None, Some(Only::Wide((u64::MAX, i64::MIN)))] {
         component.check("single", (&value,), &value)?;
     }
+    for (token, text) in [
+        (Token::Word("w".into()), "w"),
+        (Token::Flag(true), "true"),
+        (Token::Count(3), "end"),
+    ] {
+        component.check("settled", (&token,), &text.to_owned())?;
+    }
+    let renamed = Value::Point(Point {
+        x: 1.,
+        label: "new".into(),
+    });
+    component.check("renamed", ("new",), &renamed)?;
+    component.check("edge", (true,), &Token::Start)?;
+    component.check("edge", (false,), &Token::End)?;
     let values = vec![
         Value::Empty,
         Value::Number(42.5),
@@ -1315,7 +1586,7 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
 #[test]
 fn base64_round_trips_wit_byte_lists() -> Result<()> {
     let mut guest = Instance::compile(
-        "package test:base64; world boundary {export round-trip:func(input:list<u8>)->list<u8>; export prefix:func()->u32;}",
+        "package test:base64; world boundary {type bytes = list<u8>; export round-trip:func(input:list<u8>)->list<u8>; export prefix:func()->u32; export joined:func(parts:list<bytes>)->string;}",
         "export function roundTrip(input) {
             return Uint8Array.fromBase64(input.toBase64());
         }
@@ -1324,12 +1595,39 @@ fn base64_round_trips_wit_byte_lists() -> Result<()> {
             const {read, written} = dest.setFromBase64('YWJj!');
             if (written !== 3 || dest.toBase64() !== 'YWJj') throw new Error('short decode');
             return read;
+        }
+        export function joined(parts) {
+            const text = new TextDecoder();
+            return text.decode(parts[0]) + text.decode(new Uint8Array(parts[1])) + text.decode(parts[1].slice(1));
         }",
     )?;
     for input in [vec![], vec![0xff], vec![0, 0x80], (0..=255u8).collect()] {
         guest.check("round-trip", (&input,), &input)?;
     }
+    guest.check(
+        "joined",
+        (vec![b"a".to_vec(), b"bc".to_vec()],),
+        &"abcc".to_owned(),
+    )?;
     guest.check("prefix", (), &4u32)
+}
+
+#[test]
+fn header_iterators_need_no_other_dynamic_value() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:headers; world boundary {export keys:func(value:string)->string; export entries:func(value:string)->string;}",
+        "export function keys(value: string): string {
+            const names: string[] = [];
+            for (const name of new Headers({ a: value, b: value }).keys()) names.push(name);
+            return names.join();
+        }
+        export function entries(value: string): string {
+            const [first] = new Headers({ a: value }).entries();
+            return first!.join();
+        }",
+    )?;
+    guest.check("keys", ("x",), &"a,b".to_owned())?;
+    guest.check("entries", ("x",), &"a,x".to_owned())
 }
 
 #[test]

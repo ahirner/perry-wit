@@ -2,7 +2,10 @@
 
 use crate::{
     hir_compat::Locations,
-    source::{parse, pattern_bindings},
+    source::{
+        parse, pattern_bindings,
+        scripts::{ClearContexts, Rebase},
+    },
     source_files::normalize,
 };
 use perry_parser::swc_ecma_ast as ast;
@@ -28,6 +31,7 @@ type Exports = BTreeMap<String, ast::Ident>;
 
 pub(crate) struct Loaded<'s> {
     pub(crate) module: ast::Module,
+    pub(crate) function_names: crate::source::FunctionNames,
     pub(crate) exports: Exports,
     pub(crate) locations: Locations<'s>,
 }
@@ -67,10 +71,12 @@ pub(crate) fn load<'s>(
             body: graph.body,
             ..Default::default()
         };
+        let function_names = crate::source::declared_names(&module);
         module.visit_mut_with(&mut hygiene());
         module.visit_mut_with(&mut ClearContexts);
         Ok(Loaded {
             module,
+            function_names,
             locations: graph.locations,
             exports,
         })
@@ -144,26 +150,36 @@ const BUILTINS: [(&str, &str); 5] = [
 /// Operations that call guest functions, such as getters, `toJSON` and `valueOf` methods,
 /// implemented in TypeScript. Every program runs this module first; the compiler calls its
 /// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
-pub(crate) const RUNTIME: (&str, &str) = (
+pub(crate) static RUNTIME: (&str, std::sync::LazyLock<String>) = (
     "perry:runtime",
-    concat!(
-        include_str!("runtime.ts"),
-        include_str!("builtins.ts"),
-        crate::engine::boundary::binary_bindings!(),
-        include_str!("builtins/typed_array.ts"),
-        include_str!("builtins/array.ts"),
-        include_str!("builtins/collections.ts"),
-        include_str!("builtins/regex.ts"),
-        include_str!("builtins/host.ts"),
-        include_str!("builtins/reflect.ts")
-    ),
+    std::sync::LazyLock::new(|| {
+        [
+            perry_mir::Intrinsic::DECLARATIONS,
+            concat!(
+                include_str!("runtime.ts"),
+                include_str!("builtins.ts"),
+                crate::engine::boundary::binary_bindings!(),
+                include_str!("builtins/typed_array.ts"),
+                include_str!("builtins/array.ts"),
+                include_str!("builtins/collections.ts"),
+                include_str!("builtins/iterator.ts"),
+                include_str!("builtins/regex.ts"),
+                include_str!("builtins/host.ts"),
+                include_str!("builtins/reflect.ts")
+            ),
+        ]
+        .concat()
+    }),
 );
 
 /// The text of a module that the compiler provides.
 pub(crate) fn embedded(path: &Path) -> Option<&'static str> {
+    if path == Path::new(RUNTIME.0) {
+        return Some(&RUNTIME.1);
+    }
     BUILTINS
         .iter()
-        .chain([&RUNTIME, &WEB_GLOBALS])
+        .chain([&WEB_GLOBALS])
         .find(|(specifier, _)| path == Path::new(specifier))
         .map(|(_, text)| *text)
 }
@@ -476,16 +492,6 @@ impl<'a> Graph<'a, '_> {
     }
     fn module(&mut self, path: &Path, mut module: ast::Module) -> Result<Exports> {
         wit_imports(&mut module, path, self.sources);
-        // Each parser invocation owns a source map; give merged bindings disjoint spans.
-        struct Rebase(u32);
-        impl VisitMut for Rebase {
-            fn visit_mut_span(&mut self, span: &mut swc_common::Span) {
-                if !span.is_dummy() {
-                    span.lo.0 += self.0;
-                    span.hi.0 += self.0;
-                }
-            }
-        }
         let offset = self.locations.add(path.to_owned(), self.text(path)?)?;
         module.visit_mut_with(&mut Rebase(offset));
         crate::source::validate_ast(&module, &self.locations)?;
@@ -605,6 +611,7 @@ impl<'a> Graph<'a, '_> {
         let mut types = HashMap::new();
         let mut replaced = HashSet::new();
         let mut namespaces = HashMap::new();
+        let mut module_objects = HashMap::new();
         let mut exports = Exports::new();
         let sdk = (path.to_string_lossy().ends_with(".d.ts")
             && self
@@ -690,13 +697,22 @@ impl<'a> Graph<'a, '_> {
                             }
                         };
                         let target = if let Some(exports) = &dependency {
-                            exports.get(name).cloned().ok_or_else(|| {
-                                let error = diag!(
-                                    codes::UNKNOWN_EXPORT,
-                                    "Module '{source}' has no export '{name}'"
-                                );
-                                self.locations.annotate(error, local.span)
-                            })?
+                            let module = Namespace {
+                                specifier: source.clone().into_owned(),
+                                exports: Rc::clone(exports),
+                            };
+                            let target = (module.export(name))
+                                .map_err(|error| self.locations.annotate(error, local.span))?
+                                .clone();
+                            let aliases =
+                                exports.values().filter(|export| export.sym == target.sym);
+                            if name == "default"
+                                && builtin(&source).is_some()
+                                && aliases.count() == 1
+                            {
+                                module_objects.insert(local.to_id(), module);
+                            }
+                            target
                         } else if let Some(target) =
                             self.type_binding(&import.src, name, local.span)?
                         {
@@ -815,6 +831,7 @@ impl<'a> Graph<'a, '_> {
                 types,
                 names,
                 namespaces,
+                module_objects,
                 error: None,
             },
             exports,
@@ -936,12 +953,25 @@ struct Namespace {
     exports: Rc<Exports>,
 }
 
+impl Namespace {
+    fn export(&self, name: &str) -> Result<&ast::Ident> {
+        self.exports.get(name).ok_or_else(|| {
+            diag!(
+                codes::UNKNOWN_EXPORT,
+                "Module '{}' has no export '{name}'",
+                self.specifier
+            )
+        })
+    }
+}
+
 struct Rename {
     // A type declaration can share its SWC identifier with an unrelated runtime import.
     replaced: HashSet<swc_common::Span>,
     types: HashMap<ast::Id, ast::Ident>,
     names: HashMap<ast::Id, ast::Ident>,
     namespaces: HashMap<ast::Id, Namespace>,
+    module_objects: HashMap<ast::Id, Namespace>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
 impl Rename {
@@ -960,16 +990,17 @@ impl Rename {
             return None;
         };
         let id = object.to_id();
-        let Namespace { specifier, exports } = self.namespaces.get(&id)?;
-        let error = match globals::static_name(&member.prop) {
-            Some(name) => match exports.get(name) {
-                Some(binding) => return Some(binding.clone()),
-                None => diag!(
-                    codes::UNKNOWN_EXPORT,
-                    "Module '{specifier}' has no export '{name}'"
-                ),
-            },
-            None => unsupported!("Local namespaces require a declared static member"),
+        let name = globals::static_name(&member.prop);
+        let error = if let Some(namespace) = self.namespaces.get(&id) {
+            match name {
+                Some(name) => match namespace.export(name) {
+                    Ok(binding) => return Some(binding.clone()),
+                    Err(error) => error,
+                },
+                None => unsupported!("Local namespaces require a declared static member"),
+            }
+        } else {
+            self.module_objects.get(&id)?.export(name?).err()?
         };
         self.error.get_or_insert((error, member.span));
         None
@@ -1106,11 +1137,4 @@ fn resolve_module_scopes(module: &mut ast::Module, unresolved: Mark) {
         }
     }
     module.visit_mut_with(&mut resolver(unresolved, scope, true));
-}
-
-struct ClearContexts;
-impl VisitMut for ClearContexts {
-    fn visit_mut_syntax_context(&mut self, context: &mut SyntaxContext) {
-        *context = SyntaxContext::empty();
-    }
 }

@@ -63,7 +63,7 @@ impl Absence {
 
     /// The absence of an element that a pattern reads at `position`. The type of its source fixes
     /// `length` or admits any.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures missing(position, length, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: Absent| #[trigger] holds(out, v) == (!(v is Null) && !(position matches Some(p) && length matches Some(n) && p < n))))]
     pub fn beyond(position: Option<usize>, length: Option<usize>) -> Option<Self> {
         match (position, length) {
             (Some(position), Some(length)) if position < length => None,
@@ -72,7 +72,7 @@ impl Absence {
     }
 
     /// The states still possible when testing membership in `test` yields `truth`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures refined(self, test, truth, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: Absent| #[trigger] holds(out, v) == (holds(Some(self), v) && holds(Some(test), v) == truth)))]
     pub fn refine(self, test: Self, truth: bool) -> Option<Self> {
         let state = match (test, truth) {
             (Self::Both, true) => return Some(self),
@@ -85,33 +85,5 @@ impl Absence {
         } else {
             None
         }
-    }
-}
-
-/// What happens to storage when code writes an absence that its type excludes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AbsenceStorage {
-    /// The write fails.
-    Fixed,
-    /// The type of the storage grows.
-    Growing,
-    /// Code only reads the object.
-    ReadOnly,
-}
-
-impl AbsenceStorage {
-    /// The absences of storage that has `own` and into which code writes `written`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.stores(own, written, out)))]
-    pub fn after(self, own: Option<Absence>, written: Option<Absence>) -> Option<Absence> {
-        match self {
-            Self::Fixed | Self::ReadOnly => own,
-            Self::Growing => own.join(written),
-        }
-    }
-
-    /// Whether objects that hold the absences `a` and `b` can share one type that admits both.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.shareable(a, b)))]
-    pub fn shares(self, a: Option<Absence>, b: Option<Absence>) -> bool {
-        !matches!(self, Self::Fixed) || a.is_subset_of(b) && b.is_subset_of(a)
     }
 }

@@ -234,6 +234,16 @@ function retagged(): string {
   return "circle";
 }
 
+function missingRadius(): string {
+  let shape: { tag: "dot"; name: string } | { tag: "disc"; radius: number } = { tag: "dot", name: "origin" };
+  const grow = () => { shape = { tag: "disc", radius: 5 }; };
+  const radius = () => (shape as { radius?: number })?.radius;
+  const before = shape.tag === "dot" ? (shape as { radius?: number })?.radius : 0;
+  grow();
+  return `${before} ${radius()}`;
+}
+console.log("missing-under-tag", missingRadius());
+
 let retained: Holder | null = null;
 
 function retain(holder: Holder): void {
@@ -426,3 +436,169 @@ function replaced(value: any, slot: any) { slot = value; return slot; }
 function given<A, B>(first: A, second?: B): number { return arguments.length + (second === undefined ? 10 : 20); }
 console.log("omitted-arguments", fallback(JSON.parse("1")), fallback(2, undefined), fallback(3, 4),
   replaced(JSON.parse("\"text\""), 2), replaced(5, undefined), given("x"), given("x", undefined), given("x", 1));
+interface Link {
+  id: number;
+  next: Link | null;
+}
+class Chain {
+  head: Link | null = null;
+  size = 0;
+  push(id: number): number {
+    const link: Link = { id, next: null };
+    if (!this.head) {
+      this.head = link;
+    } else {
+      let last = this.head;
+      while (last.next) last = last.next;
+      last.next = link;
+    }
+    this.size++;
+    return this.head.id;
+  }
+  cleared(link: Link): boolean {
+    this.head = link;
+    this.clear();
+    return this.head === null;
+  }
+  clear(): void {
+    this.head = null;
+  }
+}
+const chain = new Chain();
+chain.push(4);
+console.log("assigned-field", chain.push(5), chain.head!.next!.id, chain.size, chain.cleared({ id: 1, next: null }));
+function assigned(holder: { link: Link | null }, alias: { link: Link | null }): string {
+  if (!holder.link) holder.link = { id: 6, next: null };
+  const first = holder.link.id;
+  holder.link = { id: 7, next: null };
+  alias.link = null;
+  return first + ":" + (holder.link === null);
+}
+const holder = { link: null };
+console.log("assigned-alias", assigned(holder, holder), assigned({ link: null }, holder));
+class Stepping {
+  at = 0;
+  get current(): Link | null {
+    return this.at === 0 ? { id: 8, next: null } : null;
+  }
+  step(): boolean | number {
+    if (!this.current) return -1;
+    this.at++;
+    try {
+      return this.current!.id;
+    } catch (error) {
+      return error instanceof TypeError;
+    }
+  }
+}
+console.log("getter-after-test", new Stepping().step());
+type Named = { name: string; tags: string[] };
+type Result = { ok: true; value: Named } | { ok: false; error: string[] };
+type Tree = { type: "leaf"; value: number } | { type: "branch"; value: Tree[] };
+type Mark = { kind: "one"; at: Named } | { kind: "many"; at: Named[] } | { kind: "text"; at: string };
+const label = (item: Named): string => { item.tags.push("t"); return item.name + item.tags.length; };
+const listed = (items: string[]): number => items.push("n");
+const settled = (result: Result): string => result.ok ? label(result.value) : "error" + listed(result.error);
+const results: Result[] = [{ ok: true, value: { name: "a", tags: [] } }, { ok: false, error: ["e"] }];
+console.log("shared-slot", results.map(settled).join(), results.map(settled).join(), JSON.stringify(results));
+function grow(tree: Tree): number {
+  if (tree.type === "leaf") return ++tree.value;
+  const total = tree.value.reduce((sum, child) => sum + grow(child), 0);
+  tree.value.push({ type: "leaf", value: total });
+  return total;
+}
+const tree: Tree = { type: "branch", value: [{ type: "leaf", value: 1 }, { type: "branch", value: [{ type: "leaf", value: 2 }] }] };
+console.log("shared-tree", grow(tree), grow(tree), JSON.stringify(tree));
+function mark(target: Mark): void {
+  if (target.kind === "one") label(target.at);
+  else if (target.kind === "many") target.at.forEach(label);
+  else target.at += "!";
+}
+const aliased: Named = { name: "p", tags: [] };
+const marks: Mark[] = [{ kind: "one", at: aliased }, { kind: "many", at: [aliased, { name: "q", tags: [] }] }, { kind: "text", at: "r" }];
+marks.forEach(mark);
+console.log("shared-alias", JSON.stringify(marks), aliased.tags.length);
+const either = (value: string[] | Named): string => Array.isArray(value) ? "list" + listed(value) : label(value);
+console.log("literal-arm", either(["x"]), either({ name: "y", tags: [] }));
+type Cell = { tag: "scalar"; val: string | number } | { tag: "flag"; val: boolean } | { tag: "empty" };
+const cells: Cell[] = [{ tag: "scalar", val: "s" }, { tag: "scalar", val: 2 }, { tag: "flag", val: true }, { tag: "empty" }];
+const shown = (cell: Cell): string => cell.tag === "scalar" ? typeof cell.val + cell.val : cell.tag === "flag" ? String(cell.val) : "none";
+console.log("scalar-payload", cells.map(shown).join());
+
+{
+  const size = (read: () => any): any => { try { return read(); } catch (e) { return (e as Error).name; } };
+  class Source {
+    #held: { item: any } = { item: null };
+    get held(): { item: any } { return this.#held; }
+    fill(item: any) { this.#held = { item }; }
+    pick(n: number): { size: number } { return n ? { size: n } : (null as any); }
+  }
+  const source = new Source();
+  const before = size(() => source.held.item.size);
+  source.fill({ size: 4 });
+  const pick = (n: number): any => n ? { size: n } : null;
+  const later = async (n: number): Promise<any> => pick(n);
+  const rows: any[] = [null, { size: 2 }];
+  console.log("declared-receiver", before, source.held.item.size, source.pick(1).size, size(() => source.pick(0).size),
+    pick(1).size, size(() => pick(0)["size"]), rows[1].size, rows.map((row) => size(() => row.size)).join(), rows.find((row) => row !== null).size);
+  later(3).then(async (value) => console.log("declared-receiver", value.size, (await later(5)).size));
+}
+
+{
+  const parse = (text: string): any => JSON.parse(text);
+  const unmatched = (shape: Shape): string => {
+    switch (shape.tag) {
+      case "circle": case "label": return shape.tag;
+      default: { const rest: never = shape; return JSON.stringify(rest); }
+    }
+  };
+  let cleared: null = null;
+  cleared = parse("7");
+  const failed = async (): Promise<never> => parse("[1]") as never;
+  failed().then((value) => console.log("unchecked", unmatched(parse('{"tag":"square"}')), cleared, JSON.stringify(value)));
+}
+
+{
+  const held = (kind: number) =>
+    kind === 0 ? new Map([["k", 1]]) : kind === 1 ? new Date(5) : kind === 2 ? /a(b)/ : [kind];
+  const told = [0, 1, 2, 3].map((kind) => {
+    const value = held(kind);
+    if (value instanceof Map) return value.get("k");
+    if (value instanceof Date) return value.getTime();
+    return value instanceof RegExp ? value.exec("cab")![1] : value[0];
+  });
+  const timer = (set: boolean) => (set ? setTimeout(() => {}, 0) : { set });
+  console.log("mixed-storage", told.join(), typeof timer(true), JSON.stringify(timer(false)));
+}
+
+{
+  const seen: (string | undefined)[] = [];
+  for (let name: string | undefined = "a", turn = 0; turn < 2; turn++) {
+    seen.push(name);
+    name = undefined;
+  }
+  let bytes: any = new Uint8Array([1]);
+  const first = bytes[0];
+  bytes = seen.map(String).join();
+  console.log("replaced-values", first, bytes);
+}
+
+{
+  type Shape = { kind: "dot" } | { kind: "disc"; radius: number };
+  const pick = (dot: boolean): Shape => dot ? { kind: "dot" } : { kind: "disc", radius: 2 };
+  const [inherits, plain] = [pick(true), pick(false)];
+  Object.setPrototypeOf(inherits, { radius: 7 });
+  const radius = (shape: Shape) => (shape as { radius?: number }).radius;
+  const written = pick(true);
+  (written as any).label = "late";
+  if (written.kind === "dot") console.log("guarded-members", typeof written.toString, (written as { label?: string }).label);
+  console.log("inherited-members", radius(inherits), radius(plain), "radius" in inherits ? inherits.radius : "none");
+}
+
+{
+  interface Source { current: { value: string } | null }
+  const sources: Source[] = [{ current: null }, { current: { value: "set" } }];
+  for (const source of sources) {
+    if (source.current) console.log("narrowed-member", source.current.value);
+  }
+}

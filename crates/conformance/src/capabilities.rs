@@ -170,7 +170,7 @@ pub(crate) fn contracts() -> Vec<Contract> {
     let unawaited_initialization = Case::Reject {
         wit: Some("package test:initialization; world generated { include wasi:cli/imports@0.3.0; export size: func() -> f64; }".into()),
         source: "import {readFile} from 'node:fs/promises';let text='';async function load():Promise<void>{text=await readFile('a.txt','utf8');}load();export function size():number{return text.length;}".into(),
-        diagnostic: "top-level statements leave asynchronous work pending".into(),
+        diagnostic: "size can start asynchronous host work from a synchronous export".into(),
         form_sources: vec![],
     };
     contracts.push(Contract::equivalence(

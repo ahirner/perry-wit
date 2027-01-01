@@ -1,18 +1,22 @@
-use super::{Ty, TypeTable, records};
+use super::{Ty, TyKind, TypeTable};
 use perry_mir::ValueKind;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(j) ==> joins(a, b, j) && (scalar(a) && scalar(b) ==> scalar(j))))]
 pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
     match (a, b) {
-        (a, b) if a == b => Some(a),
+        _ if a == b => Some(a),
         (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
         (Ty::NEVER, t) | (t, Ty::NEVER) => Some(t),
-        (Ty::OPEN, _) | (_, Ty::OPEN) => Some(Ty::OPEN),
-        (Ty::DYNAMIC, _) | (_, Ty::DYNAMIC) => Some(Ty::DYNAMIC),
         _ => {
-            let left = types.kind(a);
-            let right = types.kind(b);
+            let left = types.form(a);
+            let right = types.form(b);
             match (left.scalar(), right.scalar()) {
                 (Some(ValueKind::Boolean), Some(ValueKind::Boolean)) => Some(left.widened(a)),
+                (Some(ValueKind::String), Some(ValueKind::String))
+                    if a == Ty::STRING || b == Ty::STRING =>
+                {
+                    Some(Ty::STRING)
+                }
                 (Some(ValueKind::Number), Some(ValueKind::Number)) => {
                     Some(if left.fits_int32() && right.fits_int32() {
                         Ty::INT32
@@ -26,119 +30,70 @@ pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
     }
 }
 
-pub(super) const MAX_TYPE_DEPTH: u8 = 16;
+impl TypeTable {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns nullish(ty)))]
+    pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
+        self.alternatives(ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == ty.absence().is_some()))]
+            |ty: &Ty| -> bool { ty.absence().is_some() },
+        )
+    }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Plain,
-    Bounded,
-    Reasons,
-}
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns ty == Ty::BOTTOM || ty == Ty::NEVER || nullish(ty)))]
+    pub(crate) fn is_vacant(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::BOTTOM | Ty::NEVER) || self.is_nullish_only(ty)
+    }
 
-pub(super) fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> (Ty, bool) {
-    if let Some(joined) = immediate(types, a, b) {
-        return (joined, false);
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> forall |v: Content| #[trigger] admits(ty, v) ==> textual(v)))]
+    pub(crate) fn converts_to_text(&self, ty: Ty) -> bool {
+        self.alternatives(ty).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !(kind_of(self.now(*ty)).refers() || kind_of(self.now(*ty)) is Symbol)))]
+            |ty: &Ty| -> bool {
+                let kind = self.form(*ty);
+                !kind.refers() && !matches!(kind, TyKind::Symbol)
+            },
+        )
     }
-    let joined = if mode == Mode::Reasons {
-        types.union(&[a, b])
-    } else if let Some(record) = records::join_records(types, a, b) {
-        record
-    } else {
-        types.join_distinct(a, b)
-    };
-    if mode == Mode::Plain {
-        (joined, false)
-    } else {
-        let prior = types.entries[a].depth;
-        let depth = types.entries[joined].depth;
-        if prior > 0
-            && depth > prior
-            && types.alternatives(&joined).binary_search(&a).is_err()
-            && types.contains_ty(joined, a)
-        {
-            (Ty::OPEN, true)
-        } else if joined != b && depth > MAX_TYPE_DEPTH {
-            (Ty::OPEN, false)
-        } else {
-            (joined, false)
-        }
-    }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Context {
-    Inferred,
-    Result,
-    Storage,
-}
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires !(kind_of(ty) is Union), ensures !out ==> forall |later: &Self| !(#[trigger] later.look(ty)).thrown_as_is()))]
+    pub(crate) fn can_be_thrown_as_is(&self, ty: Ty) -> bool {
+        matches!(self.form(ty), TyKind::At(_) | TyKind::Layout(_))
+    }
 
-pub(super) fn accepts(
-    types: &TypeTable,
-    expected: Ty,
-    actual: Ty,
-    context: Context,
-) -> Option<bool> {
-    if expected == actual || actual == Ty::NEVER {
-        return Some(true);
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(objects) ==> named(self.now(objects)) && forall |v: Content, r: nat| #[trigger] admits(ty, v) && #[trigger] carries(v, r) ==> admits(self.now(objects), Content::Object(r))))]
+    pub(crate) fn receivers(&self, ty: Ty) -> Option<Ty> {
+        let objects = match self.form(ty) {
+            TyKind::Caught(thrown) => thrown,
+            _ => ty,
+        };
+        let named = self.alternatives(objects).iter().all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == !kind_of(self.now(*ty)).unnamed()))]
+            |ty: &Ty| -> bool { !self.form(*ty).unnamed() },
+        );
+        if named { Some(objects) } else { None }
     }
-    if expected == Ty::DYNAMIC {
-        return Some(context != Context::Storage);
-    }
-    let wanted = types.kind(expected).scalar();
-    let source = types.kind(actual);
-    let given = source.scalar()?;
-    if wanted.is_none() && expected != Ty::NEVER {
-        return None;
-    }
-    if context == Context::Storage
-        || (context == Context::Inferred
-            && matches!(
-                source,
-                super::TyKind::BooleanLiteral(_) | super::TyKind::NumberLiteral(_)
-            ))
-    {
-        return Some(false);
-    }
-    if wanted == Some(given) && matches!(given, ValueKind::Number | ValueKind::Boolean) {
-        let joined = immediate(types, expected, actual)?;
-        return Some(joined == expected);
-    }
-    let wide = source.widened(actual);
-    Some(expected == wide)
-}
 
-pub(super) fn covers(types: &TypeTable, wide: Ty, narrow: Ty) -> bool {
-    let options = types.alternatives(&wide);
-    let inputs = types.alternatives(&narrow);
-    for &ty in inputs {
-        if options.binary_search(&ty).is_err() && ty != Ty::NEVER {
-            let form = types.kind(ty);
-            let carrier = if form.scalar() == Some(ValueKind::Number) {
-                if options.binary_search(&Ty::NUMBER).is_ok() {
-                    Ty::NUMBER
-                } else {
-                    Ty::INT32
-                }
-            } else {
-                form.widened(ty)
-            };
-            if options.binary_search(&carrier).is_err()
-                || accepts(types, carrier, ty, Context::Result) != Some(true)
-            {
-                return false;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == refers(ty)))]
+    pub(crate) fn may_reference(&self, ty: Ty) -> bool {
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !kind_of(#[trigger] alternatives(self.now(ty))[i]).refers()))]
+        for &member in self.alternatives(ty) {
+            if self.form(member).refers() {
+                return true;
             }
         }
+        false
     }
-    true
 }
 
-impl super::TyKind {
+impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns integral(self)))]
     fn fits_int32(self) -> bool {
         match self {
             Self::Int32 => true,
-            Self::NumberLiteral(bits) => perry_mir::NumericConstant::Float(bits)
-                .integer_literal()
-                .is_some_and(|n| i32::try_from(n).is_ok()),
+            Self::NumberLiteral(bits) => matches!(
+                perry_mir::integer_literal(f64::from_bits(bits)),
+                Some(n) if i32::try_from(n).is_ok()
+            ),
             _ => false,
         }
     }

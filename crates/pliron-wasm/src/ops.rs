@@ -6,10 +6,7 @@ use crate::{
 use pliron::{
     builtin::{
         attributes::{IdentifierAttr, IntegerAttr, StringAttr, TypeAttr, VecAttr},
-        op_interfaces::{
-            NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
-            SymbolOpInterface, SymbolUserOpInterface,
-        },
+        op_interfaces::{NOpdsInterface, NRegionsInterface, NResultsInterface, SymbolOpInterface},
         ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
         types::FunctionType,
@@ -27,73 +24,45 @@ use pliron::{
     value::Value,
     verify_err,
 };
+use pliron_control::{
+    op_schema,
+    schema::{OutputContract, ResultType, Signature},
+};
 use wasm_encoder::ValType;
 
-/// Verification failures of the value-level ops.
-#[derive(Debug, thiserror::Error)]
-enum OpErr {
-    #[error("{0} operand or result types do not match its signature")]
-    Signature(String),
-    #[error("callee {0} is neither a function nor an import of the enclosing module")]
-    UnknownCallee(String),
-    #[error("{0} uses a type that is not a Wasm value type")]
-    ValueType(String),
-}
+#[derive(Clone, Copy)]
+struct Val(ValType);
 
-fn types_of(values: impl Iterator<Item = Value>, ctx: &Context) -> Option<Vec<ValType>> {
-    values.map(|v| val_type(ctx, v.get_type(ctx))).collect()
-}
-
-macro_rules! effect_free {
-    ($($op:ty),*) => {$(
-        #[op_interface_impl]
-        impl SideEffects for $op {
-            fn has_self_side_effects(&self, _ctx: &Context) -> bool {
-                false
-            }
-        }
-    )*};
-}
-
-/// A numeric instruction (`i32.add`, `f64.lt`, `i64.extend_i32_u`, …) on SSA operands.
-#[pliron_op(
-    name = "wasm.num",
-    format = "attr($wasm_num, $NumOpcode) ` ` operands(CharSpace(`,`)) ` : ` type($0)",
-    interfaces = [OneResultInterface],
-    attributes = (wasm_num: NumOpcode)
-)]
-pub struct NumOp;
-
-impl NumOp {
-    pub fn new(ctx: &mut Context, opcode: NumOpcode, operands: Vec<Value>) -> Self {
-        let result = pliron_type(ctx, opcode.signature().1);
-        let op = Operation::new_op::<Self>(ctx, vec![result], operands, vec![], 0);
-        op.set_attr_wasm_num(ctx, opcode);
-        op
+impl ResultType for Val {
+    fn get(self, ctx: &Context) -> TypeHandle {
+        pliron_type(ctx, self.0)
     }
 
-    pub(crate) fn opcode(&self, ctx: &Context) -> NumOpcode {
-        *self
-            .get_attr_wasm_num(ctx)
-            .expect("wasm.num gets its opcode from NumOp::new or its parsed format")
+    fn matches(self, ctx: &Context, ty: TypeHandle) -> bool {
+        val_type(ctx, ty) == Some(self.0)
     }
 }
 
-impl Verify for NumOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let opcode = self.opcode(ctx);
-        let (operands, result) = opcode.signature();
-        let op = self.get_operation().deref(ctx);
-        if types_of(op.operands(), ctx).as_deref() != Some(operands)
-            || val_type(ctx, self.get_result(ctx).get_type(ctx)) != Some(result)
-        {
-            verify_err!(
-                self.loc(ctx),
-                OpErr::Signature(format!("wasm.num {opcode:?}"))
-            )?
-        }
-        Ok(())
+fn holds(ctx: &Context, value: Value, ty: ValType) -> bool {
+    Val(ty).matches(ctx, value.get_type(ctx))
+}
+
+op_schema! {
+    /// A numeric instruction (`i32.add`, `f64.lt`, `i64.extend_i32_u`, …) on SSA operands.
+    pub NumOp(.._operands) -> infallible;
+    name = "wasm.num";
+    format = "attr($wasm_num, $NumOpcode) ` ` operands(CharSpace(`,`)) ` : ` type($0)";
+    constructors {
+        pub new(opcode: NumOpcode, operands: Vec<Value>) operands(operands)
+            => explicit(Val(opcode.signature().1).get(ctx));
     }
+    attribute(opcode: NumOpcode, wasm_num: NumOpcode, get_attr_wasm_num, set_attr_wasm_num) = opcode;
+    prepare(_this) { let opcode = *opcode; }
+    result(ctx, opcode: NumOpcode): impl OutputContract = {
+        let (inputs, output) = opcode.signature();
+        Signature { inputs: inputs.iter().map(|&ty| Val(ty)), outputs: [Val(output)] }
+    };
+    error = format!("{opcode:?} operand or result types do not match its signature");
 }
 
 #[op_interface_impl]
@@ -103,137 +72,49 @@ impl SideEffects for NumOp {
     }
 }
 
-/// `select`: the first value if the `i32` condition is non-zero, else the second.
-#[pliron_op(
-    name = "wasm.select",
-    format = "$2 ` ? ` $0 ` : ` $1 ` : ` type($0)",
-    interfaces = [OneResultInterface, NOpdsInterface<3>]
-)]
-pub struct SelectOp;
+op_schema! {
+    /// `select`: the first value if the `i32` condition is non-zero, else the second.
+    pub SelectOp(then, otherwise, condition) -> infallible;
+    name = "wasm.select";
+    format = "$2 ` ? ` $0 ` : ` $1 ` : ` type($0)";
+    constructors { pub new(condition: Value, then: Value, otherwise: Value) => infer(then); }
+    result(ctx, then: Value): TypeHandle = then.get_type(ctx);
+    check otherwise.get_type(ctx) == then.get_type(ctx) && val_type(ctx, then.get_type(ctx)).is_some()
+        => "needs two values of one Wasm type";
+    check holds(ctx, condition, ValType::I32) => "condition must be a signless i32";
+}
 
-impl SelectOp {
-    pub fn new(ctx: &mut Context, condition: Value, then: Value, otherwise: Value) -> Self {
-        let ty = then.get_type(ctx);
-        Operation::new_op::<Self>(ctx, vec![ty], vec![then, otherwise, condition], vec![], 0)
+#[op_interface_impl]
+impl SideEffects for SelectOp {
+    fn has_self_side_effects(&self, _: &Context) -> bool {
+        false
     }
 }
 
-impl Verify for SelectOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let op = self.get_operation().deref(ctx);
-        let (a, b, c) = (op.get_operand(0), op.get_operand(1), op.get_operand(2));
-        let result = self.get_result(ctx).get_type(ctx);
-        if a.get_type(ctx) != b.get_type(ctx)
-            || a.get_type(ctx) != result
-            || val_type(ctx, result).is_none()
-            || val_type(ctx, c.get_type(ctx)) != Some(ValType::I32)
-        {
-            verify_err!(self.loc(ctx), OpErr::Signature("wasm.select".into()))?
-        }
-        Ok(())
-    }
+op_schema! {
+    /// A linear-memory load from `address + offset` in memory 0, naturally aligned.
+    pub LoadOp(address) -> infallible;
+    name = "wasm.load";
+    format = "attr($wasm_load_kind, $MemKind) ` ` $0 ` + ` attr($wasm_load_offset, $IntegerAttr) ` : ` type($0)";
+    constructors { pub new(kind: MemKind, address: Value, offset: u32) => infer(kind); }
+    attribute(kind: MemKind, wasm_load_kind: MemKind, get_attr_wasm_load_kind, set_attr_wasm_load_kind) = kind;
+    attribute(offset: APInt, wasm_load_offset: IntegerAttr, get_attr_wasm_load_offset, set_attr_wasm_load_offset) = integer_attr(ctx, I32_BITS, offset.into());
+    prepare(_this) { let kind = *kind; }
+    result(ctx, kind: MemKind): Val = Val(kind.value());
+    check holds(ctx, address, ValType::I32) => "address must be a signless i32";
 }
 
-effect_free!(SelectOp);
-
-fn offset_attr(ctx: &mut Context, offset: u32) -> IntegerAttr {
-    integer_attr(ctx, I32_BITS, offset.into())
-}
-
-macro_rules! mem_accessors {
-    ($op:ty, $kind:ident, $offset:ident) => {
-        impl $op {
-            pub(crate) fn kind(&self, ctx: &Context) -> MemKind {
-                *self.$kind(ctx).expect("set by constructor or parser")
-            }
-
-            pub(crate) fn offset(&self, ctx: &Context) -> u32 {
-                APInt::from(
-                    self.$offset(ctx)
-                        .expect("set by constructor or parser")
-                        .clone(),
-                )
-                .to_u64() as u32
-            }
-        }
-    };
-}
-
-/// A linear-memory load from `address + offset` in memory 0, naturally aligned.
-#[pliron_op(
-    name = "wasm.load",
-    format = "attr($wasm_load_kind, $MemKind) ` ` $0 ` + ` attr($wasm_load_offset, $IntegerAttr) ` : ` type($0)",
-    interfaces = [OneResultInterface, NOpdsInterface<1>],
-    attributes = (wasm_load_kind: MemKind, wasm_load_offset: IntegerAttr)
-)]
-pub struct LoadOp;
-
-impl LoadOp {
-    pub fn new(ctx: &mut Context, kind: MemKind, address: Value, offset: u32) -> Self {
-        let ty = pliron_type(ctx, kind.value());
-        let op = Operation::new_op::<Self>(ctx, vec![ty], vec![address], vec![], 0);
-        op.set_attr_wasm_load_kind(ctx, kind);
-        let offset = offset_attr(ctx, offset);
-        op.set_attr_wasm_load_offset(ctx, offset);
-        op
-    }
-}
-
-mem_accessors!(LoadOp, get_attr_wasm_load_kind, get_attr_wasm_load_offset);
-
-impl Verify for LoadOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let address = self.get_operation().deref(ctx).get_operand(0);
-        if val_type(ctx, address.get_type(ctx)) != Some(ValType::I32)
-            || val_type(ctx, self.get_result(ctx).get_type(ctx)) != Some(self.kind(ctx).value())
-        {
-            verify_err!(self.loc(ctx), OpErr::Signature("wasm.load".into()))?
-        }
-        Ok(())
-    }
-}
-
-/// A linear-memory store of `value` at `address + offset` in memory 0, naturally aligned.
-#[pliron_op(
-    name = "wasm.store",
-    format = "attr($wasm_store_kind, $MemKind) ` ` $0 ` + ` attr($wasm_store_offset, $IntegerAttr) ` = ` $1",
-    interfaces = [NResultsInterface<0>, NOpdsInterface<2>],
-    attributes = (wasm_store_kind: MemKind, wasm_store_offset: IntegerAttr)
-)]
-pub struct StoreOp;
-
-impl StoreOp {
-    pub fn new(
-        ctx: &mut Context,
-        kind: MemKind,
-        address: Value,
-        offset: u32,
-        value: Value,
-    ) -> Self {
-        let op = Operation::new_op::<Self>(ctx, vec![], vec![address, value], vec![], 0);
-        op.set_attr_wasm_store_kind(ctx, kind);
-        let offset = offset_attr(ctx, offset);
-        op.set_attr_wasm_store_offset(ctx, offset);
-        op
-    }
-}
-
-mem_accessors!(
-    StoreOp,
-    get_attr_wasm_store_kind,
-    get_attr_wasm_store_offset
-);
-
-impl Verify for StoreOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let op = self.get_operation().deref(ctx);
-        if val_type(ctx, op.get_operand(0).get_type(ctx)) != Some(ValType::I32)
-            || val_type(ctx, op.get_operand(1).get_type(ctx)) != Some(self.kind(ctx).value())
-        {
-            verify_err!(self.loc(ctx), OpErr::Signature("wasm.store".into()))?
-        }
-        Ok(())
-    }
+op_schema! {
+    /// A linear-memory store of `value` at `address + offset` in memory 0, naturally aligned.
+    pub StoreOp(address, value) -> infallible;
+    name = "wasm.store";
+    format = "attr($wasm_store_kind, $MemKind) ` ` $0 ` + ` attr($wasm_store_offset, $IntegerAttr) ` = ` $1";
+    constructors { pub new(kind: MemKind, address: Value, offset: u32, value: Value) => empty(); }
+    attribute(kind: MemKind, wasm_store_kind: MemKind, get_attr_wasm_store_kind, set_attr_wasm_store_kind) = kind;
+    attribute(offset: APInt, wasm_store_offset: IntegerAttr, get_attr_wasm_store_offset, set_attr_wasm_store_offset) = integer_attr(ctx, I32_BITS, offset.into());
+    result(ctx): () = ();
+    check holds(ctx, address, ValType::I32) => "address must be a signless i32";
+    check holds(ctx, value, kind.value()) => "value type differs from the stored type";
 }
 
 /// A function imported from the host as `module`.`name` and callable with [CallOp].
@@ -271,7 +152,7 @@ impl ImportFuncOp {
 impl Verify for ImportFuncOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         if self.signature(ctx).is_none() {
-            verify_err!(self.loc(ctx), OpErr::ValueType("wasm.import_func".into()))?
+            verify_err!(self.loc(ctx), "wasm.import_func needs a function type")?
         }
         Ok(())
     }
@@ -285,73 +166,29 @@ fn callee_type(ctx: &Context, symbol: Ptr<Operation>) -> Option<TypedHandle<Func
     }
 }
 
-/// A direct call of a function or import of the enclosing module.
-#[pliron_op(
-    name = "wasm.call",
-    format = "attr($wasm_callee, $IdentifierAttr) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`))",
-    attributes = (wasm_callee: IdentifierAttr)
-)]
-pub struct CallOp;
-
-impl CallOp {
-    pub fn new(
-        ctx: &mut Context,
-        callee: Identifier,
-        args: Vec<Value>,
-        results: Vec<TypeHandle>,
-    ) -> Self {
-        let op = Operation::new_op::<Self>(ctx, results, args, vec![], 0);
-        op.set_attr_wasm_callee(ctx, IdentifierAttr::new(callee));
-        op
+op_schema! {
+    /// A direct call of a function or import of the enclosing module.
+    pub CallOp(.._args) -> infallible;
+    name = "wasm.call";
+    format = "attr($wasm_callee, $IdentifierAttr) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`))";
+    constructors {
+        pub new(callee: Identifier, args: Vec<Value>, results: Vec<TypeHandle>) operands(args) => results(results);
     }
-
-    pub(crate) fn callee(&self, ctx: &Context) -> Identifier {
-        self.get_attr_wasm_callee(ctx)
-            .expect("wasm.call gets its callee from CallOp::new or its parsed format")
-            .clone()
-            .into()
-    }
-}
-
-impl Verify for CallOp {
-    fn verify(&self, _: &Context) -> Result<()> {
-        Ok(())
-    }
-}
-
-#[op_interface_impl]
-impl SymbolUserOpInterface for CallOp {
-    fn used_symbols(&self, ctx: &Context) -> Vec<Identifier> {
-        self.get_attr_wasm_callee(ctx)
-            .map(|attr| attr.as_ref().clone())
-            .into_iter()
-            .collect()
-    }
-
-    fn verify_symbol_uses(
-        &self,
-        ctx: &Context,
-        tables: &mut pliron::symbol_table::SymbolTableCollection,
-    ) -> Result<()> {
-        let Some(attribute) = self.get_attr_wasm_callee(ctx) else {
-            return verify_err!(self.loc(ctx), OpErr::UnknownCallee("<missing>".into()));
-        };
-        let callee = attribute.as_ref();
+    attribute(callee: Identifier, wasm_callee: IdentifierAttr, get_attr_wasm_callee, set_attr_wasm_callee) = IdentifierAttr::new(callee);
+    prepare(this, tables => get_attr_wasm_callee) {
+        let callee = callee.as_ref();
         let Some(ty) = tables
-            .lookup_symbol_in_nearest_table(ctx, self.get_operation(), callee)
+            .lookup_symbol_in_nearest_table(ctx, this.get_operation(), callee)
             .and_then(|op| callee_type(ctx, op.get_operation()))
         else {
-            return verify_err!(self.loc(ctx), OpErr::UnknownCallee(callee.to_string()));
+            return verify_err!(this.loc(ctx), "callee {callee} is neither a function nor an import of the enclosing module");
         };
-        let ty = ty.deref(ctx);
-        let op = self.get_operation().deref(ctx);
-        let args: Vec<_> = op.operands().map(|v| v.get_type(ctx)).collect();
-        let results: Vec<_> = op.results().map(|v| v.get_type(ctx)).collect();
-        if args != ty.arg_types() || results != ty.res_types() {
-            verify_err!(self.loc(ctx), OpErr::Signature(format!("call to {callee}")))?
-        }
-        Ok(())
     }
+    result(ctx, ty: TypedHandle<FunctionType>): impl OutputContract = {
+        let ty = ty.deref(ctx);
+        Signature { inputs: ty.arg_types(), outputs: ty.res_types() }
+    };
+    error = format!("to {callee} does not match the callee's signature");
 }
 
 pliron::dict_key!(EXPORT_KEY, "wasm_export");

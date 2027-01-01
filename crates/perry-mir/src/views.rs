@@ -1,6 +1,5 @@
 //! Alias-preserving widening of closed aggregates with identical storage layouts.
 use crate::join::Monotone;
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::{ArrayType, ByteInputType, BytesType, OptionalType, RecordType, VariantType};
 use pliron::{
@@ -13,6 +12,7 @@ use pliron::{
     utils::table::HSet,
     value::Value,
 };
+use pliron_control::op_schema;
 
 /// Only matching record fields, array elements, and variant cases may widen their admitted states.
 /// No field is added, removed, reordered or converted to another representation.
@@ -70,7 +70,9 @@ impl Relation {
             b.downcast_ref::<OptionalType>(),
         ) {
             let (from, to) = (a.absence(), b.absence());
-            return from.is_subset_of(to) && self.accepts(ctx, a.value(), b.value(), seen);
+            let uninhabited = self == Self::Import && a.value().deref(ctx).is::<crate::NeverType>();
+            return from.is_subset_of(to)
+                && (uninhabited || self.accepts(ctx, a.value(), b.value(), seen));
         }
         if let (Some(a), Some(b)) = (a.downcast_ref::<ArrayType>(), b.downcast_ref::<ArrayType>()) {
             return self.accepts(ctx, a.element(), b.element(), seen);
@@ -158,14 +160,8 @@ fn is_tagged_result_record(ctx: &Context, fields: &[(String, TypeHandle)]) -> bo
 op_schema! {
     pub AggregateViewOp(value) -> infallible;
     name = "perry.aggregate_view";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(value: Value, target: TypeHandle) => explicit(target); }
     result(ctx, value: Value): impl OutputContract = Accepts(move |ctx: &Context, target| {
         can_widen(ctx, value.get_type(ctx), target)
     });
-    error = IncompatibleLayout;
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("aggregate widening requires compatible layouts")]
-struct IncompatibleLayout;

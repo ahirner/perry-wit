@@ -3,10 +3,15 @@ use crate::engine::types::{InitialValue, LocalFlags};
 use crate::hir_compat::Locations;
 pub(crate) mod constructors;
 pub(crate) use constructors::{CollectionKind, Constructor};
+mod blocks;
+mod early_errors;
 mod names;
 mod parser;
 mod program;
+mod scopes;
+pub(crate) mod scripts;
 mod statics;
+mod switches;
 pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
@@ -19,6 +24,7 @@ pub(crate) use statics::{Adoption, CombinatorInput, Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
+pub(crate) use switches::take_functions;
 
 pub(crate) use crate::engine::types::ClassId;
 
@@ -125,8 +131,7 @@ pub(crate) struct Analysis {
     bindings: HashMap<u32, SourceBinding>,
     pub(crate) classes: HashSet<ast::Id>,
     pub(crate) sparse_arrays: bool,
-    /// The `name` of each anonymous function, arrow and class expression, by start offset.
-    function_names: HashMap<u32, FunctionName>,
+    function_names: FunctionNames,
     /// The start offsets of the methods, getters and setters of object literals, which are no
     /// constructors.
     methods: HashSet<u32>,
@@ -148,8 +153,8 @@ impl Analysis {
         self.binding(span).inferred_end = Some(span.hi.0);
     }
 
-    /// The `name` of the anonymous function, arrow or class expression starting at `lo`, which
-    /// Perry displays under the name of an enclosing binding.
+    /// The `name` of the function declaration or of the anonymous function, arrow or class
+    /// expression starting at `lo`, which Perry displays under the name of an enclosing binding.
     pub(crate) fn function_name(&self, lo: u32) -> Option<&FunctionName> {
         self.function_names.get(&lo)
     }
@@ -161,6 +166,24 @@ impl Analysis {
             self.function_names.insert(lo, name.into());
         }
     }
+}
+
+/// The `name` of functions and anonymous classes, by start offset.
+pub(crate) type FunctionNames = HashMap<u32, FunctionName>;
+
+/// The names that functions are declared with, which hygiene replaces where one shadows another.
+pub(crate) fn declared_names(module: &ast::Module) -> FunctionNames {
+    struct Declarations(FunctionNames);
+    impl Visit for Declarations {
+        fn visit_fn_decl(&mut self, declaration: &ast::FnDecl) {
+            let name = crate::hir_compat::strip_module_prefix(&declaration.ident.sym);
+            self.0.insert(declaration.function.span.lo.0, name.into());
+            declaration.visit_children_with(self);
+        }
+    }
+    let mut declarations = Declarations(HashMap::new());
+    module.visit_with(&mut declarations);
+    declarations.0
 }
 
 /// The `name` an anonymous function, arrow or class expression takes from where it stands.
@@ -236,6 +259,7 @@ fn anonymous_function(expr: &ast::Expr) -> Option<u32> {
 
 pub(crate) fn analyze(
     module: &mut ast::Module,
+    function_names: FunctionNames,
     locations: &mut Locations<'_>,
     top_level: swc_common::SyntaxContext,
     unresolved: swc_common::SyntaxContext,
@@ -257,20 +281,12 @@ pub(crate) fn analyze(
         }
     }
 
-    #[derive(Copy, Clone)]
-    enum PrivateSlot {
-        Complete,
-        Getter(bool),
-        Setter(bool),
-    }
-
     struct AstScanner<'a, 's> {
         locations: &'a mut Locations<'s>,
         top_level: swc_common::SyntaxContext,
         analysis: Analysis,
         unresolved: swc_common::SyntaxContext,
         declarations: HashMap<ast::Id, Declaration>,
-        private: Vec<HashMap<swc_atoms::Atom, PrivateSlot>>,
         function_body: bool,
         error: Option<Diagnostic>,
     }
@@ -376,76 +392,6 @@ pub(crate) fn analyze(
             decl.visit_mut_children_with(self);
         }
 
-        fn visit_mut_class_members(&mut self, body: &mut Vec<ast::ClassMember>) {
-            use PrivateSlot::*;
-            use ast::{
-                ClassMember::{AutoAccessor, PrivateMethod, PrivateProp},
-                MethodKind,
-            };
-            // The body sees every declaration. Only outer names are visible in `extends`.
-            let mut names = HashMap::new();
-            for member in body.iter() {
-                let (key, slot) = match member {
-                    PrivateProp(f) => (&f.key, Complete),
-                    PrivateMethod(m) => (
-                        &m.key,
-                        match m.kind {
-                            MethodKind::Getter => Getter(m.is_static),
-                            MethodKind::Setter => Setter(m.is_static),
-                            MethodKind::Method => Complete,
-                        },
-                    ),
-                    AutoAccessor(a) if let ast::Key::Private(key) = &a.key => (key, Complete),
-                    _ => continue,
-                };
-                if let Some(previous) = names.insert(key.name.clone(), slot) {
-                    match (previous, slot) {
-                        (Getter(a), Setter(b)) | (Setter(a), Getter(b)) if a == b => {
-                            names.insert(key.name.clone(), Complete);
-                        }
-                        _ => self.syntax_error(
-                            key.span,
-                            format!("Private name '#{}' has already been declared", key.name),
-                        ),
-                    }
-                }
-            }
-            self.private.push(names);
-            body.visit_mut_children_with(self);
-            self.private.pop();
-        }
-
-        fn visit_mut_private_name(&mut self, key: &mut ast::PrivateName) {
-            if !self
-                .private
-                .iter()
-                .rev()
-                .any(|scope| scope.contains_key(&key.name))
-            {
-                self.syntax_error(
-                    key.span,
-                    format!("Private name '#{}' is not declared", key.name),
-                );
-            }
-        }
-
-        fn visit_mut_unary_expr(&mut self, expr: &mut ast::UnaryExpr) {
-            if expr.op == ast::UnaryOp::Delete {
-                let member = match operand(&expr.arg).expr {
-                    ast::Expr::Member(m) => Some(m),
-                    ast::Expr::OptChain(chain) => chain.base.as_member(),
-                    _ => None,
-                };
-                if let Some(ast::MemberProp::PrivateName(key)) = member.map(|m| &m.prop) {
-                    self.syntax_error(
-                        key.span,
-                        format!("Cannot delete private name '#{}'", key.name),
-                    );
-                }
-            }
-            expr.visit_mut_children_with(self);
-        }
-
         fn visit_mut_class_decl(&mut self, decl: &mut ast::ClassDecl) {
             if !decl.declare {
                 self.declare(&decl.ident, Declaration::Lexical);
@@ -506,7 +452,14 @@ pub(crate) fn analyze(
                 {
                     return false;
                 }
-                if let ast::Pat::Ident(name) = &decl.name {
+                if let ast::Pat::Ident(name) = &mut decl.name {
+                    if let Some(annotation) = &mut name.type_ann
+                        && let ast::TsType::TsKeywordType(written) = &mut *annotation.type_ann
+                        && written.kind == ast::TsKeywordTypeKind::TsAnyKeyword
+                    {
+                        // Perry replaces `any` with the type of a `new` expression.
+                        written.kind = ast::TsKeywordTypeKind::TsUnknownKeyword;
+                    }
                     if let Some(init) = &decl.init {
                         self.analysis.name_function(init, name.sym.as_str());
                         if operand(init).asserted_non_null {
@@ -644,10 +597,12 @@ pub(crate) fn analyze(
     let mut scanner = AstScanner {
         locations,
         top_level,
-        analysis: Analysis::default(),
+        analysis: Analysis {
+            function_names,
+            ..Analysis::default()
+        },
         unresolved,
         declarations: HashMap::new(),
-        private: Vec::new(),
         function_body: false,
         error: None,
     };

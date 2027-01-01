@@ -41,6 +41,18 @@ impl JsonSchema {
         Self::supports_input(ctx, root, Usage::Graph)
     }
 
+    pub fn unboxes(ctx: &Context, root: TypeHandle) -> bool {
+        match Self::of(ctx, root) {
+            Some(Self::Array(_) | Self::Record(_) | Self::Dictionary { .. } | Self::Variant(_)) => {
+                false
+            }
+            Some(Self::Optional(value)) => Self::unboxes(ctx, value),
+            Some(Self::ValueUnion(union)) => (union.deref(ctx).cases().iter())
+                .all(|(_, payload)| payload.is_none_or(|ty| Self::unboxes(ctx, ty))),
+            _ => Self::supports_descriptor(ctx, root),
+        }
+    }
+
     pub fn supports_boxing(ctx: &Context, root: TypeHandle) -> bool {
         Self::supports_input(ctx, root, Usage::Box)
     }
@@ -49,7 +61,6 @@ impl JsonSchema {
         use perry_abi::layout::descriptor as d;
         let kind = match Self::of(ctx, ty) {
             Some(Self::Boolean) => d::BOOLEAN,
-            Some(Self::Number) if ty.deref(ctx).is::<crate::NumericType>() => d::JSON_NUMERIC,
             Some(Self::Number) => d::NUMBER,
             Some(Self::Empty) => d::JSON_NEVER,
             Some(Self::Integer(domain)) => {
@@ -107,26 +118,9 @@ impl JsonSchema {
                         && (usage != Usage::Cursor
                             || matches!(record.kind(), RecordKind::Object | RecordKind::Tuple))
                 }
-                Some(Self::ValueUnion(_)) => true,
-                Some(Self::Variant(variant)) => {
-                    // Variant payload storage has one scalar slot, unlike record/array slots.
-                    !variant.deref(ctx).cases().iter().any(|(_, payload)| {
-                        payload.is_some_and(|p| {
-                            crate::present_type(ctx, p)
-                                .deref(ctx)
-                                .is::<crate::NumericType>()
-                        })
-                    })
-                }
+                Some(Self::ValueUnion(_) | Self::Variant(_)) => true,
                 None if usage == Usage::Cursor => false,
-                None => {
-                    use perry_abi::layout::descriptor as d;
-                    match Self::scalar_descriptor(ctx, ty) {
-                        Some((d::EXCEPTION | d::JSON_DATE, _)) => usage == Usage::Box,
-                        Some(_) => true,
-                        None => false,
-                    }
-                }
+                None => Self::scalar_descriptor(ctx, ty).is_some(),
             }
         })
     }
@@ -138,7 +132,7 @@ impl JsonSchema {
             Self::Value
         } else if definition.is::<crate::NeverType>() {
             Self::Empty
-        } else if definition.is::<FP64Type>() || definition.is::<crate::NumericType>() {
+        } else if definition.is::<FP64Type>() {
             Self::Number
         } else if Ty::Bool.matches(ctx, ty) {
             Self::Boolean

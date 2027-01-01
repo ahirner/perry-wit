@@ -33,47 +33,45 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         input: &'h Expr,
     ) -> Result<Ty> {
-        let value = self.eval_operand(s, input, None)?;
-        self.read_dynamic(s.inst, input, value.ty);
+        let value = self.eval_expr(s, input)?;
         let [replacer, space] = hir_compat::stringify_options(expr);
+        if replacer.is_some() {
+            self.pass_dynamic(s.inst, value);
+        } else {
+            self.read_dynamic(s.inst, value);
+        }
         let list = if let Some(arg) = replacer {
-            let item = self.eval_operand(s, arg, None)?;
-            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
-            if !self.types.has_func(item.ty)
-                && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
+            let item = self.eval_expr(s, arg)?;
+            self.record_coercion(s.inst, item, Ty::DYNAMIC);
+            if !self.types.has_func(item) && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
             {
-                let names = builtins::iterated_element(self.ctx, self.decls, self.types, item.ty)
-                    .unwrap_or(Ty::DYNAMIC);
+                let names = builtins::iterated_element(self.types, item).unwrap_or(Ty::DYNAMIC);
                 self.read_listed_keys(s.inst, names);
             }
             item
         } else {
-            Value::scalar(Ty::VOID)
+            Ty::VOID
         };
         let gap = if let Some(arg) = space {
-            let item = self.eval_operand(s, arg, None)?;
-            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            let item = self.eval_expr(s, arg)?;
+            self.record_coercion(s.inst, item, Ty::DYNAMIC);
             item
         } else {
-            Value::scalar(Ty::VOID)
+            Ty::VOID
         };
         if !self.runs_natively(s.inst)
-            && ![value.ty, list.ty, gap.ty].contains(&Ty::BOTTOM)
-            && (list.ty != Ty::VOID
-                || gap.ty != Ty::VOID
-                || self.operand_may_call(s.inst, input, value.ty, true))
+            && ![value, list, gap].contains(&Ty::BOTTOM)
+            && (list != Ty::VOID
+                || gap != Ty::VOID
+                || self.operand_may_call(s.inst, input, value, true))
         {
-            self.record_runtime_call(
-                s.inst,
-                Runtime::Stringify,
-                &[Value::dynamic(value.origin), list, gap],
-            )?;
+            self.record_runtime_call(s.inst, Runtime::Stringify, &[(input, value)])?;
         }
         let silent = replacer.is_some()
-            || self.types.has_func(value.ty)
+            || self.types.has_func(value)
             || self
                 .types
-                .alternatives(&value.ty)
+                .alternatives(value)
                 .iter()
                 .any(|&ty| matches!(ty, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
         Ok(if silent {
@@ -100,12 +98,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(identity.template);
         if let Some(site) = view.kind.resolve_site()
             && let Some(&ty) = arg_tys.first()
-            && let Some(value) = args.and_then(|args| args.first())
+            && args.is_some_and(|args| !args.is_empty())
             && !self.types.is_promise_ty(ty)
         {
-            let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-            let target = self.facts.read_storage(s.inst, loc).1;
-            self.record_coercion(s.inst, value, ty, target);
+            let promise = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
+            if let Some(Layout::Promise(target, _)) = self.types.layout(promise) {
+                self.record_coercion(s.inst, ty, target);
+            }
         }
         if recv_ty.is_none()
             && args.into_iter().flatten().any(|a| {
@@ -128,13 +127,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
-        let (parameters, given) = if source.is_some() {
-            self.call_parameters(s.inst, view, (arg_tys, spread))
-        } else {
-            (arg_tys.into(), Some(arg_tys.len()))
-        };
+        let (parameters, given) = self.call_parameters(view, (arg_tys.to_vec(), spread));
         let call_args = if source.is_some() && !view.kind.is_class_member() {
-            parameters.as_ref()
+            parameters.as_slice()
         } else {
             view.accepted_inputs(&parameters)
         };
@@ -147,8 +142,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&type_args)
                 .at(byte_offset),
         )?;
-        let supplied = given.map_or(parameters.as_ref(), |_| arg_tys);
-        self.check_callback_params(s.inst, target, supplied, byte_offset)?;
         Ok((
             DispatchArm {
                 link: ArmLink::End,
@@ -183,8 +176,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     inputs
                 } else {
                     let widest = views.map(TemplateView::fixed_params).max().unwrap_or(0);
-                    expanded = self.spread_inputs(inputs, at, widest);
-                    expanded.as_slice()
+                    expanded = parameters(self.types, inputs.to_vec(), Some(at), widest);
+                    &expanded[..widest.max(at)]
                 }
             }
             _ => inputs,
@@ -198,9 +191,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut result = Ty::BOTTOM;
         let mut needs_recv = false;
         let mut arms = Vec::with_capacity(identities.len());
-        for &input in inputs {
-            self.invalidate_local_array(input);
-        }
         for &identity in identities {
             let (arm, ret) = self.select_call_arm(s, identity, receiver, inputs, origin)?;
             result = self.types.join(result, ret);
@@ -210,7 +200,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let arms = self.dispatch_arms.intern(arms.as_slice());
         let arg_tys = match spread {
             Some(at) => {
-                let (mut arguments, element) = self.spread_types(inputs, at);
+                let (known, repeated) = inputs.split_at(at);
+                let mut arguments = known.to_vec();
+                let element = element(self.types, repeated);
                 arguments.push(self.types.array(element));
                 self.types.tuple(&arguments)
             }
@@ -231,7 +223,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((helper, needs_recv, result))
     }
 
-    /// A fresh return retains literal values that its writable object layout widens.
     pub(super) fn fresh_result_type(&mut self, expr: &'h Expr, stored: Ty) -> Ty {
         match expr {
             Expr::Null => return Ty::NULL,
@@ -242,7 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(literal) = self.literal_type(expr) {
             return literal;
         }
-        let TyKind::Object { props, index } = self.types.kind(stored) else {
+        let Some(Layout::Record(props)) = self.types.layout(stored) else {
             return stored;
         };
         let Some(pairs) = self.index.expressions.object_fields(expr) else {
@@ -254,12 +245,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             };
             let ty = field.ty;
-            let value = self.fresh_result_type(operand, ty);
+            let written = if self.types.object_of(stored).is_some() {
+                Some(self.operand(operand)).filter(|&ty| ty != Ty::BOTTOM)
+            } else {
+                None
+            };
+            let value = self.fresh_result_type(operand, written.unwrap_or(ty));
             if value != ty || refined.is_some() {
                 refined.get_or_insert_with(|| self.types.object_slice(props).to_vec())[at].ty =
                     value;
             }
         }
-        refined.map_or(stored, |fields| self.types.object(&fields, index))
+        refined.map_or(stored, |fields| self.types.object(&fields, None))
     }
 }

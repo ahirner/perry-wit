@@ -215,6 +215,7 @@ impl<'s> SourceCall<'s> {
                 method_name,
                 args,
                 byte_offset,
+                ..
             } => (
                 Callee::Static {
                     class: class_name,
@@ -318,6 +319,12 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            Expr::IteratorFrom(source) => (
+                Callee::Builtin("iteratorFrom"),
+                Arguments::Plain(std::slice::from_ref(source)),
+                &[][..],
+                0,
+            ),
             Expr::ObjectKeys(object) if !matches!(&**object, Expr::ProcessEnv) => (
                 Callee::Builtin("keys"),
                 Arguments::Plain(std::slice::from_ref(object)),
@@ -351,6 +358,23 @@ impl<'s> SourceCall<'s> {
                     Some(base) => Arguments::Pair(url, base),
                     None => Arguments::Plain(std::slice::from_ref(url)),
                 },
+                &[][..],
+                0,
+            ),
+            Expr::New {
+                class_name,
+                args,
+                byte_offset,
+                ..
+            } if let Some(function) = crate::hir_compat::web_constructor(class_name, args) => (
+                Callee::Constructor(function),
+                Arguments::Plain(args),
+                &[][..],
+                *byte_offset,
+            ),
+            Expr::NativeMethodCall { args, .. } if crate::hir_compat::is_response_json(site) => (
+                Callee::Builtin("responseStatic"),
+                Arguments::Plain(args),
                 &[][..],
                 0,
             ),
@@ -542,6 +566,11 @@ impl<'s> SourceModule<'s> {
                 None => None,
             };
         }
+        for function in &module.functions {
+            if let Some(Some(name)) = named(Some(function.byte_offset)) {
+                closure_names.insert(function.id, name);
+            }
+        }
         let mut class_names = std::mem::take(&mut module.class_display_names);
         for (&id, text) in &module.class_source_text {
             let start = u32::try_from(text.source_range().start).ok();
@@ -599,18 +628,14 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) environment: Option<crate::engine::types::FuncIdentity>,
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
-    pub(crate) is_exported: bool,
     pub(crate) builtin_arm: Option<crate::engine::types::InstanceId>,
 }
 
 pub(crate) struct InstanceClass<'s> {
-    pub(crate) ty: crate::engine::types::Ty,
+    pub(crate) instance: Option<crate::engine::types::Ty>,
     pub(crate) declaration: &'s Class,
     pub(crate) name: String,
-    pub(crate) fields: Vec<(
-        &'s perry_hir::ir::ClassField,
-        Option<crate::engine::types::Ty>,
-    )>,
+    pub(crate) fields: Vec<(&'s perry_hir::ir::ClassField, crate::engine::types::Ty)>,
     pub(crate) mode: crate::engine::solve::ClassMode,
     pub(crate) per_evaluation: bool,
     /// A presence-only read installs the member without constructing its function.
@@ -647,7 +672,7 @@ impl crate::engine::InstancePlans<'_> {
     pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
         match *expr {
             Expr::LocalGet(id) => match self.storage(owner, id) {
-                Some(Storage::ErasedFunction(source)) => source,
+                Some(Storage::ErasedFunction { passed, .. }) => passed,
                 _ => None,
             },
             Expr::FuncRef(id) => Some(id),

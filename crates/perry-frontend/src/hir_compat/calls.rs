@@ -27,6 +27,25 @@ pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
     }
 }
 
+pub(crate) fn web_constructor(class: &str, args: &[Expr]) -> Option<&'static str> {
+    Some(match class {
+        "Headers" => "headersNew",
+        "Request" => "requestNew",
+        "Response" => "responseNew",
+        "ReadableStream" if args.is_empty() => "readableNew",
+        _ => return None,
+    })
+}
+
+/// The fields that `function` reads from its last argument.
+pub(crate) fn web_init_fields(function: &str) -> Option<&'static [&'static str]> {
+    Some(match function {
+        "requestNew" => &["method", "headers", "body"],
+        "responseNew" | "responseStatic" => &["status", "statusText", "headers"],
+        _ => return None,
+    })
+}
+
 pub(crate) fn is_response_json(expr: &Expr) -> bool {
     matches!(expr, Expr::NativeMethodCall {
         module, class_name: Some(class), object: None, method, ..
@@ -166,8 +185,22 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             byte_offset,
             ..
         } => Some((object, MemberKey::computed(index, *byte_offset))),
-        Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::computed(index, 0))),
+        Expr::Uint8ArrayGet {
+            array,
+            index,
+            element_offset,
+        } => Some((array, MemberKey::computed(index, *element_offset))),
         _ => None,
+    }
+}
+
+pub(crate) fn declared_source(mut read: &Expr) -> Option<&Expr> {
+    loop {
+        read = match read {
+            Expr::LocalGet(_) | Expr::FuncRef(_) => return Some(read),
+            Expr::Call { callee, .. } => callee,
+            _ => member(read)?.0,
+        };
     }
 }
 
@@ -229,7 +262,12 @@ impl<'h> Reference<'h> {
                 array,
                 index,
                 value,
-            } => (array, MemberKey::computed(index, 0), Assign(value)),
+                element_offset,
+            } => (
+                array,
+                MemberKey::computed(index, *element_offset),
+                Assign(value),
+            ),
             Expr::PropertyUpdate {
                 object,
                 property,
@@ -347,11 +385,6 @@ pub(crate) enum RuntimeCall<'a> {
     Unresolved(&'a str, Runtime),
     Throw(perry_mir::ErrorKind, std::borrow::Cow<'a, str>),
     Iterator(&'a Expr, perry_mir::iteration::IteratorView),
-    CollectionEpoch,
-    CollectionCursor {
-        collection: &'a Expr,
-        index: &'a Expr,
-    },
     ExitCode(&'a [Expr]),
     /// A call of an intrinsic that the runtime module declares as an ambient function.
     Intrinsic(perry_mir::Intrinsic, &'a [Expr]),
@@ -365,6 +398,8 @@ pub(crate) enum RuntimeCall<'a> {
     MatchingArrays,
     AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
+    TextFields,
+    AppendTextFields(&'a Expr, &'a Expr),
 }
 
 /// A constant field of the private collection storage used by the runtime module.
@@ -375,12 +410,16 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
     ) {
         return None;
     }
-    let slot = match args.get(1)? {
-        Expr::Number(n) => *n,
-        Expr::Integer(n) => *n as f64,
-        _ => return None,
-    };
-    (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
+    let slot = literal_count(args.get(1)?)?;
+    (slot < 4).then_some(slot as usize)
+}
+
+pub(crate) fn literal_count(expr: &Expr) -> Option<u32> {
+    match expr {
+        Expr::Number(n) => perry_mir::numeric_index(*n),
+        Expr::Integer(n) => u32::try_from(*n).ok(),
+        _ => None,
+    }
 }
 
 pub(crate) fn checked_local(expr: &Expr) -> Option<(LocalId, &str, Option<&Expr>)> {
@@ -414,6 +453,10 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
             ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
             ("captureFree", [_]) => RuntimeCall::CaptureFree,
+            ("textFields", [_]) => RuntimeCall::TextFields,
+            ("appendTextFields", [headers, source]) => {
+                RuntimeCall::AppendTextFields(headers, source)
+            }
             ("representedAs", [_]) => RuntimeCall::RepresentedAs,
             ("instanceOf", [_, Expr::String(class)]) => RuntimeCall::Is(class),
             _ => RuntimeCall::Intrinsic(perry_mir::Intrinsic::named(member)?, args),
@@ -477,10 +520,6 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             Throw(TypeError, "Math is not a constructor".into())
         }
         ("js_throw_not_a_constructor", []) => Throw(TypeError, "value is not a constructor".into()),
-        ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
-        ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
-            RuntimeCall::CollectionCursor { collection, index }
-        }
         ("js_process_exit_code_set", args) => RuntimeCall::ExitCode(args),
         _ => return None,
     })

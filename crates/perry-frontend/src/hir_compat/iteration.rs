@@ -5,7 +5,7 @@ use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
 #[derive(Default)]
 pub(crate) struct Locals<'h> {
-    pub(crate) rows: IdxVec<LocalIdx, LocalInfo>,
+    pub(crate) rows: IdxVec<LocalIdx, LocalInfo<'h>>,
     ids: Vec<LocalSlot>,
     elements: Vec<Element<'h>>,
 }
@@ -24,7 +24,7 @@ enum LocalSlot {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
     ClassCell(crate::engine::types::NameId),
-    PerIteration,
+    PerIteration { nesting: usize },
     Element,
     Step,
     Guard,
@@ -99,6 +99,10 @@ fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
     }
 }
 
+pub(crate) fn is_destructured_literal(expr: &Expr) -> bool {
+    matches!(runtime(expr), Some(("arrayRecordLiteral", _)))
+}
+
 impl MemberKey<'_> {
     /// Perry emits indexed reads for both [x] = iterator and iterator[0].
     pub(crate) fn iterated(self) -> bool {
@@ -118,6 +122,29 @@ pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
         _ => None,
     }
     .map(|i| i as usize)
+}
+
+/// The number that constant arithmetic spells, to choose a layout and never to replace the value.
+pub(crate) fn spelled_number(expr: &Expr) -> Option<f64> {
+    use perry_hir::ir::BinaryOp::{Add, Mul, Pow, Sub};
+    let (op, left, right) = match expr {
+        Expr::Number(n) => return Some(*n),
+        Expr::Integer(n) => return Some(*n as f64),
+        Expr::String(name) => return perry_mir::array_index(name.as_bytes()).map(f64::from),
+        Expr::MathPow(base, exponent) => (Pow, base, exponent),
+        Expr::Binary {
+            op, left, right, ..
+        } => (*op, left, right),
+        _ => return None,
+    };
+    let (left, right) = (spelled_number(left)?, spelled_number(right)?);
+    match op {
+        Add => Some(left + right),
+        Sub => Some(left - right),
+        Mul => Some(left * right),
+        Pow => Some(left.powf(right)),
+        _ => None,
+    }
 }
 
 fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
@@ -142,37 +169,6 @@ fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
         Stmt::Expr(Expr::LocalSet(id, value)) => Some((*id, value)),
         _ => None,
     }
-}
-
-/// A single write at each step from zero cannot skip ahead of the initialized prefix.
-pub(crate) fn is_dense_fill(
-    counter: LocalId,
-    init: Option<&Stmt>,
-    step: Option<&Expr>,
-    body: &[Stmt],
-) -> bool {
-    let [Stmt::Expr(write)] = body else {
-        return false;
-    };
-    let Some(Reference {
-        object: Expr::LocalGet(_),
-        key: MemberKey::Computed(Expr::LocalGet(index), _),
-        access: Access::Assign(value),
-    }) = Reference::of(write)
-    else {
-        return false;
-    };
-    *index == counter
-        && matches!(init.and_then(definition), Some((id, Expr::Integer(0))) if id == counter)
-        && matches!(step, Some(Expr::Update { id, op: perry_hir::ir::UpdateOp::Increment, .. }) if *id == counter)
-        && matches!(
-            value,
-            Expr::LocalGet(_)
-                | Expr::Integer(_)
-                | Expr::Number(_)
-                | Expr::String(_)
-                | Expr::Bool(_)
-        )
 }
 
 pub(crate) struct Iteration<'a> {
@@ -231,10 +227,10 @@ impl<'h> Locals<'h> {
         }
     }
 
-    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo> {
+    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
         Some(&self.rows[self.index(id)?])
     }
-    pub(crate) fn insert(&mut self, row: LocalInfo) -> LocalIdx {
+    pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
         self.reserve_ids(id + 1);
@@ -278,6 +274,19 @@ impl<'h> Locals<'h> {
             _ => return,
         };
         self.rows[local].role = Some(binding);
+    }
+
+    /// Whether the HIR keeps the loop variable `id` in an array of one item, which the classes
+    /// that capture it share.
+    pub(crate) fn boxes_loop_variable(&self, id: LocalId, init: Option<&Expr>) -> Option<bool> {
+        let Some(Binding::PerIteration { nesting }) = self.binding(id) else {
+            return None;
+        };
+        let values = std::iter::successors(init, |value| match value {
+            Expr::Array(items, _) if let [item] = &**items => Some(item),
+            _ => None,
+        });
+        Some(values.count() > nesting + usize::from(init.is_some()))
     }
 
     pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
@@ -425,7 +434,11 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn is_release(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::LocalSet(id, value) if self.binding(*id).is_some() && matches!(&**value, Expr::Undefined))
+        let Expr::LocalSet(id, value) = expr else {
+            return false;
+        };
+        let authored = matches!(self.binding(*id), None | Some(Binding::PerIteration { .. }));
+        !authored && matches!(**value, Expr::Undefined)
     }
 
     pub(crate) fn initializer<'a>(&self, id: LocalId, init: Option<&'a Expr>) -> Option<&'a Expr> {

@@ -1,4 +1,4 @@
-function incompatibleCollection<T>(receiver: T, member: string): never {
+export function incompatibleReceiver<T>(receiver: T, member: string): never {
   throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
 }
 
@@ -17,16 +17,13 @@ export function initializeSet<I>(this: unknown, items: I): void {
 }
 
 export function mapGet<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.get"); }
   const entry = findEntry(collection_slot(this, 0), key);
   return entry === undefined ? undefined : entry[1];
 }
 export function mapHas<K>(this: unknown, key: K): boolean {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.has"); }
   return findEntry(collection_slot(this, 0), key) !== undefined;
 }
 export function setHas<K>(this: unknown, key: K): boolean {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.has"); }
   return setContains(this, key);
 }
 
@@ -34,7 +31,6 @@ function setContains<S, K>(set: S, key: K): boolean {
   return findEntry(collection_slot(set, 0), key) !== undefined;
 }
 export function mapForEach<F, S>(this: unknown, callback: F, self: S): void {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.forEach"); }
   const visit = callable(callback);
   if (instanceOf(this, "Map")) {
     for (const [k, v] of this) { Reflect.apply(visit, self, [v, k, this]); }
@@ -48,7 +44,6 @@ export function mapForEach<F, S>(this: unknown, callback: F, self: S): void {
 }
 
 export function setForEach<F, S>(this: unknown, callback: F, self: S): void {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.forEach"); }
   const visit = callable(callback);
   if (instanceOf(this, "Set")) {
     for (const value of this) { Reflect.apply(visit, self, [value, value, this]); }
@@ -69,7 +64,7 @@ function nativeIteratorNext<T>(iterator: T) {
 }
 
 function collectionIteratorNext<T>(iterator: T, brand: string) {
-  if (!json_has_brand(iterator, brand)) { return incompatibleCollection(iterator, brand + ".prototype.next"); }
+  if (!json_has_brand(iterator, brand)) { return incompatibleReceiver(iterator, brand + ".prototype.next"); }
   return json_collection_iter_next(iterator, "done");
 }
 
@@ -84,27 +79,22 @@ export function setIteratorNext(this: unknown) {
 }
 
 export function mapKeys(this: unknown) {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.keys"); }
   return makeIterator(this, "MapKeys");
 }
 
 export function mapValues(this: unknown) {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.values"); }
   return makeIterator(this, "MapValues");
 }
 
 export function mapEntries(this: unknown) {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.entries"); }
   return makeIterator(this, "MapEntries");
 }
 
 export function setValues(this: unknown) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.values"); }
   return makeIterator(this, "SetValues");
 }
 
 export function setEntries(this: unknown) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.entries"); }
   return makeIterator(this, "SetEntries");
 }
 
@@ -138,22 +128,18 @@ export function bytesEntries(this: unknown) {
   return makeIterator(this, "ArrayEntries");
 }
 
-declare function collection_slot(receiver: unknown, index: number): any;
 
 function collectionSize<C>(collection: C): number {
   return +collection_slot(collection, 1);
 }
 
 export function mapSize(this: unknown): number {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "get Map.prototype.size"); }
   return collectionSize(this);
 }
 export function setSize(this: unknown): number {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "get Set.prototype.size"); }
   return collectionSize(this);
 }
 
-declare function set_collection_slot(receiver: unknown, index: number, value: unknown): void;
 
 function clearCollection<C>(collection: C): void {
   const entries = collection_slot(collection, 0);
@@ -162,15 +148,12 @@ function clearCollection<C>(collection: C): void {
   set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);
 }
 export function mapClear(this: unknown): void {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.clear"); }
   clearCollection(this);
 }
 export function setClear(this: unknown): void {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.clear"); }
   clearCollection(this);
 }
 
-declare function retire_collection_entry(entry: unknown): void;
 
 function liveEntry<E>(entry: E): boolean {
   return entry.length === 4 ? !!entry[2] : !!entry[1];
@@ -185,7 +168,6 @@ function findEntry<R, K>(entries: R, key: K) {
   }
   return undefined;
 }
-declare function new_collection_entry(collection: unknown, key: unknown, value: unknown, sequence: number): any;
 
 function canonicalKey<K>(key: K) {
   return typeof key === "number" && key === 0 ? 0 : key;
@@ -199,7 +181,6 @@ function appendEntry<C, R, K, V>(collection: C, entries: R, key: K, value: V): v
 }
 
 export function mapSet<K, V>(this: unknown, key: K, value: V) {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.set"); }
   const entries = collection_slot(this, 0);
   const entry = findEntry(entries, key);
   if (entry !== undefined) { set_collection_slot(entry, 1, value); }
@@ -208,7 +189,6 @@ export function mapSet<K, V>(this: unknown, key: K, value: V) {
 }
 
 export function setAdd<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.add"); }
   const entries = collection_slot(this, 0);
   if (findEntry(entries, key) === undefined) { appendEntry(this, entries, key, undefined); }
   return this;
@@ -224,7 +204,7 @@ function removeEntry<C, R, E>(collection: C, entries: R, entry: E): void {
     let write = 0;
     for (let read = 0; read < entries.length; read++) {
       const row = entries[read];
-      if (liveEntry(row)) { entries[write++] = row; }
+      if (row !== undefined && liveEntry(row)) { entries[write++] = row; }
     }
     entries.length = write;
     set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);
@@ -238,11 +218,9 @@ function deleteKey<C, K>(collection: C, key: K): boolean {
   return true;
 }
 export function mapDelete<K>(this: unknown, key: K): boolean {
-  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.delete"); }
   return deleteKey(this, key);
 }
 export function setDelete<K>(this: unknown, key: K): boolean {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.delete"); }
   return deleteKey(this, key);
 }
 
@@ -291,7 +269,6 @@ function unionBase<S>(source: S) {
 }
 
 export function setUnion<O>(this: unknown, other: O) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.union"); }
   const record = setRecord(other, "union");
   const state = openWithMethod(other, record.keys);
   const result = unionBase(this);
@@ -300,7 +277,6 @@ export function setUnion<O>(this: unknown, other: O) {
 }
 
 export function setIntersection<O>(this: unknown, other: O) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.intersection"); }
   const record = setRecord(other, "intersection");
   const result = new Set();
   if (collectionSize(this) <= record.size) {
@@ -318,7 +294,6 @@ export function setIntersection<O>(this: unknown, other: O) {
 }
 
 export function setDifference<O>(this: unknown, other: O) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.difference"); }
   const record = setRecord(other, "difference");
   const result = new Set(makeIterator(this, "SetValues"));
   if (collectionSize(this) <= record.size) {
@@ -333,7 +308,6 @@ export function setDifference<O>(this: unknown, other: O) {
 }
 
 export function setSymmetricDifference<O>(this: unknown, other: O) {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.symmetricDifference"); }
   const record = setRecord(other, "symmetricDifference");
   const state = openWithMethod(other, record.keys);
   const result = unionBase(this);
@@ -345,7 +319,6 @@ export function setSymmetricDifference<O>(this: unknown, other: O) {
 }
 
 export function setIsSubsetOf<O>(this: unknown, other: O): boolean {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isSubsetOf"); }
   const record = setRecord(other, "isSubsetOf");
   if (collectionSize(this) > record.size) { return false; }
   for (const value of makeIterator(this, "SetValues")) {
@@ -355,7 +328,6 @@ export function setIsSubsetOf<O>(this: unknown, other: O): boolean {
 }
 
 export function setIsSupersetOf<O>(this: unknown, other: O): boolean {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isSupersetOf"); }
   const record = setRecord(other, "isSupersetOf");
   if (collectionSize(this) < record.size) { return false; }
   const state = openWithMethod(other, record.keys);
@@ -366,7 +338,6 @@ export function setIsSupersetOf<O>(this: unknown, other: O): boolean {
 }
 
 export function setIsDisjointFrom<O>(this: unknown, other: O): boolean {
-  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isDisjointFrom"); }
   const record = setRecord(other, "isDisjointFrom");
   if (collectionSize(this) <= record.size) {
     for (const value of makeIterator(this, "SetValues")) {
@@ -381,55 +352,41 @@ export function setIsDisjointFrom<O>(this: unknown, other: O): boolean {
   return true;
 }
 
-declare function weak_has(receiver: unknown, key: unknown): boolean;
-declare function weak_get(receiver: unknown, key: unknown): any;
-declare function weak_set(receiver: unknown, key: unknown, value: unknown): void;
-declare function weak_delete(receiver: unknown, key: unknown): boolean;
 
 export function weakMapGet<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.get"); }
   return weak_get(this, key);
 }
 
 export function weakMapSet<K, V>(this: unknown, key: K, value: V) {
-  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.set"); }
   weak_set(this, key, value);
   return this;
 }
 
 export function weakMapDelete<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.delete"); }
   return weak_delete(this, key);
 }
 
 export function weakMapHas<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.has"); }
   return weak_has(this, key);
 }
 
 export function weakSetAdd<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.add"); }
   weak_set(this, key, undefined);
   return this;
 }
 
 export function weakSetDelete<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.delete"); }
   return weak_delete(this, key);
 }
 
 export function weakSetHas<K>(this: unknown, key: K) {
-  if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.has"); }
   return weak_has(this, key);
 }
 
-declare function weak_ref_new(target: unknown, invalidTarget: string): WeakRef<object>;
-declare function weak_ref_deref(receiver: unknown): any;
 
 export function weakRefNew<T>(target: T) { return weak_ref_new(target, "WeakRef: invalid target"); }
 export function weakRefCall(): never { throw new TypeError("Constructor WeakRef requires 'new'"); }
 
 export function weakRefDeref(this: unknown) {
-  if (!json_has_brand(this, "WeakRef")) { return incompatibleCollection(this, "WeakRef.prototype.deref"); }
   return weak_ref_deref(this);
 }

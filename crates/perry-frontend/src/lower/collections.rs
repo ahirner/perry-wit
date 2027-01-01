@@ -110,10 +110,6 @@ pub(super) fn dict_entry_types(
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn yield_value(&mut self, ctx: &mut Context, item: Yield<Value>) -> Result<Value> {
-        item.materialize(Ok, |[key, value]| self.pair(ctx, key, value))
-    }
-
     pub(super) fn iterator_method(
         &mut self,
         ctx: &mut Context,

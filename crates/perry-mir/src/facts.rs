@@ -4,7 +4,7 @@
 //! representation facts forward and required widths backward, including recursive calls.
 //! Rewriting runs after the analysis converges, fixing semantic wrap points before
 //! SCCP, inlining and other algebraic transformations.
-use crate::{calls::AwaitOp, semantics::OperationKind, types::PromiseType};
+use crate::{attrs::BinaryKind, semantics::OperationKind, types::PromiseType};
 use pliron::{
     builtin::{
         attributes::{IdentifierAttr, TypeAttr},
@@ -15,6 +15,7 @@ use pliron::{
     },
     common_traits::Verify,
     context::{Context, Ptr},
+    graph::dominance::DomInfo,
     identifier::Identifier,
     op::Op,
     operation::Operation,
@@ -28,10 +29,11 @@ use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
-use carriers::{Fact, Range};
+use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
+    range::{Feedback, ObservedBits, Operand, Operator, Precision, Range},
 };
 pub(crate) mod guards;
 mod heap;
@@ -44,11 +46,10 @@ use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
-use domains::{MirInteger, arithmetic_range, comparison_domain, integral};
-pub(crate) use domains::{constant, literal};
-#[cfg(test)]
-pub(crate) use rewrite::verify_lossless_module;
-pub(crate) use rewrite::{specialize, verify_lossless_operations};
+pub(crate) use domains::MirInteger;
+use domains::{arithmetic_range, comparison_domain, integral, precision};
+pub(crate) use domains::{literal, number_literal};
+pub(crate) use rewrite::specialize;
 mod value;
 use value::{Outcomes, Presence, Representation, ValueFacts, ValueState};
 mod outcomes;
@@ -197,6 +198,7 @@ struct Body {
     signature: TypedHandle<FunctionType>,
     constraints: Box<[Constraint]>,
     dependents: Dependents,
+    dominating_orders: HMap<Ptr<Operation>, Box<[guards::Order]>>,
     parameters: ISet<Value>,
     returns: std::rc::Rc<[Box<[Value]>]>,
     wit: Option<Declared>,
@@ -208,12 +210,23 @@ impl Body {
     fn needs_integers(&self, ctx: &Context, persistent: bool) -> bool {
         self.wit.is_some() && (persistent || !crate::calls::is_exported(ctx, &self.function))
             || self.constraints.iter().any(|c| {
-                let Constraint::Op { op, kind,.. } = *c else { return false };
+                let Constraint::Op { op, kind, .. } = *c else {
+                    return false;
+                };
                 let operation = op.deref(ctx);
-                matches!(kind, OperationKind::Intrinsic(i) if i == crate::Intrinsic::ParseInt || i.int32_operands())
+                matches!(kind, OperationKind::Intrinsic(i) if i.word_operator().is_some())
+                    || matches!(
+                        kind,
+                        OperationKind::Binary {
+                            op: BinaryKind::Rem,
+                            ..
+                        }
+                    )
                     || kind == OperationKind::NumericCast
                         && Integer::from_type(ctx, operation.get_result(0).get_type(ctx)).is_some()
-                    || operation.operands().chain(operation.results())
+                    || operation
+                        .operands()
+                        .chain(operation.results())
                         .any(|v| v.get_type(ctx).deref(ctx).is::<crate::types::BigIntType>())
             })
     }
@@ -240,6 +253,7 @@ impl Body {
         effects: crate::effects::Effects,
         operations: Vec<(Ptr<Operation>, OperationKind, Option<usize>)>,
         retained: &mut ISet<Value>,
+        dominance: &mut DomInfo,
     ) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::with_capacity(operations.len());
@@ -254,6 +268,8 @@ impl Body {
             .transpose()?
             .map(|ty| Declared::of(ctx, ty));
         let exported = crate::calls::is_exported(ctx, &function);
+        let guards = guards::Orders::of(ctx, &function);
+        let mut dominating_orders = HMap::new();
         for (op, kind, target) in operations {
             let index = constraints.len();
             if kind == OperationKind::JsonDecode && Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
@@ -303,6 +319,21 @@ impl Body {
                     );
                 }
             }
+            if kind.integer_arithmetic().is_some()
+                && let Some(block) = operation.get_parent_block()
+            {
+                let mut holding = Vec::new();
+                for value in operation.operands() {
+                    for order in guards.at(ctx, dominance, block, value) {
+                        listen(order.smaller, index, Port::Operand);
+                        listen(order.larger, index, Port::Operand);
+                        holding.push(order);
+                    }
+                }
+                if !holding.is_empty() {
+                    dominating_orders.insert(op, holding.into_boxed_slice());
+                }
+            }
             constraints.push(Constraint::Op {
                 op,
                 kind,
@@ -341,6 +372,7 @@ impl Body {
             effects,
             constraints: constraints.into(),
             dependents: Dependents::build(dependent_entries),
+            dominating_orders,
             parameters: function
                 .get_entry_block(ctx)
                 .deref(ctx)
@@ -470,6 +502,7 @@ pub struct ProgramFacts {
     range_widenings: usize,
     heap: heap::HeapFacts,
     has_array_holes: bool,
+    has_array_properties: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -477,25 +510,6 @@ pub struct ProgramFacts {
 struct MissingEffects(Identifier);
 
 impl ProgramFacts {
-    /// A call has one producer after specialization. During inference its provisional callees
-    /// contributed to a monotone join, which can be wider than the final return domain.
-    fn definition_domain(&self, ctx: &Context, id: usize, value: Value) -> Fact {
-        let state = &self.states[id];
-        // Await projects the payload of the selected call, including after
-        // a wider provisional producer has been replaced.
-        let producer = match value.defining_op() {
-            Some(op) if Operation::is_op::<AwaitOp>(op, ctx) => op.deref(ctx).get_operand(0),
-            _ => value,
-        };
-        if let Some(child) = producer.defining_op().and_then(|op| state.child(op))
-            && let Some(result) = self.states[child].results.get(producer.find_index(ctx))
-        {
-            result.facts.domain
-        } else {
-            state.fact(value)
-        }
-    }
-
     fn body(&self, id: usize) -> &Body {
         &self.bodies[self.keys[id].body]
     }
@@ -580,16 +594,6 @@ impl ProgramFacts {
         None
     }
 
-    /// Non-negative integral values, including loop-carried counts after range widening.
-    pub(crate) fn is_count(&self, ctx: &Context, function: &FuncOp, value: Value) -> bool {
-        let state = &self.states[self.generic[&function.get_operation()]];
-        crate::optional::optional_value(ctx, value.get_type(ctx)).is_none()
-            && matches!(
-                state.range(value),
-                Range::Bounds(Interval { lower: 0.., .. })
-            )
-    }
-
     /// Generic and specialized context counts of `function`, for testing the context budget.
     #[cfg(test)]
     pub(crate) fn context_counts(&self, function: &Identifier) -> (usize, usize) {
@@ -611,7 +615,6 @@ impl ProgramFacts {
 
 struct Solver {
     retained: ISet<Value>,
-    layouts: pliron::utils::union_find::UnionFind<heap::CellId>,
     limits: FactLimits,
     analysis: ProgramFacts,
     families: Vec<Family>,
@@ -634,19 +637,15 @@ impl Solver {
         for (&parameter, domain) in body.parameters.iter().zip(&key.signature.args) {
             let fact = match *domain {
                 ArgumentDomain::Integer(integer) => Fact::Integer(integer),
-                ArgumentDomain::Numeric => Fact::Numeric,
                 ArgumentDomain::Original => Fact::Original,
             };
             let mut facts = ValueFacts::numeric(
                 fact,
-                domain.integer().map_or(
-                    if body.external {
-                        Range::Unknown
-                    } else {
-                        Range::Bottom
-                    },
-                    |domain| Range::Bounds(domain.limits()),
-                ),
+                if body.external {
+                    Range::of(domain.integer())
+                } else {
+                    Range::Bottom
+                },
             );
             if body.external {
                 facts.regex = Some(crate::RegexShape::default());
@@ -731,9 +730,14 @@ impl Analysis for Specializations {
         "perry-specializations"
     }
 
-    fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
+    fn compute(
+        root: Ptr<Operation>,
+        ctx: &Context,
+        analyses: &mut AnalysisManager,
+    ) -> Result<Self> {
         let mut roots = IMap::default();
-        let facts = ProgramFacts::solve(root, ctx, Some(&mut roots))?;
+        let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
+        let facts = ProgramFacts::solve(root, ctx, &mut dominance, Some(&mut roots))?;
         Ok(Self { facts, roots })
     }
 }
@@ -743,8 +747,13 @@ impl Analysis for ProgramFacts {
         "perry-program-facts"
     }
 
-    fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
-        Self::solve(root, ctx, None)
+    fn compute(
+        root: Ptr<Operation>,
+        ctx: &Context,
+        analyses: &mut AnalysisManager,
+    ) -> Result<Self> {
+        let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
+        Self::solve(root, ctx, &mut dominance, None)
     }
 }
 
@@ -796,6 +805,7 @@ impl ProgramFacts {
     fn solve(
         root: Ptr<Operation>,
         ctx: &Context,
+        dominance: &mut DomInfo,
         mut roots: Option<&mut IMap<usize, FuncOp>>,
     ) -> Result<Self> {
         let limits = root
@@ -819,14 +829,20 @@ impl ProgramFacts {
                     .map(|(&function, (effects, operations))| {
                         Ok((
                             function.get_symbol_name(ctx),
-                            Body::new(ctx, function, effects, operations, &mut retained)?,
+                            Body::new(
+                                ctx,
+                                function,
+                                effects,
+                                operations,
+                                &mut retained,
+                                dominance,
+                            )?,
                         ))
                     })
                     .collect::<Result<_>>()?,
                 ..Self::default()
             },
             retained,
-            layouts: Default::default(),
             families: if roots.is_some() {
                 (0..functions.len()).map(|_| Family::default()).collect()
             } else {

@@ -10,20 +10,25 @@ impl Implementations {
         self.0.get(&function).copied().unwrap_or(function)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures out ==> old(self).selected(*final(self), generic, variant)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures final(self).sound(), old(self).selected(*final(self), generic, variant, out)))]
     pub(super) fn select(&mut self, generic: u32, variant: u32) -> bool {
-        self.assign(variant, variant) && self.assign(generic, variant)
+        let admitted = self.admits(generic, variant) && self.admits(variant, variant);
+        if admitted {
+            self.0.insert(variant, variant);
+            self.0.insert(generic, variant);
+        }
+        admitted
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires btree_map_inv(&old(self).0), ensures old(self).assigned(*final(self), function, implementation, out)))]
-    fn assign(&mut self, function: u32, implementation: u32) -> bool {
-        match self.0.insert(function, implementation) {
-            Some(previous) => previous == implementation,
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires btree_map_inv(&self.0), returns self.allows(function, variant)))]
+    fn admits(&self, function: u32, variant: u32) -> bool {
+        match self.0.get(&function) {
+            Some(selected) => *selected == variant,
             None => true,
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.sound(), self.implements(linked@), self.implements(old(reachable)@), btree_set_inv(linked), btree_set_inv(old(reachable)), ensures self.visited(linked@, old(reachable)@, final(reachable)@, call, out), btree_set_inv(final(reachable))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.sound(), self.implements(old(reachable)@), btree_set_inv(linked), btree_set_inv(old(reachable)), ensures self.visited(linked@, old(reachable)@, final(reachable)@, call, out), btree_set_inv(final(reachable))))]
     pub(super) fn visit(
         &self,
         call: u32,

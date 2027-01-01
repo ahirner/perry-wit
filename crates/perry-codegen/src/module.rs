@@ -8,7 +8,7 @@ use crate::{
     function::FunctionLowering,
     host::Host,
     lease, memory,
-    repr::{Repr, i32_type, repr, slot_kind, wasm_type},
+    repr::{i32_type, is_traced, slot_kind, wasm_type},
     runtime::{Runtime, ThrownNumber},
 };
 use perry_mir::{PlironResultExt as _, RecordType, RegexLiteral, is_exported};
@@ -27,7 +27,7 @@ use pliron::{
     op::Op,
     operation::Operation,
     pass::AnalysisManager,
-    r#type::{TypeHandle, TypedHandle},
+    r#type::{TypeHandle, Typed, TypedHandle},
 };
 use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
@@ -227,6 +227,7 @@ impl ModuleState<'_> {
         RuntimeFeatures {
             error_views: self.error_views,
             boxed_elements: self.boxed_elements,
+            bigints: self.bigint_values || self.boxed_elements == BoxedElements::All,
             user_prototypes,
             builtin_tags: self.runtime.contains(&Runtime::JsonInstallToStringTag),
             unpaired_surrogates: self.runtime.contains(&Runtime::StringSurrogate),
@@ -399,9 +400,17 @@ pub(crate) fn lower(
                     perry_mir::JsonCopyOp,
                     perry_mir::NativeJsonOp,
                     perry_mir::JsonBoxOp,
+                    perry_mir::JsonUnboxOp,
                 )>(ctx, op)
                     || Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx).is_some_and(|op| {
-                        matches!(op.intrinsic(ctx), perry_mir::Intrinsic::JsonSpread)
+                        op.intrinsic(ctx) == perry_mir::Intrinsic::JsonSpread
+                            && !op
+                                .get_operation()
+                                .deref(ctx)
+                                .get_operand(0)
+                                .get_type(ctx)
+                                .deref(ctx)
+                                .is::<perry_mir::ArrayType>()
                     })
             })
         }),
@@ -509,11 +518,10 @@ pub(crate) fn lower(
     let scalar_throws = (!state.runtime.contains(&Runtime::StdJsonToException))
         .then_some((state.thrown_numbers, state.thrown_bigints));
     let features = state.runtime_features();
-    let bigint_values = state.bigint_values || features.boxed_elements == BoxedElements::All;
     for runtime in std::mem::take(&mut state.runtime) {
         let (params, results) = runtime.signature(ctx);
         let ty = FunctionType::get(ctx, params, results);
-        let name = runtime.export(bigint_values, scalar_throws);
+        let name = runtime.export(features.bigints, scalar_throws);
         let import = ImportFuncOp::new(ctx, runtime.symbol(), ty, HELPER_MODULE, name);
         state.wasm.append_operation(ctx, import.get_operation(), 0);
     }
@@ -537,47 +545,10 @@ fn collect_record_field_uses(
     opaque: &mut HashSet<TypeHandle>,
 ) {
     use pliron::r#type::Typed;
-    fn mark_nested(ctx: &Context, ty: TypeHandle, opaque: &mut HashSet<TypeHandle>) {
-        if let Some(opt) = perry_mir::optional_value(ctx, ty) {
-            mark_nested(ctx, opt, opaque);
-            return;
-        }
-        let d = ty.deref(ctx);
-        if let Some(record) = d.downcast_ref::<perry_mir::RecordType>() {
-            if !opaque.insert(ty) {
-                return;
-            }
-            if let Ok(fields) = record.fields() {
-                for (_, field_ty) in fields {
-                    mark_nested(ctx, *field_ty, opaque);
-                }
-            }
-        } else if let Some(arr) = d.downcast_ref::<perry_mir::ArrayType>() {
-            mark_nested(ctx, arr.element(), opaque);
-        } else if let Some(promise) = d.downcast_ref::<perry_mir::PromiseType>() {
-            mark_nested(ctx, promise.value(), opaque);
-        } else if let Some(variant) = d.downcast_ref::<perry_mir::VariantType>() {
-            for (_, payload) in variant.cases() {
-                if let Some(payload) = payload {
-                    mark_nested(ctx, *payload, opaque);
-                }
-            }
-        } else if d.is::<perry_mir::ValueUnionType>()
-            && let Ok(variant) = perry_mir::VariantType::of(ctx, ty)
-        {
-            for (_, payload) in variant.cases() {
-                if let Some(payload) = payload {
-                    mark_nested(ctx, *payload, opaque);
-                }
-            }
-        }
-    }
-
+    let mut escaping = Vec::new();
     for function in functions {
         if is_exported(ctx, function) {
-            for ty in function.get_type(ctx).deref(ctx).res_types() {
-                mark_nested(ctx, ty, opaque);
-            }
+            escaping.extend(function.get_type(ctx).deref(ctx).res_types());
         }
         for (_, op) in perry_mir::block_operations(ctx, function) {
             if let Some(get) = Operation::get_op::<perry_mir::FieldGetOp>(op, ctx) {
@@ -599,12 +570,13 @@ fn collect_record_field_uses(
                     perry_mir::PromiseRejectedOp,
                 )>(ctx, op);
             if escapes {
-                for operand in op.deref(ctx).operands() {
-                    mark_nested(ctx, operand.get_type(ctx), opaque);
-                }
+                escaping.extend(op.deref(ctx).operands().map(|value| value.get_type(ctx)));
             }
         }
     }
+    opaque.extend(
+        perry_mir::nested_types(ctx, escaping).filter(|ty| ty.deref(ctx).is::<RecordType>()),
+    );
 }
 
 /// A MIR function paired with its lowered Wasm entry-point function (or async ramp).
@@ -723,26 +695,9 @@ fn bind_exports(
     }
     let initialization = state
         .program_facts
-        .effects(&Identifier::new(perry_mir::INITIALIZER));
-    let initialization_escapes =
-        initialization.is_some_and(|summary| summary.effects.failure.escapes());
-    // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
-    if matches!(state.initializer, Some(Initializer::Sync(_)))
-        && initialization.is_some_and(|summary| summary.effects.host_work)
-    {
-        return Err(Diagnostic::new(
-            codes::ASYNC_MISMATCH,
-            "top-level statements leave asynchronous work pending",
-        )
-        .with_optional_span(
-            lowered_functions
-                .get(perry_mir::INITIALIZER)
-                .and_then(|function| perry_mir::source_span(ctx, &function.mir)),
-        )
-        .with_help(
-            "Await the asynchronous work in the top-level statements, so every entry point waits for it.",
-        ));
-    }
+        .effects(&INITIALIZER)
+        .map(|summary| summary.effects)
+        .unwrap_or_default();
     let stderr = state.can_import("wasi:cli/stderr@0.3.0");
     let mut resolved = Vec::with_capacity(exports.len());
     for export in exports {
@@ -770,7 +725,8 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        if !export.is_async() && effects.host_work {
+        let host_work = effects.host_work || initialization.host_work;
+        if !export.is_async() && host_work {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
                 "{} can start asynchronous host work from a synchronous export",
@@ -780,8 +736,8 @@ fn bind_exports(
             .with_help("Declare the export async and await the host operations it starts."));
         }
         if export.is_async() && export.exception_result().is_none() {
-            let escapes =
-                !export.is_command() && (initialization_escapes || effects.failure.escapes());
+            let escapes = !export.is_command()
+                && (initialization.failure.escapes() || effects.failure.escapes());
             if escapes && !stderr {
                 return Err(diag!(
                     codes::MISSING_ERROR_CHANNEL,
@@ -794,10 +750,7 @@ fn bind_exports(
                 ));
             }
             // Task completion can reject detached host work even without a suspending await.
-            state.reports_rejection |= stderr
-                && (escapes
-                    || effects.host_work
-                    || initialization.is_some_and(|summary| summary.effects.host_work));
+            state.reports_rejection |= stderr && (escapes || host_work);
         }
         resolved.push((export, lowered));
     }
@@ -870,7 +823,7 @@ fn export_wrapper(
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
     let mut b = FunctionLowering::glue(state, ctx, &wrapper);
-    let args = b.parameters(ctx);
+    let args = b.host_parameters(ctx);
     let scope = boundary::Scope::for_function(b.state, name);
     if scope == boundary::Scope::Task {
         b.task_enter(ctx);
@@ -886,7 +839,7 @@ fn export_wrapper(
     b.ret(ctx, values);
     for param in params {
         ensure_unsupported!(
-            repr(ctx, param)? != Repr::Ref,
+            !is_traced(ctx, param)?,
             "export {name} takes a reference; reference arguments need the component boundary (P6.1)"
         );
     }
@@ -915,7 +868,7 @@ fn async_export_wrapper(
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), fn_ty);
     set_export(ctx, &wrapper, name.as_ref());
     let mut b = FunctionLowering::glue(state, ctx, &wrapper);
-    let args = b.parameters(ctx);
+    let args = b.host_parameters(ctx);
     b.task_enter(ctx);
     b.initialize_module(ctx);
     let call = CallOp::new(ctx, name.clone(), args, vec![i32]).get_operation();

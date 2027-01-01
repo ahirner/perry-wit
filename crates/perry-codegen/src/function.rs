@@ -1,12 +1,6 @@
 //! The lowering of one function: its builder state, the mapping of MIR blocks and values,
 //! and the translation of its ops in reverse post-order.
-use crate::{
-    async_split,
-    module::ModuleState,
-    repr::i32_type,
-    root_frame::RootFrame,
-    values::{self, Carriers},
-};
+use crate::{async_split, module::ModuleState, repr::i32_type, root_frame::RootFrame, values};
 use perry_mir::{CaughtOp, PlironResultExt as _};
 use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
@@ -46,7 +40,7 @@ pub(crate) struct FunctionLowering<'s, 'e> {
     /// The block new ops are appended to.
     pub(crate) block: Ptr<BasicBlock>,
     /// Wasm value of each MIR value defined so far.
-    pub(crate) values: HashMap<Value, Carriers<Value>>,
+    pub(crate) values: HashMap<Value, Value>,
     /// Wasm block of each MIR block.
     pub(crate) blocks: HashMap<Ptr<BasicBlock>, Ptr<BasicBlock>>,
     /// Whether the function returns an exception status after its results.
@@ -262,9 +256,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                     (Some(caught), Some((landing, _))) => {
                         let zero = self.i32_const(ctx, 0);
                         let mut args = vec![zero];
-                        for result in &results {
-                            args.extend(self.values[result].iter());
-                        }
+                        args.extend(results.iter().map(|result| self.values[result]));
                         self.br(ctx, landing, args);
                         self.block = landing;
                         let landing_args: Vec<_> = landing.deref(ctx).arguments().collect();
@@ -305,11 +297,9 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                 .iter()
                 .filter_map(|v| frame.slots.get(v).map(|slot| (*v, *slot)))
                 .collect();
-            for (value, slot) in stores {
+            for (value, (offset, kind)) in stores {
                 if let Some(&wasm) = self.values.get(&value) {
-                    for ((offset, kind), carrier) in slot.iter().zip(wasm.iter()) {
-                        self.store(ctx, kind, frame_value, offset, carrier);
-                    }
+                    self.store(ctx, kind, frame_value, offset, wasm);
                 }
             }
         }

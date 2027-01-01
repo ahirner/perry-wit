@@ -31,10 +31,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let result = match variant.payload_type(ctx, tags.as_ref()) {
             Ok(ty) => ty,
             Err(NoConsensus::Empty) => void_type(ctx),
-            Err(NoConsensus::Mixed) => bail_diag!(
-                codes::TYPE_MISMATCH,
-                "narrow a heterogeneous variant by its tag before reading val"
-            ),
+            Err(NoConsensus::Mixed) => {
+                drop(variant);
+                return self.named_property(ctx, value, field);
+            }
         };
         drop(variant);
         Ok(self.emit_value(VariantPayloadOp::new(ctx, value, result), ctx))
@@ -71,8 +71,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         "variant val must match its active case"
                     )
                 })?;
-                let raw = self.expression_with(ctx, arg, Some(payload))?;
-                value = Some(self.fit(ctx, raw, payload)?);
+                value = Some(self.coerced_operand(ctx, arg, payload)?);
             } else if name != "tag" {
                 bail_diag!(codes::TYPE_MISMATCH, "variants have tag and val only");
             }

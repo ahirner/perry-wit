@@ -2,8 +2,7 @@
 //!
 //! Allocations carry a [Tier], and field reads and writes are typed against the record's shape.
 //! Escape analysis, SROA, and tier classification refine and rewrite these ops.
-use crate::operation_schema::op_schema;
-use crate::signatures::{MissingProjectionField, Ty, TypeMismatch, operand_types, type_mismatch};
+use crate::signatures::{OutputContract, Signature, Ty};
 use crate::{
     attrs::{FieldOrder, Tier},
     types::RecordType,
@@ -20,40 +19,12 @@ use pliron::{
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
-    verify_err,
+    verify_err_noloc,
 };
+use pliron_control::op_schema;
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum HeapErr {
-    #[error("{0} expects a perry.record, found another type")]
-    NotRecord(&'static str),
-    #[error("record {record} has {expected} fields but perry.alloc supplies {found}")]
-    FieldCount {
-        record: String,
-        expected: usize,
-        found: usize,
-    },
-    #[error("record {record} field {field} has a different type than its value")]
-    FieldType { record: String, field: String },
-    #[error("record {record} has no field {field}")]
-    NoField { record: String, field: String },
-    #[error("perry.alloc tier {0:?} is not an allocation tier")]
-    Tier(Tier),
-    #[error("perry.alloc is missing its allocation tier")]
-    MissingTier,
-    #[error("record {0} has an invalid property insertion order")]
-    FieldOrder(String),
-}
-
-fn record<'a>(
-    ctx: &'a Context,
-    ty: TypeHandle,
-    op: &'static str,
-) -> Result<std::cell::Ref<'a, RecordType>> {
-    match TypedHandle::<RecordType>::from_handle(ty, ctx) {
-        Ok(record) => Ok(record.deref(ctx)),
-        Err(_) => verify_err!(pliron::location::Location::Unknown, HeapErr::NotRecord(op)),
-    }
+fn record(ctx: &Context, reference: Value) -> Result<std::cell::Ref<'_, RecordType>> {
+    Ok(TypedHandle::<RecordType>::from_handle(reference.get_type(ctx), ctx)?.deref(ctx))
 }
 
 impl AllocOp {
@@ -81,59 +52,28 @@ impl AllocOp {
 
 op_schema! {
     /// Allocate a record whose fields are initialized from the operands in declaration order.
-    pub AllocOp(..operands) -> fallible;
+    pub AllocOp(.._operands) -> infallible;
     name = "perry.alloc";
     format = "attr($perry_tier, $Tier) ` (` operands(CharSpace(`,`)) `) ` opt_attr($perry_field_order, $FieldOrder, label($order)) opt_attr($perry_capture_cell, $UnitAttr, label($cell)) ` : ` type($0)";
-    attributes = (perry_tier: Tier, perry_field_order: FieldOrder, perry_capture_cell: UnitAttr);
+    attributes = (perry_field_order: FieldOrder, perry_capture_cell: UnitAttr);
     constructors {
         pub new(record: TypedHandle<RecordType>, fields: Vec<Value>) operands(fields)
-            -> infallible => explicit(record.into());
+            => explicit(record.into());
     }
-    attribute(tier: Tier, get_attr_perry_tier, set_attr_perry_tier) =
-        Tier::Unassigned => HeapErr::MissingTier;
+    attribute(tier: Tier, perry_tier: Tier, get_attr_perry_tier, set_attr_perry_tier) = Tier::Unassigned;
     prepare(this) {
-        // A scalar-tier record has been replaced by its fields; the op must be gone.
-        if *tier == Tier::Scalar {
-            return verify_err!(this.loc(ctx), HeapErr::Tier(Tier::Scalar));
-        }
-        <Self as OneResultInterface>::verify(this, ctx)?;
-        let ty = this.get_result(ctx).get_type(ctx);
+        let result = this.get_result(ctx);
+        let record = record(ctx, result)?;
+        let (ty, fields) = (result.get_type(ctx), record.fields()?);
         let order = this.get_attr_perry_field_order(ctx);
-        let order = order.as_deref();
     }
-    result(ctx, ty: TypeHandle, operands: &Operation, order: Option<&FieldOrder>): TypeHandle = {
-        let record = record(ctx, ty, "perry.alloc")?;
-        let fields = record.fields()?;
-        if order.is_some_and(|order| {
-            order.0.iter().enumerate().any(|(position, &field)| {
-                field as usize >= fields.len() || order.0[..position].contains(&field)
-            })
-        }) {
-            return verify_err!(
-                operands.loc().clone(), HeapErr::FieldOrder(record.name().to_string())
-            );
-        }
-        if let Some(mismatch) = type_mismatch(
-            ctx,
-            fields.iter().map(|(_, ty)| *ty),
-            operand_types(ctx, operands),
-        ) {
-            let record = record.name().to_string();
-            let error = match mismatch {
-                TypeMismatch::Count => HeapErr::FieldCount {
-                    record,
-                    expected: fields.len(),
-                    found: operands.get_num_operands(),
-                },
-                TypeMismatch::Type(index) => HeapErr::FieldType {
-                    record, field: fields[index].0.clone(),
-                },
-            };
-            return verify_err!(operands.loc().clone(), error);
-        }
-        Ok(ty)
-    };
-    error = HeapErr::NotRecord("perry.alloc");
+    result(ctx, ty: TypeHandle, fields: &[(String, TypeHandle)]): impl OutputContract =
+        Signature { inputs: fields.iter().map(|(_, ty)| *ty), outputs: [ty] };
+    error = format!("operands differ from the fields of record {}", record.name());
+    check *tier != Tier::Scalar => "remains although its fields replaced the record";
+    check order.is_none_or(|order| order.0.iter().enumerate().all(|(position, field)| {
+        (*field as usize) < fields.len() && !order.0[..position].contains(field)
+    })) => "has an invalid property insertion order";
 }
 
 impl AllocOp {
@@ -143,22 +83,11 @@ impl AllocOp {
 }
 
 /// The record type of `reference` and the type of its `field`, or a verification error.
-fn field_type(
-    ctx: &Context,
-    reference: Value,
-    field: &str,
-    op: &'static str,
-) -> Result<TypeHandle> {
-    let record = record(ctx, reference.get_type(ctx), op)?;
+fn field_type(ctx: &Context, reference: Value, field: &str) -> Result<TypeHandle> {
+    let record = record(ctx, reference)?;
     match record.field(field) {
         Some((_, ty)) => Ok(ty),
-        None => verify_err!(
-            pliron::location::Location::Unknown,
-            HeapErr::NoField {
-                record: record.name().to_string(),
-                field: field.to_string(),
-            }
-        ),
+        None => verify_err_noloc!("record {} has no field {field}", record.name()),
     }
 }
 
@@ -167,21 +96,13 @@ op_schema! {
     pub FieldGetOp(reference) -> fallible;
     name = "perry.field_get";
     format = "$0 `.` attr($perry_get_field, $StringAttr) ` : ` type($0)";
-    attributes = (perry_get_field: StringAttr);
     constructors {
         pub new(reference: Value, field: String) => infer(reference, field.as_str());
         pub with_type(reference: Value, field: String, ty: TypeHandle) => explicit(ty);
     }
-    attribute(field: String, get_attr_perry_get_field, set_attr_perry_get_field) =
-        StringAttr::new(field) => MissingProjectionField;
+    attribute(field: String, perry_get_field: StringAttr, get_attr_perry_get_field, set_attr_perry_get_field) = StringAttr::new(field);
     prepare(_this) { let field = field.as_str(); }
-    result(ctx, reference: Value, field: &str): TypeHandle = {
-        field_type(ctx, reference, field, "perry.field_get")
-    };
-    error = HeapErr::FieldType {
-        record: record(ctx, reference.get_type(ctx), "perry.field_get")?.name().to_string(),
-        field: field.to_owned(),
-    };
+    result(ctx, reference: Value, field: &str): TypeHandle = field_type(ctx, reference, field);
 }
 
 op_schema! {
@@ -189,18 +110,12 @@ op_schema! {
     pub FieldPresentOp(reference) -> fallible;
     name = "perry.field_present";
     format = "$0 `.` attr($perry_present_field, $StringAttr) ` : ` type($0)";
-    attributes = (perry_present_field: StringAttr);
     constructors { pub new(reference: Value, field: String) => infer(reference, field.as_str()); }
-    attribute(field: String, get_attr_perry_present_field, set_attr_perry_present_field) =
-        StringAttr::new(field) => MissingProjectionField;
+    attribute(field: String, perry_present_field: StringAttr, get_attr_perry_present_field, set_attr_perry_present_field) = StringAttr::new(field);
     prepare(_this) { let field = field.as_str(); }
     result(ctx, reference: Value, field: &str): Ty = {
-        field_type(ctx, reference, field, "perry.field_present")?;
+        field_type(ctx, reference, field)?;
         Ok(Ty::Predicate)
-    };
-    error = HeapErr::FieldType {
-        record: record(ctx, reference.get_type(ctx), "perry.field_present")?.name().to_string(),
-        field: field.to_owned(),
     };
 }
 
@@ -209,18 +124,12 @@ op_schema! {
     pub FieldSetOp(reference, value) -> infallible;
     name = "perry.field_set";
     format = "$0 `.` attr($perry_set_field, $StringAttr) ` = ` $1 opt_attr($perry_private_field, $UnitAttr, label($private))";
-    attributes = (perry_set_field: StringAttr, perry_private_field: UnitAttr);
+    attributes = (perry_private_field: UnitAttr);
     constructors { pub new(reference: Value, field: String, value: Value) => empty(); }
-    attribute(field: String, get_attr_perry_set_field, set_attr_perry_set_field) =
-        StringAttr::new(field) => MissingProjectionField;
+    attribute(field: String, perry_set_field: StringAttr, get_attr_perry_set_field, set_attr_perry_set_field) = StringAttr::new(field);
     prepare(_this) { let field = field.as_str(); }
     result(ctx): () = ();
-    error = HeapErr::NotRecord("perry.field_set");
-    check field_type(ctx, reference, field, "perry.field_set")? == value.get_type(ctx)
-        => HeapErr::FieldType {
-            record: record(ctx, reference.get_type(ctx), "perry.field_set")?.name().to_string(),
-            field: field.to_owned(),
-        };
+    check field_type(ctx, reference, field)? == value.get_type(ctx) => "value type differs from the field's type";
 }
 
 impl FieldSetOp {

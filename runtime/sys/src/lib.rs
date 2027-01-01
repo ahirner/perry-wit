@@ -52,6 +52,7 @@ mod imports {
         fn perry_promise_reuse(promise: *mut u8) -> *mut u8;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::array;
+        fn perry_append_slot(array: *mut u8, elements: u32, bits: u64);
         fn perry_array_hole(array: *mut u8, index: u32, references: u32);
         fn perry_array_new_typed(capacity: u32, references: u32) -> *mut u8;
         fn perry_array_grow_typed(array: *mut u8, references: u32);
@@ -119,6 +120,13 @@ mod imports {
 pub fn alloc(size: u32) -> *mut u8 {
     // SAFETY: a runtime service without preconditions.
     unsafe { imports::perry_alloc(size) }
+}
+
+pub fn new_integer(bits: u64, signed: bool) -> *mut layout::Integer {
+    let result = alloc(layout::bigint::SIZE).cast::<layout::Integer>();
+    // SAFETY: fresh storage for the inline magnitude, with no trailing limbs.
+    unsafe { result.write(layout::Integer::from_bits(bits, signed)) };
+    result
 }
 
 /// Copy bytes into fresh task storage.
@@ -456,6 +464,14 @@ pub fn reject_with(promise: *mut u8, kind: u32, message: *mut u8) {
 /// `array` is a live array whose element representation `references` names.
 pub unsafe fn array_hole(array: *mut u8, index: u32, references: u32) {
     unsafe { imports::perry_array_hole(array, index, references) }
+}
+
+/// Append a live object to an array of references.
+///
+/// # Safety
+/// `array` is a live array of references to objects like `value`.
+pub unsafe fn append_reference(array: *mut u8, value: *mut u8) {
+    unsafe { imports::perry_append_slot(array, References as u32, value as u64) }
 }
 
 /// An exclusively owned dense array of guest references, traced through its live storage.

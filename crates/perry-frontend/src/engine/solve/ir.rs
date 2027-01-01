@@ -2,9 +2,8 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeListId,
-    TypeTable,
+    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, IdxVec, InstanceId,
+    Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TypeListId,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use super::Invocation;
@@ -17,7 +16,7 @@ impl CaptureOwner {
     pub(in crate::engine) fn location(
         mut self,
         instances: &IdxVec<InstanceId, Instance>,
-        local: LocalInfo,
+        local: LocalInfo<'_>,
         collapsed: Option<LocId>,
     ) -> Option<LocId> {
         let slot = match local.storage {
@@ -63,9 +62,7 @@ impl Receiver {
 pub(crate) struct Instance {
     pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
-    /// Some request for this instance had no caller, as those of exports do.
-    pub(crate) hosted: bool,
-    pub(crate) list_result: Option<Ty>,
+    pub(crate) detached: bool,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) capture_owner: CaptureOwner,
@@ -116,7 +113,7 @@ pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
-    pub(crate) field_locs: LocationSpan,
+    pub(crate) constructed: bool,
     pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<ClassInstId>,
     pub(crate) mode: ClassMode,
@@ -252,48 +249,6 @@ pub(in crate::engine) struct Helpers {
 
 pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ValueCoercion {
-    Tag(FuncIdentity, Ty),
-    Widen {
-        from: Ty,
-        to: Ty,
-    },
-    /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
-    Elements(Ty),
-}
-
-impl ValueCoercion {
-    pub(crate) fn into_union(
-        types: &TypeTable,
-        from: Ty,
-        to: Ty,
-        capture_free: &BitSet,
-        escaping: &BitSet,
-    ) -> Option<Self> {
-        if from == to || !types.is_tagged_func_union(to, capture_free, escaping) {
-            return None;
-        }
-        match types.kind(from) {
-            TyKind::Func(id) if id.zero_sized(capture_free) => Some(Self::Tag(id, to)),
-            TyKind::Func(id) if escaping.contains(id.template.index()) => {
-                Some(Self::Widen { from, to })
-            }
-            TyKind::Union(_)
-                if types.is_tagged_func_union(from, capture_free, escaping)
-                    && types.func_members(&from).ne(types.func_members(&to)) =>
-            {
-                Some(Self::Widen { from, to })
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. } | Self::Elements(_))
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FunctionValue {
     Typed(FuncIdentity),
@@ -324,7 +279,7 @@ pub(crate) enum SuperPlan {
     Construct,
     Captured,
     Static(ClassInstId),
-    Instance(Option<ClassId>),
+    Instance,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -385,16 +340,17 @@ pub(crate) enum SiteResolution {
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
     Closure(FuncIdentity),
-    Environment(super::super::ClosureValue),
+    Environment(FuncIdentity),
     /// A dynamic `FUNCTION` value created at this site; planning fills its environment.
     Boxed {
         arm: crate::engine::types::BoxedId,
-        env: Option<super::super::ClosureValue>,
+        env: Option<FuncIdentity>,
     },
     ResultType(Ty),
+    DynamicData,
     VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
-    DynamicMember(Option<super::BoxedId>),
+    DynamicMember,
     Super(SuperPlan),
     TypedArray(Ty),
     NullishReceiver,
@@ -407,7 +363,6 @@ pub(crate) enum SiteResolution {
     ReadFile {
         text: bool,
     },
-    Cell(LocId),
     Generator {
         driver: Option<InstanceId>,
     },
@@ -416,7 +371,7 @@ pub(crate) enum SiteResolution {
     /// The receiver's native element or private field slot answers the presence check.
     NativeSlot,
     Promise {
-        value_loc: LocId,
+        promise: Ty,
         executor: PromiseExecutor,
     },
     Settle(Settler),
@@ -431,7 +386,7 @@ pub(crate) enum SiteResolution {
 
 impl SiteResolution {
     pub(crate) fn requires_member_read(self) -> bool {
-        matches!(self, Self::Accessor(_) | Self::DynamicMember(_))
+        matches!(self, Self::Accessor(_) | Self::DynamicMember)
     }
 
     pub(crate) fn source_call(
@@ -478,9 +433,10 @@ impl SiteResolution {
 pub(crate) struct SiteEntry {
     pub(crate) narrowed: Option<Ty>,
     pub(crate) throw_payload: Option<Ty>,
-    pub(crate) erased: bool,
+    pub(crate) function: Option<FuncIdentity>,
+    pub(crate) protocol: bool,
     pub(crate) resolution: Option<SiteResolution>,
-    pub(crate) conversion: Option<ValueCoercion>,
+    pub(crate) object: Option<Ty>,
 }
 
 pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
@@ -493,33 +449,21 @@ impl SiteEntry {
         }
     }
 
-    pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
-        match self.resolution {
-            Some(SiteResolution::Environment(value)) => Some(value),
-            _ => None,
-        }
-    }
-
     pub(in crate::engine) fn promise(
         sites: &IdxVec<InstanceId, InstanceSites>,
         owner: CaptureOwner,
         site: ExprIdx,
-    ) -> Result<LocId> {
+    ) -> Result<Ty> {
         let entry = owner.instance().and_then(|inst| sites[inst].get(site));
-        match entry.and_then(|e| e.resolution.as_ref()) {
-            Some(SiteResolution::Promise { value_loc, .. } | SiteResolution::Cell(value_loc)) => {
-                Ok(*value_loc)
-            }
-            _ => Err(Diagnostic::internal(
-                "missing promise constructor for settlement handle",
-            )),
-        }
+        entry.and_then(|entry| entry.object).ok_or_else(|| {
+            Diagnostic::internal("missing promise constructor for settlement handle")
+        })
     }
 }
 
 pub(crate) enum ExportRoot {
-    Function(InstanceId),
-    Adapter {
+    Source(InstanceId),
+    Wit {
         target: hir_compat::Target<InstanceId>,
         params: super::super::types::TypeListId,
         result: Ty,
@@ -533,7 +477,7 @@ pub(crate) struct ExceptionDisplay {
 }
 
 pub(crate) struct Solved {
-    pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
+    pub(in crate::engine) function_ids: super::super::function_ids::FunctionIds,
     pub(crate) exception_displays: super::ExceptionDisplays,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,
@@ -549,9 +493,9 @@ pub(crate) struct Solved {
     pub(crate) live_instances: BitSet,
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
-
-    pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
+    pub(in crate::engine) declared: rustc_hash::FxHashMap<LocId, Ty>,
+    pub(in crate::engine) present_receivers: BitSet,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
     pub(crate) generated_calls: super::GeneratedCalls,

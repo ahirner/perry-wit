@@ -1,31 +1,15 @@
-use super::{ClassId, Idx, InstanceId, InvocationId, LocId, TemplateId, Ty};
-use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Reader {
-    Body(InstanceId),
-    Callback(InvocationId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Point {
-    Expression(ExprIdx),
-    Invocation(InvocationId),
-}
+use super::{ClassId, Idx, InstanceId, LocId, TemplateId, Ty};
+use crate::engine::types::NameId;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum DynamicSource {
     CallableProperty,
     PrototypeConversion,
     DynamicIterable,
     BoxedCall,
-    DynamicArray,
-    DynamicElementWrite,
     SparseArrays,
-    ReconfiguredArray,
-    ReachedPrototype,
 }
 
 impl DynamicSource {
@@ -36,28 +20,33 @@ impl DynamicSource {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) const CONVERSION_KEYS: [&str; 3] = ["toString", "valueOf", "__proto__"];
 
+#[cfg(not(verus_keep_ghost))]
 pub(super) fn conversion_key(name: &str) -> bool {
     CONVERSION_KEYS.contains(&name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     Source(DynamicSource),
     Flag(Flag),
     Storage(LocId),
-    Inventory(InventoryId),
-    Origin(OriginId),
+    Object(Ty),
+    Edits(Ty),
     Effects(InstanceId),
-    Prototypes(InstanceId),
-    Writes(Reader),
+    Writes(InstanceId),
     Property(Option<NameId>),
+    Published,
     ClassInstances(ClassId),
     Exception(Ty),
+    ReachedPrototype(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Flag {
     Escape(TemplateId),
     /// The template's function values are dynamic objects from their creation.
@@ -67,29 +56,11 @@ pub(super) enum Flag {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
+    Assigned(NameId),
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 15;
-
-impl Reader {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
-    pub(super) fn index(self) -> usize {
-        match self {
-            Self::Body(id) => 2 * id.index(),
-            Self::Callback(id) => 2 * id.index() + 1,
-        }
-    }
-
-    #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns crate::subscriptions::evaluating(site)))]
-    pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
-        match site.1 {
-            Some(Point::Invocation(call)) => Self::Callback(call),
-            _ => Self::Body(site.0),
-        }
-    }
-}
+pub(super) const KINDS: usize = 16;
 
 impl Fact {
     #[inline]
@@ -98,20 +69,21 @@ impl Fact {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
+            Self::Object(ty) => (15, ty.index()),
             Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
             Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
             Self::Flag(Flag::Identity(id)) => (4, id.index()),
+            Self::Flag(Flag::Assigned(name)) => (14, name.index()),
             Self::Source(source) => (5, source.index()),
             Self::Exception(ty) => (6, ty.index()),
-            Self::Origin(id) => (7, id.index()),
+            Self::ReachedPrototype(home) => (13, home as usize),
+            Self::Edits(ty) => (7, ty.index()),
             Self::Effects(id) => (8, id.index()),
-            Self::Prototypes(id) => (14, id.index()),
             Self::Property(None) => (9, 0),
             Self::Property(Some(id)) => (9, id.index() + 1),
             Self::ClassInstances(id) => (10, id.0 as usize),
-            Self::Inventory(id) => (11, id.index()),
-            Self::Writes(Reader::Body(id)) => (12, id.index()),
-            Self::Writes(Reader::Callback(id)) => (13, id.index()),
+            Self::Published => (11, 0),
+            Self::Writes(id) => (12, id.index()),
         }
     }
 }

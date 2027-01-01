@@ -199,23 +199,14 @@
       "non-empty-class-ranges.js",
       "quantifiable-assertion-followed-by.js",
       "quantifiable-assertion-not-followed-by.js"
-    ],
-    "annexB/language/statements/try": [
-      "catch-redeclared-for-in-var.js"
     ]
   },
   "ecma.array": {
     "built-ins/Array": [
-      "S15.4.1_A1.2_T1.js",
-      "S15.4.2.1_A1.2_T1.js",
       "prop-desc.js"
     ],
     "built-ins/Array/from": [
       "elements-deleted-after.js",
-      "iter-map-fn-args.js",
-      "iter-map-fn-return.js",
-      "iter-map-fn-this-arg.js",
-      "iter-map-fn-this-strict.js",
       "source-array-boundary.js"
     ],
     "built-ins/Array/fromAsync": [
@@ -319,10 +310,6 @@
       "typed-array-resizable-buffer.js"
     ],
     "built-ins/Array/prototype/concat": [
-      "S15.4.4.4_A1_T1.js",
-      "S15.4.4.4_A1_T2.js",
-      "S15.4.4.4_A1_T3.js",
-      "S15.4.4.4_A1_T4.js",
       "arg-length-exceeding-integer-limit.js",
       "create-ctor-non-object.js",
       "create-ctor-poisoned.js",
@@ -332,13 +319,9 @@
       "create-species-non-ctor.js",
       "create-species-non-extensible-spreadable.js",
       "create-species-non-extensible.js",
-      "create-species-null.js",
       "create-species-poisoned.js",
-      "create-species-undef.js",
       "create-species-with-non-configurable-property-spreadable.js",
       "create-species-with-non-configurable-property.js",
-      "create-species-with-non-writable-property-spreadable.js",
-      "create-species-with-non-writable-property.js",
       "create-species.js",
       "is-concat-spreadable-get-order.js",
       "is-concat-spreadable-is-array-proxy-revoked.js",
@@ -368,14 +351,11 @@
       "not-a-constructor.js",
       "resizable-buffer.js",
       "return-abrupt-from-delete-proxy-target.js",
-      "return-abrupt-from-end-as-symbol.js",
       "return-abrupt-from-end.js",
       "return-abrupt-from-get-start-value.js",
       "return-abrupt-from-has-start.js",
       "return-abrupt-from-set-target-value.js",
-      "return-abrupt-from-start-as-symbol.js",
       "return-abrupt-from-start.js",
-      "return-abrupt-from-target-as-symbol.js",
       "return-abrupt-from-target.js",
       "return-abrupt-from-this-length.js",
       "return-this.js",
@@ -389,7 +369,6 @@
     "built-ins/Array/prototype/every": [
       "15.4.4.16-1-12.js",
       "15.4.4.16-5-7.js",
-      "15.4.4.16-7-c-iii-15.js",
       "15.4.4.16-7-c-iii-24.js",
       "15.4.4.16-7-c-iii-27.js",
       "callbackfn-resize-arraybuffer.js",
@@ -404,7 +383,6 @@
     "built-ins/Array/prototype/filter": [
       "15.4.4.20-1-12.js",
       "15.4.4.20-5-7.js",
-      "15.4.4.20-9-c-iii-16.js",
       "15.4.4.20-9-c-iii-25.js",
       "15.4.4.20-9-c-iii-28.js",
       "callbackfn-resize-arraybuffer.js",
@@ -414,16 +392,13 @@
       "create-revoked-proxy.js",
       "create-species-abrupt.js",
       "create-species-non-ctor.js",
-      "create-species-null.js",
       "create-species-poisoned.js",
-      "create-species-undef.js",
       "create-species.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
       "target-array-non-extensible.js",
-      "target-array-with-non-configurable-property.js",
-      "target-array-with-non-writable-property.js"
+      "target-array-with-non-configurable-property.js"
     ],
     "built-ins/Array/prototype/find": [
       "callbackfn-resize-arraybuffer.js",
@@ -450,7 +425,6 @@
       "resizable-buffer.js"
     ],
     "built-ins/Array/prototype/flat": [
-      "non-numeric-depth-should-not-throw.js",
       "non-object-ctor-throws.js",
       "proxy-access-count.js",
       "target-array-non-extensible.js",
@@ -460,7 +434,6 @@
       "proxy-access-count.js",
       "target-array-non-extensible.js",
       "target-array-with-non-configurable-property.js",
-      "target-array-with-non-writable-property.js",
       "this-value-ctor-non-object.js",
       "this-value-ctor-object-species-bad-throws.js",
       "this-value-ctor-object-species-custom-ctor-poisoned-throws.js",
@@ -483,7 +456,6 @@
     ],
     "built-ins/Array/prototype/indexOf": [
       "15.4.4.14-1-12.js",
-      "15.4.4.14-9-7.js",
       "calls-only-has-on-prototype-after-length-zeroed.js",
       "coerced-searchelement-fromindex-grow.js",
       "coerced-searchelement-fromindex-shrink.js",
@@ -503,7 +475,6 @@
     "built-ins/Array/prototype/lastIndexOf": [
       "15.4.4.15-1-12.js",
       "15.4.4.15-2-8.js",
-      "15.4.4.15-8-7.js",
       "calls-only-has-on-prototype-after-length-zeroed.js",
       "coerced-position-grow.js",
       "coerced-position-shrink.js",
@@ -519,17 +490,14 @@
       "create-revoked-proxy.js",
       "create-species-abrupt.js",
       "create-species-non-ctor.js",
-      "create-species-null.js",
       "create-species-poisoned.js",
       "create-species-undef-invalid-len.js",
-      "create-species-undef.js",
       "create-species.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
       "target-array-non-extensible.js",
-      "target-array-with-non-configurable-property.js",
-      "target-array-with-non-writable-property.js"
+      "target-array-with-non-configurable-property.js"
     ],
     "built-ins/Array/prototype/push": [
       "S15.4.4.7_A2_T3.js",
@@ -553,37 +521,6 @@
       "resizable-buffer.js"
     ],
     "built-ins/Array/prototype/slice": [
-      "S15.4.4.10_A1.1_T1.js",
-      "S15.4.4.10_A1.1_T2.js",
-      "S15.4.4.10_A1.1_T3.js",
-      "S15.4.4.10_A1.1_T4.js",
-      "S15.4.4.10_A1.1_T5.js",
-      "S15.4.4.10_A1.1_T6.js",
-      "S15.4.4.10_A1.1_T7.js",
-      "S15.4.4.10_A1.2_T1.js",
-      "S15.4.4.10_A1.2_T2.js",
-      "S15.4.4.10_A1.2_T3.js",
-      "S15.4.4.10_A1.2_T4.js",
-      "S15.4.4.10_A1.3_T1.js",
-      "S15.4.4.10_A1.3_T2.js",
-      "S15.4.4.10_A1.3_T3.js",
-      "S15.4.4.10_A1.3_T4.js",
-      "S15.4.4.10_A1.4_T1.js",
-      "S15.4.4.10_A1.4_T2.js",
-      "S15.4.4.10_A1.4_T3.js",
-      "S15.4.4.10_A1.4_T4.js",
-      "S15.4.4.10_A1.5_T1.js",
-      "S15.4.4.10_A1.5_T2.js",
-      "S15.4.4.10_A2.1_T1.js",
-      "S15.4.4.10_A2.1_T2.js",
-      "S15.4.4.10_A2.1_T3.js",
-      "S15.4.4.10_A2.1_T4.js",
-      "S15.4.4.10_A2.1_T5.js",
-      "S15.4.4.10_A2.2_T1.js",
-      "S15.4.4.10_A2.2_T2.js",
-      "S15.4.4.10_A2.2_T3.js",
-      "S15.4.4.10_A2.2_T4.js",
-      "S15.4.4.10_A2.2_T5.js",
       "coerced-start-end-grow.js",
       "coerced-start-end-shrink.js",
       "create-ctor-non-object.js",
@@ -594,15 +531,12 @@
       "create-species-abrupt.js",
       "create-species-neg-zero.js",
       "create-species-non-ctor.js",
-      "create-species-null.js",
       "create-species-poisoned.js",
-      "create-species-undef.js",
       "create-species.js",
       "length-exceeding-integer-limit-proxied-array.js",
       "resizable-buffer.js",
       "target-array-non-extensible.js",
-      "target-array-with-non-configurable-property.js",
-      "target-array-with-non-writable-property.js"
+      "target-array-with-non-configurable-property.js"
     ],
     "built-ins/Array/prototype/some": [
       "15.4.4.17-1-12.js",
@@ -622,40 +556,6 @@
       "resizable-buffer-default-comparator.js"
     ],
     "built-ins/Array/prototype/splice": [
-      "S15.4.4.12_A1.1_T1.js",
-      "S15.4.4.12_A1.1_T2.js",
-      "S15.4.4.12_A1.1_T3.js",
-      "S15.4.4.12_A1.1_T4.js",
-      "S15.4.4.12_A1.1_T5.js",
-      "S15.4.4.12_A1.1_T6.js",
-      "S15.4.4.12_A1.2_T1.js",
-      "S15.4.4.12_A1.2_T2.js",
-      "S15.4.4.12_A1.2_T3.js",
-      "S15.4.4.12_A1.2_T4.js",
-      "S15.4.4.12_A1.2_T5.js",
-      "S15.4.4.12_A1.3_T1.js",
-      "S15.4.4.12_A1.3_T2.js",
-      "S15.4.4.12_A1.3_T3.js",
-      "S15.4.4.12_A1.3_T4.js",
-      "S15.4.4.12_A1.3_T5.js",
-      "S15.4.4.12_A1.4_T1.js",
-      "S15.4.4.12_A1.4_T2.js",
-      "S15.4.4.12_A1.4_T3.js",
-      "S15.4.4.12_A1.4_T4.js",
-      "S15.4.4.12_A1.4_T5.js",
-      "S15.4.4.12_A1.4_T6.js",
-      "S15.4.4.12_A1.5_T1.js",
-      "S15.4.4.12_A1.5_T2.js",
-      "S15.4.4.12_A2.1_T1.js",
-      "S15.4.4.12_A2.1_T2.js",
-      "S15.4.4.12_A2.1_T3.js",
-      "S15.4.4.12_A2.1_T4.js",
-      "S15.4.4.12_A2.1_T5.js",
-      "S15.4.4.12_A2.2_T1.js",
-      "S15.4.4.12_A2.2_T2.js",
-      "S15.4.4.12_A2.2_T3.js",
-      "S15.4.4.12_A2.2_T4.js",
-      "S15.4.4.12_A2.2_T5.js",
       "create-ctor-non-object.js",
       "create-ctor-poisoned.js",
       "create-proxy.js",
@@ -664,27 +564,18 @@
       "create-species-length-exceeding-integer-limit.js",
       "create-species-neg-zero.js",
       "create-species-non-ctor.js",
-      "create-species-null.js",
       "create-species-poisoned.js",
       "create-species-undef-invalid-len.js",
-      "create-species-undef.js",
       "create-species.js",
       "property-traps-order-with-species.js",
       "target-array-non-extensible.js",
-      "target-array-with-non-configurable-property.js",
-      "target-array-with-non-writable-property.js"
+      "target-array-with-non-configurable-property.js"
     ],
     "built-ins/Array/prototype/toLocaleString": [
       "S15.4.4.3_A1_T1.js",
       "invoke-element-tolocalestring.js",
       "not-a-constructor.js",
       "resizable-buffer.js"
-    ],
-    "built-ins/Array/prototype/toReversed": [
-      "ignores-species.js"
-    ],
-    "built-ins/Array/prototype/toSorted": [
-      "ignores-species.js"
     ],
     "built-ins/Array/prototype/toSpliced": [
       "deleteCount-clamped-between-zero-and-remaining-count.js",
@@ -711,16 +602,10 @@
       "start-undefined-and-deleteCount-missing.js",
       "unmodified.js"
     ],
-    "built-ins/Array/prototype/toString": [
-      "call-with-boolean.js"
-    ],
     "built-ins/Array/prototype/values": [
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js"
-    ],
-    "built-ins/Array/prototype/with": [
-      "ignores-species.js"
     ]
   },
   "ecma.array_buffer": {
@@ -772,11 +657,8 @@
     ],
     "built-ins/ArrayBuffer/prototype/slice": [
       "species-constructor-is-not-object.js",
-      "species-constructor-is-undefined.js",
       "species-is-not-constructor.js",
       "species-is-not-object.js",
-      "species-is-null.js",
-      "species-is-undefined.js",
       "species-returns-immutable-arraybuffer.js",
       "species-returns-larger-arraybuffer.js",
       "species-returns-not-arraybuffer.js",
@@ -1212,30 +1094,18 @@
       "valueof-throws.js"
     ],
     "built-ins/BigInt/asIntN": [
-      "arithmetic.js",
       "bigint-tobigint-errors.js",
       "bigint-tobigint-toprimitive.js",
-      "bigint-tobigint-wrapped-values.js",
-      "bigint-tobigint.js",
       "bits-toindex-errors.js",
       "bits-toindex-toprimitive.js",
-      "bits-toindex-wrapped-values.js",
-      "bits-toindex.js",
-      "not-a-constructor.js",
-      "order-of-steps.js"
+      "not-a-constructor.js"
     ],
     "built-ins/BigInt/asUintN": [
-      "arithmetic.js",
       "bigint-tobigint-errors.js",
       "bigint-tobigint-toprimitive.js",
-      "bigint-tobigint-wrapped-values.js",
-      "bigint-tobigint.js",
       "bits-toindex-errors.js",
       "bits-toindex-toprimitive.js",
-      "bits-toindex-wrapped-values.js",
-      "bits-toindex.js",
-      "not-a-constructor.js",
-      "order-of-steps.js"
+      "not-a-constructor.js"
     ],
     "built-ins/BigInt/parseInt": [
       "nonexistent.js"
@@ -1258,13 +1128,9 @@
       "setter-prototype.js"
     ],
     "language/expressions/class": [
-      "accessor-name-inst-computed-yield-expr.js",
-      "accessor-name-static-computed-yield-expr.js",
       "class-name-ident-await-escaped-module.js",
       "class-name-ident-await-module.js",
       "constructor-this-tdz-during-initializers.js",
-      "cpn-class-expr-accessors-computed-property-name-from-yield-expression.js",
-      "cpn-class-expr-computed-property-name-from-yield-expression.js",
       "private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js",
       "private-method-brand-check-multiple-evaluations-of-class-function-ctor.js",
       "private-setter-brand-check-multiple-evaluations-of-class-function-ctor.js",
@@ -1277,36 +1143,22 @@
       "static-init-await-binding.js",
       "static-init-await-reference.js"
     ],
-    "language/expressions/class/async-gen-method": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/expressions/class/async-gen-method-static": [
-      "dflt-params-duplicates.js"
-    ],
     "language/expressions/class/async-method": [
-      "dflt-params-duplicates.js",
       "returns-async-arrow-returns-newtarget.js",
       "returns-async-function-returns-newtarget.js"
     ],
     "language/expressions/class/async-method-static": [
-      "dflt-params-duplicates.js",
       "returns-async-arrow-returns-newtarget.js",
       "returns-async-function-returns-newtarget.js"
     ],
     "language/expressions/class/elements": [
       "arrow-body-derived-cls-direct-eval-contains-superproperty-1.js",
       "arrow-body-derived-cls-direct-eval-contains-superproperty-2.js",
-      "arrow-body-direct-eval-err-contains-arguments.js",
-      "arrow-body-indirect-eval-err-contains-newtarget.js",
       "arrow-body-private-derived-cls-direct-eval-contains-superproperty-1.js",
       "arrow-body-private-derived-cls-direct-eval-contains-superproperty-2.js",
-      "arrow-body-private-direct-eval-err-contains-arguments.js",
-      "arrow-fnc-init-err-contains-super.js",
       "class-name-static-initializer-default-export.js",
-      "comp-name-init-err-contains-super.js",
       "derived-cls-direct-eval-contains-superproperty-1.js",
       "derived-cls-direct-eval-contains-superproperty-2.js",
-      "equality-init-err-contains-super.js",
       "escaped-async-field-no-asi-before-method.js",
       "escaped-async-static-field-no-asi-before-method.js",
       "escaped-get-field-no-asi-before-method.js",
@@ -1324,109 +1176,15 @@
       "fields-computed-name-static-propname-prototype.js",
       "fields-multiple-definitions-static-private-methods-proxy.js",
       "fields-run-once-on-double-super.js",
-      "literal-name-init-err-contains-super.js",
-      "nested-arrow-fnc-init-err-contains-super.js",
-      "nested-comp-name-init-err-contains-super.js",
       "nested-derived-cls-direct-eval-contains-superproperty-1.js",
       "nested-derived-cls-direct-eval-contains-superproperty-2.js",
-      "nested-literal-name-init-err-contains-super.js",
-      "nested-private-arrow-fnc-init-err-contains-super.js",
       "nested-private-derived-cls-direct-eval-contains-superproperty-1.js",
       "nested-private-derived-cls-direct-eval-contains-superproperty-2.js",
-      "nested-private-literal-name-init-err-contains-super.js",
-      "nested-private-ternary-init-err-contains-super.js",
-      "nested-private-typeof-init-err-contains-super.js",
-      "nested-static-comp-name-init-err-contains-super.js",
-      "nested-static-literal-init-err-contains-super.js",
-      "nested-static-private-init-err-contains-super.js",
-      "nested-static-string-literal-name-init-err-contains-super.js",
-      "nested-string-literal-name-init-err-contains-super.js",
-      "nested-ternary-init-err-contains-super.js",
-      "nested-typeof-init-err-contains-super.js",
-      "private-arrow-fnc-init-err-contains-super.js",
       "private-derived-cls-direct-eval-contains-superproperty-1.js",
       "private-derived-cls-direct-eval-contains-superproperty-2.js",
       "private-fields-proxy-default-handler-throws.js",
-      "private-getter-is-not-a-own-property.js",
-      "private-literal-name-init-err-contains-super.js",
-      "private-setter-is-not-a-own-property.js",
-      "private-ternary-init-err-contains-super.js",
-      "private-typeof-init-err-contains-super.js",
-      "static-comp-name-init-err-contains-super.js",
-      "static-literal-init-err-contains-super.js",
       "static-private-fields-proxy-default-handler-throws.js",
-      "static-private-init-err-contains-super.js",
-      "static-private-methods-proxy-default-handler-throws.js",
-      "static-string-literal-name-init-err-contains-super.js",
-      "string-literal-name-init-err-contains-super.js",
-      "ternary-init-err-contains-super.js",
-      "typeof-init-err-contains-super.js"
-    ],
-    "language/expressions/class/elements/async-gen-private-method": [
-      "yield-promise-reject-next-catch.js",
-      "yield-promise-reject-next-for-await-of-async-iterator.js",
-      "yield-promise-reject-next-for-await-of-sync-iterator.js",
-      "yield-promise-reject-next-yield-star-async-iterator.js",
-      "yield-promise-reject-next-yield-star-sync-iterator.js",
-      "yield-promise-reject-next.js",
-      "yield-spread-arr-multiple.js",
-      "yield-spread-arr-single.js",
-      "yield-spread-obj.js",
-      "yield-star-async-next.js",
-      "yield-star-async-return.js",
-      "yield-star-async-throw.js",
-      "yield-star-expr-abrupt.js",
-      "yield-star-getiter-async-get-abrupt.js",
-      "yield-star-getiter-async-not-callable-boolean-throw.js",
-      "yield-star-getiter-async-not-callable-number-throw.js",
-      "yield-star-getiter-async-not-callable-object-throw.js",
-      "yield-star-getiter-async-not-callable-string-throw.js",
-      "yield-star-getiter-async-not-callable-symbol-throw.js",
-      "yield-star-getiter-async-null-sync-get-abrupt.js",
-      "yield-star-getiter-async-returns-abrupt.js",
-      "yield-star-getiter-async-returns-boolean-throw.js",
-      "yield-star-getiter-async-returns-null-throw.js",
-      "yield-star-getiter-async-returns-number-throw.js",
-      "yield-star-getiter-async-returns-string-throw.js",
-      "yield-star-getiter-async-returns-symbol-throw.js",
-      "yield-star-getiter-async-returns-undefined-throw.js",
-      "yield-star-getiter-async-undefined-sync-get-abrupt.js",
-      "yield-star-getiter-sync-get-abrupt.js",
-      "yield-star-getiter-sync-not-callable-boolean-throw.js",
-      "yield-star-getiter-sync-not-callable-number-throw.js",
-      "yield-star-getiter-sync-not-callable-object-throw.js",
-      "yield-star-getiter-sync-not-callable-string-throw.js",
-      "yield-star-getiter-sync-not-callable-symbol-throw.js",
-      "yield-star-getiter-sync-returns-abrupt.js",
-      "yield-star-getiter-sync-returns-boolean-throw.js",
-      "yield-star-getiter-sync-returns-null-throw.js",
-      "yield-star-getiter-sync-returns-number-throw.js",
-      "yield-star-getiter-sync-returns-string-throw.js",
-      "yield-star-getiter-sync-returns-symbol-throw.js",
-      "yield-star-getiter-sync-returns-undefined-throw.js",
-      "yield-star-next-call-done-get-abrupt.js",
-      "yield-star-next-call-returns-abrupt.js",
-      "yield-star-next-call-value-get-abrupt.js",
-      "yield-star-next-get-abrupt.js",
-      "yield-star-next-not-callable-boolean-throw.js",
-      "yield-star-next-not-callable-null-throw.js",
-      "yield-star-next-not-callable-number-throw.js",
-      "yield-star-next-not-callable-object-throw.js",
-      "yield-star-next-not-callable-string-throw.js",
-      "yield-star-next-not-callable-symbol-throw.js",
-      "yield-star-next-not-callable-undefined-throw.js",
-      "yield-star-next-then-get-abrupt.js",
-      "yield-star-next-then-non-callable-boolean-fulfillpromise.js",
-      "yield-star-next-then-non-callable-null-fulfillpromise.js",
-      "yield-star-next-then-non-callable-number-fulfillpromise.js",
-      "yield-star-next-then-non-callable-object-fulfillpromise.js",
-      "yield-star-next-then-non-callable-string-fulfillpromise.js",
-      "yield-star-next-then-non-callable-symbol-fulfillpromise.js",
-      "yield-star-next-then-non-callable-undefined-fulfillpromise.js",
-      "yield-star-next-then-returns-abrupt.js",
-      "yield-star-sync-next.js",
-      "yield-star-sync-return.js",
-      "yield-star-sync-throw.js"
+      "static-private-methods-proxy-default-handler-throws.js"
     ],
     "language/expressions/class/elements/async-private-method": [
       "returns-async-arrow-returns-newtarget.js",
@@ -1436,33 +1194,7 @@
       "returns-async-arrow-returns-newtarget.js",
       "returns-async-function-returns-newtarget.js"
     ],
-    "language/expressions/class/elements/gen-private-method": [
-      "yield-spread-arr-multiple.js",
-      "yield-spread-arr-single.js",
-      "yield-spread-obj.js"
-    ],
     "language/expressions/class/elements/syntax/early-errors": [
-      "grammar-ctor-super-no-heritage.js",
-      "grammar-special-meth-contains-super-async-gen.js",
-      "grammar-special-meth-contains-super-async.js",
-      "grammar-special-meth-contains-super-gen.js",
-      "grammar-special-meth-contains-super-get.js",
-      "grammar-special-meth-contains-super-method.js",
-      "grammar-special-meth-contains-super-private-async-gen.js",
-      "grammar-special-meth-contains-super-private-async.js",
-      "grammar-special-meth-contains-super-private-gen.js",
-      "grammar-special-meth-contains-super-private-method.js",
-      "grammar-special-meth-contains-super-set.js",
-      "grammar-static-async-gen-meth-super.js",
-      "grammar-static-async-meth-super.js",
-      "grammar-static-gen-meth-super.js",
-      "grammar-static-get-meth-super.js",
-      "grammar-static-meth-super.js",
-      "grammar-static-private-async-gen-meth-super.js",
-      "grammar-static-private-async-meth-super.js",
-      "grammar-static-private-gen-meth-super.js",
-      "grammar-static-private-meth-super.js",
-      "grammar-static-set-meth-super.js",
       "private-async-generator-cannot-escape-token.js",
       "private-async-method-cannot-escape-token.js",
       "private-generator-cannot-escape-token.js",
@@ -1475,18 +1207,6 @@
       "grammar-privatename-identifier.js",
       "grammar-privatename-no-initializer-with-method.js",
       "grammar-privatenames-multi-line.js"
-    ],
-    "language/expressions/class/gen-method": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/expressions/class/gen-method-static": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/expressions/class/method": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/expressions/class/method-static": [
-      "dflt-params-duplicates.js"
     ],
     "language/expressions/class/subclass-builtins": [
       "subclass-AggregateError.js",
@@ -1521,71 +1241,42 @@
       "prop-dot-cls-val-from-eval.js",
       "prop-dot-obj-val-from-eval.js",
       "prop-expr-cls-val-from-eval.js",
-      "prop-expr-getsuperbase-before-topropertykey-putvalue-compound-assign.js",
-      "prop-expr-getsuperbase-before-topropertykey-putvalue-increment.js",
       "prop-expr-obj-val-from-eval.js",
       "prop-expr-uninitialized-this-putvalue-compound-assign.js",
       "prop-expr-uninitialized-this-putvalue-increment.js"
     ],
     "language/statements/class": [
-      "accessor-name-inst-computed-yield-expr.js",
-      "accessor-name-static-computed-yield-expr.js",
       "async-gen-meth-escaped-async.js",
       "async-meth-escaped-async.js",
       "class-name-ident-await-escaped-module.js",
       "class-name-ident-await-module.js",
-      "cpn-class-decl-accessors-computed-property-name-from-yield-expression.js",
-      "cpn-class-decl-computed-property-name-from-yield-expression.js",
       "restricted-properties.js",
-      "scope-name-lex-open-heritage.js",
-      "scope-name-lex-open-no-heritage.js",
-      "static-init-arguments-functions.js",
-      "static-init-arguments-methods.js",
       "static-init-await-binding-invalid.js",
       "static-init-expr-new-target.js",
-      "static-init-invalid-super-call.js",
       "static-method-gen-non-configurable-err.js",
       "static-method-non-configurable-err.js"
     ],
-    "language/statements/class/async-gen-method": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/statements/class/async-gen-method-static": [
-      "dflt-params-duplicates.js"
-    ],
     "language/statements/class/async-method": [
-      "dflt-params-duplicates.js",
       "returns-async-arrow-returns-newtarget.js",
       "returns-async-function-returns-newtarget.js"
     ],
     "language/statements/class/async-method-static": [
-      "dflt-params-duplicates.js",
       "returns-async-arrow-returns-newtarget.js",
       "returns-async-function-returns-newtarget.js"
     ],
     "language/statements/class/definition": [
-      "early-errors-class-async-method-duplicate-parameters.js",
-      "early-errors-class-method-body-contains-super-call.js",
-      "early-errors-class-method-duplicate-parameters.js",
-      "early-errors-class-method-formals-contains-super-call.js",
       "getters-non-configurable-err.js",
-      "methods-gen-yield-star-before-newline.js",
       "methods-restricted-properties.js",
       "setters-non-configurable-err.js"
     ],
     "language/statements/class/elements": [
       "arrow-body-derived-cls-direct-eval-contains-superproperty-1.js",
       "arrow-body-derived-cls-direct-eval-contains-superproperty-2.js",
-      "arrow-body-direct-eval-err-contains-arguments.js",
-      "arrow-body-indirect-eval-err-contains-newtarget.js",
       "arrow-body-private-derived-cls-direct-eval-contains-superproperty-1.js",
       "arrow-body-private-derived-cls-direct-eval-contains-superproperty-2.js",
-      "arrow-fnc-init-err-contains-super.js",
       "class-field-is-observable-by-proxy.js",
-      "comp-name-init-err-contains-super.js",
       "derived-cls-direct-eval-contains-superproperty-1.js",
       "derived-cls-direct-eval-contains-superproperty-2.js",
-      "equality-init-err-contains-super.js",
       "escaped-async-field-no-asi-before-method.js",
       "escaped-async-static-field-no-asi-before-method.js",
       "escaped-get-field-no-asi-before-method.js",
@@ -1602,33 +1293,12 @@
       "escaped-static-static-field-no-asi-before-method.js",
       "fields-computed-name-static-computed-var-propname-prototype.js",
       "fields-computed-name-static-propname-prototype.js",
-      "literal-name-init-err-contains-super.js",
-      "nested-arrow-fnc-init-err-contains-super.js",
-      "nested-comp-name-init-err-contains-super.js",
       "nested-derived-cls-direct-eval-contains-superproperty-1.js",
       "nested-derived-cls-direct-eval-contains-superproperty-2.js",
-      "nested-literal-name-init-err-contains-super.js",
-      "nested-private-arrow-fnc-init-err-contains-super.js",
       "nested-private-derived-cls-direct-eval-contains-superproperty-1.js",
       "nested-private-derived-cls-direct-eval-contains-superproperty-2.js",
-      "nested-private-literal-name-init-err-contains-super.js",
-      "nested-private-ternary-init-err-contains-super.js",
-      "nested-private-typeof-init-err-contains-super.js",
-      "nested-static-comp-name-init-err-contains-super.js",
-      "nested-static-literal-init-err-contains-super.js",
-      "nested-static-private-init-err-contains-super.js",
-      "nested-static-string-literal-name-init-err-contains-super.js",
-      "nested-string-literal-name-init-err-contains-super.js",
-      "nested-ternary-init-err-contains-super.js",
-      "nested-typeof-init-err-contains-super.js",
-      "private-arrow-fnc-init-err-contains-super.js",
       "private-derived-cls-direct-eval-contains-superproperty-1.js",
       "private-derived-cls-direct-eval-contains-superproperty-2.js",
-      "private-getter-is-not-a-own-property.js",
-      "private-literal-name-init-err-contains-super.js",
-      "private-setter-is-not-a-own-property.js",
-      "private-ternary-init-err-contains-super.js",
-      "private-typeof-init-err-contains-super.js",
       "privatefield-on-proxy.js",
       "privatefieldget-typeerror-1.js",
       "privatefieldset-evaluation-order-1.js",
@@ -1636,14 +1306,7 @@
       "privatemethods-on-proxy.js",
       "public-class-field-initialization-is-visible-to-proxy.js",
       "redeclaration.js",
-      "static-comp-name-init-err-contains-super.js",
-      "static-literal-init-err-contains-super.js",
-      "static-private-fields-proxy-default-handler-throws.js",
-      "static-private-init-err-contains-super.js",
-      "static-string-literal-name-init-err-contains-super.js",
-      "string-literal-name-init-err-contains-super.js",
-      "ternary-init-err-contains-super.js",
-      "typeof-init-err-contains-super.js"
+      "static-private-fields-proxy-default-handler-throws.js"
     ],
     "language/statements/class/elements/async-private-method": [
       "returns-async-arrow-returns-newtarget.js",
@@ -1654,44 +1317,11 @@
       "returns-async-function-returns-newtarget.js"
     ],
     "language/statements/class/elements/syntax/early-errors": [
-      "grammar-ctor-super-no-heritage.js",
-      "grammar-special-meth-contains-super-async-gen.js",
-      "grammar-special-meth-contains-super-async.js",
-      "grammar-special-meth-contains-super-gen.js",
-      "grammar-special-meth-contains-super-get.js",
-      "grammar-special-meth-contains-super-method.js",
-      "grammar-special-meth-contains-super-private-async-gen.js",
-      "grammar-special-meth-contains-super-private-async.js",
-      "grammar-special-meth-contains-super-private-gen.js",
-      "grammar-special-meth-contains-super-private-method.js",
-      "grammar-special-meth-contains-super-set.js",
-      "grammar-static-async-gen-meth-super.js",
-      "grammar-static-async-meth-super.js",
-      "grammar-static-gen-meth-super.js",
-      "grammar-static-get-meth-super.js",
-      "grammar-static-meth-super.js",
-      "grammar-static-private-async-gen-meth-super.js",
-      "grammar-static-private-async-meth-super.js",
-      "grammar-static-private-gen-meth-super.js",
-      "grammar-static-private-meth-super.js",
-      "grammar-static-set-meth-super.js",
       "private-async-generator-cannot-escape-token.js",
       "private-async-method-cannot-escape-token.js",
       "private-field-cannot-escape-token.js",
       "private-generator-cannot-escape-token.js",
       "private-method-cannot-escape-token.js"
-    ],
-    "language/statements/class/gen-method": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/statements/class/gen-method-static": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/statements/class/method": [
-      "dflt-params-duplicates.js"
-    ],
-    "language/statements/class/method-static": [
-      "dflt-params-duplicates.js"
     ],
     "language/statements/class/name-binding": [
       "in-extends-expression-assigned.js"
@@ -1785,9 +1415,6 @@
     "built-ins/Map/prototype": [
       "descriptor.js"
     ],
-    "built-ins/Map/prototype/forEach": [
-      "iterates-in-key-insertion-order.js"
-    ],
     "built-ins/Map/prototype/getOrInsert": [
       "append-new-values-normalizes-zero-key.js",
       "append-new-values.js",
@@ -1808,14 +1435,10 @@
       "different-types-function-callbackfn-does-not-throw.js",
       "does-not-evaluate-callbackfn-if-key-present.js",
       "not-a-constructor.js",
-      "not-a-function-callbackfn-throws.js",
       "overwrites-mutation-from-callbackfn.js",
       "returns-value-if-key-is-not-present-different-key-types.js",
       "returns-value-if-key-is-present-different-key-types.js",
       "returns-value-normalized-zero-key.js"
-    ],
-    "built-ins/Map/prototype/set": [
-      "append-new-values.js"
     ],
     "built-ins/Set": [
       "constructor.js",
@@ -1831,37 +1454,30 @@
       "set-prototype-constructor-intrinsic.js"
     ],
     "built-ins/Set/prototype/difference": [
-      "set-like-array.js",
       "subclass-receiver-methods.js",
       "subclass-symbol-species.js",
       "subclass.js"
     ],
     "built-ins/Set/prototype/intersection": [
-      "set-like-array.js",
       "subclass-receiver-methods.js",
       "subclass-symbol-species.js",
       "subclass.js"
     ],
     "built-ins/Set/prototype/isDisjointFrom": [
-      "set-like-array.js",
       "subclass-receiver-methods.js"
     ],
     "built-ins/Set/prototype/isSubsetOf": [
-      "set-like-array.js",
       "subclass-receiver-methods.js"
     ],
     "built-ins/Set/prototype/isSupersetOf": [
-      "set-like-array.js",
       "subclass-receiver-methods.js"
     ],
     "built-ins/Set/prototype/symmetricDifference": [
-      "set-like-array.js",
       "subclass-receiver-methods.js",
       "subclass-symbol-species.js",
       "subclass.js"
     ],
     "built-ins/Set/prototype/union": [
-      "set-like-array.js",
       "subclass-receiver-methods.js",
       "subclass-symbol-species.js",
       "subclass.js"
@@ -1883,8 +1499,7 @@
       "returns-value-if-key-is-not-present-object-key.js",
       "returns-value-if-key-is-not-present-symbol-key.js",
       "returns-value-if-key-is-present-object-key.js",
-      "returns-value-if-key-is-present-symbol-key.js",
-      "throw-if-key-cannot-be-held-weakly.js"
+      "returns-value-if-key-is-present-symbol-key.js"
     ],
     "built-ins/WeakMap/prototype/getOrInsertComputed": [
       "adds-object-element.js",
@@ -1895,13 +1510,11 @@
       "check-state-after-callback-fn-throws.js",
       "does-not-evaluate-callbackfn-if-key-present.js",
       "not-a-constructor.js",
-      "not-a-function-callbackfn-throws.js",
       "overwrites-mutation-from-callbackfn.js",
       "returns-value-if-key-is-not-present-object-key.js",
       "returns-value-if-key-is-not-present-symbol-key.js",
       "returns-value-if-key-is-present-object-key.js",
-      "returns-value-if-key-is-present-symbol-key.js",
-      "throw-if-key-cannot-be-held-weakly.js"
+      "returns-value-if-key-is-present-symbol-key.js"
     ],
     "built-ins/WeakSet": [
       "constructor.js",
@@ -1929,55 +1542,16 @@
       "labeled-continue-label-set-nested.js",
       "labeled-continue-label-set.js"
     ],
-    "language/statements/do-while": [
-      "decl-async-fun.js",
-      "decl-async-gen.js"
-    ],
     "language/statements/expression": [
       "S12.4_A2_T2.js"
     ],
-    "language/statements/for": [
-      "decl-async-fun.js",
-      "decl-async-gen.js",
-      "head-const-bound-names-in-stmt.js",
-      "head-let-bound-names-in-stmt.js"
-    ],
-    "language/statements/if": [
-      "if-async-fun-else-async-fun.js",
-      "if-async-fun-else-stmt.js",
-      "if-async-fun-no-else.js",
-      "if-async-gen-else-async-gen.js",
-      "if-async-gen-else-stmt.js",
-      "if-async-gen-no-else.js",
-      "if-stmt-else-async-fun.js",
-      "if-stmt-else-async-gen.js"
-    ],
     "language/statements/labeled": [
       "continue.js",
-      "decl-async-function.js",
-      "decl-async-generator.js",
       "value-await-non-module-escaped.js",
       "value-await-non-module.js"
     ],
     "language/statements/switch": [
-      "S12.11_A1_T4.js",
-      "scope-lex-open-dflt.js"
-    ],
-    "language/statements/switch/syntax/redeclaration": [
-      "async-function-name-redeclaration-attempt-with-var.js",
-      "async-generator-name-redeclaration-attempt-with-var.js",
-      "class-name-redeclaration-attempt-with-var.js",
-      "const-name-redeclaration-attempt-with-var.js",
-      "function-name-redeclaration-attempt-with-var.js",
-      "generator-name-redeclaration-attempt-with-var.js",
-      "let-name-redeclaration-attempt-with-var.js",
-      "var-name-redeclaration-attempt-with-async-function.js",
-      "var-name-redeclaration-attempt-with-async-generator.js",
-      "var-name-redeclaration-attempt-with-class.js",
-      "var-name-redeclaration-attempt-with-const.js",
-      "var-name-redeclaration-attempt-with-function.js",
-      "var-name-redeclaration-attempt-with-generator.js",
-      "var-name-redeclaration-attempt-with-let.js"
+      "S12.11_A1_T4.js"
     ],
     "language/statements/throw": [
       "S12.13_A2_T6.js"
@@ -1990,12 +1564,7 @@
       "early-catch-duplicates.js",
       "early-catch-function.js",
       "early-catch-lex.js",
-      "scope-catch-param-lex-close.js",
       "static-init-await-binding-valid.js"
-    ],
-    "language/statements/while": [
-      "decl-async-fun.js",
-      "decl-async-gen.js"
     ]
   },
   "ecma.dataview": {
@@ -2119,8 +1688,6 @@
   },
   "ecma.date": {
     "built-ins/Date": [
-      "S15.9.2.1_A2.js",
-      "construct_with_date.js",
       "prop-desc.js"
     ],
     "built-ins/Date/UTC": [
@@ -2234,77 +1801,9 @@
       "syntax-error-ident-ref-static-escaped.js"
     ],
     "language/expressions/assignment/dstr": [
-      "array-elem-init-yield-expr.js",
-      "array-elem-iter-rtrn-close-err.js",
-      "array-elem-iter-rtrn-close-null.js",
-      "array-elem-iter-rtrn-close.js",
       "array-elem-iter-thrw-close-skip.js",
-      "array-elem-nested-array-undefined-own.js",
-      "array-elem-nested-array-undefined.js",
-      "array-elem-nested-obj-yield-expr.js",
-      "array-elem-put-const.js",
-      "array-elem-put-unresolvable-strict.js",
-      "array-elem-trlg-iter-list-rtrn-close-err.js",
-      "array-elem-trlg-iter-list-rtrn-close-null.js",
-      "array-elem-trlg-iter-list-rtrn-close.js",
       "array-elem-trlg-iter-list-thrw-close-skip.js",
-      "array-elem-trlg-iter-rest-rtrn-close-err.js",
-      "array-elem-trlg-iter-rest-rtrn-close-null.js",
-      "array-elem-trlg-iter-rest-rtrn-close.js",
-      "array-rest-iter-rtrn-close-err.js",
-      "array-rest-iter-rtrn-close-null.js",
-      "array-rest-iter-rtrn-close.js",
-      "array-rest-nested-array-yield-expr.js",
-      "array-rest-nested-obj-yield-expr.js",
-      "array-rest-put-const.js",
-      "array-rest-put-unresolvable-strict.js",
-      "array-rest-yield-expr.js",
-      "obj-empty-null.js",
-      "obj-empty-undef.js",
-      "obj-id-init-assignment-missing.js",
-      "obj-id-init-assignment-null.js",
-      "obj-id-init-assignment-truthy.js",
-      "obj-id-init-assignment-undef.js",
-      "obj-id-init-evaluation.js",
-      "obj-id-init-fn-name-arrow.js",
-      "obj-id-init-fn-name-class.js",
-      "obj-id-init-fn-name-cover.js",
-      "obj-id-init-fn-name-fn.js",
-      "obj-id-init-fn-name-gen.js",
-      "obj-id-init-in.js",
-      "obj-id-init-let.js",
-      "obj-id-init-order.js",
-      "obj-id-init-yield-expr.js",
-      "obj-id-put-const.js",
-      "obj-id-put-unresolvable-strict.js",
-      "obj-prop-elem-init-assignment-missing.js",
-      "obj-prop-elem-init-assignment-null.js",
-      "obj-prop-elem-init-assignment-truthy.js",
-      "obj-prop-elem-init-assignment-undef.js",
-      "obj-prop-elem-init-evaluation.js",
-      "obj-prop-elem-init-fn-name-arrow.js",
-      "obj-prop-elem-init-fn-name-class.js",
-      "obj-prop-elem-init-fn-name-cover.js",
-      "obj-prop-elem-init-fn-name-fn.js",
-      "obj-prop-elem-init-fn-name-gen.js",
-      "obj-prop-elem-init-in.js",
-      "obj-prop-elem-init-let.js",
-      "obj-prop-elem-init-yield-expr.js",
-      "obj-prop-elem-target-obj-literal-prop-ref-init-active.js",
-      "obj-prop-elem-target-obj-literal-prop-ref-init.js",
-      "obj-prop-elem-target-obj-literal-prop-ref.js",
-      "obj-prop-elem-target-yield-expr.js",
-      "obj-prop-nested-array-yield-expr.js",
-      "obj-prop-nested-obj-yield-expr.js",
-      "obj-prop-put-const.js",
-      "obj-prop-put-prop-ref-no-get.js",
-      "obj-prop-put-prop-ref-user-err.js",
-      "obj-prop-put-prop-ref.js",
-      "obj-prop-put-unresolvable-strict.js",
-      "obj-rest-getter-abrupt-get-error.js",
-      "obj-rest-put-const.js",
-      "obj-rest-to-property-with-setter.js",
-      "obj-rest-to-property.js"
+      "obj-prop-nested-array-yield-expr.js"
     ],
     "language/expressions/object/dstr": [
       "object-rest-proxy-get-not-called-on-dontenum-keys.js",
@@ -2312,41 +1811,9 @@
       "object-rest-proxy-ownkeys-returned-keys-order.js"
     ],
     "language/statements/for-of/dstr": [
-      "array-elem-init-yield-expr.js",
-      "array-elem-iter-rtrn-close-err.js",
-      "array-elem-iter-rtrn-close-null.js",
-      "array-elem-iter-rtrn-close.js",
       "array-elem-iter-thrw-close-skip.js",
-      "array-elem-nested-array-undefined-own.js",
-      "array-elem-nested-array-undefined.js",
-      "array-elem-nested-array-yield-expr.js",
-      "array-elem-nested-obj-yield-expr.js",
-      "array-elem-put-const.js",
-      "array-elem-put-unresolvable-strict.js",
-      "array-elem-target-yield-expr.js",
-      "array-elem-trlg-iter-list-rtrn-close-err.js",
-      "array-elem-trlg-iter-list-rtrn-close-null.js",
-      "array-elem-trlg-iter-list-rtrn-close.js",
       "array-elem-trlg-iter-list-thrw-close-skip.js",
-      "array-elem-trlg-iter-rest-rtrn-close-err.js",
-      "array-elem-trlg-iter-rest-rtrn-close-null.js",
-      "array-elem-trlg-iter-rest-rtrn-close.js",
-      "array-rest-iter-rtrn-close-err.js",
-      "array-rest-iter-rtrn-close-null.js",
-      "array-rest-iter-rtrn-close.js",
-      "array-rest-nested-array-yield-expr.js",
-      "array-rest-nested-obj-yield-expr.js",
-      "array-rest-put-const.js",
-      "array-rest-put-unresolvable-strict.js",
-      "array-rest-yield-expr.js",
-      "obj-empty-null.js",
-      "obj-empty-undef.js",
-      "obj-id-put-const.js",
-      "obj-id-put-unresolvable-strict.js",
-      "obj-prop-nested-array-yield-expr.js",
-      "obj-prop-put-const.js",
-      "obj-prop-put-unresolvable-strict.js",
-      "obj-rest-put-const.js"
+      "obj-prop-nested-array-yield-expr.js"
     ],
     "language/statements/try/dstr": [
       "obj-init-null.js",
@@ -2680,11 +2147,8 @@
     "language/statements/using": [
       "Symbol.dispose-getter.js",
       "Symbol.dispose-method-called-with-correct-this.js",
-      "block-local-use-before-initialization-in-declaration-statement.js",
       "fn-name-class.js",
-      "function-local-use-before-initialization-in-declaration-statement.js",
       "gets-initializer-Symbol.dispose-property-once.js",
-      "global-use-before-initialization-in-declaration-statement.js",
       "initializer-disposed-at-end-of-asyncfunctionbody.js",
       "initializer-disposed-at-end-of-asyncgeneratorbody.js",
       "initializer-disposed-at-end-of-block.js",
@@ -2746,7 +2210,6 @@
     "built-ins/Error": [
       "cause_abrupt.js",
       "constructor.js",
-      "error-message-tostring-toprimitive.js",
       "prop-desc.js"
     ],
     "built-ins/Error/isError": [
@@ -2759,8 +2222,7 @@
     ],
     "built-ins/NativeErrors": [
       "cause_property_native_error.js",
-      "message_property_native_error.js",
-      "nativeerror-tostring-message-throws-toprimitive.js"
+      "message_property_native_error.js"
     ],
     "built-ins/NativeErrors/EvalError": [
       "constructor.js",
@@ -3078,26 +2540,10 @@
     ],
     "language/expressions/arrow-function": [
       "ArrowFunction_restricted-properties.js",
-      "dflt-params-duplicates.js",
-      "lexical-arguments.js",
       "lexical-new.target-closure-returned.js",
       "lexical-new.target.js",
       "lexical-super-call-from-within-constructor.js",
-      "lexical-supercall-from-immediately-invoked-arrow.js",
-      "params-duplicate.js"
-    ],
-    "language/expressions/arrow-function/syntax/early-errors": [
-      "arrowparameters-cover-no-duplicates-binding-array-1.js",
-      "arrowparameters-cover-no-duplicates-binding-array-2.js",
-      "arrowparameters-cover-no-duplicates-binding-array-3.js",
-      "arrowparameters-cover-no-duplicates-binding-object-1.js",
-      "arrowparameters-cover-no-duplicates-binding-object-2.js",
-      "arrowparameters-cover-no-duplicates-binding-object-3.js",
-      "arrowparameters-cover-no-duplicates-binding-object-4.js",
-      "arrowparameters-cover-no-duplicates-binding-object-5.js",
-      "arrowparameters-cover-no-duplicates-binding-object-6.js",
-      "arrowparameters-cover-no-duplicates-rest.js",
-      "arrowparameters-cover-no-duplicates.js"
+      "lexical-supercall-from-immediately-invoked-arrow.js"
     ],
     "language/expressions/call": [
       "eval-err-args.js",
@@ -3109,17 +2555,9 @@
       "eval-spread.js"
     ],
     "language/expressions/function": [
-      "dflt-params-duplicates.js",
-      "early-body-super-call.js",
-      "early-body-super-prop.js",
-      "early-params-super-call.js",
-      "early-params-super-prop.js",
       "named-strict-error-reassign-fn-name-in-body-in-arrow.js",
       "named-strict-error-reassign-fn-name-in-body-in-eval.js",
       "named-strict-error-reassign-fn-name-in-body.js",
-      "param-duplicated-strict-1.js",
-      "param-duplicated-strict-2.js",
-      "param-duplicated-strict-3.js",
       "scope-name-var-open-strict.js",
       "static-init-await-binding.js",
       "static-init-await-reference.js"
@@ -3137,15 +2575,12 @@
       "10.4.3-1-17-s.js",
       "10.4.3-1-19-s.js",
       "10.4.3-1-19gs.js",
-      "10.4.3-1-5-s.js",
       "10.4.3-1-64-s.js",
       "10.4.3-1-64gs.js",
       "10.4.3-1-65-s.js",
       "10.4.3-1-65gs.js"
     ],
     "language/statements/function": [
-      "13.1-5gs.js",
-      "13.1-8gs.js",
       "13.2-10-s.js",
       "13.2-13-s.js",
       "13.2-14-s.js",
@@ -3160,14 +2595,6 @@
       "S13_A6_T2.js",
       "S14_A5_T1.js",
       "S14_A5_T2.js",
-      "dflt-params-duplicates.js",
-      "early-body-super-call.js",
-      "early-body-super-prop.js",
-      "early-params-super-call.js",
-      "early-params-super-prop.js",
-      "param-duplicated-strict-1.js",
-      "param-duplicated-strict-2.js",
-      "param-duplicated-strict-3.js",
       "static-init-await-binding-valid.js"
     ]
   },
@@ -3371,7 +2798,6 @@
       "propertyhelper-verifyconfigurable-configurable-object.js",
       "testIntl-getLocaleBaseName.js",
       "verifyProperty-configurable-object.js",
-      "verifyProperty-desc-is-not-object.js",
       "wellKnownIntrinsicObjects.js"
     ]
   },
@@ -6910,436 +6336,22 @@
       "throw-return-getter.js",
       "throw-return.js"
     ],
-    "built-ins/Iterator": [
-      "newtarget-or-active-function-object.js",
-      "prop-desc.js",
-      "proto.js",
-      "subclassable.js"
-    ],
     "built-ins/Iterator/concat": [
-      "arguments-checked-in-order.js",
-      "completed-after-abrupt-completion.js",
-      "fresh-iterator-result.js",
-      "get-iterator-method-only-once.js",
-      "get-iterator-method-throws.js",
-      "get-value-after-done.js",
-      "inner-iterator-created-in-order.js",
-      "iterator-has-no-return.js",
-      "many-arguments.js",
-      "next-method-called-with-zero-arguments.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "result-is-iterator-helper.js",
-      "result-is-iterator.js",
-      "return-is-forwarded.js",
-      "return-is-not-forwarded-after-exhaustion.js",
-      "return-is-not-forwarded-before-initial-start.js",
-      "return-method-called-with-zero-arguments.js",
-      "return-method-not-callable.js",
-      "return-method-returns-non-object.js",
-      "return-method-throws.js",
-      "return-result-is-fresh-iterator-result.js",
-      "single-argument.js",
-      "throws-typeerror-when-generator-is-running-next.js",
-      "throws-typeerror-when-generator-is-running-return.js",
-      "throws-typeerror-when-iterable-not-an-object.js",
-      "throws-typeerror-when-iterator-method-not-callable.js",
-      "throws-typeerror-when-iterator-not-an-object.js",
-      "zero-arguments.js"
+      "result-is-iterator-helper.js"
     ],
     "built-ins/Iterator/from": [
-      "callable.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
       "get-return-method-when-call-return.js",
-      "iterable-to-iterator-fallback.js",
-      "non-constructible.js",
-      "primitives.js",
-      "proto.js",
       "result-proto.js",
       "return-method-calls-base-return-method.js",
-      "return-method-returns-iterator-result.js",
-      "return-method-throws-for-invalid-this.js",
-      "supports-iterable.js",
-      "supports-iterator.js"
-    ],
-    "built-ins/Iterator/prototype": [
-      "initial-value.js"
+      "return-method-throws-for-invalid-this.js"
     ],
     "built-ins/Iterator/prototype/Symbol.dispose": [
       "invokes-return.js",
       "is-function.js",
       "return-val.js"
     ],
-    "built-ins/Iterator/prototype/Symbol.toStringTag": [
-      "weird-setter.js"
-    ],
-    "built-ins/Iterator/prototype/chunks": [
-      "non-constructible.js"
-    ],
-    "built-ins/Iterator/prototype/constructor": [
-      "weird-setter.js"
-    ],
-    "built-ins/Iterator/prototype/drop": [
-      "callable.js",
-      "completed-after-abrupt-completion.js",
-      "exhaustion-does-not-call-return.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "limit-equals-total.js",
-      "limit-greater-than-total.js",
-      "limit-less-than-total.js",
-      "limit-tonumber-throws.js",
-      "limit-tonumber.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "result-is-iterator.js",
-      "return-is-forwarded.js",
-      "return-is-not-forwarded-after-exhaustion.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "throws-typeerror-when-generator-is-running.js",
-      "underlying-iterator-advanced-in-parallel.js",
-      "underlying-iterator-closed-in-parallel.js",
-      "underlying-iterator-closed.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/every": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "iterator-has-no-return.js",
-      "iterator-return-method-throws.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "predicate-args.js",
-      "predicate-returns-falsey.js",
-      "predicate-returns-non-boolean.js",
-      "predicate-returns-truthy-then-falsey.js",
-      "predicate-returns-truthy.js",
-      "predicate-this.js",
-      "predicate-throws-then-closing-iterator-also-throws.js",
-      "predicate-throws.js",
-      "proto.js",
-      "result-is-boolean.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/filter": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "completed-after-abrupt-completion.js",
-      "exhaustion-does-not-call-return.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "iterator-return-method-throws.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "predicate-args.js",
-      "predicate-filters.js",
-      "predicate-returns-non-boolean.js",
-      "predicate-this.js",
-      "predicate-throws-then-closing-iterator-also-throws.js",
-      "predicate-throws.js",
-      "proto.js",
-      "result-is-iterator.js",
-      "return-is-forwarded.js",
-      "return-is-not-forwarded-after-exhaustion.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "throws-typeerror-when-generator-is-running.js",
-      "underlying-iterator-advanced-in-parallel.js",
-      "underlying-iterator-closed-in-parallel.js",
-      "underlying-iterator-closed.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/find": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "iterator-has-no-return.js",
-      "iterator-return-method-throws.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "predicate-args.js",
-      "predicate-returns-falsey-then-truthy.js",
-      "predicate-returns-falsey.js",
-      "predicate-returns-non-boolean.js",
-      "predicate-returns-truthy.js",
-      "predicate-this.js",
-      "predicate-throws-then-closing-iterator-also-throws.js",
-      "predicate-throws.js",
-      "proto.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/flatMap": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "completed-after-abrupt-completion.js",
-      "exhaustion-does-not-call-return.js",
-      "flattens-iterable.js",
-      "flattens-iterator.js",
-      "flattens-only-depth-1.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "inner-iterator-not-closed-when-inner-step-throws.js",
-      "is-function.js",
-      "iterable-to-iterator-fallback.js",
-      "iterator-already-exhausted.js",
-      "iterator-return-method-throws.js",
-      "mapper-args.js",
-      "mapper-returns-closed-iterator.js",
-      "mapper-returns-non-object.js",
-      "mapper-this.js",
-      "mapper-throws-then-closing-iterator-also-throws.js",
-      "mapper-throws.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "result-is-iterator.js",
-      "return-is-forwarded-to-mapper-result.js",
-      "return-is-forwarded-to-underlying-iterator.js",
-      "return-is-not-forwarded-after-exhaustion.js",
-      "strings-are-not-flattened.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "throws-typeerror-when-generator-is-running.js",
-      "underlying-iterator-advanced-in-parallel.js",
-      "underlying-iterator-closed-in-parallel.js",
-      "underlying-iterator-closed.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/forEach": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "fn-args.js",
-      "fn-called-for-each-yielded-value.js",
-      "fn-this.js",
-      "fn-throws-then-closing-iterator-also-throws.js",
-      "fn-throws.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "result-is-undefined.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/includes": [
-      "next-method-returns-non-object.js",
-      "non-constructible.js",
-      "this-non-callable-next.js"
-    ],
-    "built-ins/Iterator/prototype/join": [
-      "does-not-close-on-iterator-protocol-violation.js"
-    ],
-    "built-ins/Iterator/prototype/map": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "completed-after-abrupt-completion.js",
-      "exhaustion-does-not-call-return.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "iterator-return-method-throws.js",
-      "mapper-args.js",
-      "mapper-this.js",
-      "mapper-throws-then-closing-iterator-also-throws.js",
-      "mapper-throws.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "result-is-iterator.js",
-      "return-is-forwarded-to-underlying-iterator.js",
-      "return-is-not-forwarded-after-exhaustion.js",
-      "returned-iterator-yields-mapper-return-values.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "throws-typeerror-when-generator-is-running.js",
-      "underlying-iterator-advanced-in-parallel.js",
-      "underlying-iterator-closed-in-parallel.js",
-      "underlying-iterator-closed.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/reduce": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "empty-iterator-not-closed-without-initial-value.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted-initial-value.js",
-      "iterator-already-exhausted-no-initial-value.js",
-      "iterator-yields-once-initial-value.js",
-      "iterator-yields-once-no-initial-value.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-callable-reducer.js",
-      "non-constructible.js",
-      "proto.js",
-      "reducer-args-initial-value.js",
-      "reducer-args-no-initial-value.js",
-      "reducer-memo-can-be-any-type.js",
-      "reducer-this.js",
-      "reducer-throws-then-closing-iterator-also-throws.js",
-      "reducer-throws.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/some": [
-      "argument-effect-order.js",
-      "argument-validation-failure-closes-underlying.js",
-      "callable.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "iterator-has-no-return.js",
-      "iterator-return-method-throws.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "predicate-args.js",
-      "predicate-returns-falsey-then-truthy.js",
-      "predicate-returns-falsey.js",
-      "predicate-returns-non-boolean.js",
-      "predicate-returns-truthy.js",
-      "predicate-this.js",
-      "predicate-throws-then-closing-iterator-also-throws.js",
-      "predicate-throws.js",
-      "proto.js",
-      "result-is-boolean.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
     "built-ins/Iterator/prototype/take": [
-      "callable.js",
-      "completed-after-abrupt-completion.js",
-      "exhaustion-calls-return.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "get-return-method-throws.js",
-      "is-function.js",
-      "limit-greater-than-or-equal-to-total.js",
-      "limit-less-than-total.js",
-      "limit-tonumber-throws.js",
-      "limit-tonumber.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "result-is-iterator.js",
-      "return-is-forwarded.js",
-      "return-is-not-forwarded-after-exhaustion.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "throws-typeerror-when-generator-is-running.js",
-      "underlying-iterator-advanced-in-parallel.js",
-      "underlying-iterator-closed-in-parallel.js",
-      "underlying-iterator-closed.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/toArray": [
-      "callable.js",
-      "get-next-method-only-once.js",
-      "get-next-method-throws.js",
-      "is-function.js",
-      "iterator-already-exhausted.js",
-      "next-method-returns-non-object.js",
-      "next-method-returns-throwing-done.js",
-      "next-method-returns-throwing-value-done.js",
-      "next-method-returns-throwing-value.js",
-      "next-method-throws.js",
-      "non-constructible.js",
-      "proto.js",
-      "this-non-callable-next.js",
-      "this-plain-iterator.js",
-      "underlying-iterator-not-closed-when-step-throws.js"
-    ],
-    "built-ins/Iterator/prototype/windows": [
-      "non-constructible.js"
-    ],
-    "built-ins/Iterator/zip": [
-      "non-constructible.js"
-    ],
-    "built-ins/Iterator/zipKeyed": [
-      "non-constructible.js"
+      "exhaustion-calls-return.js"
     ],
     "built-ins/RegExpStringIteratorPrototype": [
       "ancestry.js"
@@ -7354,84 +6366,49 @@
       "next-iteration-surrogate-pairs.js"
     ],
     "language/expressions/async-generator": [
-      "dflt-params-duplicates.js",
-      "early-errors-expression-body-contains-super-call.js",
-      "early-errors-expression-body-contains-super-property.js",
-      "early-errors-expression-formals-contains-super-call.js",
-      "early-errors-expression-formals-contains-super-property.js",
       "escaped-async.js",
-      "named-dflt-params-duplicates.js",
       "named-strict-error-reassign-fn-name-in-body-in-arrow.js",
       "named-strict-error-reassign-fn-name-in-body-in-eval.js",
       "named-strict-error-reassign-fn-name-in-body.js"
     ],
     "language/expressions/generators": [
-      "dflt-params-duplicates.js",
       "named-strict-error-reassign-fn-name-in-body-in-arrow.js",
       "named-strict-error-reassign-fn-name-in-body-in-eval.js",
       "named-strict-error-reassign-fn-name-in-body.js",
       "scope-name-var-open-strict.js",
       "static-init-await-binding.js",
-      "static-init-await-reference.js",
-      "yield-star-before-newline.js"
+      "static-init-await-reference.js"
     ],
     "language/statements/async-generator": [
-      "dflt-params-duplicates.js",
       "escaped-async.js",
       "return-undefined-implicit-and-explicit.js",
       "yield-star-return-then-getter-ticks.js"
     ],
     "language/statements/for-await-of": [
       "async-from-sync-iterator-continuation-abrupt-completion-get-constructor.js",
-      "async-func-decl-dstr-array-elem-nested-array-undefined-own.js",
-      "async-func-decl-dstr-array-elem-nested-array-undefined.js",
-      "async-func-decl-dstr-array-elem-put-unresolvable-strict.js",
-      "async-gen-decl-dstr-array-elem-init-yield-expr.js",
-      "async-gen-decl-dstr-array-elem-iter-rtrn-close-null.js",
       "async-gen-decl-dstr-array-elem-iter-thrw-close-skip.js",
-      "async-gen-decl-dstr-array-elem-nested-array-undefined-own.js",
-      "async-gen-decl-dstr-array-elem-nested-array-undefined.js",
-      "async-gen-decl-dstr-array-elem-nested-array-yield-expr.js",
-      "async-gen-decl-dstr-array-elem-nested-obj-yield-expr.js",
-      "async-gen-decl-dstr-array-elem-put-unresolvable-strict.js",
-      "async-gen-decl-dstr-array-elem-target-yield-expr.js",
       "async-gen-decl-dstr-array-elem-trlg-iter-list-thrw-close-skip.js",
-      "async-gen-decl-dstr-array-rest-nested-array-yield-expr.js",
-      "async-gen-decl-dstr-array-rest-nested-obj-yield-expr.js",
-      "async-gen-decl-dstr-array-rest-yield-expr.js",
       "async-gen-decl-dstr-obj-prop-nested-array-yield-expr.js",
       "escaped-of.js",
       "iterator-close-non-throw-get-method-is-null.js"
     ],
     "language/statements/for-in": [
-      "decl-async-fun.js",
-      "decl-async-gen.js",
-      "head-const-bound-names-fordecl-tdz.js",
-      "head-const-bound-names-in-stmt.js",
-      "head-let-bound-names-fordecl-tdz.js",
-      "head-let-bound-names-in-stmt.js",
       "head-let-destructuring.js",
       "head-var-bound-names-dup.js",
       "resizable-buffer.js",
       "scope-body-lex-close.js",
       "scope-body-lex-open.js",
       "scope-body-var-none.js",
-      "scope-head-lex-close.js",
-      "scope-head-lex-open.js"
+      "scope-head-lex-close.js"
     ],
     "language/statements/for-of": [
-      "decl-async-fun.js",
-      "decl-async-gen.js",
       "escaped-of.js",
       "head-await-using-bound-names-fordecl-tdz.js",
       "head-await-using-fresh-binding-per-iteration.js",
       "head-const-bound-names-fordecl-tdz.js",
-      "head-const-bound-names-in-stmt.js",
       "head-expr-obj-iterator-method.js",
       "head-expr-primitive-iterator-method.js",
-      "head-expr-to-obj.js",
       "head-let-bound-names-fordecl-tdz.js",
-      "head-let-bound-names-in-stmt.js",
       "head-lhs-async-escaped.js",
       "head-using-bound-names-fordecl-tdz.js",
       "head-using-fresh-binding-per-iteration.js",
@@ -7448,7 +6425,6 @@
       "typedarray-backed-by-resizable-buffer.js"
     ],
     "language/statements/generators": [
-      "dflt-params-duplicates.js",
       "restricted-properties.js"
     ]
   },
@@ -7497,7 +6473,6 @@
       "replacer-array-proxy.js",
       "replacer-array-wrong-type.js",
       "value-array-abrupt.js",
-      "value-array-circular.js",
       "value-array-proxy-revoked.js",
       "value-array-proxy.js",
       "value-object-proxy-revoked.js",
@@ -7812,141 +6787,6 @@
       "promise-then-ns-set-same-values-strict.js",
       "promise-then-ns-set-strict.js"
     ],
-    "language/expressions/dynamic-import/syntax/invalid": [
-      "nested-arrow-assignment-expression-import-defer-no-new-call-expression-prop-access.js",
-      "nested-arrow-assignment-expression-import-defer-no-new-call-expression.js",
-      "nested-arrow-assignment-expression-import-defer-no-rest-param.js",
-      "nested-arrow-assignment-expression-import-source-no-new-call-expression.js",
-      "nested-arrow-assignment-expression-import-source-no-rest-param.js",
-      "nested-arrow-assignment-expression-no-new-call-expression.js",
-      "nested-arrow-assignment-expression-no-rest-param.js",
-      "nested-arrow-import-defer-no-new-call-expression-prop-access.js",
-      "nested-arrow-import-defer-no-new-call-expression.js",
-      "nested-arrow-import-defer-no-rest-param.js",
-      "nested-arrow-import-source-no-new-call-expression.js",
-      "nested-arrow-import-source-no-rest-param.js",
-      "nested-arrow-no-new-call-expression.js",
-      "nested-arrow-no-rest-param.js",
-      "nested-async-arrow-function-await-import-defer-no-new-call-expression-prop-access.js",
-      "nested-async-arrow-function-await-import-defer-no-new-call-expression.js",
-      "nested-async-arrow-function-await-import-defer-no-rest-param.js",
-      "nested-async-arrow-function-await-import-source-no-new-call-expression.js",
-      "nested-async-arrow-function-await-import-source-no-rest-param.js",
-      "nested-async-arrow-function-await-no-new-call-expression.js",
-      "nested-async-arrow-function-await-no-rest-param.js",
-      "nested-async-arrow-function-return-await-import-defer-no-new-call-expression-prop-access.js",
-      "nested-async-arrow-function-return-await-import-defer-no-new-call-expression.js",
-      "nested-async-arrow-function-return-await-import-defer-no-rest-param.js",
-      "nested-async-arrow-function-return-await-import-source-no-new-call-expression.js",
-      "nested-async-arrow-function-return-await-import-source-no-rest-param.js",
-      "nested-async-arrow-function-return-await-no-new-call-expression.js",
-      "nested-async-arrow-function-return-await-no-rest-param.js",
-      "nested-async-function-await-import-defer-no-new-call-expression-prop-access.js",
-      "nested-async-function-await-import-defer-no-new-call-expression.js",
-      "nested-async-function-await-import-defer-no-rest-param.js",
-      "nested-async-function-await-import-source-no-new-call-expression.js",
-      "nested-async-function-await-import-source-no-rest-param.js",
-      "nested-async-function-await-no-new-call-expression.js",
-      "nested-async-function-await-no-rest-param.js",
-      "nested-async-function-import-defer-no-new-call-expression-prop-access.js",
-      "nested-async-function-import-defer-no-new-call-expression.js",
-      "nested-async-function-import-defer-no-rest-param.js",
-      "nested-async-function-import-source-no-new-call-expression.js",
-      "nested-async-function-import-source-no-rest-param.js",
-      "nested-async-function-no-new-call-expression.js",
-      "nested-async-function-no-rest-param.js",
-      "nested-async-function-return-await-import-defer-no-new-call-expression-prop-access.js",
-      "nested-async-function-return-await-import-defer-no-new-call-expression.js",
-      "nested-async-function-return-await-import-defer-no-rest-param.js",
-      "nested-async-function-return-await-import-source-no-new-call-expression.js",
-      "nested-async-function-return-await-import-source-no-rest-param.js",
-      "nested-async-function-return-await-no-new-call-expression.js",
-      "nested-async-function-return-await-no-rest-param.js",
-      "nested-async-gen-await-import-defer-no-new-call-expression-prop-access.js",
-      "nested-async-gen-await-import-defer-no-new-call-expression.js",
-      "nested-async-gen-await-import-defer-no-rest-param.js",
-      "nested-async-gen-await-import-source-no-new-call-expression.js",
-      "nested-async-gen-await-import-source-no-rest-param.js",
-      "nested-async-gen-await-no-new-call-expression.js",
-      "nested-async-gen-await-no-rest-param.js",
-      "nested-block-import-defer-no-new-call-expression-prop-access.js",
-      "nested-block-import-defer-no-new-call-expression.js",
-      "nested-block-import-defer-no-rest-param.js",
-      "nested-block-import-source-no-new-call-expression.js",
-      "nested-block-import-source-no-rest-param.js",
-      "nested-block-labeled-import-defer-no-new-call-expression-prop-access.js",
-      "nested-block-labeled-import-defer-no-new-call-expression.js",
-      "nested-block-labeled-import-defer-no-rest-param.js",
-      "nested-block-labeled-import-source-no-new-call-expression.js",
-      "nested-block-labeled-import-source-no-rest-param.js",
-      "nested-block-labeled-no-new-call-expression.js",
-      "nested-block-labeled-no-rest-param.js",
-      "nested-block-no-new-call-expression.js",
-      "nested-block-no-rest-param.js",
-      "nested-do-while-import-defer-no-new-call-expression-prop-access.js",
-      "nested-do-while-import-defer-no-new-call-expression.js",
-      "nested-do-while-import-defer-no-rest-param.js",
-      "nested-do-while-import-source-no-new-call-expression.js",
-      "nested-do-while-import-source-no-rest-param.js",
-      "nested-do-while-no-new-call-expression.js",
-      "nested-do-while-no-rest-param.js",
-      "nested-else-braceless-import-defer-no-new-call-expression-prop-access.js",
-      "nested-else-braceless-import-defer-no-new-call-expression.js",
-      "nested-else-braceless-import-defer-no-rest-param.js",
-      "nested-else-braceless-import-source-no-new-call-expression.js",
-      "nested-else-braceless-import-source-no-rest-param.js",
-      "nested-else-braceless-no-new-call-expression.js",
-      "nested-else-braceless-no-rest-param.js",
-      "nested-else-import-defer-no-new-call-expression-prop-access.js",
-      "nested-else-import-defer-no-new-call-expression.js",
-      "nested-else-import-defer-no-rest-param.js",
-      "nested-else-import-source-no-new-call-expression.js",
-      "nested-else-import-source-no-rest-param.js",
-      "nested-else-no-new-call-expression.js",
-      "nested-else-no-rest-param.js",
-      "nested-function-import-defer-no-new-call-expression-prop-access.js",
-      "nested-function-import-defer-no-new-call-expression.js",
-      "nested-function-import-defer-no-rest-param.js",
-      "nested-function-import-source-no-new-call-expression.js",
-      "nested-function-import-source-no-rest-param.js",
-      "nested-function-no-new-call-expression.js",
-      "nested-function-no-rest-param.js",
-      "nested-function-return-import-defer-no-new-call-expression-prop-access.js",
-      "nested-function-return-import-defer-no-new-call-expression.js",
-      "nested-function-return-import-defer-no-rest-param.js",
-      "nested-function-return-import-source-no-new-call-expression.js",
-      "nested-function-return-import-source-no-rest-param.js",
-      "nested-function-return-no-new-call-expression.js",
-      "nested-function-return-no-rest-param.js",
-      "nested-if-braceless-import-defer-no-new-call-expression-prop-access.js",
-      "nested-if-braceless-import-defer-no-new-call-expression.js",
-      "nested-if-braceless-import-defer-no-rest-param.js",
-      "nested-if-braceless-import-source-no-new-call-expression.js",
-      "nested-if-braceless-import-source-no-rest-param.js",
-      "nested-if-braceless-no-new-call-expression.js",
-      "nested-if-braceless-no-rest-param.js",
-      "nested-if-import-defer-no-new-call-expression-prop-access.js",
-      "nested-if-import-defer-no-new-call-expression.js",
-      "nested-if-import-defer-no-rest-param.js",
-      "nested-if-import-source-no-new-call-expression.js",
-      "nested-if-import-source-no-rest-param.js",
-      "nested-if-no-new-call-expression.js",
-      "nested-if-no-rest-param.js",
-      "nested-while-import-defer-no-new-call-expression-prop-access.js",
-      "nested-while-import-defer-no-new-call-expression.js",
-      "nested-while-import-defer-no-rest-param.js",
-      "nested-while-import-source-no-new-call-expression.js",
-      "nested-while-import-source-no-rest-param.js",
-      "nested-while-no-new-call-expression.js",
-      "nested-while-no-rest-param.js",
-      "top-level-import-defer-no-new-call-expression-prop-access.js",
-      "top-level-import-defer-no-new-call-expression.js",
-      "top-level-import-defer-no-rest-param.js",
-      "top-level-import-source-no-new-call-expression.js",
-      "top-level-import-source-no-rest-param.js",
-      "top-level-no-new-call-expression.js",
-      "top-level-no-rest-param.js"
-    ],
     "language/expressions/dynamic-import/syntax/valid": [
       "callexpression-arguments.js",
       "callexpression-templateliteral.js",
@@ -8117,7 +6957,6 @@
     "language/expressions/import.meta/syntax": [
       "goal-async-function-params-or-body.js",
       "goal-async-generator-params-or-body.js",
-      "goal-function-params-or-body.js",
       "goal-generator-params-or-body.js",
       "goal-module-nested-function.js",
       "goal-module.js"
@@ -8274,11 +7113,8 @@
     ],
     "language/module-code/top-level-await": [
       "async-module-does-not-block-sibling-modules.js",
-      "await-awaits-thenables-that-throw.js",
       "await-dynamic-import-rejection.js",
       "await-dynamic-import-resolution.js",
-      "await-expr-func-expression.js",
-      "await-expr-resolution.js",
       "dynamic-import-of-waiting-module.js",
       "dynamic-import-rejection.js",
       "dynamic-import-resolution.js",
@@ -8293,9 +7129,7 @@
     ],
     "language/module-code/top-level-await/syntax": [
       "await-expr-dyn-import.js",
-      "block-await-expr-func-expression.js",
       "early-no-escaped-await.js",
-      "export-class-decl-await-expr-func-expression.js",
       "export-dflt-assign-expr-await-expr-array-literal.js",
       "export-dflt-assign-expr-await-expr-func-expression.js",
       "export-dflt-assign-expr-await-expr-identifier.js",
@@ -8319,29 +7153,12 @@
       "export-dft-class-decl-await-expr-obj-literal.js",
       "export-dft-class-decl-await-expr-regexp.js",
       "export-dft-class-decl-await-expr-template-literal.js",
-      "export-dft-class-decl-await-expr-this.js",
-      "export-lex-decl-await-expr-func-expression.js",
-      "export-var-await-expr-func-expression.js",
-      "for-await-await-expr-func-expression.js",
-      "for-await-expr-func-expression.js",
-      "for-in-await-expr-func-expression.js",
-      "for-of-await-expr-func-expression.js",
-      "for-of-await-expr-obj-literal.js",
-      "if-block-await-expr-func-expression.js",
-      "if-expr-await-expr-func-expression.js",
-      "top-level-await-expr-func-expression.js",
-      "try-await-expr-func-expression.js",
-      "typeof-await-expr-func-expression.js",
-      "void-await-expr-func-expression.js",
-      "while-await-expr-func-expression.js"
+      "export-dft-class-decl-await-expr-this.js"
     ]
   },
   "ecma.number": {
     "built-ins/Boolean": [
       "prop-desc.js"
-    ],
-    "built-ins/Boolean/prototype/valueOf": [
-      "S15.6.4.3_A2_T3.js"
     ],
     "built-ins/Infinity": [
       "15.1.1.2-0.js",
@@ -8364,7 +7181,6 @@
       "nan.js",
       "not-a-constructor.js",
       "range.js",
-      "return-abrupt-tointeger-fractiondigits-symbol.js",
       "return-abrupt-tointeger-fractiondigits.js",
       "return-values.js",
       "this-is-0-fractiondigits-is-0.js",
@@ -8401,8 +7217,6 @@
       "S15.1.2.3_A7.5.js"
     ],
     "built-ins/parseInt": [
-      "S15.1.2.2_A7.2_T3.js",
-      "S15.1.2.2_A7.3_T3.js",
       "S15.1.2.2_A9.5.js"
     ]
   },
@@ -8424,39 +7238,26 @@
       "target-Array.js"
     ],
     "built-ins/Object/create": [
-      "15.2.3.5-4-119.js",
       "15.2.3.5-4-124.js",
       "15.2.3.5-4-149.js",
-      "15.2.3.5-4-172.js",
       "15.2.3.5-4-177.js",
-      "15.2.3.5-4-198.js",
       "15.2.3.5-4-203.js",
       "15.2.3.5-4-228.js",
-      "15.2.3.5-4-250.js",
       "15.2.3.5-4-256.js",
-      "15.2.3.5-4-286.js",
       "15.2.3.5-4-291.js",
       "15.2.3.5-4-300.js",
-      "15.2.3.5-4-35.js",
-      "15.2.3.5-4-66.js",
       "15.2.3.5-4-71.js",
       "15.2.3.5-4-96.js"
     ],
     "built-ins/Object/defineProperties": [
       "15.2.3.7-2-18.js",
       "15.2.3.7-5-b-109.js",
-      "15.2.3.7-5-b-132.js",
       "15.2.3.7-5-b-137.js",
-      "15.2.3.7-5-b-158.js",
       "15.2.3.7-5-b-163.js",
       "15.2.3.7-5-b-188.js",
-      "15.2.3.7-5-b-211.js",
       "15.2.3.7-5-b-216.js",
-      "15.2.3.7-5-b-246.js",
-      "15.2.3.7-5-b-26.js",
       "15.2.3.7-5-b-31.js",
       "15.2.3.7-5-b-56.js",
-      "15.2.3.7-5-b-79.js",
       "15.2.3.7-5-b-84.js",
       "15.2.3.7-6-a-19.js",
       "15.2.3.7-6-a-24.js",
@@ -8465,21 +7266,14 @@
     ],
     "built-ins/Object/defineProperty": [
       "15.2.3.6-3-123.js",
-      "15.2.3.6-3-146.js",
       "15.2.3.6-3-151.js",
-      "15.2.3.6-3-172.js",
       "15.2.3.6-3-177.js",
       "15.2.3.6-3-202.js",
-      "15.2.3.6-3-225.js",
       "15.2.3.6-3-230.js",
-      "15.2.3.6-3-255.js",
       "15.2.3.6-3-260.js",
-      "15.2.3.6-3-40.js",
       "15.2.3.6-3-45.js",
       "15.2.3.6-3-70.js",
-      "15.2.3.6-3-93.js",
       "15.2.3.6-3-98.js",
-      "15.2.3.6-4-40.js",
       "15.2.3.6-4-413.js",
       "15.2.3.6-4-415.js",
       "15.2.3.6-4-45.js",
@@ -8572,50 +7366,22 @@
       "throws-when-false.js"
     ],
     "built-ins/Object/prototype/__defineGetter__": [
-      "define-abrupt.js",
-      "define-existing.js",
-      "define-new.js",
-      "define-non-extensible.js",
-      "key-invalid.js",
-      "this-non-obj.js"
+      "define-abrupt.js"
     ],
     "built-ins/Object/prototype/__defineSetter__": [
-      "define-abrupt.js",
-      "define-existing.js",
-      "define-new.js",
-      "define-non-extensible.js",
-      "key-invalid.js",
-      "this-non-obj.js"
+      "define-abrupt.js"
     ],
     "built-ins/Object/prototype/__lookupGetter__": [
-      "key-invalid.js",
-      "lookup-not-found.js",
-      "lookup-own-acsr-w-getter.js",
-      "lookup-own-acsr-wo-getter.js",
-      "lookup-own-data.js",
       "lookup-own-get-err.js",
       "lookup-own-proto-err.js",
-      "lookup-proto-acsr-w-getter.js",
-      "lookup-proto-acsr-wo-getter.js",
-      "lookup-proto-data.js",
       "lookup-proto-get-err.js",
-      "lookup-proto-proto-err.js",
-      "this-non-obj.js"
+      "lookup-proto-proto-err.js"
     ],
     "built-ins/Object/prototype/__lookupSetter__": [
-      "key-invalid.js",
-      "lookup-not-found.js",
-      "lookup-own-acsr-w-setter.js",
-      "lookup-own-acsr-wo-setter.js",
-      "lookup-own-data.js",
       "lookup-own-get-err.js",
       "lookup-own-proto-err.js",
-      "lookup-proto-acsr-w-setter.js",
-      "lookup-proto-acsr-wo-setter.js",
-      "lookup-proto-data.js",
       "lookup-proto-get-err.js",
-      "lookup-proto-proto-err.js",
-      "this-non-obj.js"
+      "lookup-proto-proto-err.js"
     ],
     "built-ins/Object/prototype/__proto__": [
       "get-abrupt.js",
@@ -8698,17 +7464,11 @@
       "object-spread-proxy-ownkeys-returned-keys-order.js"
     ],
     "language/expressions/object/method-definition": [
-      "async-gen-meth-dflt-params-duplicates.js",
       "async-gen-meth-escaped-async.js",
-      "async-meth-dflt-params-duplicates.js",
       "async-meth-escaped-async.js",
       "async-returns-async-arrow-returns-newtarget.js",
       "async-returns-async-function-returns-newtarget.js",
-      "early-errors-object-async-method-duplicate-parameters.js",
       "early-errors-object-method-async-lineterminator.js",
-      "early-errors-object-method-body-contains-super-call.js",
-      "early-errors-object-method-duplicate-parameters.js",
-      "early-errors-object-method-formals-contains-super-call.js",
       "escaped-get-e.js",
       "escaped-get-g.js",
       "escaped-get-t.js",
@@ -8717,34 +7477,22 @@
       "escaped-set-s.js",
       "escaped-set-t.js",
       "escaped-set.js",
-      "gen-meth-dflt-params-duplicates.js",
-      "generator-super-call-body.js",
-      "generator-super-call-param.js",
-      "meth-dflt-params-duplicates.js",
-      "name-super-call-body.js",
-      "name-super-call-param.js",
       "static-init-await-binding-accessor.js",
       "static-init-await-binding-generator.js",
       "static-init-await-binding-normal.js",
       "static-init-await-reference-accessor.js",
       "static-init-await-reference-generator.js",
-      "static-init-await-reference-normal.js",
-      "yield-star-before-newline.js"
+      "static-init-await-reference-normal.js"
     ],
     "language/expressions/optional-chaining": [
-      "call-expression-super-no-base.js",
       "call-expression.js",
       "eval-optional-call.js",
       "iteration-statement-for-await-of.js",
-      "iteration-statement-for-of-type-error.js",
       "member-expression-async-literal.js",
       "member-expression.js",
       "new-target-optional-call.js",
-      "optional-call-preserves-this.js",
       "optional-chain-async-optional-chain-square-brackets.js",
-      "optional-chain-async-square-brackets.js",
-      "optional-chain-prod-arguments.js",
-      "optional-chain.js"
+      "optional-chain-async-square-brackets.js"
     ],
     "language/expressions/property-accessors": [
       "S11.2.1_A4_T1.js",
@@ -8756,38 +7504,26 @@
     ]
   },
   "ecma.operators": {
-    "language/expressions/addition": [
-      "S11.6.1_A2.2_T2.js"
-    ],
     "language/expressions/assignmenttargettype": [
       "simple-basic-identifierreference-await.js"
     ],
     "language/expressions/bitwise-and": [
-      "bigint-and-number.js",
-      "bigint-errors.js",
       "bigint-non-primitive.js",
       "bigint-toprimitive.js",
-      "bigint-wrapped-values.js",
-      "bigint.js"
+      "bigint-wrapped-values.js"
     ],
     "language/expressions/bitwise-not": [
       "bigint-non-primitive.js"
     ],
     "language/expressions/bitwise-or": [
-      "bigint-and-number.js",
-      "bigint-errors.js",
       "bigint-non-primitive.js",
       "bigint-toprimitive.js",
-      "bigint-wrapped-values.js",
-      "bigint.js"
+      "bigint-wrapped-values.js"
     ],
     "language/expressions/bitwise-xor": [
-      "bigint-and-number.js",
-      "bigint-errors.js",
       "bigint-non-primitive.js",
       "bigint-toprimitive.js",
-      "bigint-wrapped-values.js",
-      "bigint.js"
+      "bigint-wrapped-values.js"
     ],
     "language/expressions/division": [
       "bigint-toprimitive.js",
@@ -8816,12 +7552,9 @@
       "symbol-hasinstance-to-boolean.js"
     ],
     "language/expressions/left-shift": [
-      "bigint-and-number.js",
-      "bigint-errors.js",
       "bigint-non-primitive.js",
       "bigint-toprimitive.js",
-      "bigint-wrapped-values.js",
-      "bigint.js"
+      "bigint-wrapped-values.js"
     ],
     "language/expressions/less-than": [
       "S11.8.1_A2.3_T1.js",
@@ -8834,10 +7567,6 @@
       "S11.8.3_A2.3_T1.js",
       "S11.8.3_A3.2_T1.2.js",
       "S11.8.3_A4.12_T1.js"
-    ],
-    "language/expressions/logical-assignment": [
-      "lgcl-and-assignment-operator-namedevaluation-class-expression.js",
-      "lgcl-or-assignment-operator-namedevaluation-class-expression.js"
     ],
     "language/expressions/modulus": [
       "bigint-toprimitive.js",
@@ -8860,12 +7589,9 @@
       "S11.4.4_A2.1_T1.js"
     ],
     "language/expressions/right-shift": [
-      "bigint-and-number.js",
-      "bigint-errors.js",
       "bigint-non-primitive.js",
       "bigint-toprimitive.js",
-      "bigint-wrapped-values.js",
-      "bigint.js"
+      "bigint-wrapped-values.js"
     ],
     "language/expressions/subtraction": [
       "bigint-toprimitive.js",
@@ -9086,34 +7812,20 @@
     ],
     "built-ins/Promise/withResolvers": [
       "ctx-ctor.js",
-      "promise.js",
-      "resolvers.js",
-      "result.js"
+      "resolvers.js"
     ],
     "language/expressions/async-arrow-function": [
       "await-as-param-nested-arrow-body-position.js",
-      "dflt-params-duplicates.js",
-      "early-errors-arrow-body-contains-super-call.js",
-      "early-errors-arrow-body-contains-super-property.js",
-      "early-errors-arrow-duplicate-parameters.js",
-      "early-errors-arrow-formals-contains-super-call.js",
-      "early-errors-arrow-formals-contains-super-property.js",
       "escaped-async.js",
       "prototype.js"
     ],
     "language/expressions/async-function": [
-      "early-errors-expression-body-contains-super-call.js",
-      "early-errors-expression-body-contains-super-property.js",
-      "early-errors-expression-formals-contains-super-call.js",
-      "early-errors-expression-formals-contains-super-property.js",
       "escaped-async.js",
-      "named-dflt-params-duplicates.js",
       "named-returns-async-arrow-returns-newtarget.js",
       "named-returns-async-function-returns-newtarget.js",
       "named-strict-error-reassign-fn-name-in-body-in-arrow.js",
       "named-strict-error-reassign-fn-name-in-body-in-eval.js",
-      "named-strict-error-reassign-fn-name-in-body.js",
-      "nameless-dflt-params-duplicates.js"
+      "named-strict-error-reassign-fn-name-in-body.js"
     ],
     "language/expressions/await": [
       "await-BindingIdentifier-in-global.js",
@@ -9133,12 +7845,6 @@
       "syntax-await-in-ConditionalExpression.js"
     ],
     "language/statements/async-function": [
-      "dflt-params-duplicates.js",
-      "early-errors-declaration-body-contains-super-call.js",
-      "early-errors-declaration-body-contains-super-property.js",
-      "early-errors-declaration-duplicate-parameters.js",
-      "early-errors-declaration-formals-contains-super-call.js",
-      "early-errors-declaration-formals-contains-super-property.js",
       "escaped-async.js",
       "returns-async-arrow-returns-newtarget.js",
       "returns-async-function-returns-newtarget.js"
@@ -9491,9 +8197,6 @@
       "S15.10.1_A1_T9.js",
       "S15.10.2.10_A2.1_T1.js",
       "S15.10.2.10_A2.1_T2.js",
-      "S15.10.2.10_A3.1_T2.js",
-      "S15.10.2.10_A4.1_T2.js",
-      "S15.10.2.10_A4.1_T3.js",
       "S15.10.2.10_A5.1_T1.js",
       "S15.10.2.11_A1_T4.js",
       "S15.10.2.11_A1_T5.js",
@@ -9582,7 +8285,6 @@
       "S15.10.2.9_A1_T3.js",
       "S15.10.2.9_A1_T5.js",
       "S15.10.2_A1_T1.js",
-      "S15.10.3.1_A1_T1.js",
       "S15.10.3.1_A1_T2.js",
       "S15.10.3.1_A1_T3.js",
       "S15.10.3.1_A1_T4.js",
@@ -9593,11 +8295,8 @@
       "S15.10.4.1_A1_T3.js",
       "S15.10.4.1_A1_T5.js",
       "S15.10.4.1_A2_T2.js",
-      "S15.10.4.1_A4_T1.js",
-      "S15.10.4.1_A4_T4.js",
       "S15.10.4.1_A5_T1.js",
       "S15.10.4.1_A5_T4.js",
-      "S15.10.4.1_A6_T1.js",
       "S15.10.4.1_A8_T10.js",
       "S15.10.4.1_A8_T3.js",
       "S15.10.4.1_A8_T4.js",
@@ -10302,7 +9001,6 @@
       "g-init-lastindex.js",
       "g-match-empty-advance-lastindex.js",
       "g-match-empty-coerce-lastindex-err.js",
-      "g-match-empty-set-lastindex-err.js",
       "g-match-no-coerce-lastindex.js",
       "g-match-no-set-lastindex.js",
       "g-success-return-val.js",
@@ -10327,9 +9025,7 @@
       "regexpcreate-this-throws.js",
       "species-constructor-get-constructor-throws.js",
       "species-constructor-get-species-throws.js",
-      "species-constructor-is-not-object-throws.js",
       "species-constructor-is-undefined.js",
-      "species-constructor-species-is-not-constructor.js",
       "species-constructor-species-is-null-or-undefined.js",
       "species-constructor-species-throws.js",
       "species-constructor.js",
@@ -10377,7 +9073,6 @@
       "replace-without-trailing.js",
       "result-coerce-capture-err.js",
       "result-coerce-capture.js",
-      "result-coerce-groups-err.js",
       "result-coerce-groups-prop-err.js",
       "result-coerce-groups-prop.js",
       "result-coerce-groups.js",
@@ -10753,13 +9448,6 @@
       "duplicate-named-groups-search.js",
       "duplicate-named-groups.js"
     ],
-    "staging/decorators": [
-      "accessor-as-identifier.js",
-      "class-decl-escaped-accessor.js",
-      "class-decl-escaped-static-accessor.js",
-      "class-expr-escaped-accessor.js",
-      "class-expr-escaped-static-accessor.js"
-    ],
     "staging/explicit-resource-management": [
       "async-disposable-stack-adopt-and-defer-not-callable.js",
       "async-disposable-stack-adopt-on-disposed-stack.js",
@@ -10842,8 +9530,6 @@
       "for-await-of-error.js"
     ],
     "staging/sm/BigInt": [
-      "Number-conversion-rounding.js",
-      "large-bit-length.js",
       "property-name.js"
     ],
     "staging/sm/Date": [
@@ -10885,174 +9571,65 @@
       "throw-type-error.js"
     ],
     "staging/sm/Iterator": [
-      "constructor-subclassable.js",
-      "constructor-throw-when-called-directly.js",
-      "iterator.js",
-      "proto.js"
+      "iterator.js"
     ],
     "staging/sm/Iterator/from": [
-      "call-from-with-different-this.js",
-      "iterator-not-callable-throws.js",
-      "modify-next.js",
-      "modify-return.js",
-      "o-not-object-throws.js",
       "proxy-not-wrapped.js",
       "proxy-wrap-next.js",
       "proxy-wrap-return.js",
-      "return-iterator-if-iterable.js",
-      "return-wrapper-if-not-iterable.js",
-      "return-wrapper-if-not-iterator-instance.js",
-      "wrap-method-with-non-wrap-this-throws.js",
-      "wrap-next-forwards-value.js",
-      "wrap-next-not-object-throws.js",
-      "wrap-return-closes-iterator.js"
+      "wrap-method-with-non-wrap-this-throws.js"
     ],
     "staging/sm/Iterator/prototype": [
       "generator-methods-throw-on-iterator-helpers.js",
       "iterator-helper-methods-throw-on-generators.js",
-      "lazy-methods-handle-empty-iterators.js",
-      "lazy-methods-interleaved.js",
-      "lazy-methods-iterator-closed-on-call-throws.js",
-      "lazy-methods-iterator-closed-on-yield-throws.js",
-      "lazy-methods-iterator-not-closed-on-next-throws.js",
-      "lazy-methods-iterator-not-closed-on-value-throws.js",
-      "lazy-methods-iterator-returns-done-generator-finishes.js",
-      "lazy-methods-multiple-return-close-iterator-once.js",
-      "lazy-methods-pass-through-lastValue.js",
-      "lazy-methods-pass-value-through-chain.js",
-      "lazy-methods-proxy-accesses.js",
-      "lazy-methods-reentry-not-close-iterator.js",
-      "lazy-methods-return-closes-iterator.js",
-      "lazy-methods-return-new-iterator-result.js",
-      "lazy-methods-throw-eagerly-on-next-non-callable.js",
-      "lazy-methods-throw-eagerly-on-non-callable.js",
-      "lazy-methods-throw-eagerly-on-non-iterator.js",
-      "lazy-methods-throw-next-done-throws.js",
-      "lazy-methods-throw-next-not-object.js",
-      "lazy-methods-throw-on-reentry.js",
-      "take-drop-throw-eagerly-on-negative.js"
-    ],
-    "staging/sm/Iterator/prototype/drop": [
-      "drop-more-than-available.js"
+      "lazy-methods-proxy-accesses.js"
     ],
     "staging/sm/Iterator/prototype/every": [
       "check-fn-after-getting-iterator.js",
-      "fn-throws-close-iterator.js",
-      "next-throws-iterator-not-closed.js",
       "proxy.js",
-      "return-true-if-all-match.js",
-      "short-circuit-on-false.js",
-      "this-not-iterator-throws.js",
       "value-throws-iterator-not-closed.js"
     ],
     "staging/sm/Iterator/prototype/find": [
       "check-fn-after-getting-iterator.js",
-      "fn-throws-close-iterator.js",
-      "next-throws-iterator-not-closed.js",
       "proxy.js",
-      "return-undefined-if-none-match.js",
-      "short-circuit-on-match.js",
-      "this-not-iterator-throws.js",
       "value-throws-iterator-not-closed.js"
-    ],
-    "staging/sm/Iterator/prototype/flatMap": [
-      "close-iterator-when-inner-complete-throws.js",
-      "close-iterator-when-inner-next-throws.js",
-      "close-iterator-when-inner-value-throws.js",
-      "inner-empty-iterable.js",
-      "inner-generator.js",
-      "throw-when-inner-not-iterable.js"
     ],
     "staging/sm/Iterator/prototype/forEach": [
       "check-fn-after-getting-iterator.js",
-      "fn-throws-close-iterator.js",
-      "forEach.js",
-      "next-throws-iterator-not-closed.js",
       "proxy.js",
-      "this-not-iterator-throws.js",
       "value-throws-iterator-not-closed.js"
     ],
     "staging/sm/Iterator/prototype/map": [
-      "call-next-on-iterator-while-iterating.js",
       "clobber-symbol.js",
-      "interleaved-map-calls.js",
-      "mapper-not-callable-throw.js",
-      "mutate-iterator-after-done.js",
-      "mutate-iterator.js",
-      "output-at-generator-end.js",
-      "pass-lastValue-to-next.js",
       "proxy-abrupt-completion-in-iteratorValue.js",
       "proxy-abrupt-completion-in-yield.js",
       "proxy-abrupt-completion.js",
-      "proxy-accesses.js",
-      "reenter-map-generator-from-mapper.js",
-      "this-not-iterator-throw.js",
-      "this-value-array-throws.js",
-      "throw-when-iterator-returns-non-object.js",
-      "values-pass-through-chained-maps-to-next.js"
+      "proxy-accesses.js"
     ],
     "staging/sm/Iterator/prototype/reduce": [
-      "accumulator-set-to-initial-value.js",
       "check-fn-after-getting-iterator.js",
-      "iterator-empty-return-initial-value.js",
-      "iterator-next-return-non-object-throws.js",
-      "left-associative.js",
-      "next-throws-iterator-not-closed.js",
-      "no-initial-value-set-accumulator-to-first-value.js",
       "proxy.js",
-      "reduce.js",
-      "reducer-not-callable-throws.js",
-      "reducer-throws-iterator-closed.js",
-      "this-not-iterator-throws.js",
       "value-throws-iterator-not-closed.js"
     ],
     "staging/sm/Iterator/prototype/some": [
       "check-fn-after-getting-iterator.js",
-      "fn-throws-close-iterator.js",
-      "next-throws-iterator-not-closed.js",
       "proxy.js",
-      "return-false-if-none-match.js",
-      "short-circuit-on-true.js",
-      "this-not-iterator-throws.js",
       "value-throws-iterator-not-closed.js"
     ],
-    "staging/sm/Iterator/prototype/take": [
-      "close-iterator-when-none-remaining.js",
-      "take-more-than-available.js"
-    ],
     "staging/sm/Iterator/prototype/toArray": [
-      "iterator-empty.js",
-      "next-throws.js",
       "proxy.js",
-      "this-not-iterator-throws.js",
-      "toArray.js",
       "value-throws-iterator-not-closed.js"
     ],
     "staging/sm/JSON": [
       "parse-reviver.js",
       "stringify-missing-arguments.js",
-      "stringify-replacer.js",
       "stringify-special-escapes.js"
     ],
     "staging/sm/Map": [
-      "NaN-as-key.js",
       "constructor-iterator-close.js",
       "constructor-iterator-primitive.js",
       "getter-name.js",
       "symbols.js"
-    ],
-    "staging/sm/Math": [
-      "acosh-approx.js",
-      "asinh-approx.js",
-      "atanh-approx.js",
-      "cbrt-approx.js",
-      "cosh-approx.js",
-      "expm1-approx.js",
-      "log10-approx.js",
-      "log1p-approx.js",
-      "log2-approx.js",
-      "sinh-approx.js",
-      "tanh-approx.js"
     ],
     "staging/sm/Number": [
       "20.1.3.2-toExponential.js",
@@ -11122,7 +9699,6 @@
       "flags-param-handling.js",
       "flags.js",
       "getter-name.js",
-      "ignoreCase-multiple.js",
       "ignoreCase-non-latin1-to-latin1.js",
       "instance-property-storage-introspection.js",
       "lastIndex-exec.js",
@@ -11172,7 +9748,6 @@
       "IsRegExp.js",
       "at.js",
       "codePointAt.js",
-      "fromCodePoint.js",
       "match-GetMethod.js",
       "match-forward-lookahead.js",
       "match-throws-nonwritable-lastIndex-global.js",
@@ -11217,8 +9792,6 @@
       "from_mapping.js",
       "getter-name.js",
       "indexOf-and-lastIndexOf.js",
-      "indexOf-never-returns-negative-zero.js",
-      "lastIndexOf-never-returns-negative-zero.js",
       "map-species.js",
       "object-defineproperty.js",
       "prototype-constructor-identity.js",
@@ -11256,10 +9829,7 @@
       "derivedConstructorArrowEvalNestedSuperCall.js",
       "derivedConstructorArrowEvalSuperCall.js",
       "derivedConstructorTDZReturnAliasedTry.js",
-      "fields-instance-class-name-binding-eval.js",
-      "fields-instance-class-name-binding.js",
       "fields-static-class-name-binding-eval.js",
-      "fields-static-class-name-binding.js",
       "innerBinding.js",
       "methDefn.js",
       "methDefnGen.js",
@@ -11278,14 +9848,12 @@
       "parenExprToString.js",
       "superCallBadNewTargetPrototype.js",
       "superCallBaseInvoked.js",
-      "superCallIllegal.js",
       "superPropBasicGetter.js",
       "superPropDelete.js",
       "superPropDerivedCalls.js",
       "superPropDestructuring.js",
       "superPropEvalInsideArrow.js",
-      "superPropFor.js",
-      "superPropIncDecElem.js"
+      "superPropFor.js"
     ],
     "staging/sm/destructuring": [
       "bug1396261.js",
@@ -11309,8 +9877,6 @@
       "destructuring-array-default-simple.js",
       "destructuring-array-default-yield.js",
       "destructuring-array-done.js",
-      "destructuring-array-lexical.js",
-      "destructuring-object-__proto__-1.js",
       "destructuring-pattern-parenthesized.js",
       "exponentiation-unparenthesised-unary.js",
       "named-accessor-function.js",
@@ -11328,7 +9894,6 @@
       "builtin-function-arguments-caller.js",
       "destructure-accessor.js",
       "destructuring-for-inof-__proto__.js",
-      "es5ish-defineGetter-defineSetter.js",
       "expression-closure-syntax.js",
       "extension-methods-reject-null-undefined-this.js",
       "keyword-unescaped-requirement.js",
@@ -11357,7 +9922,6 @@
       "delegating-yield-7.js",
       "delegating-yield-8.js",
       "delegating-yield-9.js",
-      "iterator-next-non-object.js",
       "return-finally.js",
       "runtime.js"
     ],
@@ -11369,7 +9933,6 @@
       "parenthesized-eval-is-direct.js"
     ],
     "staging/sm/lexical-environment": [
-      "bug-1216623.js",
       "for-loop.js"
     ],
     "staging/sm/misc": [
@@ -11380,8 +9943,7 @@
       "getter-setter-outerize-this.js",
       "new-with-non-constructor.js",
       "syntax-error-end-of-for-head-part.js",
-      "unicode-escaped-keyword.js",
-      "unwrapped-no-such-method.js"
+      "unicode-escaped-keyword.js"
     ],
     "staging/sm/module": [
       "bug1488117.js",
@@ -11400,7 +9962,6 @@
       "getOwnPropertySymbols.js",
       "getter-name.js",
       "isPrototypeOf.js",
-      "method-non-constructor.js",
       "preventExtensions-proxy.js",
       "property-descriptor-order.js",
       "propertyIsEnumerable-proxy.js",
@@ -11418,7 +9979,6 @@
       "regress-383902.js",
       "regress-449627.js",
       "regress-452498-053.js",
-      "regress-503860.js",
       "regress-541455.js",
       "regress-559438.js",
       "regress-563221.js",
@@ -11427,19 +9987,11 @@
       "regress-617405-1.js",
       "regress-617405-2.js",
       "regress-619003-1.js",
-      "regress-646820-1.js",
-      "regress-646820-2.js",
-      "regress-646820-3.js",
       "regress-694306.js",
-      "regress-699682.js",
-      "regress-810525.js"
+      "regress-699682.js"
     ],
     "staging/sm/statements": [
       "for-in-with-declaration.js",
-      "for-inof-loop-const-declaration.js",
-      "for-loop-declaration-contains-computed-name.js",
-      "for-loop-declaration-contains-initializer.js",
-      "for-of-var-with-initializer.js",
       "regress-642975.js",
       "try-completion.js"
     ],
@@ -11470,7 +10022,6 @@
       "strict-function-statements.js"
     ],
     "staging/sm/syntax": [
-      "declaration-forbidden-in-label.js",
       "escaped-let-static-identifier.js",
       "keyword-unescaped-requirement.js",
       "linefeed-at-eof-in-unterminated-string-or-template.js",
@@ -11485,18 +10036,10 @@
   },
   "ecma.string": {
     "built-ins/String": [
-      "15.5.5.5.2-1-2.js",
-      "15.5.5.5.2-3-2.js",
       "S15.5.1.1_A1_T6.js",
       "S15.5.1.1_A1_T9.js",
       "length.js",
       "prop-desc.js"
-    ],
-    "built-ins/String/fromCharCode": [
-      "S15.5.3.2_A2.js"
-    ],
-    "built-ins/String/fromCodePoint": [
-      "arguments-is-empty.js"
     ],
     "built-ins/String/prototype/Symbol.iterator": [
       "this-val-non-obj-coercible.js"
@@ -11516,9 +10059,7 @@
       "return-abrupt-from-searchstring-regexp-test.js"
     ],
     "built-ins/String/prototype/isWellFormed": [
-      "not-a-constructor.js",
-      "returns-boolean.js",
-      "to-string.js"
+      "returns-boolean.js"
     ],
     "built-ins/String/prototype/localeCompare": [
       "15.5.4.9_CE.js"
@@ -11573,8 +10114,7 @@
       "S15.5.4.11_A5_T1.js",
       "cstm-replace-get-err.js",
       "cstm-replace-invocation.js",
-      "regexp-prototype-replace-v-u-flag.js",
-      "replaceValue-evaluation-order-regexp-object.js"
+      "regexp-prototype-replace-v-u-flag.js"
     ],
     "built-ins/String/prototype/replaceAll": [
       "getSubstitution-0x0024-0x003C.js",
@@ -11615,43 +10155,14 @@
       "checking-by-using-eval.js",
       "cstm-split-get-err.js",
       "cstm-split-invocation.js",
-      "instance-is-array-1-2-3-4-5.js",
       "separator-regexp.js",
       "this-value-tostring-error.js"
     ],
     "built-ins/String/prototype/startsWith": [
       "return-abrupt-from-searchstring-regexp-test.js"
     ],
-    "built-ins/String/prototype/substring": [
-      "S15.5.4.15_A3_T1.js",
-      "S15.5.4.15_A3_T2.js",
-      "S15.5.4.15_A3_T3.js",
-      "S15.5.4.15_A3_T4.js"
-    ],
-    "built-ins/String/prototype/toLocaleLowerCase": [
-      "S15.5.4.17_A1_T14.js",
-      "S15.5.4.17_A1_T4.js",
-      "S15.5.4.17_A1_T9.js"
-    ],
-    "built-ins/String/prototype/toLocaleUpperCase": [
-      "S15.5.4.19_A1_T14.js",
-      "S15.5.4.19_A1_T4.js",
-      "S15.5.4.19_A1_T9.js"
-    ],
-    "built-ins/String/prototype/toLowerCase": [
-      "S15.5.4.16_A1_T14.js",
-      "S15.5.4.16_A1_T4.js",
-      "S15.5.4.16_A1_T9.js"
-    ],
-    "built-ins/String/prototype/toUpperCase": [
-      "S15.5.4.18_A1_T14.js",
-      "S15.5.4.18_A1_T4.js",
-      "S15.5.4.18_A1_T9.js"
-    ],
     "built-ins/String/prototype/toWellFormed": [
-      "not-a-constructor.js",
-      "returns-well-formed-string.js",
-      "to-string.js"
+      "returns-well-formed-string.js"
     ],
     "built-ins/String/raw": [
       "nextkey-is-symbol-throws.js",
@@ -11710,7 +10221,6 @@
       "prop-desc.js"
     ],
     "built-ins/Symbol/keyFor": [
-      "arg-non-symbol.js",
       "not-a-constructor.js"
     ],
     "built-ins/Symbol/match": [
@@ -16496,111 +15006,43 @@
     ],
     "built-ins/TypedArray/prototype/find": [
       "callbackfn-resize.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-found-value-predicate-result-is-true.js",
-      "return-undefined-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/find/BigInt": [
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-found-value-predicate-result-is-true.js",
-      "return-undefined-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/findIndex": [
       "callbackfn-resize.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-index-predicate-result-is-true.js",
-      "return-negative-one-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/findIndex/BigInt": [
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-index-predicate-result-is-true.js",
-      "return-negative-one-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/findLast": [
       "callbackfn-resize.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-found-value-predicate-result-is-true.js",
-      "return-undefined-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/findLast/BigInt": [
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-found-value-predicate-result-is-true.js",
-      "return-undefined-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/findLastIndex": [
       "callbackfn-resize.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-index-predicate-result-is-true.js",
-      "return-negative-one-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/findLastIndex/BigInt": [
-      "predicate-call-changes-value.js",
-      "predicate-call-parameters.js",
-      "predicate-call-this-strict.js",
-      "predicate-not-called-on-empty-array.js",
-      "return-abrupt-from-predicate-call.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-index-predicate-result-is-true.js",
-      "return-negative-one-if-predicate-returns-false-value.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/forEach": [
       "callbackfn-resize.js",
@@ -16614,69 +15056,26 @@
     ],
     "built-ins/TypedArray/prototype/includes": [
       "coerced-searchelement-fromindex-resize.js",
-      "fromIndex-equal-or-greater-length-returns-false.js",
-      "fromIndex-infinity.js",
-      "fromIndex-minus-zero.js",
       "index-compared-against-initial-length-out-of-bounds.js",
       "index-compared-against-initial-length.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "length-zero-returns-false.js",
-      "not-a-constructor.js",
       "resizable-buffer-special-float-values.js",
       "resizable-buffer.js",
       "return-abrupt-from-this-out-of-bounds.js",
-      "return-abrupt-tointeger-fromindex.js",
-      "samevaluezero.js",
-      "search-found-returns-true.js",
-      "search-not-found-returns-false.js",
       "search-undefined-after-shrinking-buffer-index-is-oob.js",
-      "search-undefined-after-shrinking-buffer.js",
-      "searchelement-not-integer.js",
-      "tointeger-fromindex.js"
+      "search-undefined-after-shrinking-buffer.js"
     ],
     "built-ins/TypedArray/prototype/includes/BigInt": [
-      "fromIndex-equal-or-greater-length-returns-false.js",
-      "fromIndex-infinity.js",
-      "fromIndex-minus-zero.js",
-      "length-zero-returns-false.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-abrupt-tointeger-fromindex.js",
-      "search-found-returns-true.js",
-      "search-not-found-returns-false.js",
-      "tointeger-fromindex.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/indexOf": [
       "coerced-searchelement-fromindex-grow.js",
       "coerced-searchelement-fromindex-shrink.js",
-      "fromIndex-equal-or-greater-length-returns-minus-one.js",
-      "fromIndex-infinity.js",
-      "fromIndex-minus-zero.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "length-zero-returns-minus-one.js",
-      "no-arg.js",
-      "not-a-constructor.js",
       "resizable-buffer-special-float-values.js",
       "resizable-buffer.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-abrupt-tointeger-fromindex.js",
-      "search-found-returns-index.js",
-      "search-not-found-returns-minus-one.js",
-      "strict-comparison.js",
-      "tointeger-fromindex.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/indexOf/BigInt": [
-      "fromIndex-equal-or-greater-length-returns-minus-one.js",
-      "fromIndex-infinity.js",
-      "fromIndex-minus-zero.js",
-      "length-zero-returns-minus-one.js",
-      "no-arg.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-abrupt-tointeger-fromindex.js",
-      "search-found-returns-index.js",
-      "search-not-found-returns-minus-one.js",
-      "tointeger-fromindex.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/join": [
       "coerced-separator-grow.js",
@@ -16700,33 +15099,13 @@
     "built-ins/TypedArray/prototype/lastIndexOf": [
       "coerced-position-grow.js",
       "coerced-position-shrink.js",
-      "fromIndex-infinity.js",
-      "fromIndex-minus-zero.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "length-zero-returns-minus-one.js",
       "negative-index-and-resize-to-smaller.js",
-      "no-arg.js",
-      "not-a-constructor.js",
       "resizable-buffer-special-float-values.js",
       "resizable-buffer.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-abrupt-tointeger-fromindex.js",
-      "search-found-returns-index.js",
-      "search-not-found-returns-minus-one.js",
-      "strict-comparison.js",
-      "tointeger-fromindex.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/lastIndexOf/BigInt": [
-      "fromIndex-infinity.js",
-      "fromIndex-minus-zero.js",
-      "length-zero-returns-minus-one.js",
-      "no-arg.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-abrupt-tointeger-fromindex.js",
-      "search-found-returns-index.js",
-      "search-not-found-returns-minus-one.js",
-      "tointeger-fromindex.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/length": [
       "resizable-array-buffer-auto.js",
@@ -16807,98 +15186,29 @@
       "values-are-not-cached.js"
     ],
     "built-ins/TypedArray/prototype/reduce": [
-      "callbackfn-arguments-custom-accumulator.js",
-      "callbackfn-arguments-default-accumulator.js",
-      "callbackfn-no-iteration-over-non-integer-properties.js",
-      "callbackfn-not-called-on-empty.js",
-      "callbackfn-resize.js",
-      "callbackfn-return-does-not-change-instance.js",
-      "callbackfn-returns-abrupt.js",
-      "callbackfn-set-value-during-iteration.js",
-      "callbackfn-this.js",
-      "empty-instance-return-initialvalue.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "result-is-last-callbackfn-return.js",
-      "result-of-any-type.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-first-value-without-callbackfn.js",
-      "values-are-not-cached.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/reduce/BigInt": [
-      "callbackfn-arguments-custom-accumulator.js",
-      "callbackfn-arguments-default-accumulator.js",
-      "callbackfn-no-iteration-over-non-integer-properties.js",
-      "callbackfn-not-called-on-empty.js",
-      "callbackfn-return-does-not-change-instance.js",
-      "callbackfn-returns-abrupt.js",
-      "callbackfn-set-value-during-iteration.js",
-      "callbackfn-this.js",
-      "empty-instance-return-initialvalue.js",
-      "result-is-last-callbackfn-return.js",
-      "result-of-any-type.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-first-value-without-callbackfn.js",
-      "values-are-not-cached.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/reduceRight": [
-      "callbackfn-arguments-custom-accumulator.js",
-      "callbackfn-arguments-default-accumulator.js",
-      "callbackfn-no-iteration-over-non-integer-properties.js",
-      "callbackfn-not-called-on-empty.js",
-      "callbackfn-resize.js",
-      "callbackfn-return-does-not-change-instance.js",
-      "callbackfn-returns-abrupt.js",
-      "callbackfn-set-value-during-iteration.js",
-      "callbackfn-this.js",
-      "empty-instance-return-initialvalue.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "result-is-last-callbackfn-return.js",
-      "result-of-any-type.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-first-value-without-callbackfn.js",
-      "values-are-not-cached.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/reduceRight/BigInt": [
-      "callbackfn-arguments-custom-accumulator.js",
-      "callbackfn-arguments-default-accumulator.js",
-      "callbackfn-no-iteration-over-non-integer-properties.js",
-      "callbackfn-not-called-on-empty.js",
-      "callbackfn-return-does-not-change-instance.js",
-      "callbackfn-returns-abrupt.js",
-      "callbackfn-set-value-during-iteration.js",
-      "callbackfn-this.js",
-      "empty-instance-return-initialvalue.js",
-      "result-is-last-callbackfn-return.js",
-      "result-of-any-type.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "return-first-value-without-callbackfn.js",
-      "values-are-not-cached.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/reverse": [
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
-      "preserves-non-numeric-properties.js",
       "resizable-buffer.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "returns-original-object.js",
-      "reverts.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/reverse/BigInt": [
-      "preserves-non-numeric-properties.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "returns-original-object.js",
-      "reverts.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/set": [
       "array-arg-value-conversion-resizes-array-buffer.js",
@@ -16965,39 +15275,14 @@
       "speciesctor-get-species.js"
     ],
     "built-ins/TypedArray/prototype/some": [
-      "callbackfn-arguments-with-thisarg.js",
-      "callbackfn-arguments-without-thisarg.js",
-      "callbackfn-no-interaction-over-non-integer.js",
-      "callbackfn-not-called-on-empty.js",
       "callbackfn-resize.js",
-      "callbackfn-return-does-not-change-instance.js",
-      "callbackfn-returns-abrupt.js",
-      "callbackfn-set-value-during-interaction.js",
-      "callbackfn-this.js",
-      "invoked-as-func.js",
-      "invoked-as-method.js",
-      "not-a-constructor.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
       "resizable-buffer.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "returns-false-if-every-cb-returns-false.js",
-      "returns-true-if-any-cb-returns-true.js",
-      "values-are-not-cached.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/some/BigInt": [
-      "callbackfn-arguments-with-thisarg.js",
-      "callbackfn-arguments-without-thisarg.js",
-      "callbackfn-no-interaction-over-non-integer.js",
-      "callbackfn-not-called-on-empty.js",
-      "callbackfn-return-does-not-change-instance.js",
-      "callbackfn-returns-abrupt.js",
-      "callbackfn-set-value-during-interaction.js",
-      "callbackfn-this.js",
-      "return-abrupt-from-this-out-of-bounds.js",
-      "returns-false-if-every-cb-returns-false.js",
-      "returns-true-if-any-cb-returns-true.js",
-      "values-are-not-cached.js"
+      "return-abrupt-from-this-out-of-bounds.js"
     ],
     "built-ins/TypedArray/prototype/sort": [
       "comparefn-call-throws.js",
@@ -17146,13 +15431,6 @@
       "use-custom-proto-if-object-sab.js",
       "use-default-proto-if-custom-proto-is-not-object-sab.js"
     ],
-    "built-ins/TypedArrayConstructors/ctors-bigint/object-arg": [
-      "throws-setting-obj-to-primitive-typeerror.js",
-      "throws-setting-obj-to-primitive.js",
-      "throws-setting-obj-tostring.js",
-      "throws-setting-obj-valueof-typeerror.js",
-      "throws-setting-obj-valueof.js"
-    ],
     "built-ins/TypedArrayConstructors/ctors/buffer-arg": [
       "bufferbyteoffset-throws-from-modulo-element-size-sab.js",
       "byteoffset-is-negative-throws-sab.js",
@@ -17179,13 +15457,6 @@
       "typedarray-backed-by-sharedarraybuffer.js",
       "use-custom-proto-if-object-sab.js",
       "use-default-proto-if-custom-proto-is-not-object-sab.js"
-    ],
-    "built-ins/TypedArrayConstructors/ctors/object-arg": [
-      "throws-setting-obj-to-primitive-typeerror.js",
-      "throws-setting-obj-to-primitive.js",
-      "throws-setting-obj-tostring.js",
-      "throws-setting-obj-valueof-typeerror.js",
-      "throws-setting-obj-valueof.js"
     ],
     "built-ins/TypedArrayConstructors/ctors/typedarray-arg": [
       "src-typedarray-resizable-buffer.js"
@@ -17227,51 +15498,6 @@
     ]
   },
   "ecma.variables": {
-    "language/block-scope/syntax/redeclaration": [
-      "async-function-name-redeclaration-attempt-with-var.js",
-      "async-generator-name-redeclaration-attempt-with-var.js",
-      "class-name-redeclaration-attempt-with-var.js",
-      "const-name-redeclaration-attempt-with-var.js",
-      "fn-scope-var-name-redeclaration-attempt-with-async-function.js",
-      "fn-scope-var-name-redeclaration-attempt-with-async-generator.js",
-      "fn-scope-var-name-redeclaration-attempt-with-class.js",
-      "fn-scope-var-name-redeclaration-attempt-with-const.js",
-      "fn-scope-var-name-redeclaration-attempt-with-function.js",
-      "fn-scope-var-name-redeclaration-attempt-with-generator.js",
-      "fn-scope-var-name-redeclaration-attempt-with-let.js",
-      "function-declaration-attempt-to-redeclare-with-var-declaration-nested-in-function.js",
-      "function-name-redeclaration-attempt-with-var.js",
-      "generator-name-redeclaration-attempt-with-var.js",
-      "inner-block-var-name-redeclaration-attempt-with-async-function.js",
-      "inner-block-var-name-redeclaration-attempt-with-async-generator.js",
-      "inner-block-var-name-redeclaration-attempt-with-class.js",
-      "inner-block-var-name-redeclaration-attempt-with-const.js",
-      "inner-block-var-name-redeclaration-attempt-with-function.js",
-      "inner-block-var-name-redeclaration-attempt-with-generator.js",
-      "inner-block-var-name-redeclaration-attempt-with-let.js",
-      "inner-block-var-redeclaration-attempt-after-async-function.js",
-      "inner-block-var-redeclaration-attempt-after-async-generator.js",
-      "inner-block-var-redeclaration-attempt-after-class.js",
-      "inner-block-var-redeclaration-attempt-after-const.js",
-      "inner-block-var-redeclaration-attempt-after-function.js",
-      "inner-block-var-redeclaration-attempt-after-generator.js",
-      "inner-block-var-redeclaration-attempt-after-let.js",
-      "let-name-redeclaration-attempt-with-var.js",
-      "var-name-redeclaration-attempt-with-async-function.js",
-      "var-name-redeclaration-attempt-with-async-generator.js",
-      "var-name-redeclaration-attempt-with-class.js",
-      "var-name-redeclaration-attempt-with-const.js",
-      "var-name-redeclaration-attempt-with-function.js",
-      "var-name-redeclaration-attempt-with-generator.js",
-      "var-name-redeclaration-attempt-with-let.js",
-      "var-redeclaration-attempt-after-async-function.js",
-      "var-redeclaration-attempt-after-async-generator.js",
-      "var-redeclaration-attempt-after-class.js",
-      "var-redeclaration-attempt-after-const.js",
-      "var-redeclaration-attempt-after-function.js",
-      "var-redeclaration-attempt-after-generator.js",
-      "var-redeclaration-attempt-after-let.js"
-    ],
     "language/block-scope/syntax/redeclaration-global": [
       "allowed-to-redeclare-function-declaration-with-var.js",
       "allowed-to-redeclare-var-with-function-declaration.js"
@@ -17283,10 +15509,6 @@
       "decl-lex-restricted-global.js",
       "decl-lex.js",
       "decl-var.js",
-      "super-call-arrow.js",
-      "super-call.js",
-      "super-prop-arrow.js",
-      "super-prop.js",
       "unscopables-ignored.js"
     ],
     "language/identifier-resolution": [

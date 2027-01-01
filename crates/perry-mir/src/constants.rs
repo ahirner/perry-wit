@@ -1,6 +1,6 @@
 //! Scalar semantics for pliron's sparse conditional constant propagation.
 use crate::{
-    attrs::{BinaryKind, NumericConstant},
+    attrs::BinaryKind,
     control::{BrOp, CondBrOp},
     scalar::{BinaryOp, CompareOp, NumericCastOp},
 };
@@ -73,6 +73,7 @@ impl BinaryOp {
                 BinaryKind::Mul => lhs * rhs,
                 BinaryKind::Div => lhs / rhs,
                 BinaryKind::Rem => lhs % rhs,
+                _ => return None,
             };
             return Some(Box::new(FPDoubleAttr::from(result)));
         }
@@ -84,7 +85,7 @@ impl BinaryOp {
             BinaryKind::Add => lhs.value().add(&rhs.value()),
             BinaryKind::Sub => lhs.value().sub(&rhs.value()),
             BinaryKind::Mul => lhs.value().mul(&rhs.value()),
-            BinaryKind::Div | BinaryKind::Rem => return None,
+            _ => return None,
         };
         Some(Box::new(IntegerAttr::new(lhs.get_type(), result)))
     }
@@ -97,25 +98,31 @@ impl NumericCastOp {
         if target.deref(ctx).is::<crate::types::BigIntType>() {
             return None;
         }
-        if target.deref(ctx).is::<crate::types::NumericType>() {
-            return Some(Box::new(NumericConstant::from_scalar(ctx, input.as_ref())?));
-        }
-        use perry_abi::number::Number;
-        let number = NumericConstant::of(ctx, input.as_ref())?.number();
+        let integer = input.downcast_ref::<IntegerAttr>().map(|integer| {
+            let value = integer.value();
+            if integer.get_type().deref(ctx).signedness() == Signedness::Unsigned {
+                (value.to_u64(), value.to_u64() as f64)
+            } else {
+                (value.to_i64() as u64, value.to_i64() as f64)
+            }
+        });
+        let double = || Some(f64::from(input.downcast_ref::<FPDoubleAttr>()?.clone()));
         let Some(target) = crate::typed::<IntegerType>(ctx, target) else {
-            return Some(Box::new(FPDoubleAttr::from(number.as_f64())));
+            let number = integer.map(|(_, number)| number).or_else(double)?;
+            return Some(Box::new(FPDoubleAttr::from(number)));
         };
-        let integer = target.deref(ctx);
-        let bits = match number {
-            Number::Signed(value) => value as u64,
-            Number::Unsigned(value) => value,
-            Number::Float(_) if integer.width() <= 32 => number.to_int32() as u64,
-            Number::Float(value) if integer.is_unsigned() => value as u64,
-            Number::Float(value) => value as i64 as u64,
+        let domain = target.deref(ctx);
+        let bits = match integer {
+            Some((bits, _)) => bits,
+            None => match double()? {
+                number if domain.width() <= 32 => perry_abi::number::to_int32(number) as u64,
+                number if domain.is_unsigned() => number as u64,
+                number => number as i64 as u64,
+            },
         };
         Some(Box::new(IntegerAttr::new(
             target,
-            APInt::from_u64(bits, bw(integer.width() as usize)),
+            APInt::from_u64(bits, bw(domain.width() as usize)),
         )))
     }
 }
@@ -168,9 +175,12 @@ impl CompareOp {
                 bounds(&operands[0])?.compare(bounds(&operands[1])?, less, equal, greater)?
             }
         } else {
-            let number =
-                |attr: &Option<AttrObj>| Some(NumericConstant::of(ctx, attr.as_deref()?)?.number());
-            kind.accepts(number(&operands[0])?.order(number(&operands[1])?))
+            let number = |attr: &Option<AttrObj>| {
+                Some(f64::from(
+                    attr.as_ref()?.downcast_ref::<FPDoubleAttr>()?.clone(),
+                ))
+            };
+            kind.accepts(number(&operands[0])?.partial_cmp(&number(&operands[1])?))
         };
         Some(Box::new(integer_attr(ctx, 1, u64::from(result))))
     }

@@ -248,7 +248,7 @@ function fail(): never { throw new RangeError('negative'); }
 export function inspect(cell: Cell) {
     if (cell.value < 0) fail();
     let result = 0;
-    for (let i = 0; i < 3; i++) result = result + cell.value;
+    for (let i = 0; i < 3; i++) result = result + cell.value++;
     return result;
 }
 export function run(n: number) {
@@ -262,11 +262,11 @@ export function run(n: number) {
 "#;
     let mut program = Program::checked(source, "frames.ts");
     program.stress_collection(true);
-    assert_eq!(program.number("run", 40.0), 2340.0);
+    assert_eq!(program.number("run", 40.0), 2460.0);
     program.stress_collection(false);
     assert_eq!(
         program.number("run", 200_000.0),
-        3.0 * 200_000.0 * 199_999.0 / 2.0
+        3.0 * 200_000.0 * 200_001.0 / 2.0
     );
     assert_eq!(
         program.counter(Counter::Allocations),

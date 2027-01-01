@@ -30,37 +30,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let error_class = hir_compat::error_class(error_kind)?;
         let message = self.error_message(ctx, message)?;
-        let options = self.expression(ctx, options)?;
+        let options = self.dynamic_operand(ctx, options)?;
         let error = self.emit_value(ErrorNewOp::new(ctx, error_class, message), ctx);
-        // An options object that may lack `cause`, or hold it as `undefined`, gives the error a
-        // cause only when it has the property.
-        match kind(ctx, options)? {
-            Kind::Record => {
-                let field = perry_mir::typed::<RecordType>(ctx, options.get_type(ctx))
-                    .and_then(|record| record.deref(ctx).field("cause").map(|(_, ty)| ty));
-                match field {
-                    Some(ty) if !perry_mir::admits_undefined(ctx, ty) => {
-                        let cause = FieldGetOp::new(ctx, options, "cause".into()).to_diag(ctx)?;
-                        let cause = self.emit_value(cause, ctx);
-                        self.intrinsic_void(
-                            ctx,
-                            VoidIntrinsic::ExceptionSetCause,
-                            vec![error, cause],
-                        );
-                    }
-                    Some(_) => self.intrinsic_void(
-                        ctx,
-                        VoidIntrinsic::ExceptionCauseFrom,
-                        vec![error, options],
-                    ),
-                    None => {}
-                }
-            }
-            Kind::Json => {
-                self.intrinsic_void(ctx, VoidIntrinsic::ExceptionCauseFrom, vec![error, options])
-            }
-            _ => {}
-        }
+        self.intrinsic_void(ctx, VoidIntrinsic::ExceptionCauseFrom, vec![error, options]);
         Ok(error)
     }
 
@@ -109,7 +81,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let matches = self
                 .shapes
                 .class_of_type(ctx, value.get_type(ctx))
-                .and_then(crate::shapes::ClassShape::class_id)
+                .and_then(|class| crate::source::ClassId::of(class.declaration))
                 == Some(id);
             return Ok(self.boolean(ctx, matches));
         }
@@ -318,7 +290,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.load(ctx, slot)
             }
             Intrinsic::MathHypot => {
-                let input = self.iterable_input(ctx, array)?;
+                let input = self.iterable_input(ctx, array, None)?;
                 let numbers = self.collect_items(ctx, input, |b, ctx, item, _, _| {
                     b.convert_number(ctx, item, Intrinsic::JsonToNumber)
                         .map(super::control_flow::ArrayOutput::Item)

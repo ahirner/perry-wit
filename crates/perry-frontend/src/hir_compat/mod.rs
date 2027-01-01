@@ -14,30 +14,36 @@ use swc_common::util::take::Take;
 use swc_common::{DUMMY_SP, GLOBALS, Globals, Mark, SyntaxContext};
 use swc_ecma_transforms_base::resolver;
 use swc_ecma_utils::ExprFactory;
-use swc_ecma_visit::{VisitMut, VisitMutWith};
+use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
     Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
-    call_arguments, checked_local, class_receiver, clone_arguments, collection_slot, global_name,
-    global_receiver, instance_class, member, runtime_call, stringify_options,
+    call_arguments, checked_local, class_receiver, clone_arguments, collection_slot,
+    declared_source, global_name, global_receiver, instance_class, literal_count, member,
+    runtime_call, stringify_options,
 };
 pub(crate) use classes::{
-    ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
-    direct_constructor, hidden_field, is_static_block, static_slot, super_arguments, super_member,
+    ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess,
+    assigned_value, class_op, direct_constructor, hidden_field, is_static_block, static_slot,
+    super_arguments, super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
-pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern, is_uint8_array};
+pub(crate) use calls::{
+    is_array_insertion, is_response_json, is_source_extern, is_uint8_array, web_constructor,
+    web_init_fields,
+};
 pub(crate) use locations::{Locations, const_tuple};
 pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
 pub(crate) use iteration::{
-    Availability, Binding, Iteration, Locals, RecordExpr, is_dense_fill, tuple_position,
+    Availability, Binding, Iteration, Locals, RecordExpr, is_destructured_literal, spelled_number,
+    tuple_position,
 };
 mod streams;
 mod timers;
@@ -74,10 +80,9 @@ struct Prepare<'a> {
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
+    spreads: bool,
     generator: Option<GeneratorKind>,
-    /// Whether the statement list visited next is the consequent of a `switch` case, whose
-    /// declarations the whole `switch` block holds.
-    case: bool,
+    suspensions: usize,
 }
 
 impl Prepare<'_> {
@@ -272,14 +277,14 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
-    fn visit_mut_assign_expr(&mut self, assign: &mut ast::AssignExpr) {
-        assign.visit_mut_children_with(self);
-        if matches!(
-            assign.left,
-            ast::AssignTarget::Pat(ast::AssignTargetPat::Array(_))
-        ) {
-            assign.right = streams::iteration_source(assign.right.take());
-        }
+    fn visit_mut_yield_expr(&mut self, expr: &mut ast::YieldExpr) {
+        self.suspensions += 1;
+        expr.visit_mut_children_with(self);
+    }
+
+    fn visit_mut_await_expr(&mut self, expr: &mut ast::AwaitExpr) {
+        self.suspensions += 1;
+        expr.visit_mut_children_with(self);
     }
 
     fn visit_mut_prop(&mut self, prop: &mut ast::Prop) {
@@ -293,6 +298,14 @@ impl VisitMut for Prepare<'_> {
         } else {
             prop.visit_mut_children_with(self);
         }
+    }
+
+    fn visit_mut_object_lit(&mut self, object: &mut ast::ObjectLit) {
+        self.spreads |= object
+            .props
+            .iter()
+            .any(|entry| matches!(entry, ast::PropOrSpread::Spread(_)));
+        object.visit_mut_children_with(self);
     }
 
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
@@ -325,7 +338,27 @@ impl VisitMut for Prepare<'_> {
         }
         let async_generator =
             matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);
-        expr.visit_mut_children_with(self);
+        if let ast::Expr::Assign(ast::AssignExpr {
+            left: ast::AssignTarget::Pat(ast::AssignTargetPat::Array(pattern)),
+            right,
+            ..
+        }) = expr
+        {
+            let before = self.suspensions;
+            pattern.visit_mut_with(self);
+            let suspends = self.suspensions != before;
+            right.visit_mut_with(self);
+            if suspends && self.generator.is_some() {
+                match self.assign_elements(std::mem::take(&mut pattern.elems), right.take()) {
+                    Ok(assignment) => *expr = assignment,
+                    Err(error) => self.error = Some(error),
+                }
+            } else {
+                *right = streams::iteration_source(right.take());
+            }
+        } else {
+            expr.visit_mut_children_with(self);
+        }
         // HIR folds typeof Function.prototype to "object" and classifies
         // a rewritten async generator as a synchronous constructor source.
         let preserve = match expr {
@@ -361,7 +394,6 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
-        let case = std::mem::take(&mut self.case);
         for stmt in &*stmts {
             if let ast::Stmt::Decl(ast::Decl::Var(var)) = stmt
                 && var.kind != ast::VarDeclKind::Var
@@ -388,9 +420,7 @@ impl VisitMut for Prepare<'_> {
             self.local_types.push(ast::ModuleItem::Stmt(stmt.take()));
             false
         });
-        if !case {
-            self.declare_generators(stmts);
-        }
+        self.declare_generators(stmts);
         if !stmts
             .iter()
             .any(|stmt| matches!(stmt, ast::Stmt::Decl(ast::Decl::Using(u)) if u.decls.len() > 1))
@@ -418,12 +448,6 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
-    fn visit_mut_switch_case(&mut self, case: &mut ast::SwitchCase) {
-        case.test.visit_mut_with(self);
-        self.case = true;
-        case.cons.visit_mut_with(self);
-    }
-
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
         let mut inner = &mut *statement;
         let mut labels = Vec::new();
@@ -440,9 +464,10 @@ impl VisitMut for Prepare<'_> {
         {
             if decl.kind == ast::VarDeclKind::Let {
                 for declarator in &decl.decls {
+                    let nesting = array_nesting(declarator.init.as_deref());
                     crate::source::pattern_bindings(&declarator.name, &mut |id, _| {
                         self.analysis
-                            .record_iteration(id.span, Binding::PerIteration);
+                            .record_iteration(id.span, Binding::PerIteration { nesting });
                     });
                 }
             }
@@ -452,6 +477,16 @@ impl VisitMut for Prepare<'_> {
             *statement = ast::BlockStmt {
                 span,
                 stmts: vec![decl, statement.take()],
+                ..Default::default()
+            }
+            .into();
+        } else if let ast::Stmt::Switch(switch) = inner
+            && let functions = crate::source::take_functions(switch)
+            && !functions.is_empty()
+        {
+            *statement = ast::BlockStmt {
+                span: switch.span,
+                stmts: functions.into_iter().chain([statement.take()]).collect(),
                 ..Default::default()
             }
             .into();
@@ -476,6 +511,21 @@ impl VisitMut for Prepare<'_> {
             }
             .into();
         }
+    }
+
+    /// HIR lets a class share only the variables of a declaration.
+    fn visit_mut_catch_clause(&mut self, clause: &mut ast::CatchClause) {
+        if let Some(ast::Pat::Ident(name)) = &clause.param
+            && contains_class(&clause.body)
+        {
+            let prefix = self.analysis.names.prefix("catch");
+            let caught = ast::Ident::new_no_ctxt(format!("{prefix}reason").into(), DUMMY_SP);
+            let value = ast::Expr::from(caught.clone());
+            let shared = value.into_var_decl(ast::VarDeclKind::Let, name.clone().into());
+            clause.body.stmts.insert(0, shared.into());
+            clause.param = Some(caught.into());
+        }
+        clause.visit_mut_children_with(self);
     }
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
@@ -512,6 +562,31 @@ impl VisitMut for Prepare<'_> {
     }
 }
 
+fn contains_class(block: &ast::BlockStmt) -> bool {
+    struct Classes(bool);
+    impl Visit for Classes {
+        fn visit_class(&mut self, _: &ast::Class) {
+            self.0 = true;
+        }
+    }
+    let mut classes = Classes(false);
+    block.visit_with(&mut classes);
+    classes.0
+}
+
+fn array_nesting(value: Option<&ast::Expr>) -> usize {
+    match value {
+        Some(ast::Expr::Array(array)) => match &array.elems[..] {
+            [Some(item)] if item.spread.is_none() => 1 + array_nesting(Some(&item.expr)),
+            _ => 0,
+        },
+        Some(ast::Expr::Paren(inner)) => array_nesting(Some(&inner.expr)),
+        Some(ast::Expr::TsAs(cast)) => array_nesting(Some(&cast.expr)),
+        Some(ast::Expr::TsSatisfies(cast)) => array_nesting(Some(&cast.expr)),
+        _ => 0,
+    }
+}
+
 fn keep_expression(expr: ast::Expr, span: swc_common::Span) -> ast::Expr {
     ast::SeqExpr {
         span,
@@ -535,7 +610,13 @@ pub(crate) fn lower<'s, 'r>(
         locations.collect(&ast);
         timers::check_imports(&ast, &locations)?;
         let top_level = SyntaxContext::empty().apply_mark(top_level);
-        let analysis = crate::source::analyze(&mut ast, &mut locations, top_level, unresolved)?;
+        let analysis = crate::source::analyze(
+            &mut ast,
+            loaded.function_names,
+            &mut locations,
+            top_level,
+            unresolved,
+        )?;
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
             analysis,
@@ -552,14 +633,16 @@ pub(crate) fn lower<'s, 'r>(
         unresolved,
         error: None,
         generators: false,
+        spreads: false,
         generator: None,
-        case: false,
+        suspensions: 0,
     };
     ast.visit_mut_with(&mut prepare);
     if let Some(error) = prepare.error {
         return Err(error);
     }
     let generators = prepare.generators;
+    let spreads = prepare.spreads;
     ast.body.extend(prepare.local_types);
     if !prepare.type_names.bindings.is_empty() {
         ast.visit_mut_with(&mut prepare.type_names);
@@ -596,6 +679,9 @@ pub(crate) fn lower<'s, 'r>(
     }
     if generators {
         perry_transform::transform_generators_without_private_frames(&mut module);
+    }
+    if spreads {
+        spreads::normalize(&mut module);
     }
     let witnesses = witnesses.in_hir(&mut module, &mut locations)?;
     for (&id, text) in &module.closure_source_text {
@@ -842,6 +928,43 @@ fn classify_hir_error(message: &str) -> perry_wit_diagnostics::Code {
     }
 }
 
+/// In source order, or by name where HIR keeps no order.
+pub(crate) fn properties(
+    object: &perry_hir::types::ObjectType,
+) -> impl Iterator<Item = (&str, &perry_hir::types::PropertyInfo)> {
+    let mut names: Vec<&String> = match &object.property_order {
+        Some(order) => order.iter().collect(),
+        None => object.properties.keys().collect(),
+    };
+    if object.property_order.is_none() {
+        names.sort_unstable();
+    }
+    (names.into_iter()).filter_map(|name| Some((name.as_str(), object.properties.get(name)?)))
+}
+
+pub(crate) fn mentions(
+    ty: &perry_hir::types::Type,
+    parameters: &[perry_hir::types::TypeParam],
+) -> bool {
+    use perry_hir::types::Type;
+    let any = |items: &[Type]| items.iter().any(|item| mentions(item, parameters));
+    match ty {
+        Type::TypeVar(name) | Type::Named(name) => parameters.iter().any(|p| p.name == *name),
+        Type::Array(item) | Type::Promise(item) => mentions(item, parameters),
+        Type::Tuple(items) | Type::Union(items) => any(items),
+        Type::Generic { type_args, .. } => any(type_args),
+        Type::Object(object) => {
+            (object.properties.values()).any(|field| mentions(&field.ty, parameters))
+                || (object.index_signature.as_deref()).is_some_and(|ty| mentions(ty, parameters))
+        }
+        Type::Function(function) => {
+            (function.params.iter()).any(|(_, ty, _)| mentions(ty, parameters))
+                || mentions(&function.return_type, parameters)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn is_object_literal(name: &str) -> bool {
     name.starts_with("__AnonShape_")
 }
@@ -925,6 +1048,7 @@ pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {
 }
 
 mod objects;
+mod spreads;
 pub(crate) use objects::{literal_option, object_literal_pairs, read_file_text};
 
 /// Perry's generator pass also instruments ordinary closures. Their lexical

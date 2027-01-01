@@ -110,11 +110,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 for (param, &value) in signature.params.iter().zip(&inputs) {
                     self.bind_argument(ctx, param, value)?;
                 }
-                let instance = self.construct(
-                    ctx,
-                    class,
-                    class.direct_constructor.then_some(inputs.as_slice()),
-                )?;
+                let instance = self.construct(ctx, class)?;
                 let mut result = instance;
                 if !class.direct_constructor {
                     let explicit = class.declaration.constructor.is_some();
@@ -167,6 +163,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             Body::Native(body) => {
                 use crate::engine::NativeBody;
                 let args = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
+                if signature.await_initialization {
+                    self.await_initialization(ctx)?;
+                }
                 match body {
                     NativeBody::Export { target, wit_result } => {
                         self.export_adapter(ctx, *target, *wit_result, args)?
@@ -189,22 +188,27 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             self.bind_argument(ctx, param, value)?;
         }
         if signature.await_initialization {
-            let promise = self.intrinsic(ctx, Intrinsic::ModuleInitialize, vec![]);
-            let await_ = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-            self.emit_value(await_, ctx);
+            self.await_initialization(ctx)?;
         }
         if matches!(signature.body, Body::Initializer(_)) {
             self.initialize_function_meta(ctx);
             self.initialize_builtins(ctx)?;
             for id in self.shapes.specialization.instances.static_fields() {
                 let storage = self.local_storage(id);
-                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {
+                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction { .. })) {
                     self.binding(ctx, id, None, storage)?;
                 }
             }
         }
         self.statements(ctx, statements)?;
         self.implicit_return(ctx);
+        Ok(())
+    }
+
+    fn await_initialization(&mut self, ctx: &mut Context) -> Result<()> {
+        let promise = self.intrinsic(ctx, Intrinsic::ModuleInitialize, vec![]);
+        let await_ = AwaitOp::new(ctx, promise).to_diag(ctx)?;
+        self.emit_value(await_, ctx);
         Ok(())
     }
 
@@ -330,6 +334,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
             Step::Overwrite => self.boolean(ctx, true),
+            Step::Field(ref name) => {
+                let present = FieldPresentOp::new(ctx, object, name.clone());
+                self.emit_value(present.expect("a written field exists"), ctx)
+            }
             Step::Element(index) => present(self, ctx, index),
             Step::Add | Step::Extend(_) | Step::Hole(_) => self.boolean(ctx, false),
         };
@@ -494,14 +502,21 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.record_field(ctx, cell, "ready")?
         };
         let name = self.shapes.types.source.name_str(name);
-        self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+        let missing = self.not(ctx, ready);
+        let message = hir_compat::tdz_message(name);
+        self.raise_if(ctx, missing, ErrorKind::ReferenceError, &message);
         Ok(())
     }
 
-    pub(super) fn require_initialized(&mut self, ctx: &mut Context, ready: Value, message: &str) {
-        let missing = self.not(ctx, ready);
-        let next = self.enter_case(ctx, missing);
-        self.raise_error(ctx, ErrorKind::ReferenceError, message);
+    pub(super) fn raise_if(
+        &mut self,
+        ctx: &mut Context,
+        failed: Value,
+        kind: ErrorKind,
+        message: &str,
+    ) {
+        let next = self.enter_case(ctx, failed);
+        self.raise_error(ctx, kind, message);
         self.switch_to(next);
     }
 
@@ -832,6 +847,7 @@ impl FunctionBuilder<'_, '_> {
 /// The first step of a typed write as the algorithm Node runs takes it.
 enum Step {
     Overwrite,
+    Field(String),
     /// A write of the element at this index, which overwrites it when present.
     Element(Value),
     Add,
@@ -849,7 +865,7 @@ fn first_step(ctx: &Context, operation: Ptr<Operation>) -> Option<(Value, Step)>
     let definition = operation.deref(ctx);
     let mut operands = definition.operands();
     let object = operands.next()?;
-    let step = if Operation::is_op::<FieldSetOp>(operation, ctx) {
+    let step = if let Some(set) = Operation::get_op::<FieldSetOp>(operation, ctx) {
         let internal =
             perry_mir::typed::<RecordType>(ctx, object.get_type(ctx)).is_some_and(|record| {
                 !matches!(
@@ -860,7 +876,11 @@ fn first_step(ctx: &Context, operation: Ptr<Operation>) -> Option<(Value, Step)>
         if internal {
             return None;
         }
-        Step::Overwrite
+        if set.updates_order(ctx) {
+            Step::Field(set.field(ctx))
+        } else {
+            Step::Overwrite
+        }
     } else if Operation::is_op::<ArraySetOp>(operation, ctx) {
         Step::Element(operands.next()?)
     } else if Operation::is_op::<perry_mir::ArrayHoleOp>(operation, ctx) {

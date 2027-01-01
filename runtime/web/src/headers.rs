@@ -181,19 +181,23 @@ pub(crate) extern "C" fn web_headers_get(h: *mut u8, key: *mut u8) -> *mut u8 {
             joined.extend_from_slice(b", ");
         }
         found = true;
-        for &byte in value {
-            if byte < 0x80 {
-                joined.push(byte);
-            } else {
-                joined.extend_from_slice(&[0xC0 | (byte >> 6), 0x80 | (byte & 0x3F)]);
-            }
-        }
+        push_latin1(&mut joined, value);
     }
     if !found {
         return core::ptr::null_mut();
     }
-    // SAFETY: every non-ASCII byte was encoded as valid 2-byte UTF-8 above.
+    // SAFETY: `push_latin1` appends valid UTF-8.
     unsafe { joined.into_string() }
+}
+
+fn push_latin1(text: &mut Buffer, value: &[u8]) {
+    for &byte in value {
+        if byte < 0x80 {
+            text.push(byte);
+        } else {
+            text.extend_from_slice(&[0xC0 | (byte >> 6), 0x80 | (byte & 0x3F)]);
+        }
+    }
 }
 
 /// `headers.has(name)`.
@@ -203,6 +207,42 @@ pub(crate) extern "C" fn web_headers_has(h: *mut u8, key: *mut u8) -> u32 {
         return 0;
     };
     u32::from(headers(h).fields().any(|(name, _)| name == key))
+}
+
+/// The names in ascending order, `set-cookie` once for each of its values.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_headers_names(h: *mut u8) -> *mut u8 {
+    let mut last: &[u8] = &[];
+    let mut repeats = 0;
+    perry_rt_sys::array(core::iter::from_fn(move || {
+        if repeats > 0 {
+            repeats -= 1;
+            return Some(from_bytes(last));
+        }
+        last = fields(h)
+            .map(|(name, _)| name)
+            .filter(|name| *name > last)
+            .min()?;
+        if last == b"set-cookie" {
+            repeats = fields(h).filter(|(name, _)| *name == last).count() - 1;
+        }
+        Some(from_bytes(last))
+    }))
+}
+
+/// The values of `set-cookie`, the only header whose values are never joined.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_headers_cookies(h: *mut u8) -> *mut u8 {
+    perry_rt_sys::array(
+        fields(h)
+            .filter(|(name, _)| *name == b"set-cookie")
+            .map(|(_, value)| {
+                let mut text = Buffer::new();
+                push_latin1(&mut text, value);
+                // SAFETY: `push_latin1` appends valid UTF-8.
+                unsafe { text.into_string() }
+            }),
+    )
 }
 
 /// `headers.delete(name)`.

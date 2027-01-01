@@ -128,6 +128,7 @@ console.log("a.b", searchInputs.map((s) => `${s.search(/a.b/)}${/a.b/.test(s)}`)
 
 console.log("from-char-code", String.fromCharCode(-1).charCodeAt(0),
   String.fromCharCode(0xd83d, 0xde00, 65), String.fromCharCode(...[66, 0x10043]));
+console.log("né😀".isWellFormed(), "né😀".toWellFormed());
 const highUnit = String.fromCharCode(0xd83d);
 const lowUnit = String.fromCharCode(0xde00);
 const dynamicUnits: any = [highUnit, lowUnit];
@@ -174,6 +175,8 @@ console.log(clonedPattern.source, clonedPattern.flags, clonedPattern === globalP
     clonedPattern.test("Aa"), clonedPattern.lastIndex, globalPattern.lastIndex);
 console.log(clonedPattern.exec("Aa") === null, clonedPattern.lastIndex);
 console.log(RegExp(globalPattern) === globalPattern, new RegExp(globalPattern) === globalPattern);
+const optionalPatterns: (string | undefined)[] = ["b+", undefined];
+console.log(optionalPatterns.map((pattern) => new RegExp(pattern!).source).join());
 
 // A program whose errors become dynamic only through an `any` binding, a spread or `stack` reads
 // them through their dynamic views.

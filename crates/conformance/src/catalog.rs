@@ -1,38 +1,6 @@
 //! Static conformance catalog verified against executable contract definitions.
 use std::fmt::Write;
 
-/// Contracts the compiler must pass, one id per line. The list only grows: a listed contract
-/// that fails is a regression, and an unlisted contract that passes fails the campaign until it
-/// is added. Unlisted failures are `pending`.
-pub(crate) const PASSING: &str = include_str!("../passing.txt");
-
-pub(crate) fn passing(id: &str) -> bool {
-    PASSING.lines().any(|line| line.trim() == id)
-}
-
-/// Contracts outside the accepted domain, each with the deviation it records: not run, and
-/// neither passing nor pending.
-const DEFERRED: &str = include_str!("../deferred.txt");
-
-/// `(id, reason)` of each deferred contract.
-pub(crate) fn deferrals() -> impl Iterator<Item = (&'static str, &'static str)> {
-    DEFERRED
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| match line.split_once('#') {
-            Some((id, reason)) => (id.trim(), reason.trim()),
-            None => (line, ""),
-        })
-}
-
-/// The deviation a deferred contract records.
-pub(crate) fn deferred(id: &str) -> Option<&'static str> {
-    deferrals()
-        .find(|(deferred, _)| *deferred == id)
-        .map(|(_, reason)| reason)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(conformance_doc_bin), derive(serde::Serialize))]
 #[cfg_attr(not(conformance_doc_bin), serde(rename_all = "snake_case"))]
@@ -347,6 +315,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         &["standard-source"],
     ),
     cli(
+        "ecma.command.item-accessors",
+        "Accessors on the items of arrays that built-in functions, rest parameters, clones and patterns create",
+    ),
+    cli(
         "ecma.command.accumulator",
         "Integer products beyond 64 bits beside an unrelated bitwise operation",
     ),
@@ -366,8 +338,16 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "CLI closed record layouts and nested objects",
     ),
     cli(
+        "ecma.command.functions",
+        "Optional function parameters and fields, results that callbacks decide and promises of functions",
+    ),
+    cli(
         "ecma.command.prototypes",
         "Symbol identity, own properties, frozen built-ins and their constructor statics, Reflect, integrity levels, error accessors, function names, classes defined in functions, private fields through subclasses, subclasses of Array and Error in blocks and dynamic values through generators, closures and parsed arrays",
+    ),
+    cli(
+        "ecma.command.protocols",
+        "Iterators, thenables and string conversions that a program installs on built-in objects and class instances",
     ),
     cli(
         "ecma.command.dispose",
@@ -552,9 +532,9 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     reject(
         "ecma.module.unawaited_initialization",
-        "Explicit compiler rejection of module initialization that entry points cannot await",
+        "Explicit compiler rejection of module initialization that a synchronous export cannot await",
         "https://tc39.es/ecma262/#sec-moduleevaluation",
-        "Synchronous top-level statements of a module with exported functions that start asynchronous work without awaiting it",
+        "Synchronous top-level statements that start asynchronous work without awaiting it, in a module with a synchronous export",
         &["unawaited-async-call"],
     ),
     equiv(
@@ -623,7 +603,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "TypeError with a string message and cause; repeated awaits, all/allSettled/race, rethrow and finally; hidden built-in fields; Unicode messages of 0..32 scalar values",
         &["empty-message", "nul-and-unicode"],
     ),
-    catalog_entry(
+    equiv(
         "ecma.array.inferred_storage",
         "Fresh empty arrays infer uniform or finite mixed elements from visible writes",
         "https://www.typescriptlang.org/docs/handbook/type-inference.html",
@@ -654,12 +634,8 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "record-writes",
             "nested-array-writes",
         ],
-        &[
-            ExpectedOutcome::EquivalentExecution,
-            ExpectedOutcome::CompilerRejection,
-        ],
     ),
-    catalog_entry(
+    equiv(
         "ecma.object.inferred_storage",
         "Dynamic objects preserve aliasing across dictionary views",
         "https://tc39.es/ecma262/#sec-object-type",
@@ -681,10 +657,6 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "boolean-writes",
             "record-writes",
             "nested-array-writes",
-        ],
-        &[
-            ExpectedOutcome::EquivalentExecution,
-            ExpectedOutcome::CompilerRejection,
         ],
     ),
     equiv(
@@ -728,7 +700,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     equiv(
         "ecma.aggregate.specialization",
-        "Orthogonal aggregate layout specialization across recursive shapes, exact 64-bit parseInt, origin scaling, and WIT boundaries",
+        "Orthogonal aggregate layout specialization across recursive shapes, parseInt beyond 2^53, origin scaling, and WIT boundaries",
         ECMA262,
         "Product of flat/nested/self-recursive/mutually-recursive/array-bearing records, multi-field/list/option WIT exports, float/NaN/-0.0/int-arith/wide-parseInt value sources, branch joins, shared helpers, array concat/spread, and >32-origin summarization",
         &[
@@ -773,15 +745,7 @@ pub(crate) fn namespace(id: &str) -> Option<usize> {
 /// The handbook's catalog page: a summary line and one table per namespace.
 pub(crate) fn render_markdown(all: &[CatalogEntry]) -> Result<String, String> {
     let mut tables: [String; NAMESPACES.len()] = Default::default();
-    let (mut passing_count, mut deferred_count, mut pending_count) = (0, 0, 0);
     for entry in all {
-        if passing(entry.id) {
-            passing_count += 1;
-        } else if deferred(entry.id).is_some() {
-            deferred_count += 1;
-        } else {
-            pending_count += 1;
-        }
         let table = namespace(entry.id)
             .map(|index| &mut tables[index])
             .ok_or_else(|| format!("unknown contract namespace in {}", entry.id))?;
@@ -807,7 +771,7 @@ pub(crate) fn render_markdown(all: &[CatalogEntry]) -> Result<String, String> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "The registry holds **{}** capability contracts: **{passing_count}** passing, **{deferred_count}** deferred, **{pending_count}** pending.\n",
+        "The registry holds **{}** capability contracts.\n",
         all.len(),
     );
     for ((_, heading), rows) in NAMESPACES.iter().zip(&tables) {

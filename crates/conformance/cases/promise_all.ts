@@ -127,3 +127,26 @@ try {
 } catch (error) {
   console.log("invalid input", before, error instanceof TypeError);
 }
+
+{
+  const jobs: Promise<number>[] = [Promise.resolve(7)];
+  const absent: Promise<number> = jobs[3]!;
+  console.log("absent promise", await jobs[0], await absent, absent === undefined);
+}
+
+async function sum(value: number): Promise<number> {
+  let total = 0;
+  for (const item of [value]) total += await item;
+  return total;
+}
+console.log("awaited item", await sum(2));
+
+{
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const failing: PromiseWithResolvers<number> = Promise.withResolvers();
+  const first = promise.then((value) => value + "!");
+  resolve("first");
+  reject(new Error("late"));
+  failing.reject(new RangeError("failed"));
+  console.log("resolvers", await first, await failing.promise.catch((error) => error instanceof RangeError));
+}

@@ -129,19 +129,6 @@ pub(crate) fn link_helpers_with(
         .iter()
         .any(|(_, (_, name))| name.starts_with("perry_gc_") || name.starts_with("perry_roots_"));
 
-    // Std reexports the complete bytes library. Reuse its code and static
-    // data when a program already needs dynamic values.
-    let uses_std = helper_imports
-        .iter()
-        .any(|(_, (id, _))| *id == LibraryId::Std);
-    let library = |id| match id {
-        LibraryId::Bytes if uses_std => LibraryId::Std,
-        _ => id,
-    };
-    for (_, (id, _)) in &mut helper_imports {
-        *id = library(*id);
-    }
-
     struct PreparedLibrary<'a> {
         id: LibraryId,
         lib: Library<'static>,
@@ -153,9 +140,22 @@ pub(crate) fn link_helpers_with(
         helper_calls: Vec<(u32, (LibraryId, &'static str))>,
     }
 
-    // Resolve the core runtime after its clients. Only a reachable weak entry
-    // allocation needs the ephemeron tracer.
-    let schedule = |callee: (LibraryId, _)| (callee.0 == LibraryId::Runtime, callee);
+    // Std reexports the complete bytes library. Reuse its code and static
+    // data when a program already needs dynamic values.
+    let library = |id, uses_std| match id {
+        LibraryId::Bytes if uses_std => LibraryId::Std,
+        _ => id,
+    };
+    // Resolve the bytes library and then the core runtime after their clients.
+    // Only a reachable weak entry allocation needs the ephemeron tracer.
+    let schedule = |callee: (LibraryId, _)| {
+        let rank = match callee.0 {
+            LibraryId::Runtime => 2,
+            LibraryId::Bytes => 1,
+            _ => 0,
+        };
+        (rank, callee)
+    };
     let mut pending = helper_imports
         .iter()
         .map(|&(_, callee)| schedule(callee))
@@ -165,6 +165,7 @@ pub(crate) fn link_helpers_with(
     }
     let mut selected = BTreeMap::new();
     while let Some((_, (id, entry))) = pending.pop_first() {
+        let id = library(id, selected.contains_key(&LibraryId::Std));
         let prep = match selected.entry(id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(slot) => {
@@ -210,7 +211,7 @@ pub(crate) fn link_helpers_with(
             }
             if module == HELPER_MODULE {
                 let name = error_view_entry(name).unwrap_or(name);
-                let callee = (library(LibraryId::for_entry(name)?), name);
+                let callee = (LibraryId::for_entry(name)?, name);
                 pending.insert(schedule(callee));
                 prep.helper_calls.push((orig, callee));
                 continue;
@@ -380,11 +381,12 @@ pub(crate) fn link_helpers_with(
             entry_index.insert((prep.id, *entry), new_idx);
         }
     }
-    let resolve_entry = |callee: (LibraryId, &str)| {
+    let uses_std = libraries.iter().any(|l| l.prep.id == LibraryId::Std);
+    let resolve_entry = |(id, name): (LibraryId, &str)| {
         entry_index
-            .get(&callee)
+            .get(&(library(id, uses_std), name))
             .copied()
-            .ok_or_else(|| internal!("missing assigned index for helper entry {}", callee.1))
+            .ok_or_else(|| internal!("missing assigned index for helper entry {name}"))
     };
     for (old, callee) in helper_imports {
         old_to_new_func_index.insert(old, resolve_entry(callee)?);

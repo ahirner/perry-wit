@@ -499,20 +499,22 @@ pub(crate) fn direct_constructor(class: &Class) -> bool {
     if ctor.params.len() != class.fields.len() || ctor.body.len() != class.fields.len() {
         return false;
     }
-    ctor.body
-        .iter()
-        .zip(&ctor.params)
+    (ctor.params.iter())
         .zip(&class.fields)
-        .all(|((stmt, param), field)| {
+        .enumerate()
+        .all(|(index, (param, field))| {
             field.init.is_none()
                 && param.default.is_none()
                 && !param.is_rest
-                && assigned_parameter(class, stmt, field) == Some(param.id)
+                && matches!(assigned_value(class, index), Some(Expr::LocalGet(id)) if *id == param.id)
         })
 }
 
-fn assigned_parameter(class: &Class, stmt: &Stmt, field: &ClassField) -> Option<LocalId> {
-    let Stmt::Expr(expr) = stmt else { return None };
+pub(crate) fn assigned_value(class: &Class, index: usize) -> Option<&Expr> {
+    let field = class.fields.get(index)?;
+    let Stmt::Expr(expr) = class.constructor.as_ref()?.body.get(index)? else {
+        return None;
+    };
     if matches!(expr, Expr::PutValueSet { receiver, .. } if !matches!(receiver.as_ref(), Expr::This))
     {
         return None;
@@ -520,7 +522,7 @@ fn assigned_parameter(class: &Class, stmt: &Stmt, field: &ClassField) -> Option<
     let Reference {
         object,
         key: MemberKey::Named(name, _),
-        access: Access::Assign(Expr::LocalGet(id)),
+        access: Access::Assign(value),
     } = Reference::of(expr)?
     else {
         return None;
@@ -531,5 +533,5 @@ fn assigned_parameter(class: &Class, stmt: &Stmt, field: &ClassField) -> Option<
         } if field.is_private && *class_id == class.id => matches!(object.as_ref(), Expr::This),
         expr => matches!(expr, Expr::This),
     };
-    (is_this && name == field.name).then_some(*id)
+    (is_this && name == field.name).then_some(value)
 }

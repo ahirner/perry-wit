@@ -1,66 +1,5 @@
-declare function abort_signal(controller: AbortController): AbortSignal;
-declare function abort_abort(signal: AbortSignal): void;
-declare function abort_aborted(signal: AbortSignal): boolean;
-declare function decoder_fatal(decoder: TextDecoder): boolean;
-declare function decoder_ignore_bom(decoder: TextDecoder): boolean;
-declare function exception_view(error: unknown): any;
-declare function exception_cause(error: unknown): any;
-declare function exception_message(error: unknown): string;
-declare function exception_name(error: unknown): string;
-declare function exception_stack(error: unknown): any;
-declare function fetch(url: string, method: string, headers: Headers, body: Uint8Array | undefined, text: boolean): Promise<Response>;
-declare function headers_new(): Headers;
-declare function headers_copy(headers: Headers): Headers;
-declare function headers_append(headers: Headers, name: string, value: string): void;
-declare function headers_delete(headers: Headers, name: string): void;
-declare function headers_get(headers: Headers, name: string): string | null;
-declare function headers_has(headers: Headers, name: string): boolean;
-declare function headers_set(headers: Headers, name: string, value: string): void;
-declare function params_get(params: URLSearchParams, name: string): string | null;
-declare function params_get_all(params: URLSearchParams, name: string): string[];
-declare function read_done(result: ReadableStreamReadResult): boolean;
-declare function read_value(result: ReadableStreamReadResult): Uint8Array | undefined;
-declare function readable_cancel(stream: ReadableStream): Promise<void>;
-declare function readable_get_byob_reader(stream: ReadableStream): ReadableStreamBYOBReader;
-declare function readable_get_reader(stream: ReadableStream): ReadableStreamDefaultReader;
-declare function readable_locked(stream: ReadableStream): boolean;
-declare function reader_cancel(reader: ReadableStreamDefaultReader | ReadableStreamBYOBReader): Promise<void>;
-declare function reader_read(reader: ReadableStreamDefaultReader): Promise<ReadableStreamReadResult>;
-declare function reader_read_byob(reader: ReadableStreamBYOBReader, view: Uint8Array, minimum: number): Promise<ReadableStreamReadResult>;
-declare function reader_release_lock(reader: ReadableStreamDefaultReader | ReadableStreamBYOBReader): void;
-declare function request_body(request: Request): ReadableStream | null;
-declare function request_body_used(request: Request): boolean;
-declare function request_bytes(request: Request): Promise<Uint8Array>;
-declare function request_headers(request: Request): Headers;
-declare function request_json(request: Request): Promise<any>;
-declare function request_method(request: Request): string;
-declare function request_text(request: Request): Promise<string>;
-declare function request_url(request: Request): string;
-declare function response_body(response: Response): ReadableStream | null;
-declare function response_body_used(response: Response): boolean;
-declare function response_bytes(response: Response): Promise<Uint8Array>;
-declare function response_headers(response: Response): Headers;
-declare function response_json(response: Response): Promise<any>;
-declare function response_ok(response: Response): boolean;
-declare function response_status(response: Response): number;
-declare function response_status_text(response: Response): string;
-declare function response_text(response: Response): Promise<string>;
-declare function stats_is_directory(stats: Stats): boolean;
-declare function stats_is_file(stats: Stats): boolean;
-declare function stats_size(stats: Stats): number;
-declare function suppressed_error(error: unknown): any;
-declare function suppressed_prior(error: unknown): any;
-declare function text_decode(decoder: TextDecoder, bytes: Uint8Array, stream: boolean): string;
-declare function text_encode(text: string): Uint8Array;
-declare function url_append(params: URLSearchParams, name: string, value: string): void;
-declare function url_new(input: string, base: string | undefined): URL;
-declare function url_get(url: URL, part: number): string;
-declare function url_search_params(url: URL): URLSearchParams;
-declare function writable_get_writer(stream: WritableStream): WritableStreamDefaultWriter;
-declare function writable_locked(stream: WritableStream): boolean;
-declare function writer_close(writer: WritableStreamDefaultWriter): Promise<void>;
-declare function writer_release_lock(writer: WritableStreamDefaultWriter): void;
-declare function writer_write(writer: WritableStreamDefaultWriter, bytes: Uint8Array): Promise<void>;
+declare function textFields(source: unknown): boolean;
+declare function appendTextFields(headers: Headers, source: unknown): void;
 
 export function statsSize(this: unknown) { return stats_size(this); }
 export function statsIsFile(this: unknown) { return stats_is_file(this); }
@@ -78,22 +17,66 @@ export function urlNew<I, B>(input: I, base: B): URL {
 }
 export function urlCall(): never { throw new TypeError("Class constructor URL cannot be invoked without 'new'"); }
 export function fetchRequest<I, O>(input: I, init: O) {
-  const url = `${input}`;
-  const method = textOr(init?.method, "GET");
-  const source = init?.headers;
-  let headers: Headers;
-  if (source instanceof Headers) {
-    headers = headers_copy(source);
-  } else {
-    headers = headers_new();
-    if (source != null) {
-      for (const [key, value] of entries(source)) headers_append(headers, key, text(value, []));
-    }
-  }
   const body = init?.body;
-  if (body == null) return fetch(url, method, headers, undefined, false);
-  if (isUint8Array(body)) return fetch(url, method, headers, body, false);
-  return fetch(url, method, headers, text_encode(text(body, [])), true);
+  return fetch(`${input}`, textOr(init?.method, "GET"), headersOf(init?.headers), bodyBytes(body), isTextBody(body));
+}
+
+function headersOf<S>(source: S): Headers {
+  if (source instanceof Headers) return headers_copy(source);
+  const headers = headers_new();
+  if (source == null) return headers;
+  if (textFields(source)) {
+    appendTextFields(headers, source);
+    return headers;
+  }
+  if (Array.isArray(source) || json_has_brand(source, "Map")) {
+    for (const pair of source) {
+      if (pair.length !== 2) throw new TypeError("Each header must be a name and a value");
+      headers_append(headers, text(pair[0], []), text(pair[1], []));
+    }
+    return headers;
+  }
+  for (const [key, value] of entries(source)) headers_append(headers, key, text(value, []));
+  return headers;
+}
+function isTextBody<B>(body: B): boolean {
+  if (typeof body === "string") return true;
+  if (body == null || isUint8Array(body)) return false;
+  return !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body);
+}
+function bodyBytes<B>(body: B): Uint8Array | undefined {
+  if (typeof body === "string") return text_encode(body);
+  if (body == null) return undefined;
+  if (isUint8Array(body)) return body;
+  if (json_has_brand(body, "ReadableStream")) throw new TypeError("A request body cannot be a stream");
+  if (body instanceof URLSearchParams) throw new TypeError("URLSearchParams bodies are not supported");
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  return text_encode(text(body, []));
+}
+
+function statusTextOf<T>(value: T): string | undefined {
+  return value === undefined ? "" : fetch_status_text(text(value, []));
+}
+
+export function headersNew<S>(source: S): Headers { return headersOf(source); }
+export function requestNew<I, O>(input: I, init: O): Request {
+  const body = init?.body;
+  return request_new(`${input}`, textOr(init?.method, "GET"), bodyBytes(body), isTextBody(body), headersOf(init?.headers));
+}
+export function responseNew<B, I>(body: B, init: I): Response {
+  const headers = headersOf(init?.headers);
+  const status = numberOr(init?.status, 200);
+  const statusText = statusTextOf(init?.statusText);
+  if (json_has_brand(body, "ReadableStream")) return response_new_stream(body, status, statusText, headers);
+  return response_new(bodyBytes(body), isTextBody(body), status, statusText, headers);
+}
+export function responseStatic<D, I>(data: D, init: I): Response {
+  const json = JSON.stringify(data);
+  if (json === undefined) throw new TypeError("Value is not JSON serializable");
+  const headers = headersOf(init?.headers);
+  if (!headers_has(headers, "content-type")) headers_append(headers, "content-type", "application/json");
+  return response_new(text_encode(json), false, numberOr(init?.status, 200), statusTextOf(init?.statusText), headers);
 }
 
 export function encodeUriComponent<V>(value: V): string { return encodeURIComponent(text(value, [])); }
@@ -109,6 +92,7 @@ export function decodeBase64<V>(value: V): string {
 export function urlHref(this: unknown) { return url_get(this, 0); }
 export function urlProtocol(this: unknown) { return url_get(this, 1); }
 export function urlPathname(this: unknown) { return url_get(this, 2); }
+export function urlSetPathname<V>(this: unknown, value: V): void { url_set_pathname(this, text(value, [])); }
 export function urlUsername(this: unknown) { return url_get(this, 3); }
 export function urlPassword(this: unknown) { return url_get(this, 4); }
 export function urlHash(this: unknown) { return url_get(this, 5); }
@@ -155,6 +139,32 @@ export function headersAppend(this: unknown, name: string, value: string) { head
 export function headersSet(this: unknown, name: string, value: string) { headers_set(this, textOr(name, "undefined"), textOr(value, "undefined")); }
 export function headersDelete(this: unknown, name: string) { headers_delete(this, textOr(name, "undefined")); }
 export function headersGet(this: unknown, name: string) { return headers_get(this, textOr(name, "undefined")); }
+function headerRow(headers: Headers, index: number): [string, string] | undefined {
+  const names = headers_names(headers);
+  if (index >= names.length) return undefined;
+  const name = names[index];
+  if (name === "set-cookie") return [name, headers_cookies(headers)[index - names.indexOf(name)]];
+  return [name, headers_get(headers, name) ?? ""];
+}
+function headerRows(source: unknown, column?: number) {
+  const headers: Headers = source;
+  return headerSteps(headers, column);
+}
+function* headerSteps(headers: Headers, column?: number) {
+  for (let index = 0; ; index++) {
+    const row = headerRow(headers, index);
+    if (row === undefined) return;
+    yield column === undefined ? row : row[column];
+  }
+}
+export function headersEntries(this: unknown) { return headerRows(this); }
+export function headersKeys(this: unknown) { return headerRows(this, 0); }
+export function headersValues(this: unknown) { return headerRows(this, 1); }
+export function headersForEach<F, S>(this: unknown, callback: F, self: S): void {
+  const visit = callable(callback);
+  for (const [name, value] of headerRows(this)) Reflect.apply(visit, self, [value, name, this]);
+}
+export function headersGetSetCookie(this: unknown) { return headers_cookies(this); }
 export function headersHas(this: unknown, name: string) { return headers_has(this, textOr(name, "undefined")); }
 
 export function responseStatus(this: unknown) { return response_status(this); }
@@ -164,6 +174,7 @@ export function responseHeaders(this: unknown) { return response_headers(this); 
 export function responseBody(this: unknown) { return response_body(this); }
 export function responseBodyUsed(this: unknown) { return response_body_used(this); }
 export function responseBytes(this: unknown) { return response_bytes(this); }
+export async function responseArrayBuffer(this: unknown) { return bytes_buffer(await response_bytes(this)); }
 export function responseText(this: unknown) { return response_text(this); }
 export function responseJson(this: unknown) { return response_json(this); }
 
@@ -173,6 +184,7 @@ export function requestHeaders(this: unknown) { return request_headers(this); }
 export function requestBody(this: unknown) { return request_body(this); }
 export function requestBodyUsed(this: unknown) { return request_body_used(this); }
 export function requestBytes(this: unknown) { return request_bytes(this); }
+export async function requestArrayBuffer(this: unknown) { return bytes_buffer(await request_bytes(this)); }
 export function requestText(this: unknown) { return request_text(this); }
 export function requestJson(this: unknown) { return request_json(this); }
 
@@ -182,6 +194,7 @@ export function writerWrite<T>(this: unknown, chunk: T) { return writer_write(th
 export function writerClose(this: unknown) { return writer_close(this); }
 export function writerReleaseLock(this: unknown) { writer_release_lock(this); }
 
+export function readableNew() { return readable_idle(); }
 export function readableLocked(this: unknown) { return readable_locked(this); }
 export function readableGetReader<O>(this: unknown, options: O) {
   return options === undefined || options === null

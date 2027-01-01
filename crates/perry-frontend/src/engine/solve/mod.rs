@@ -6,23 +6,28 @@ mod callbacks;
 mod calls;
 mod classes;
 mod compare;
+mod declared;
+mod effects;
 mod escape;
 mod eval;
 mod exception;
 mod layouts;
+mod locations;
+mod names;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
 mod exports;
 mod expr;
 mod facts;
+mod heap;
 mod instances;
 mod ir;
 mod member_writes;
 mod members;
 mod methods;
-mod origins;
 mod promises;
 mod protocol;
+mod record;
 mod runtime;
 mod sites;
 mod subscriptions;
@@ -30,46 +35,48 @@ mod unify;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    ArgumentsUse, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    ArgumentsUse, BuiltinKey, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
 };
 use super::builtins;
 use super::types::{
-    BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    TemplateId, Ty, TyKind, TypeContext, TypeTable, field_storage,
+    Access, BoxedId, Callee, CaptureOwner, ClassId, ClassInstId, Collection, DispatcherId,
+    FuncIdentity, Idx, IdxVec, InstanceId, Item, Layout, LocId, LocalIdx, LocationSpan, ObjectProp,
+    Pool, Read, Rebinding, TemplateId, Ty, TyKind, TypeContext, TypeTable, element, parameters,
+    placed,
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards, IndexBound},
+    narrowing::Guards,
     shapes::{self, Declarations},
 };
-use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
-use super::types::arrays::{Alignment, Placement};
-use events::{DynamicSource, Fact, Flag, Point};
+use effects::{Effects, When, Write};
+use events::{DynamicSource, Fact, Flag};
 use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
-use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-use property::{Change, Property};
+pub(super) use property::Property;
+use property::{Change, Probe, Reach};
 pub(crate) use protocol::{IteratorTargets, Runtime};
+use record::Inputs;
 pub(crate) use runtime::GeneratedCalls;
 use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;
 pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
+use subscriptions::Worklist;
 mod property;
-use property::Write;
 use writes::Writes;
 
 const INSTANCE_BUDGET: u16 = 256;
+const SEPARATE_INSTANCES: u16 = INSTANCE_BUDGET / 2;
 
 type InstanceKey = (
     TemplateId,
@@ -77,18 +84,9 @@ type InstanceKey = (
     CaptureOwner,
     ArgumentKey,
     ArgumentKey,
-    Option<Ty>,
     Ty,
     Invocation,
 );
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct ResultContract<'h> {
-    byte_offset: u32,
-    inst: InstanceId,
-    expected: Ty,
-    param_name: &'h str,
-}
 
 /// What a reader observes of a property, from least to most.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,37 +127,12 @@ impl TemplateUse {
 }
 
 #[derive(Clone, Copy)]
-struct TypeScope {
-    declaration: GenericOwner,
-    arguments: Ty,
-}
-
-impl ModuleIndex<'_> {
-    fn substitute(&self, types: &mut TypeTable, ty: Ty, scopes: &[TypeScope]) -> Ty {
-        if scopes.is_empty() {
-            return ty;
-        }
-        types.substitute_with(ty, |types, name| {
-            scopes.iter().find_map(|scope| {
-                let &ordinal = self.type_slots.get(&(scope.declaration, name))?;
-                Some(
-                    types
-                        .tuple_slice(scope.arguments)
-                        .get(ordinal)
-                        .copied()
-                        .unwrap_or(Ty::OPEN),
-                )
-            })
-        })
-    }
+enum Export<'a> {
+    Source(&'a str),
+    Wit,
 }
 
 #[derive(Clone, Copy)]
-enum Export<'a> {
-    Source(&'a str),
-    Wit(Option<Ty>),
-}
-
 struct InstanceReq<'a> {
     witness: Option<Export<'a>>,
     template: TemplateId,
@@ -216,7 +189,6 @@ struct EvalState {
     receiver: Option<Receiver>,
     returned: Ty,
     has_return_value: bool,
-    contract_result: Option<Ty>,
     local_changed: bool,
     deferred: bool,
     current_span: Option<swc_common::Span>,
@@ -229,7 +201,6 @@ impl EvalState {
             receiver,
             returned: Ty::BOTTOM,
             has_return_value: false,
-            contract_result: None,
             local_changed: false,
             deferred: false,
             current_span: None,
@@ -245,18 +216,13 @@ pub(crate) fn solve<'h, 'r: 'h>(
         hir_compat::ResourceClasses<ClassId>,
     ),
     index: &ModuleIndex<'h>,
-    decls: &Declarations,
+    decls: &Declarations<'h>,
     types: &mut TypeTable,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
     let mut solver = Solver::new(ctx, hir, index, decls, types);
     let (init_inst, exports) = solver.infer(witnesses, resources)?;
     Ok((solver.finish(init_inst), exports))
 }
-
-mod scheduling;
-use events::Reader;
-
-use scheduling::Worklist;
 
 struct Solver<'h, 'a> {
     exception_displays: ExceptionDisplays,
@@ -266,13 +232,12 @@ struct Solver<'h, 'a> {
     hir: &'h SourceModule<'h>,
     index: &'a ModuleIndex<'h>,
 
-    decls: &'a Declarations<'a>,
+    decls: &'a Declarations<'h>,
     types: &'a mut TypeTable,
     iterator_key: Property,
     facts: Facts,
     worklist: Worklist,
     instances: IdxVec<InstanceId, Instance>,
-    list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
     dispatch_arms: DispatchArms,
@@ -284,11 +249,14 @@ struct Solver<'h, 'a> {
     pending_class_methods: Vec<(TemplateId, ClassId, ClassHome)>,
     string_iterator_home: Option<MemberRead>,
     dynamic_types: BitSet,
+    dynamic_needs: property::Needs,
+    private_rows: BitSet,
     dynamic_pending: Vec<Ty>,
-    dynamic_visited: Vec<LocId>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
-    observations: origins::Observations,
+    operands: expr::Operands,
+    heap: heap::Heap<'h>,
+    effects: Effects,
     guards: Guards<'h>,
     writes: Writes,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
@@ -297,17 +265,14 @@ struct Solver<'h, 'a> {
 
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
-    type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
-    result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
-    /// Promise fulfillment cells shared through aliases have corresponding rejection storage.
-    promise_rejections: HashMap<LocId, LocId>,
-    /// Types of fresh callback results before writable fields widen their literals.
-    callback_results: HashMap<InstanceId, Ty>,
-    last_func_id: perry_hir::types::FuncId,
+    type_bindings: IdxVec<InstanceId, declared::Arguments<'h>>,
+    names: names::NamedTypes<'h>,
+    present_receivers: BitSet,
+    function_ids: super::function_ids::FunctionIds,
     generated_calls: GeneratedCalls,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
-    raised: Value,
+    raised: Ty,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -356,7 +321,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ctx: &'a Context,
         hir: &'h SourceModule<'h>,
         index: &'a ModuleIndex<'h>,
-        decls: &'a Declarations<'a>,
+        decls: &'a Declarations<'h>,
         types: &'a mut TypeTable,
     ) -> Self {
         let mut facts = Facts::new();
@@ -397,7 +362,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             instances: IdxVec::default(),
-            list_exports: HashMap::default(),
             instance_index: HashMap::with_capacity_and_hasher(64, Default::default()),
             template_counts: index.views.filled(0),
             dispatch_arms: DispatchArms::default(),
@@ -409,13 +373,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             pending_class_methods: Vec::new(),
             string_iterator_home: None,
             dynamic_types: BitSet::default(),
+            dynamic_needs: property::Needs::default(),
+            private_rows: BitSet::default(),
             dynamic_pending: Vec::new(),
-            dynamic_visited: Vec::new(),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             guards: Default::default(),
             writes: Writes::default(),
-            observations: Default::default(),
+            operands: Default::default(),
+            heap: Default::default(),
+            effects: Effects::default(),
             inst_sites: IdxVec::default(),
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
@@ -423,13 +390,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
-            result_contracts: Default::default(),
-            promise_rejections: Default::default(),
-            callback_results: HashMap::default(),
-            last_func_id: index.max_func_id,
+            names: Default::default(),
+            present_receivers: BitSet::default(),
+            function_ids: super::function_ids::FunctionIds::after(index.max_func_id),
             generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
-            raised: Value::pending(Ty::BOTTOM),
+            raised: Ty::BOTTOM,
         }
     }
 
@@ -438,9 +404,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         witnesses: Vec<hir_compat::SourceWitness<'r>>,
         resources: hir_compat::ResourceClasses<ClassId>,
     ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
-        let (init_inst, exports) = self.seed_roots(witnesses, resources)?;
+        let (init_inst, mut exports) = self.seed_roots(witnesses, resources)?;
         self.run_worklist()?;
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         if !self.instances.iter_enumerated().any(|(id, inst)| {
             live.contains(id.index())
                 && matches!(
@@ -455,7 +421,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && !view.is_generator
                     && view.type_params.is_empty()
                     && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
-                    && view.result != Ty::OPEN
+                    && !matches!(view.result, HirType::Any | HirType::Unknown)
                 {
                     let args = self.declared_arguments(tid)?;
                     let receiver = view.takes_receiver();
@@ -466,74 +432,74 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.run_worklist()?;
         }
-        while self.settle_empty_storage() {
+        while self.settle_empty_storage() || self.choose_formats() {
             self.run_worklist()?;
         }
         self.verify_fixed_point()?;
-        self.verify_contracts()?;
-        Ok((init_inst, self.boundary_adapters(exports)))
+        self.bind_results(&mut exports);
+        Ok((init_inst, exports))
     }
 
-    fn storage_site(
-        &mut self,
-        inst: InstanceId,
-        expr: &Expr,
-        kind: CellKind,
-    ) -> Result<(&mut SiteEntry, LocId, Ty)> {
-        let index = self
-            .index
-            .expressions
-            .index(expr)
-            .ok_or_else(|| Diagnostic::internal("missing storage site for expression"))?;
-        let entry = self.inst_sites[inst].entry(index, SiteEntry::default);
-        let loc = match entry.resolution {
-            Some(SiteResolution::Cell(loc) | SiteResolution::Promise { value_loc: loc, .. }) => loc,
-            Some(SiteResolution::TypedArray(ty))
-                if let Some(loc) = self.types.array_storage_loc(ty) =>
-            {
-                loc
+    pub(super) fn held(&self, loc: LocId) -> Ty {
+        self.types.canonical(self.facts[loc])
+    }
+
+    pub(super) fn read_slot(&mut self, reader: impl Into<Option<InstanceId>>, loc: LocId) -> Ty {
+        self.facts.read_storage(reader, loc);
+        self.held(loc)
+    }
+
+    pub(super) fn write_loc(&mut self, loc: LocId, value: Ty) -> bool {
+        let value = self.realize(self.held(loc), value);
+        let changed = self.facts.write(self.types, loc, value);
+        self.share_slot(self.held(loc));
+        changed
+    }
+
+    fn box_outgrown(&mut self) {
+        while let Some(ty) = self.types.take_outgrown() {
+            self.make_dynamic(ty);
+        }
+    }
+
+    pub(super) fn sync(&mut self) {
+        let mut accesses = self.types.take_accesses();
+        while !accesses.is_empty() {
+            self.facts.sync(&accesses);
+            for access in accesses {
+                if let Access::Changed(ty) = access {
+                    self.forward_payload(ty);
+                    self.box_slots(ty);
+                    let viewed = self.dynamic_types.remove(ty.index());
+                    if self.follow_object(ty) {
+                        self.make_dynamic(ty);
+                    } else if viewed {
+                        self.view_dynamic(ty);
+                    }
+                }
             }
-            _ => self.facts.alloc(Ty::BOTTOM),
-        };
-        Ok((entry, loc, self.types.cell(loc, kind)))
-    }
-
-    fn alloc_expr_cell(&mut self, inst: InstanceId, expr: &Expr, kind: CellKind) -> Result<Ty> {
-        if kind.is_array() && self.array_reconfigured(inst, expr) {
-            return Ok(self.array_object(inst, expr));
-        }
-        let (site, loc, cell) = self.storage_site(inst, expr, kind)?;
-        site.resolution = Some(if kind.is_array() {
-            SiteResolution::TypedArray(cell)
-        } else {
-            SiteResolution::Cell(loc)
-        });
-        Ok(cell)
-    }
-
-    fn write_loc(&mut self, loc: LocId, value: Ty) {
-        self.facts.write(self.types, loc, value);
-        if self.facts[loc] == Ty::DYNAMIC {
-            self.make_dynamic(value);
+            self.box_outgrown();
+            accesses = self.types.take_accesses();
+            accesses.retain(|access| matches!(access, Access::Changed(_)));
         }
     }
 
-    /// Open parameters and fields share one layout across writes. Incompatible references
-    /// must keep their identity when read through the shared slot.
-    pub(super) fn write_joined(&mut self, reader: InstanceId, loc: LocId, value: Ty) {
-        self.write_loc(loc, value);
-        let (root, joined) = self.facts.resolve(loc);
-        if matches!(self.types.kind(joined), TyKind::Union(_))
-            && (self.escaping_type(reader, joined) == Ty::DYNAMIC
-                || self.array_receiver(reader, joined) == Ty::DYNAMIC)
-        {
-            self.facts.set(root, Ty::DYNAMIC);
+    fn box_slots(&mut self, object: Ty) {
+        if self.types.object_of(object).is_some() {
+            let slots: Vec<_> = self.types.children(self.types.kind(object)).collect();
+            for slot in slots {
+                self.share_slot(slot);
+            }
         }
     }
 
     fn is_non_site_root(&self, inst_id: InstanceId) -> bool {
         let inst = &self.instances[inst_id];
-        inst.caller.is_none() || self.index.view(inst.template).kind.constructs_instance()
+        if !self.index.view(inst.template).kind.constructs_instance() {
+            return inst.caller.is_none();
+        }
+        let class = inst.receiver.and_then(Receiver::class);
+        !class.is_some_and(|id| self.replaced_class(&self.class_insts[id]))
     }
 
     fn boxed_builtin_targets(&self) -> impl Iterator<Item = InstanceId> + '_ {
@@ -603,18 +569,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn analysis_instances(&self) -> BitSet {
-        self.live_instances(
-            self.result_contracts.iter().map(|contract| contract.inst),
-            |_| {},
-        )
-    }
-
-    fn live_instances(
-        &self,
-        additional_roots: impl Iterator<Item = InstanceId>,
-        mut helper: impl FnMut(HelperId),
-    ) -> BitSet {
+    fn live_instances(&self, mut helper: impl FnMut(HelperId)) -> BitSet {
         let mut live = BitSet::default();
         let mut queue = Vec::new();
         let roots = self
@@ -625,29 +580,24 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed
                     .iter()
                     .filter(|arm| {
-                        self.index
-                            .view(arm.identity.template)
-                            .kind
-                            .is_class_member()
+                        let template = arm.identity.template;
+                        match self.index.view(template).kind {
+                            TemplateKind::Builtin(_) => {
+                                let reader = self.template_uses[template].reader;
+                                matches!(reader, Some((_, MemberRead::Exact)))
+                            }
+                            kind => kind.is_class_member(),
+                        }
                     })
                     .map(|arm| arm.target),
-            )
-            .chain(additional_roots);
+            );
         for id in roots {
             let idx = id.index();
             if live.insert(idx) {
                 queue.push(id);
             }
         }
-        let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for (template, _) in self.index.builtins() {
-            let usage = self.template_uses[template];
-            if let Some((reader, MemberRead::Exact)) = usage.reader
-                && let Some(arm) = usage.arm
-            {
-                builtin_by_reader[reader].push(self.boxed[arm].target);
-            }
-        }
+        let mut linked = self.instances.filled(Vec::new());
         // A live constructor links its parent constructor as its prototype.
         for arm in self.boxed.iter() {
             if let TemplateKind::Builtin(builtin) = self.index.view(arm.identity.template).kind
@@ -655,14 +605,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(parent) = self.index.global_builtin(name)
                 && let Some(parent) = self.template_uses[parent].arm
             {
-                builtin_by_reader[arm.target].push(self.boxed[parent].target);
+                linked[arm.target].push(self.boxed[parent].target);
             }
         }
         for (caller, calls) in self.generated_calls.by_body.iter_enumerated() {
-            builtin_by_reader[caller].extend(calls.values().copied());
+            linked[caller].extend(calls.values().copied());
         }
         for (&(_, caller), targets) in &self.generated_calls.iterations {
-            builtin_by_reader.as_mut_slice()[caller as usize].extend([
+            linked.as_mut_slice()[caller as usize].extend([
                 targets.open,
                 targets.step,
                 targets.value,
@@ -672,12 +622,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
             head += 1;
-            for &target in &builtin_by_reader[caller] {
+            for &target in &linked[caller] {
                 if live.insert(target.index()) {
                     queue.push(target);
                 }
             }
-            for (_, entry) in &self.inst_sites[caller].0 {
+            for (_, entry) in self.inst_sites[caller].iter() {
                 self.for_each_site_target(
                     entry,
                     |target| {
@@ -693,7 +643,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn refresh_reachability(&mut self) {
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         let mut retired = false;
         self.template_counts.as_mut_slice().fill(0);
         for id in self.instances.ids() {
@@ -704,31 +654,26 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.enqueue(id);
                 }
             } else if self.inst_superseded.insert(idx) {
-                self.inst_sites[id].0.clear();
-                self.facts.origins.retire_instance(id);
                 retired = true;
             }
         }
         if retired {
-            let origins = &self.facts.origins;
-            self.facts
-                .subscriptions
-                .retain(|reader| live.contains(reader.site(origins).0.index()));
+            (self.facts.subscriptions).retain(|reader| live.contains(reader.index()));
         }
-        self.facts.include_callbacks(&mut self.worklist);
     }
 
     fn enqueue(&mut self, inst: InstanceId) {
         if !self.inst_superseded.contains(inst.index()) {
-            self.worklist.insert(Reader::Body(inst));
+            self.worklist.insert(inst);
         }
     }
 
     fn run_worklist(&mut self) -> Result<()> {
-        let mut wave = std::collections::VecDeque::new();
         let mut waves = 0usize;
         let mut reached = 0;
         loop {
+            self.sync();
+            self.box_outgrown();
             // Solve newly requested instances before replaying their readers.
             if self.worklist.is_empty()
                 && (reached != self.instances.len() || self.facts.pending.is_empty())
@@ -736,13 +681,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.refresh_reachability();
                 reached = self.instances.len();
             }
-            if !self.worklist.is_empty() {
-                self.worklist.drain(&mut wave);
+            let wave = if !self.worklist.is_empty() {
+                std::mem::take(&mut self.worklist)
             } else if !self.facts.pending.is_empty() {
-                self.facts.pending.drain(&mut wave);
+                std::mem::take(&mut self.facts.pending)
             } else {
                 return Ok(());
-            }
+            };
             let wave_limit = 1024usize.max(self.instances.len().saturating_mul(8));
             if waves >= wave_limit {
                 return Err(Diagnostic::internal(
@@ -750,7 +695,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             }
             waves += 1;
-            for &reader in &wave {
+            for reader in wave {
                 self.evaluate_reader(reader)?;
             }
             self.activate_builtins()?;
@@ -761,25 +706,27 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// declared field that no assignment reached, or a constructor parameter that no
     /// construction reached, holds `undefined`.
     fn settle_empty_storage(&mut self) -> bool {
-        let empty: Vec<LocId> = (self.types.ids())
-            .filter_map(|ty| match self.types.kind(ty) {
-                TyKind::Cell { loc, .. } => Some(loc),
-                _ => None,
-            })
-            .filter(|&loc| self.facts.resolve(loc).1 == Ty::BOTTOM)
-            .collect();
-        for &loc in &empty {
-            self.write_cell(loc, Ty::NEVER);
+        let mut changed = false;
+        for object in self.types.objects() {
+            if self.types.class_of(object).is_some() {
+                continue;
+            }
+            changed |= self.map_object(object, |_, slot| match slot {
+                Ty::BOTTOM => Ty::NEVER,
+                _ => slot,
+            });
         }
-        let mut changed = !empty.is_empty();
-        for instance in self.class_insts.iter() {
-            let fields = &self.index.class(instance.class).fields;
-            for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
-                if field.init.is_none() && !matches!(field.ty, HirType::Any | HirType::Unknown) {
-                    changed |= self.facts.settle(loc, Ty::VOID);
+        for class in self.class_insts.ids() {
+            for field in &self.class_declaration(class).fields {
+                if field.init.is_none()
+                    && !matches!(field.ty, HirType::Any | HirType::Unknown)
+                    && self.instance_field(class, &field.name) == Some(Ty::BOTTOM)
+                {
+                    self.write_field(self.class_insts[class].ty, Some(&field.name), Ty::VOID);
+                    changed = true;
                 }
             }
-            let Some(ctor) = instance.ctor_inst else {
+            let Some(ctor) = self.class_insts[class].ctor_inst else {
                 continue;
             };
             let params = self
@@ -806,9 +753,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if !changed {
-            changed = self.settle_references();
-        }
+        self.sync();
         changed || !self.worklist.is_empty() || !self.facts.pending.is_empty()
     }
 
@@ -816,20 +761,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !cfg!(any(test, debug_assertions)) {
             return Ok(());
         }
-        let live = self.analysis_instances();
+        let live = self.live_instances(|_| {});
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
-        let origin_sizes = self.facts.origins.sizes();
+        let prev_object_count = self.types.object_count();
+        let calls = self.effects.len();
+        self.sync();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
-        let mut readers = Worklist::default();
-        for id in self.instances.ids().filter(|id| live.contains(id.index())) {
-            readers.insert(Reader::Body(id));
-        }
-        self.facts.include_callbacks(&mut readers);
-        let mut wave = std::collections::VecDeque::new();
-        readers.drain(&mut wave);
-        for reader in wave {
+        let readers = self.instances.ids().filter(|id| live.contains(id.index()));
+        for reader in readers.collect::<Vec<_>>() {
             self.evaluate_reader(reader)?;
         }
         if self.facts.subscriptions.count() != observed {
@@ -842,12 +783,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "fixed-point check spawned a new instance",
             ));
         }
-        if self.facts.origins.sizes() != origin_sizes {
-            return Err(Diagnostic::internal(
-                "fixed-point check extended the origin graph",
-            ));
+        if self.effects.len() != calls {
+            return Err(Diagnostic::internal("fixed-point check linked a call"));
         }
-        if self.facts.len() != prev_loc_count {
+        if self.facts.len() != prev_loc_count || self.types.object_count() != prev_object_count {
             return Err(Diagnostic::internal(
                 "fixed-point check allocated a storage location",
             ));
@@ -890,46 +829,5 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(result)
             }
         }
-    }
-
-    fn verify_contracts(&mut self) -> Result<()> {
-        for contract in &self.result_contracts {
-            let inst = &self.instances[contract.inst];
-            let actual = self
-                .callback_results
-                .get(&contract.inst)
-                .copied()
-                .unwrap_or(self.facts[inst.return_loc]);
-            let logical = if inst.declared_result.is_none()
-                && matches!(
-                    self.types.kind(actual),
-                    TyKind::Cell {
-                        kind: CellKind::Array,
-                        ..
-                    }
-                ) {
-                self.facts
-                    .written_elements(self.types, self.facts.values[inst.return_loc].origin)
-            } else {
-                None
-            };
-            let actual = logical.map_or(actual, |element| self.types.array(element));
-            if !self
-                .types
-                .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {
-                    Some(self.facts.resolve(loc).1)
-                })
-            {
-                return Err(self.hir.locations.annotate_call(
-                    diag!(
-                        codes::TYPE_MISMATCH,
-                        "callback result does not match the declared result of parameter '{}'",
-                        contract.param_name
-                    ),
-                    contract.byte_offset,
-                ));
-            }
-        }
-        Ok(())
     }
 }

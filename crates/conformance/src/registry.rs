@@ -606,6 +606,10 @@ export function run(x: number): {value: number, trace: number[]} {
             include_str!("../cases/sparse_arrays.ts"),
         ),
         (
+            "ecma.command.item-accessors",
+            include_str!("../cases/item_accessors.ts"),
+        ),
+        (
             "ecma.command.accumulator",
             include_str!("../cases/accumulator.ts"),
         ),
@@ -616,8 +620,16 @@ export function run(x: number): {value: number, trace: number[]} {
         ("ecma.command.text", include_str!("../cases/text.ts")),
         ("ecma.command.records", include_str!("../cases/records.ts")),
         (
+            "ecma.command.functions",
+            include_str!("../cases/functions.ts"),
+        ),
+        (
             "ecma.command.prototypes",
             include_str!("../cases/prototypes.ts"),
+        ),
+        (
+            "ecma.command.protocols",
+            include_str!("../cases/protocols.ts"),
         ),
         ("ecma.command.dispose", include_str!("../cases/dispose.ts")),
         ("ecma.command.numbers", include_str!("../cases/numbers.ts")),
@@ -767,20 +779,6 @@ export function run(x: number): {value: number, trace: number[]} {
                 contract.id
             );
         }
-    }
-    for id in crate::PASSING
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-    {
-        ensure!(
-            ids.contains(id.trim()),
-            "passing.txt names unknown contract {id}"
-        );
-    }
-    for (id, reason) in crate::deferrals() {
-        ensure!(ids.contains(id), "deferred.txt names unknown contract {id}");
-        ensure!(!reason.is_empty(), "deferred contract {id} needs a reason");
-        ensure!(!crate::passing(id), "{id} is both passing and deferred");
     }
     let entries = crate::catalog::ENTRIES;
     ensure!(

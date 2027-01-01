@@ -1,84 +1,24 @@
-use super::{Integer, Interval, Repr};
+use super::{Demand, Integer, Range};
+#[cfg(verus_keep_ghost)]
+use super::{law::Order as _, numeric::Interval};
 use crate::join::Monotone;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Range {
-    #[default]
-    Bottom,
-    Bounds(Interval),
-    Unknown,
-}
-
-impl Range {
-    pub(super) fn interval(self) -> Option<Interval> {
-        match self {
-            Self::Bounds(interval) => Some(interval),
-            Self::Bottom | Self::Unknown => None,
-        }
-    }
-
-    pub(super) fn intersect(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
-            (Self::Unknown, range) | (range, Self::Unknown) => range,
-            (Self::Bounds(a), Self::Bounds(b)) => {
-                let lower = a.lower.max(b.lower);
-                let upper = a.upper.min(b.upper);
-                if lower <= upper {
-                    Self::Bounds(Interval { lower, upper })
-                } else {
-                    Self::Bottom
-                }
-            }
-        }
-    }
-
-    pub(super) fn fits(self, domain: Integer) -> bool {
-        self.is_subset_of(Self::Bounds(domain.limits()))
-    }
-
-    pub(super) fn fits_exact_number(self) -> bool {
-        self.is_subset_of(Self::Bounds(Interval::CONSECUTIVE_DOUBLES))
-    }
-
-    pub(super) fn of(domain: Option<Integer>) -> Self {
-        Self::Unknown.clamp(domain)
-    }
-
-    pub(super) fn clamp(self, domain: Option<Integer>) -> Self {
-        match domain {
-            Some(width) if !self.fits(width) => Self::Bounds(width.limits()),
-            _ => self,
-        }
-    }
-}
-
-impl Monotone for Range {
-    fn join(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Bottom, x) | (x, Self::Bottom) => x,
-            (Self::Bounds(a), Self::Bounds(b)) => Self::Bounds(a.join(b)),
-            _ => Self::Unknown,
-        }
-    }
-}
 
 /// Literal integer values are eligible for specialization, but do not themselves impose
 /// wrapping semantics on an unconstrained TypeScript computation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     #[default]
     Bottom,
     Literal,
     Integer(Integer),
-    Numeric,
     Original,
 }
 
 impl Fact {
     pub(super) fn cast_range(self, range: Range, domain: Integer) -> Range {
         match self {
-            Self::Original | Self::Numeric => Range::Bounds(domain.limits()),
+            Self::Original => Range::Bounds(domain.limits()),
             _ => range.clamp(Some(domain)),
         }
     }
@@ -91,14 +31,37 @@ impl Fact {
         }
     }
 
-    pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
-        match self {
-            Self::Integer(i) => !preserves_integer && !Repr::F64.holds(i),
-            _ => self == Self::Numeric,
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.keeps(range, out), other.0.keeps(other.1, out)))]
+    pub(super) fn joined(self, range: Range, other: (Self, Range)) -> Self {
+        let held = range.join(other.1);
+        let integer = match (self, other.0) {
+            (Self::Bottom, fact) | (fact, Self::Bottom) => return fact,
+            (Self::Original, _) | (_, Self::Original) => return Self::Original,
+            (Self::Literal, Self::Literal) => return Self::Literal,
+            (Self::Integer(a), Self::Integer(b)) if a == b => return self,
+            (Self::Integer(a), Self::Integer(b)) => match a.exact_common(b) {
+                Some(common) if held.fits(common) => return Self::Integer(common),
+                _ => a,
+            },
+            (Self::Literal, Self::Integer(i)) | (Self::Integer(i), _) => i,
+        };
+        match held {
+            Range::Bottom => Self::Integer(integer),
+            Range::Unknown => Self::Original,
+            Range::Bounds(held) => match held.register(integer) {
+                Some(register) => Self::Integer(register),
+                None => Self::Original,
+            },
         }
     }
 
-    pub(super) fn needs_lossless_64(self) -> bool {
-        self.needs_numeric(false)
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures range.le(out.1), out.0 != self ==> (out.0 matches Self::Integer(r) && Range::Bounds(r.limits()).le(out.1))))]
+    pub(super) fn held_by(self, range: Range, demand: Demand) -> (Self, Range) {
+        match (self, demand, demand.register()) {
+            (Self::Literal, Demand::Truncated(_), Some(register)) if !range.fits(register) => {
+                (Self::Integer(register), range.or_truncated(register))
+            }
+            _ => (self, range),
+        }
     }
 }

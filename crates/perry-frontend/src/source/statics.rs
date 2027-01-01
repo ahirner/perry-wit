@@ -8,6 +8,7 @@ use perry_mir::Combinator;
 pub(crate) enum Adoption {
     Observe,
     Resolve,
+    Import,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

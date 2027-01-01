@@ -19,7 +19,6 @@ impl<'h> ModuleIndex<'h> {
             world,
             locations,
         )?;
-        types.bind_imports(ctx, &decls);
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
@@ -33,13 +32,12 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
-        idx.builtins_by_home = vec![Vec::new(); Home::ALL.len()];
         for builtin in BUILTINS
             .iter()
             .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
         {
             let template = idx.add_template(TemplateView {
-                result: Ty::DYNAMIC,
+                result: &HirType::Unknown,
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
             if builtin.home == Home::Global
@@ -48,45 +46,27 @@ impl<'h> ModuleIndex<'h> {
                 idx.global_builtins.entry(name).or_insert(template);
             }
             let is_data = builtin.data().is_some();
-            let mut has_named = false;
             for (home, key) in builtin.properties() {
+                let (table, property) = match key {
+                    BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => (
+                        &mut idx.builtins_by_symbol,
+                        Property::symbol(types, &Expr::WellKnownSymbol(name)),
+                    ),
+                    _ => (
+                        &mut idx.builtins_by_name,
+                        Property::Field(types.intern_name(key.name())),
+                    ),
+                };
                 let entry = BuiltinEntry {
                     template,
                     home,
                     key,
+                    property,
                     is_data,
                     primary: home == builtin.home && key == builtin.key,
                 };
-                idx.builtins_by_home[home as usize].push(entry);
-                match key {
-                    BuiltinKey::Name(name) => {
-                        has_named = true;
-                        idx.builtins_by_name.entry(name).or_default().push(entry);
-                        if !is_data && crate::engine::types::numeric_name(name) {
-                            idx.numeric_builtins
-                                .push((perry_mir::array_index(name.as_bytes()), entry));
-                        }
-                    }
-                    BuiltinKey::Getter(name) => {
-                        has_named = true;
-                        idx.builtins_by_name.entry(name).or_default().push(entry);
-                        idx.getter_builtins.push(entry);
-                    }
-                    BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => {
-                        if name == "toStringTag" {
-                            has_named = true;
-                        }
-                        idx.builtins_by_symbol.entry(name).or_default().push(entry);
-                        let symbol_id = Expr::WellKnownSymbol(name)
-                            .known_symbol()
-                            .map(|s| types.intern_name(&s));
-                        idx.symbol_builtins.push((symbol_id, entry));
-                    }
-                    BuiltinKey::Field(_) => {}
-                }
-            }
-            if has_named {
-                idx.named_builtin_templates.push(template);
+                table.entry(key.name()).or_default().push(entry);
+                idx.builtin_members.push(entry);
             }
         }
         let mut scan = ScanCtx {
@@ -122,10 +102,11 @@ impl<'h> ModuleIndex<'h> {
             if let Some(name) = crate::modules::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
-            let js_name = if declarations.is_method_at(f.byte_offset) {
-                declarations.closure_name(f.id)
-            } else {
-                hir_compat::strip_module_prefix(&f.name)
+            let js_name = match declarations.closure_name(f.id) {
+                "" if !declarations.is_method_at(f.byte_offset) => {
+                    hir_compat::strip_module_prefix(&f.name)
+                }
+                name => name,
             };
             idx.views[tid].js_name = js_name.into();
         }
@@ -156,24 +137,17 @@ impl<'h> ModuleIndex<'h> {
                 cid,
                 ClassInfo {
                     declaration: class,
-                    ty: scan.types.named(scan.ctx, &class.name),
                     field_init: None,
                     ctor: None,
                     direct_constructor: hir_compat::direct_constructor(class),
                     parent: None,
                     hierarchy: crate::source::has_parent(class),
-                    fields: class
-                        .fields
-                        .iter()
-                        .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
-                        .collect(),
                     members: Vec::new(),
                     descriptors: Default::default(),
                     static_fields: Default::default(),
                     per_evaluation: false,
                 },
             );
-            idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
             let class_js_name: &'h str = match scan.declarations.class_name(cid.0) {
                 Some(name) => hir_compat::display_name(name),
                 None if class.name.starts_with("__anon_class_") => "",
@@ -351,7 +325,6 @@ impl<'h> ModuleIndex<'h> {
                 .locations
                 .append_locations(std::iter::repeat_n((), fields.clone().count()));
             for (field, loc) in fields.zip(class.static_fields.locations()) {
-                let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     sharing: Sharing::Shared,
@@ -363,8 +336,8 @@ impl<'h> ModuleIndex<'h> {
                     span: None,
                     id,
                     owner: TemplateId::INIT,
-                    declared,
-                    annotation: declared,
+                    written: &field.ty,
+                    source: None,
                     storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });

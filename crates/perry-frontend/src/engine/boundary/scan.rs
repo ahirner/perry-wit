@@ -70,25 +70,13 @@ impl<'h> ModuleIndex<'h> {
         params: &'h [Param],
         owner: TemplateId,
     ) {
-        self.register_type_params(
-            scan.ctx,
-            GenericOwner::Function(owner),
-            self.view(owner).type_params,
-        );
         for param in params {
             let mut flags = hir_compat::declaration_flags(scan.declarations, param.id);
-            let annotation = scan.types.intern_hir(scan.ctx, &param.ty, true);
-            let declared = if flags.contains(LocalFlags::PARAM_ANNOTATED) {
-                annotation
-            } else {
-                scan.types.intern_hir(scan.ctx, &param.ty, false)
-            };
             flags.insert(LocalFlags::PARAM);
-            let local = self.ensure_local(param.id, owner, declared, flags);
+            let local = self.ensure_local(param.id, owner, &param.ty, flags);
             scan.bindings
                 .slot(owner)
                 .push((local, Binding::Parameter(param)));
-            self.locals.rows[local].annotation = annotation;
             scan.defined_locals.insert(param.id as usize);
         }
     }
@@ -127,29 +115,17 @@ impl<'h> ModuleIndex<'h> {
                         if module_root && iteration.is_none() {
                             flags.insert(LocalFlags::MODULE);
                         }
-                        let ty_id = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
-                        let declared = if flags.is_explicit() {
-                            scan.types.local_annotation(ty_id)
-                        } else {
-                            ty_id
-                        };
                         let (activation, guarded) = self.locals.declaration(*id, owner);
-                        let local = self.ensure_local(*id, activation, declared, flags);
+                        let local = self.ensure_local(*id, activation, ty, flags);
                         if guarded {
                             self.locals.rows[local].sharing = Sharing::Guarded(
                                 scan.types.intern_name(hir_compat::display_name(name)),
                             );
                         }
-                        if !flags.is_explicit() {
-                            self.locals.rows[local].annotation =
-                                scan.types.intern_hir(scan.ctx, ty, true);
-                        }
                         self.locals.rows[local].role = iteration;
-                        if !matches!(iteration, Some(hir_compat::Binding::Element)) {
-                            scan.bindings
-                                .slot(activation)
-                                .push((local, Binding::Local(name)));
-                        }
+                        scan.bindings
+                            .slot(activation)
+                            .push((local, Binding::Local(name)));
                         local
                     });
                     if existing.is_some() && !lexical {
@@ -187,6 +163,18 @@ impl<'h> ModuleIndex<'h> {
                     if let Some(init) = init {
                         scan.globals.bind(*id, init);
                         self.scan_expr(scan, init, owner);
+                        let defined = |id: LocalId| scan.defined_locals.contains(id as usize);
+                        let row = &mut self.locals.rows[local];
+                        if matches!(row.written, HirType::Any)
+                            && !row.flags.is_explicit()
+                            && !defined(*id)
+                            && hir_compat::declared_source(init).is_some_and(|root| match root {
+                                Expr::LocalGet(root) => defined(*root),
+                                _ => true,
+                            })
+                        {
+                            row.source = Some(init);
+                        }
                     }
                     scan.defined_locals.insert(*id as usize);
                 }
@@ -194,9 +182,6 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE, None);
                 }
                 Stmt::Return(Some(val), _) => {
-                    if matches!(val, Expr::Array(items, _) if items.is_empty()) {
-                        self.returns_empty_list.insert(owner.index());
-                    }
                     self.scan_expr(scan, val, owner);
                 }
                 _ if let Some(branch) = self.locals.normalized_statements(stmt) => {
@@ -238,14 +223,13 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_stmts(scan, body, owner);
                     let end = self.expressions.end();
                     if let Some(catch) = catch {
-                        if let Some((id, _)) = &catch.param {
-                            let err_ty = scan.types.named(scan.ctx, "Error");
-                            self.ensure_local(
-                                *id,
-                                owner,
-                                err_ty,
-                                hir_compat::declaration_flags(scan.declarations, *id),
-                            );
+                        if let Some((id, name)) = &catch.param {
+                            let flags = hir_compat::declaration_flags(scan.declarations, *id);
+                            let local = self.ensure_local(*id, owner, &HirType::Unknown, flags);
+                            scan.bindings
+                                .slot(owner)
+                                .push((local, Binding::Local(name)));
+                            scan.defined_locals.insert(*id as usize);
                         }
                         self.scan_stmts(scan, &catch.body, owner);
                     }
@@ -354,6 +338,7 @@ impl<'h> ModuleIndex<'h> {
             Expr::ClassEnvGet { .. }
                 | Expr::ClassEnvSet { .. }
                 | Expr::ClassCaptureValue { fallback: None, .. }
+                | Expr::ClassMethodHome { .. }
         ) || super_member.is_some()
             || hir_compat::PrivateName::of(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.
@@ -367,18 +352,7 @@ impl<'h> ModuleIndex<'h> {
         {
             view.arguments = Some(ArgumentsUse::Object(arguments));
         }
-        if let Expr::LocalGet(id)
-        | Expr::LocalSet(id, _)
-        | Expr::Update { id, .. }
-        | Expr::ArrayPush { array_id: id, .. }
-        | Expr::ArrayPushSpread { array_id: id, .. }
-        | Expr::ArrayUnshift { array_id: id, .. }
-        | Expr::ArraySplice { array_id: id, .. }
-        | Expr::ArrayCopyWithin { array_id: id, .. }
-        | Expr::ArrayPop(id)
-        | Expr::ArrayShift(id)
-        | Expr::SetAdd { set_id: id, .. } = expr
-        {
+        if let Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } = expr {
             let access = match expr {
                 Expr::LocalSet(..) | Expr::Update { .. } => Access::Assign,
                 _ => Access::Read(use_kind),
@@ -386,6 +360,10 @@ impl<'h> ModuleIndex<'h> {
             self.record_local_use(scan, *id, owner, access);
         }
         let site = self.expressions.register(expr);
+        if let Some((object, _)) = hir_compat::member(expr) {
+            let object = self.expressions.register(object);
+            self.receivers.insert(object.index());
+        }
         let name = match expr {
             Expr::ExternFuncRef { name, .. }
             | Expr::StaticFieldSet {
@@ -395,6 +373,13 @@ impl<'h> ModuleIndex<'h> {
                 class_name: name, ..
             }
             | Expr::RegisterClassCaptures {
+                class_name: name, ..
+            }
+            | Expr::RefreshClassExprCaptures { template: name, .. }
+            | Expr::ClassEnvGet {
+                class_name: name, ..
+            }
+            | Expr::ClassCaptureValue {
                 class_name: name, ..
             }
             | Expr::New {
@@ -432,23 +417,6 @@ impl<'h> ModuleIndex<'h> {
             {
                 self.expressions
                     .declare(site, SiteResolution::Literal(&Expr::Undefined));
-            }
-            Expr::JsonParseTyped { ty, .. } => self
-                .expressions
-                .annotations
-                .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
-            _ if let Some(constructor) = constructors::collection(expr)
-                && !constructor.types.is_empty() =>
-            {
-                let args: Vec<_> = constructor
-                    .types
-                    .iter()
-                    .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
-                    .collect();
-                let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
-                self.expressions
-                    .annotations
-                    .set(site, scan.types.generic(base, &args));
             }
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
@@ -492,9 +460,7 @@ impl<'h> ModuleIndex<'h> {
             && self.settlers.get(site).is_none()
         {
             if let Some(ty) = type_args.first() {
-                self.expressions
-                    .annotations
-                    .set(site, scan.types.intern_hir(scan.ctx, ty, true));
+                self.expressions.settled.set(site, ty);
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;
@@ -516,9 +482,10 @@ impl<'h> ModuleIndex<'h> {
                 self.ensure_local(
                     *id,
                     owner,
-                    Ty::OPEN,
+                    &HirType::Any,
                     hir_compat::declaration_flags(scan.declarations, *id),
                 );
+                scan.defined_locals.insert(*id as usize);
             }
             Expr::LinkGeneratorPrototype {
                 obj,
@@ -559,7 +526,7 @@ impl<'h> ModuleIndex<'h> {
                     js_name: hir_compat::strip_module_prefix(name).into(),
                     func_id: *func_id,
                     params,
-                    result: scan.types.intern_hir(scan.ctx, signature.result, true),
+                    result: signature.result,
                     body,
                     type_params: signature.type_params,
                     generator: signature.generator,

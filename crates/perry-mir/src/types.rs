@@ -114,14 +114,14 @@ pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
         return is_reference(ctx, inner);
     }
     let ty = ty.deref(ctx);
-    !ty.is::<pliron::builtin::types::FP64Type>()
-        && !ty.is::<pliron::builtin::types::IntegerType>()
-        && !ty.is::<NumericType>()
+    !ty.is::<pliron::builtin::types::FP64Type>() && !ty.is::<pliron::builtin::types::IntegerType>()
 }
 
 /// Field names of a TypeScript tagged result, in WIT case order.
 pub const RESULT_TAG: &str = "ok";
 pub const RESULT_PAYLOADS: [&str; 2] = ["value", "error"];
+pub const VARIANT_TAG: &str = "tag";
+pub const VARIANT_PAYLOAD: &str = "val";
 
 /// A closed-shape record, referenced by value of this type.
 ///

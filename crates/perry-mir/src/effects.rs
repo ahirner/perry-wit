@@ -136,7 +136,7 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
         Some(effects) => effects.has_self_side_effects(ctx),
         None => !matches!(
             OperationKind::classify(ctx, op),
-            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest
+            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest { .. }
         ),
     }
 }
@@ -212,82 +212,6 @@ fn call_callee(
     } else {
         Operation::get_op::<crate::CallOp>(op, ctx).map(|call| call.callee(ctx))
     }
-}
-
-/// Fast transitive check for `Effects::may_change(Observed::Fields)` used by argument promotion,
-/// avoiding SCC region analysis and unrelated effect bits.
-pub(crate) fn may_change_fields(
-    ctx: &Context,
-    functions: &[FuncOp],
-    mut visit_call: impl FnMut(usize, Ptr<Operation>, usize),
-) -> Vec<bool> {
-    let mut graph = CallGraph::new(ctx, functions);
-    let mut changes = vec![false; functions.len()];
-    for (index, function) in functions.iter().enumerate() {
-        let mut writes = is_async(ctx, function);
-        for (_, op) in crate::block_operations(ctx, function) {
-            if let Some(call) = Operation::get_op::<crate::CallOp>(op, ctx) {
-                if let Some(target) = graph.connect(index, &call.callee(ctx)) {
-                    visit_call(index, op, target);
-                } else {
-                    writes = true;
-                }
-                continue;
-            }
-            if let Some(call) = Operation::get_op::<crate::AsyncCallOp>(op, ctx) {
-                if let Some(target) = graph.connect(index, &call.callee(ctx)) {
-                    visit_call(index, op, target);
-                }
-                writes = true;
-                continue;
-            }
-            if writes {
-                continue;
-            }
-            if Operation::is_op::<crate::FieldSetOp>(op, ctx)
-                || crate::is_any::<(
-                    crate::AwaitOp,
-                    crate::ForwardOp,
-                    crate::ForeignOp,
-                    crate::ResourceOp,
-                    crate::PromiseCombinatorOp,
-                )>(ctx, op)
-            {
-                writes = true;
-                continue;
-            }
-            let operation = op.deref(ctx);
-            if operation.get_num_operands() == 0 {
-                continue;
-            }
-            if let Some(intr) = Operation::get_op::<crate::IntrinsicOp>(op, ctx) {
-                if intr.intrinsic(ctx).policy().effect != crate::intrinsics::ServiceEffect::Pure
-                    && operation
-                        .operands()
-                        .any(|value| may_hold_heap(ctx, value.get_type(ctx)))
-                {
-                    writes = true;
-                }
-                continue;
-            }
-            let dynamic = Operation::get_op_dyn(op, ctx);
-            let (kind, _, exc) = classify_op(ctx, dynamic.as_ref());
-            if writes_operands_with(ctx, Some(dynamic.as_ref()), &operation, kind, exc.is_some()) {
-                writes = true;
-            }
-        }
-        changes[index] = writes;
-    }
-    for group in graph.callees_first() {
-        let writes = group
-            .nodes
-            .iter()
-            .any(|&i| changes[i] || graph.callees[i].iter().any(|&j| changes[j]));
-        for i in group.nodes {
-            changes[i] = writes;
-        }
-    }
-    changes
 }
 
 fn cyclic_blocks(

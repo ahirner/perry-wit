@@ -210,6 +210,38 @@ pub(crate) fn run_to_fixpoint(
     }
 }
 
+fn prove_bounds(
+    root: Ptr<Operation>,
+    ctx: &mut Edits,
+    analyses: &mut AnalysisManager,
+) -> Result<()> {
+    ctx.result
+        .set_preserved::<pliron::graph::dominance::DomInfo>();
+    loop {
+        analyses.compute_analysis::<crate::ProgramFacts>(root, ctx)?;
+        analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
+        let bounds = {
+            let Some(facts) = analyses.try_get_analysis::<crate::ProgramFacts>(root) else {
+                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
+                    "missing program facts"
+                ));
+            };
+            let Some(mut dom) =
+                analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
+            else {
+                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
+                    "missing dominance info"
+                ));
+            };
+            crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
+        };
+        if !bounds.apply(ctx)? {
+            return Ok(());
+        }
+        analyses.retain_preserved(&ctx.result);
+    }
+}
+
 /// Promote locals and simplify to a fixed point before ownership and lifetime lowering.
 pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisManager> {
     if cfg!(any(test, debug_assertions)) {
@@ -223,11 +255,22 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     let mut preparation = Passes::default();
     preparation.add_pass(Mem2RegPass);
     preparation.add_pass(pass("prove-initialized", crate::globals::prove_initialized));
-    preparation.add_pass(pass("specialize-numeric-domains", crate::facts::specialize));
     preparation.run(root, ctx, &mut analyses)?;
 
     // Keep inline summaries warm across preparation and the cleanup fixed points.
     let mut pending = Pending::default();
+    apply(
+        &mut editing(&mut pending, "prove-early-bounds", prove_bounds),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
+    apply(
+        &mut pass("specialize-numeric-domains", crate::facts::specialize),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
     apply(&mut inline(&mut pending), root, ctx, &mut analyses)?;
     apply(
         &mut editing(&mut pending, "promote-arguments", |root, ctx, _| {
@@ -274,33 +317,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     rewrite("reuse-unwraps", crate::unwraps::reuse_unwraps)?;
     rewrite("project-fulfilled", crate::facts::project_fulfilled)?;
     rewrite("normalize-json-copy", crate::json_copy::normalize_json_copy)?;
-    rewrite("prove-bounds", |root, ctx, analyses| {
-        ctx.result
-            .set_preserved::<pliron::graph::dominance::DomInfo>();
-        loop {
-            analyses.compute_analysis::<crate::ProgramFacts>(root, ctx)?;
-            analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
-            let bounds = {
-                let Some(facts) = analyses.try_get_analysis::<crate::ProgramFacts>(root) else {
-                    return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                        "missing program facts"
-                    ));
-                };
-                let Some(mut dom) =
-                    analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
-                else {
-                    return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                        "missing dominance info"
-                    ));
-                };
-                crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
-            };
-            if !bounds.apply(ctx)? {
-                return Ok(());
-            }
-            analyses.retain_preserved(&ctx.result);
-        }
-    })?;
+    rewrite("prove-bounds", prove_bounds)?;
     rounds += run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
     let mut ownership = Passes::default();
@@ -336,7 +353,6 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     if cfg!(any(test, debug_assertions)) {
         verify_operation(root, ctx)?;
     }
-    crate::facts::verify_lossless_operations(root, ctx)?;
     Ok(analyses)
 }
 

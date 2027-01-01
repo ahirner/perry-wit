@@ -148,16 +148,11 @@ pub(crate) extern "C" fn std_decoder_new(fatal: u32, ignore_bom: u32) -> *mut De
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_decoder_decode(
     decoder: *mut Decoder,
-    bytes: *const runtime::Bytes,
+    bytes: *mut u8,
     stream: u32,
 ) -> *mut u8 {
     let initial = unsafe { *decoder };
-    let bytes = unsafe { &*bytes };
-    let input = if bytes.len == 0 {
-        &[]
-    } else {
-        unsafe { core::slice::from_raw_parts(bytes.data, bytes.len as usize) }
-    };
+    let input = unsafe { runtime::view_bytes(bytes) };
     let mut measured = initial;
     let mut length = 0usize;
     let result = measured.transcode(input, stream != 0, |part| length += part.len());

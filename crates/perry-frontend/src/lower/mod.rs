@@ -78,7 +78,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::shapes::Imported;
 use builder::{CellLayout, EXIT_STATUS, FunctionBuilder, LocalBinding};
-use coerce::{Kind, is_integer64, kind};
+use coerce::{Kind, Side, is_integer64, kind};
 use frame::{Control, Handler, Jump, This};
 use perry_mir::void_type;
 use program::{Body, Functions, Signature};

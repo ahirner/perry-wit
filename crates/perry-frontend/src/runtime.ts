@@ -34,8 +34,6 @@ export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
-declare function json_promise_origin(value: unknown): Promise<void> | undefined;
-declare function json_promise_value(value: unknown): unknown;
 
 export function promiseCall() {
   throw new TypeError("Promise constructor requires 'new'");
@@ -54,6 +52,14 @@ function promiseCapability(ctor: any) {
     reject = fail;
   });
   if (typeof resolve !== "function" || typeof reject !== "function") throw new TypeError("Invalid promise capability");
+  return { promise, resolve, reject };
+}
+
+export function promiseWithResolversCall(this: any) { return promiseCapability(this); }
+export function promiseWithResolvers<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
   return { promise, resolve, reject };
 }
 
@@ -247,7 +253,6 @@ export function toPrimitive(value, hint: string): any {
   return primitive(value, hint);
 }
 
-declare function json_order(a: unknown, b: unknown): number;
 
 export function looseEqual(left: unknown, right: unknown): boolean {
   if (left == null || right == null) return left == null && right == null;
@@ -596,6 +601,43 @@ export function closeIterator(state: IteratorState, abrupt: boolean): number {
   return 0;
 }
 
+/** Iterates once, over an object whose getters are the next elements of `source` in an array pattern. */
+export function patternElements(source: unknown): any {
+  const state = openIterator(source, false);
+  let started = false;
+  let done = false;
+  const step = (): unknown => {
+    if (done) return undefined;
+    done = true;
+    if (stepIterator(state, 0) === Infinity) return undefined;
+    const value = iteratorValue(state);
+    done = false;
+    return value;
+  };
+  const elements: any = {
+    get next(): unknown { return step(); },
+    get rest(): unknown {
+      const items: unknown[] = [];
+      for (let value = step(); !done; value = step()) items.push(value);
+      return items;
+    },
+  };
+  const close = (): any => {
+    if (!done) closeIterator(state, false);
+    return { value: undefined, done: true };
+  };
+  const once: any = {
+    next(): any {
+      if (started) return close();
+      started = true;
+      return { value: elements, done: false };
+    },
+    return: close,
+    [Symbol.iterator](): any { return once; },
+  };
+  return once;
+}
+
 /** `value` if it is a `Uint8Array` by its internal brand, whatever its prototype. */
 function asUint8Array(value: unknown): Uint8Array | undefined {
   return isUint8Array(value) ? (value as any) : undefined;
@@ -631,7 +673,6 @@ export function toStringTag(value: unknown): any {
   return typeof tag === "string" ? "[object " + tag + "]" : undefined;
 }
 
-declare function json_function_target(value: unknown): any;
 
 export function ordinaryInstanceOf(value: unknown, constructor: unknown): boolean {
   if (!isObject(constructor)) throw new TypeError("Right-hand side of 'instanceof' is not an object");
@@ -691,11 +732,6 @@ export function propertyKey(key: unknown): any {
   return typeof value === "symbol" ? value : "" + value;
 }
 
-declare function json_is_element_key(holder: unknown, key: unknown): boolean;
-declare function json_own_data(target: unknown, key: unknown): any;
-declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
-declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
-declare function json_accessor(slot: unknown, setter: boolean): any;
 
 /** The native lookup returns either a value or the getter and setter for guest dispatch. */
 export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): any {
@@ -965,8 +1001,6 @@ export function create(prototype, properties): any {
   return properties === undefined ? object : defineProperties(object, properties);
 }
 
-declare function json_copy_keys(source: unknown): unknown[];
-declare function json_set(object: unknown, key: unknown, value: unknown): void;
 
 /** Snapshot keys, then check each property after the preceding getter and setter have run. */
 export function copyProperties(target: unknown, source: unknown, excluded: any): void {
@@ -990,12 +1024,39 @@ export function cloneData(source: any): any {
   return cloneValue(source, copies);
 }
 
+function clonedError(source: any): any {
+  const copy: any = new Error(source.message);
+  Object.defineProperty(copy, "name", { value: source.name, writable: true, configurable: true });
+  return copy;
+}
+
 function cloneValue(source: any, copies: Map<unknown, unknown>): any {
+  if (typeof source === "function" || typeof source === "symbol") {
+    const error: any = new Error("The value could not be cloned");
+    error.name = "DataCloneError";
+    throw error;
+  }
   if (source === null || typeof source !== "object") return source;
   const cached = copies.get(source);
   if (cached !== undefined) return cached;
-  const target: any = Array.isArray(source) ? new Array(source.length) : {};
+  const elements = json_typed_array_checked_length(source);
+  const target: any = elements >= 0 ? json_typed_array_range(source, 0, elements, elements)
+    : source instanceof Date ? new Date(source.getTime())
+    : source instanceof RegExp ? regex_clone(source)
+    : source instanceof Error ? clonedError(source)
+    : source instanceof Map ? new Map<any, any>()
+    : source instanceof Set ? new Set<any>()
+    : Array.isArray(source) ? new Array(source.length) : {};
   copies.set(source, target);
+  if (elements >= 0 || source instanceof Date || source instanceof RegExp) return target;
+  if (source instanceof Map) {
+    for (const [key, value] of [...source]) target.set(cloneValue(key, copies), cloneValue(value, copies));
+    return target;
+  }
+  if (source instanceof Set) {
+    for (const value of [...source]) target.add(cloneValue(value, copies));
+    return target;
+  }
   const keys = Object.keys(source);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
@@ -1003,6 +1064,23 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
     const value = cloneValue(source[key], copies);
     Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
   }
+  return target;
+}
+
+export function evaluatedData(source: any): any {
+  const copies: Map<unknown, unknown> = new Map();
+  return evaluatedValue(source, copies);
+}
+
+function evaluatedValue(source: any, copies: Map<unknown, unknown>): any {
+  if (source === null || typeof source !== "object" || json_typed_array_checked_length(source) >= 0) return source;
+  if (source instanceof Date || source instanceof Map || source instanceof Set) return source;
+  const cached = copies.get(source);
+  if (cached !== undefined) return cached;
+  const target: any = Array.isArray(source) ? new Array(source.length) : {};
+  copies.set(source, target);
+  const keys = json_copy_keys(source);
+  for (let i = 0; i < keys.length; i++) target[keys[i]] = evaluatedValue(source[keys[i]], copies);
   return target;
 }
 

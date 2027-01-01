@@ -220,9 +220,15 @@ pub(crate) fn snapshot_stream(data: *mut u8, len: u32) -> *mut Readable {
     let stream = new_readable(0, data, len, COMPLETION_NONE);
     if len == 0 {
         // SAFETY: just created.
-        unsafe { (*stream).memory = core::ptr::null_mut() };
+        end(unsafe { &mut *stream });
     }
     stream
+}
+
+/// `new ReadableStream()`: nothing enqueues a chunk or closes it, so its reads stay pending.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_readable_idle() -> *mut u8 {
+    new_readable(0, core::ptr::null_mut(), 0, COMPLETION_NONE) as *mut u8
 }
 
 fn readable<'a>(stream: *mut u8) -> &'a mut Readable {
@@ -473,6 +479,9 @@ fn pump(r: &mut Reader) {
         }
         if stream.state != OPEN {
             return at_end(r);
+        }
+        if stream.handle == 0 {
+            return;
         }
         let (buffer, capacity) = if !r.reads.is_null() {
             byob::destination(r)

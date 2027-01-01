@@ -1,40 +1,31 @@
 //! Integer range analysis for eliding bounds checks on proven in-bounds accesses.
 //!
-//! The shared numeric analysis supplies non-negative integer ranges, including widened
-//! loop-carried counts. This pass retains object bounds and buffer-detachment legality.
+//! An access is in bounds when its index is integral, not negative and below the length of the
+//! object. The shared numeric analysis and dominating comparisons supply the range of the index.
+//! The upper bound holds in one of two ways:
 //!
-//! A conditional branch on `i < length(a)` (or `length(a) > i`, or the negations on the false
-//! edge) with a non-negative integer `i` proves `0 <= i < length(a)` in the blocks dominated
-//! by that edge's target when the target has a single predecessor. On every path to such a
-//! block, the last execution of the target follows the last definition of `i`, so the proof
-//! holds for the current value of `i`. Within those blocks, `a[i]` rewrites to an unchecked
-//! element access under these conditions:
-//!
-//! - Arrays retain a proven index when every operation between the length read and the element
-//!   access cannot shrink the array, using converged mutation and object-identity facts for calls.
-//! - A `Uint8Array` shrinks to length 0 only when its buffer is transferred during a BYOB read,
-//!   which requires a call or an `await`. The proof holds when the path between the length read
-//!   and the element read is free of calls, awaits, and BYOB reads.
-//!
-//! Without a length comparison, an index is in bounds when its integral range lies below the
-//! array's minimum length, or within the constructor or subview extent of a view that stays
-//! attached. Dominating comparisons of integral operands narrow those ranges, also through
-//! `+`, `-`, `*` and numeric casts.
+//! - The range lies below the array's minimum length, or within the constructor or subview
+//!   extent of a view that stays attached.
+//! - Every path back from the access reaches a read of the length that bounds the index, either
+//!   as its origin or through a comparison such as `i < length(a)`, and no operation on the way
+//!   shrinks the object. Arrays use converged mutation and object-identity facts for calls. A
+//!   `Uint8Array` shrinks to length 0 when its buffer is transferred during a call, an `await`
+//!   or a BYOB read. Strings are immutable.
 //!
 //! The unchecked read's result is wrapped back into `T | undefined`, and `fold` subsequently
 //! eliminates redundant `undefined` tests and coercions on the wrapped value.
 //! Proven stores cannot append or throw and need no allocation safe point.
 //!
-//! Strings are immutable, so `s.charAt(i)` under a proof of `i < s.length` rewrites to
-//! `string_char_at_index`.
+//! A proven `s.charAt(i)` rewrites to `string_char_at_index`.
 use crate::{
+    ArrayKeys, Range,
     aggregates::functions,
     calls::{AsyncCallOp, AwaitOp, CallOp},
     collections::{
         ArrayAtOp, ArrayGetOp, ArrayIsDenseOp, ArrayLenOp, ArrayPresentOp, ArraySetOp,
         ArrayStoreOp, StringLenOp,
     },
-    facts::guards::GuardedFacts,
+    facts::guards::{GuardedFacts, values_from_predecessors},
     intrinsics::{Intrinsic, IntrinsicOp, intrinsic_of as intrinsic},
     optional::WrapOp,
     scalar::NumericCastOp,
@@ -45,18 +36,22 @@ use pliron::{
         attributes::UnitAttr,
         op_interfaces::{OneOpdInterface, OneResultInterface},
         ops::FuncOp,
-        types::{FP64Type, IntegerType, Signedness},
+        types::{IntegerType, Signedness},
     },
     context::{Context, Ptr},
     graph::dominance::DomInfo,
+    linked_list::{ContainsLinkedList, LinkedList},
     op::Op,
     operation::Operation,
     result::Result,
     r#type::{Typed, TypedHandle},
+    utils::table::HMap,
     value::Value,
 };
 
 mod bytes;
+mod slack;
+use slack::Slack;
 
 /// Facts and indexed accesses match by kind and object.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,25 +62,17 @@ enum Object {
 }
 
 impl Object {
-    fn length_read(self, ctx: &Context, value: Value) -> Option<Ptr<Operation>> {
-        let op = value.defining_op()?;
-        if self == Self::Bytes {
-            return (intrinsic(ctx, op) == Some(Intrinsic::BytesLength)).then_some(op);
-        }
-        let cast = Operation::get_op::<NumericCastOp>(op, ctx)?;
-        if !value.get_type(ctx).deref(ctx).is::<FP64Type>() {
-            return None;
-        }
-        let read = cast.get_operand(ctx).defining_op()?;
-        match self {
-            Self::Array if Operation::is_op::<ArrayLenOp>(read, ctx) => Some(read),
-            Self::String if Operation::is_op::<StringLenOp>(read, ctx) => Some(read),
-            _ => None,
-        }
+    fn is_length_of(self, ctx: &Context, op: Ptr<Operation>, object: Value) -> bool {
+        let reads = match self {
+            Self::Array => Operation::is_op::<ArrayLenOp>(op, ctx),
+            Self::Bytes => intrinsic(ctx, op) == Some(Intrinsic::BytesLength),
+            Self::String => Operation::is_op::<StringLenOp>(op, ctx),
+        };
+        reads && op.deref(ctx).get_operand(0) == object
     }
 }
 
-/// Operations during which a view may be detached: calls, awaits and BYOB reads.
+/// Operations during which a view may be detached: calls, awaits, transfers and BYOB reads.
 fn may_detach(ctx: &Context, op: Ptr<Operation>) -> bool {
     crate::is_any::<(
         crate::ForeignOp,
@@ -94,13 +81,17 @@ fn may_detach(ctx: &Context, op: Ptr<Operation>) -> bool {
         AsyncCallOp,
         AwaitOp,
     )>(ctx, op)
-        || intrinsic(ctx, op) == Some(Intrinsic::ReaderReadByob)
+        || matches!(
+            intrinsic(ctx, op),
+            Some(Intrinsic::ReaderReadByob | Intrinsic::BufferTransfer)
+        )
 }
 
 enum Proof {
     Length(u32),
     True,
     InBounds(Object),
+    Keys(ArraySetOp, ArrayKeys),
 }
 
 pub(crate) struct Bounds {
@@ -120,7 +111,7 @@ pub(crate) fn prove_bounds(
     let mut rewrites = Vec::new();
     for function in functions(root, ctx) {
         let mut intervals = None;
-        for (block, op) in crate::block_operations(ctx, &function) {
+        for (_, op) in crate::block_operations(ctx, &function) {
             if let Some(length) = Operation::get_op::<ArrayLenOp>(op, ctx) {
                 if let Some((min, max)) = numeric.array_length(&function, length.get_operand(ctx))
                     && min == max
@@ -166,32 +157,22 @@ pub(crate) fn prove_bounds(
             }
             let intervals =
                 intervals.get_or_insert_with(|| GuardedFacts::new(ctx, numeric, &function));
-            let index_bounds = if kind != Object::String {
-                intervals.at(dominance, op, index)
-            } else {
-                None
-            };
-            let count = numeric.is_count(ctx, &function, index);
-            let proven = index_bounds.filter(|i| i.lower >= 0).is_some_and(|i| {
-                let minimum = match kind {
-                    Object::Array => numeric
-                        .array_length(&function, object)
-                        .map(|(length, _)| i128::from(length)),
-                    Object::Bytes => {
-                        bytes::extent(ctx, numeric, object, op, 32).map(|extent| extent.lower)
-                    }
-                    Object::String => None,
-                };
-                minimum.is_some_and(|length| i.upper < length)
-            }) || (count
-                && intervals
-                    .orders_at(dominance, block, index)
-                    .filter(|order| order.strict && order.smaller == index)
-                    .filter_map(|order| kind.length_read(ctx, order.larger))
-                    .any(|read| {
-                        read.deref(ctx).get_operand(0) == object
-                            && stable_length(ctx, numeric, &function, kind, read, op)
-                    }));
+            let bounds = intervals.at(dominance, op, index);
+            let proven = bounds
+                .filter(|bounds| bounds.lower >= 0)
+                .is_some_and(|bounds| {
+                    let minimum = match kind {
+                        Object::Array => numeric
+                            .array_length(&function, object)
+                            .map(|(length, _)| i128::from(length)),
+                        Object::Bytes => {
+                            bytes::extent(ctx, numeric, object, op, 32).map(|extent| extent.lower)
+                        }
+                        Object::String => None,
+                    };
+                    minimum.is_some_and(|length| bounds.upper < length)
+                        || stays_below_length(ctx, intervals, &function, kind, op, [object, index])
+                });
             if proven {
                 proved_store |= Operation::is_op::<ArraySetOp>(op, ctx);
                 let proof = if Operation::is_op::<ArrayPresentOp>(op, ctx) {
@@ -200,6 +181,12 @@ pub(crate) fn prove_bounds(
                     Proof::InBounds(kind)
                 };
                 rewrites.push((function, op, proof));
+            } else if let Some(store) = Operation::get_op::<ArraySetOp>(op, ctx)
+                && let Some(bounds) = bounds
+                && let keys = ArrayKeys::within(Range::Bounds(bounds))
+                && keys < store.keys(ctx)
+            {
+                rewrites.push((function, op, Proof::Keys(store, keys)));
             }
         }
     }
@@ -220,6 +207,13 @@ impl Bounds {
                     unchecked(ctx, op, kind)?;
                     continue;
                 }
+                Proof::Keys(store, keys) => {
+                    if keys == ArrayKeys::Elements {
+                        crate::exceptions::clear_caught(ctx, op);
+                    }
+                    store.set_attr_perry_array_keys(ctx, keys);
+                    continue;
+                }
             };
             let constant = crate::constants::integer_constant(ctx, bits, value).get_operation();
             constant.insert_before(ctx, op);
@@ -232,33 +226,97 @@ impl Bounds {
     }
 }
 
-/// Array shrinking and byte detachment invalidate the length observed by a branch.
-fn stable_length(
+fn through_casts(ctx: &Context, mut value: Value) -> Value {
+    while let Some(op) = value.defining_op()
+        && Operation::is_op::<NumericCastOp>(op, ctx)
+    {
+        value = op.deref(ctx).get_operand(0);
+    }
+    value
+}
+
+fn stays_below_length(
     ctx: &Context,
-    numeric: &crate::facts::ProgramFacts,
+    guards: &GuardedFacts,
     function: &FuncOp,
     kind: Object,
-    read: Ptr<Operation>,
     consumer: Ptr<Operation>,
+    [object, index]: [Value; 2],
 ) -> bool {
-    if kind == Object::String {
-        return true;
+    let mut shrinks_array = (kind == Object::Array).then(|| {
+        guards
+            .facts
+            .array_length_invalidation(ctx, function, object)
+    });
+    let mut may_shrink = |op| match &mut shrinks_array {
+        Some(shrinks) => shrinks(op),
+        None => kind == Object::Bytes && may_detach(ctx, op),
+    };
+    let Some(block) = consumer.deref(ctx).get_parent_block() else {
+        return false;
+    };
+    let mut required = HMap::<_, Slack>::new();
+    let mut pending = vec![(block, consumer.deref(ctx).get_prev(), index, Slack::below())];
+    'paths: while let Some((block, mut cursor, mut index, mut slack)) = pending.pop() {
+        while let Some(op) = cursor {
+            if index.defining_op() == Some(op) {
+                if kind.is_length_of(ctx, op, object) {
+                    if slack.admits_length() {
+                        continue 'paths;
+                    }
+                    return false;
+                }
+                let Some(claim) = guards
+                    .rise_above_first_operand(op)
+                    .and_then(|rise| slack.before_rise(rise))
+                else {
+                    return false;
+                };
+                index = op.deref(ctx).get_operand(0);
+                slack = claim;
+            }
+            if object.defining_op() == Some(op) || may_shrink(op) {
+                return false;
+            }
+            cursor = op.deref(ctx).get_prev();
+        }
+        match required.get(&(block, index)) {
+            Some(&proven) if proven.implies(slack) => continue,
+            Some(_) => return false,
+            None => required.insert((block, index), slack),
+        };
+        if object.defining_block() == Some(block) {
+            return false;
+        }
+        let Some(edges) =
+            values_from_predecessors(ctx, block, index).filter(|edges| !edges.is_empty())
+        else {
+            return false;
+        };
+        for (from, index) in edges {
+            let guard = guards.orders_into(block, index).find(|order| {
+                through_casts(ctx, order.larger)
+                    .defining_op()
+                    .is_some_and(|op| kind.is_length_of(ctx, op, object))
+            });
+            let (index, slack) = match guard {
+                Some(order) => match slack.before_order(order.strict) {
+                    Some(claim) => (order.larger, claim),
+                    None => return false,
+                },
+                None => (index, slack),
+            };
+            pending.push((from, from.deref(ctx).get_tail(), index, slack));
+        }
     }
-    let mut array_invalidated = (kind == Object::Array)
-        .then(|| numeric.array_length_invalidation(ctx, function, read.deref(ctx).get_operand(0)));
-    crate::facts::paths::preserves(ctx, read, consumer, (), |op, ()| {
-        let invalidated = array_invalidated
-            .as_mut()
-            .map_or_else(|| may_detach(ctx, op), |invalidates| invalidates(op));
-        (!invalidated).then_some(())
-    })
+    true
 }
 
 /// Replace an access, preserving the checked read's optional result type.
 fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> {
     let object = op.deref(ctx).get_operand(0);
     let index = op.deref(ctx).get_operand(1);
-    let target = IntegerType::get(ctx, 32, Signedness::Unsigned).into();
+    let target = IntegerType::get(ctx, 32, Signedness::Signed).into();
     let convert = NumericCastOp::new(ctx, index, target);
     convert.set_attr_perry_proven_index(ctx, UnitAttr::new());
     convert.get_operation().insert_before(ctx, op);
@@ -290,27 +348,4 @@ fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> 
     result.replace_all_uses_with(ctx, &value);
     Operation::erase(op, ctx);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pliron::{
-        builtin::{
-            attributes::IntegerAttr,
-            ops::ConstantOp,
-            types::{IntegerType, Signedness},
-        },
-        utils::apint::{APInt, bw},
-    };
-
-    #[test]
-    fn converted_integer_constant_is_not_a_length() {
-        let ctx = &mut Context::new();
-        let ty = IntegerType::get(ctx, 32, Signedness::Signless);
-        let attr = IntegerAttr::new(ty, APInt::from_u64(3, bw(32)));
-        let integer = ConstantOp::new(ctx, Box::new(attr)).get_result(ctx);
-        let number = NumericCastOp::new(ctx, integer, FP64Type::get(ctx).into()).get_result(ctx);
-        assert!(Object::Array.length_read(ctx, number).is_none());
-    }
 }

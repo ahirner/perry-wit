@@ -26,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         // A typeof probe can ask for a property absent from the known prototype.
         if op_ty == Ty::OPEN && matches!(operand, Expr::PropertyGet { .. }) {
-            self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
+            self.record_site(s.inst, operand, SiteResolution::DynamicMember);
             return Ok(Ty::STRING);
         }
         if let Some(tag @ perry_mir::TypeOf::Function) = self
@@ -36,15 +36,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, expr, SiteResolution::FixedTypeOf(tag));
             return Ok(self.types.literal(self.ctx, tag.name()));
         }
-        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
         let mut result = Ty::BOTTOM;
-        for member in resolver.flatten(&[op_ty], 0) {
-            let Some(tag) = resolver.typeof_tag(member) else {
+        for member in self.types.alternatives(op_ty).to_vec() {
+            let Some(tag) = self.types.typeof_tag(member) else {
                 result = Ty::STRING;
                 break;
             };
-            let tag = resolver.types.literal(self.ctx, tag);
-            result = resolver.types.join(result, tag);
+            let tag = self.types.literal(self.ctx, tag);
+            result = self.types.join(result, tag);
         }
         Ok(result)
     }
@@ -66,18 +65,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })
                 .unwrap_or(ty);
         }
-        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-        let mut members = resolver.flatten(&[ty], 0);
+        let mut members = self.types.alternatives(ty).to_vec();
         let original = members.len();
         members.retain(|&member| {
-            resolver
-                .typeof_tag(member)
+            (self.types.typeof_tag(member))
                 .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
         });
         if members.len() == original {
             ty
         } else {
-            resolver.types.union(&members)
+            self.types.union(&members)
         }
     }
 
@@ -97,7 +94,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
         let ty = self.eval_expr(s, value)?;
-        Ok(match self.types.instance_test(self.ctx, ty, class) {
+        Ok(match self.types.instance_test(ty, class) {
             Some(known) => self.fold_bool(s.inst, expr, known),
             None => Ty::BOOLEAN,
         })
@@ -111,9 +108,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Option<(Ty, &'h str, Absence)> {
         let (present, absent) = self.types.strip_nullish(ty);
         let absent = absent?;
-        let TyKind::ClassInst(id) = self.types.kind(present) else {
-            return None;
-        };
+        let id = self.types.class_of(present)?;
         let instance = &self.class_insts[id];
         let info = self.index.class(instance.class);
         if info.hierarchy || self.reflective_instance(inst, id) {
@@ -146,15 +141,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn narrow_array(&mut self, ty: Ty, truth: bool) -> Ty {
-        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-        let alternatives = resolver.flatten(&[ty], 0);
         let mut narrowed = Ty::BOTTOM;
-        for member in alternatives {
-            let layout = resolver.structure(member).unwrap_or(member);
-            match resolver.types.instance_test(self.ctx, layout, "Array") {
-                Some(is_array) if is_array != truth => continue,
-                Some(true) => narrowed = resolver.types.join(narrowed, layout),
-                _ => narrowed = resolver.types.join(narrowed, member),
+        for member in self.types.alternatives(ty).to_vec() {
+            if (self.types.instance_test(member, "Array")) != Some(!truth) {
+                narrowed = self.types.join(narrowed, member);
             }
         }
         narrowed
@@ -180,8 +170,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.require_shared(Runtime::OrdinaryInstanceOf)?;
             self.make_dynamic(holder);
             self.make_dynamic(value);
-            for &alternative in self.types.alternatives(&value) {
-                if let TyKind::ClassInst(id) = self.types.kind(alternative) {
+            for &alternative in self.types.alternatives(value) {
+                if let Some(id) = self.types.class_of(alternative) {
                     self.facts
                         .escape_constructor(self.index, self.class_insts[id].class);
                 }
@@ -196,10 +186,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let named = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
         if !self.index.classes.values().any(named) {
-            let Some(known) = self.types.instance_test(self.ctx, value, class) else {
+            let Some(known) = self.types.instance_test(value, class) else {
                 return Ok(Ty::BOOLEAN);
             };
-            if self.hides_builtin(s.inst, object, value, None) {
+            if self.hides_builtin(s.inst, value, None) {
                 self.make_dynamic(value);
                 return Ok(Ty::BOOLEAN);
             }
@@ -213,12 +203,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(self.fold_bool(s.inst, expr, false));
         }
-        Ok(match self.types.kind(value) {
-            TyKind::ClassInst(id) => {
+        Ok(match self.types.class_of(value) {
+            Some(id) => {
                 let declared = self.index.class(self.class_insts[id].class);
                 self.types.boolean_literal(named(declared))
             }
-            _ => Ty::BOOLEAN,
+            None => Ty::BOOLEAN,
         })
     }
 
@@ -243,7 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A derived class can install its private names on any object returned by super().
         if !name.is_static
             && !info.per_evaluation
-            && let TyKind::ClassInst(instance) = self.types.kind(value)
+            && let Some(instance) = self.types.class_of(value)
             && self.class_insts[instance].class == id
             && !self.reflective_instance(s.inst, instance)
         {
@@ -270,7 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if name.is_static {
             self.facts.escape_constructor(self.index, id);
         }
-        self.read_dynamic(s.inst, object, value);
+        self.read_dynamic(s.inst, value);
         Ok(if check { Ty::BOOLEAN } else { Ty::DYNAMIC })
     }
 
@@ -317,13 +307,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .is_some_and(|local| local.flags.contains(LocalFlags::PARAM))
         {
             let state = if loose { Absence::Both } else { state };
-            let mut resolver =
-                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-            let alternatives = resolver.flatten(&[ty], 0);
-            !alternatives.is_empty()
-                && alternatives
-                    .into_iter()
-                    .all(|member| !resolver.types.may_be_absent(member, state))
+            !self.types.may_be_absent(ty, state)
         } else {
             false
         };
@@ -340,15 +324,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.common(present, TyKind::direct)
             });
             if scalar_equality(a, b, true).is_none() {
-                self.read_dynamic(s.inst, left, l);
-                self.read_dynamic(s.inst, right, r);
-                let args = [left, right].map(|expr| Value::dynamic(self.operand(expr).origin));
+                self.read_dynamic(s.inst, l);
+                self.read_dynamic(s.inst, r);
+                let args = [(left, l), (right, r)];
                 self.record_runtime_call(s.inst, Runtime::LooseEqual, &args)?;
                 return Ok(Ty::BOOLEAN);
             }
         }
         if functions {
-            if let (TyKind::Func(a), TyKind::Func(b)) = (self.types.kind(l), self.types.kind(r))
+            if let (
+                TyKind::Layout(Layout::Function(Callee::Body(a))),
+                TyKind::Layout(Layout::Function(Callee::Body(b))),
+            ) = (self.types.kind(l), self.types.kind(r))
                 && (a.template != b.template
                     || !matches!(self.index.view(a.template).kind, TemplateKind::Closure(_)))
             {
@@ -359,8 +346,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.mark_escaping_env(l);
                     self.mark_escaping_env(r);
                     let ty = self.types.union(&[l, r]);
-                    self.record_coercion(s.inst, left, l, ty);
-                    self.record_coercion(s.inst, right, r, ty);
+                    self.record_coercion(s.inst, l, ty);
+                    self.record_coercion(s.inst, r, ty);
                     self.record_site(
                         s.inst,
                         expr,
@@ -368,8 +355,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                 }
             } else if l.absence().is_none() && r.absence().is_none() {
-                self.read_dynamic(s.inst, left, l);
-                self.read_dynamic(s.inst, right, r);
+                self.read_dynamic(s.inst, l);
+                self.read_dynamic(s.inst, r);
             }
         }
         Ok(Ty::BOOLEAN)
@@ -380,11 +367,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn shared_functions(&mut self, inst: InstanceId, l: Ty, r: Ty) -> Option<Ty> {
         let mut shared = Vec::new();
         let mut unidentified = Vec::new();
-        for &member in self.types.alternatives(&l) {
+        for &member in self.types.alternatives(l) {
             let Some(id) = self.types.kind(member).function() else {
                 continue;
             };
-            if self.types.func_members(&r).any(|right| right == id) {
+            if self.types.func_members(r).any(|right| right == id) {
                 shared.push(member);
                 if id.zero_sized(&self.index.capture_free_templates)
                     && matches!(self.index.view(id.template).kind, TemplateKind::Closure(_))

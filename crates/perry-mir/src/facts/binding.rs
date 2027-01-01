@@ -148,18 +148,9 @@ impl Body {
             .enumerate()
             .map(|(idx, param)| {
                 let ty = param.get_type(ctx);
-                if let Some(integer) =
-                    declared(self.declared_args(), idx).or_else(|| Integer::from_type(ctx, ty))
-                {
-                    return ArgumentDomain::Integer(integer);
-                }
-                // Unconstrained numbers stay lossless unless an async payload keeps its carrier.
-                let number = crate::optional::present_type(ctx, ty);
-                if !is_async && number.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-                    ArgumentDomain::Numeric
-                } else {
-                    ArgumentDomain::Original
-                }
+                declared(self.declared_args(), idx)
+                    .or_else(|| Integer::from_type(ctx, ty))
+                    .into()
             })
             .collect();
         let res_types = self.signature.deref(ctx).res_types();

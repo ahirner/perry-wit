@@ -7,6 +7,7 @@ mod time;
 pub(super) const FULL_RUNTIME: perry_codegen::RuntimeFeatures = perry_codegen::RuntimeFeatures {
     error_views: true,
     boxed_elements: perry_codegen::BoxedElements::All,
+    bigints: true,
     user_prototypes: true,
     builtin_tags: true,
     unpaired_surrogates: true,

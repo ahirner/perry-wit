@@ -503,3 +503,12 @@ function countKeys(map: Map<string, string>): number {
     [...Registry.names], countKeys(new Map()), field, loose, rows]), typeof settled);
   settled.then((value) => console.log("contextual-promise", value));
 }
+
+{
+  const pair: [number, string] = [1, "a"];
+  const parsed: any = JSON.parse('{"inner":{"list":[0]}}');
+  parsed.inner.list.push(pair);
+  parsed.name = "outer";
+  parsed.inner.list[1].name = "stored";
+  console.log("parsed-text", parsed.name, parsed.inner.name, Object.keys(pair).join(), pair[0] + 1);
+}

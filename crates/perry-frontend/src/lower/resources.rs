@@ -6,10 +6,10 @@ use perry_mir::{ResourceAction, ResourceOp};
 
 impl<'s> FunctionBuilder<'s, '_> {
     fn resource_carrier(&self, id: ClassInstId) -> Result<TypeHandle> {
-        Ok(self
-            .shapes
-            .resolved_binding(self.shapes.specialization.bodies.classes[id].ty)?
-            .carrier)
+        let class = &self.shapes.specialization.bodies.classes[id];
+        let instance = (class.instance)
+            .ok_or_else(|| internal!("missing instance of resource {}", class.name))?;
+        Ok(self.shapes.resolved_binding(instance)?.carrier)
     }
 
     fn resource_conversion(
@@ -85,7 +85,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
         }
-        let result = match target.try_map(|id| self.signatures.solved.instance(id))? {
+        let target = target.try_map(|id| self.signatures.solved.instance(id))?;
+        if let Target::Function(signature) = target {
+            for (arg, param) in args.iter_mut().zip(&signature.params) {
+                *arg = self.boundary_fit(ctx, *arg, param.binding.carrier, Side::Guest)?;
+            }
+        }
+        let result = match target {
             // An async adapter returns the value its target's promise settles with.
             Target::Function(id) | Target::Static(_, id) | Target::Method(_, id) => self
                 .call_values(ctx, id, args.into_iter())?
@@ -133,7 +139,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     } else {
                         value
                     };
-                    self.boundary_fit(ctx, value, binding.carrier)?
+                    self.boundary_fit(ctx, value, binding.carrier, Side::Host)?
                 },
             ),
             _ => bail_diag!(

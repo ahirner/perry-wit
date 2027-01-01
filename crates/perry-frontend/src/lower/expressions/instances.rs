@@ -32,7 +32,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(in crate::lower) fn erased_operand(&self, expr: &Expr) -> Result<bool> {
-        Ok(self.site(expr)?.erased)
+        Ok(self.site(expr)?.function.is_some())
     }
 
     pub(in crate::lower) fn with_runtime_site<T>(
@@ -65,10 +65,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             let (Some(value), Some(ty)) = (value, site.narrowed) else {
                 return Ok(value);
             };
+            if ty == Ty::NEVER {
+                return Ok(Some(b.never_value(ctx)));
+            }
             let target = b.shapes.resolved_binding(ty)?.carrier;
-            // A guard can select a tagged payload or remove absence. It cannot
-            // change an array's element layout or reinterpret another object.
-            if perry_mir::value_tag(ctx, present_type(ctx, target)).is_some() {
+            if value.get_type(ctx).deref(ctx).is::<JsonType>()
+                || perry_mir::value_tag(ctx, present_type(ctx, target)).is_some()
+            {
                 b.fit(ctx, value, target).map(Some)
             } else if perry_mir::absence(ctx, target).is_none() {
                 b.defined(ctx, value).map(Some)
@@ -77,21 +80,30 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         };
         self.with_runtime_site(expr, |builder| {
-            if let Some(conversion) = site.conversion {
-                if !conversion.reads_operand() {
-                    builder.discard_function_operand(ctx, expr)?;
-                }
-                conversion
-                    .emit(builder, ctx, |b, ctx, input| {
-                        read(b, ctx, input, true)?
-                            .ok_or_else(|| internal!("missing value operand for conversion"))
-                    })
-                    .map(Some)
-            } else {
-                read(builder, ctx, expected, required)
-            }
+            let Some(identity) = site.function else {
+                let value = read(builder, ctx, expected, required)?;
+                return match value.filter(|_| site.protocol) {
+                    Some(value) => builder.box_json(ctx, value).map(Some),
+                    None => Ok(value),
+                };
+            };
+            builder.discard_function_operand(ctx, expr)?;
+            (required.then(|| builder.function_value(ctx, identity, None, expected))).transpose()
         })
         .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
+    }
+
+    fn running_class(
+        &mut self,
+        ctx: &mut Context,
+        class: &'s crate::source::InstanceClass<'s>,
+    ) -> Result<Value> {
+        if class.per_evaluation {
+            let env = self.frame.class_env()?;
+            Ok(self.json_get(ctx, env, "class"))
+        } else {
+            self.class_object(ctx, class)
+        }
     }
 
     pub(in crate::lower) fn instance_value(
@@ -102,25 +114,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         site: Option<SiteResolution>,
         required: bool,
     ) -> Result<Option<Value>> {
-        let plans = &self.shapes.specialization.instances;
-        if !matches!(site, Some(SiteResolution::Boxed { .. }))
-            && let Some(id) = plans.reference(self.frame.owner, expr)
-        {
-            let value = self
-                .shapes
-                .specialization
-                .closure_value(self.frame.owner, id)
-                .ok_or_else(|| unsupported_expression(expr))?;
-            return self.closure_value(ctx, value, expected).map(Some);
-        }
         use SiteResolution::*;
         if let Some([source]) = hir_compat::clone_arguments(expr) {
-            let value = if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
-                self.dynamic_operand(ctx, source)?
-            } else {
-                self.expression_with(ctx, source, expected)?
-            };
-            return self.clone_structured_value(ctx, value).map(Some);
+            if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
+                let value = self.dynamic_operand(ctx, source)?;
+                return self.runtime_call(ctx, Runtime::CloneData, &[value]);
+            }
+            let value = self.expression_with(ctx, source, expected)?;
+            return self.clone_layout(ctx, value).map(Some);
         }
         if let Expr::ObjectHasOwn(left, right)
         | Expr::In {
@@ -130,7 +131,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let native = matches!(site, Some(NativeSlot));
             let read = if native {
-                Self::expression
+                Self::defined_operand
             } else {
                 Self::dynamic_operand
             };
@@ -162,9 +163,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             | Some(
                 Accessor(_)
                 | VariantTags(_)
-                | Cell(_)
                 | MissingProperty
-                | DynamicMember(_)
+                | DynamicMember
                 | DisplayException { .. },
             ) => {}
             Some(site) => {
@@ -211,8 +211,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object)
                 if let Some(Accessor(MemberCall::Get(id))) = site =>
             {
-                let object = self.defined_operand(ctx, object)?;
-                self.read_accessor(ctx, object, id)?
+                let object = self.expression(ctx, object)?;
+                self.map_text(ctx, object, Absent::text, |b, ctx, object| {
+                    let primitive = b.read_accessor(ctx, object, id)?;
+                    b.display_as(ctx, primitive, coerce::DisplayMode::String)
+                })?
             }
             // Each evaluation of a class definition creates its class object, as the solver types.
             Expr::ClassIsFirstEvaluation { value, .. } => {
@@ -235,19 +238,31 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let produced = array.get_type(ctx);
         let storage = present_type(ctx, storage);
+        let present = present_type(ctx, produced);
         let Some(element) = perry_mir::typed::<ArrayType>(ctx, storage) else {
             return Ok(array);
         };
-        if produced == storage || !produced.deref(ctx).is::<ArrayType>() {
+        if present == storage || !present.deref(ctx).is::<ArrayType>() {
             return Ok(array);
         }
         let element = element.deref(ctx).element();
-        use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        // A built-in's array has no holes.
-        self.collect_items(
+        let target = perry_mir::optional_parts(ctx, produced).map_or(storage, |(_, states)| {
+            perry_mir::OptionalType::get_with(ctx, storage, states).into()
+        });
+        self.map_present(
             ctx,
-            Input::Array(array, Holes::Dense),
-            |b, ctx, item, _, _| b.fit(ctx, item, element).map(ArrayOutput::Item),
+            array,
+            target,
+            |b, ctx, state| b.absent_literal(ctx, state, Some(target)),
+            |b, ctx, array| {
+                use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+                let source = Input::Array(array, Holes::Dense);
+                let stored = b.collect_items(ctx, source, |b, ctx, item, _, _| {
+                    b.fit(ctx, item, element).map(ArrayOutput::Item)
+                })?;
+                b.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![stored, array]);
+                b.fit(ctx, stored, target)
+            },
         )
     }
 
@@ -282,13 +297,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let current = self.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, current, Absence::Undefined)?;
                 let duplicate = self.not(ctx, missing);
-                let next = self.enter_case(ctx, duplicate);
-                self.raise_error(
-                    ctx,
-                    ErrorKind::ReferenceError,
-                    "Super constructor may only be called once",
-                );
-                self.switch_to(next);
+                let message = "Super constructor may only be called once";
+                self.raise_if(ctx, duplicate, ErrorKind::ReferenceError, message);
                 self.store(ctx, slot, instance);
                 self.initialize_class_fields(ctx, instance, class)?;
                 instance
@@ -300,12 +310,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     (self.dynamic_operand(ctx, home)?, receiver)
                 } else if let SuperPlan::Static(id) = home {
                     let class = &self.shapes.specialization.bodies.classes[id];
-                    let constructor = if class.per_evaluation {
-                        let env = self.frame.class_env()?;
-                        self.json_get(ctx, env, "class")
-                    } else {
-                        self.class_object(ctx, class)?
-                    };
+                    let constructor = self.running_class(ctx, class)?;
                     (constructor, constructor)
                 } else {
                     let env = self.frame.class_env()?;
@@ -355,7 +360,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.effect(ctx, extra)?;
                 }
                 let pattern = if let Some(value) = pattern
-                    && kind(ctx, value)? == Kind::Regex
+                    && Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Regex)
                 {
                     if flags.is_none() {
                         return Ok(Some(if args.construct {
@@ -463,6 +468,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.initialize_statics(ctx, source, class, env, statics)?;
                     self.frame.class_environment = outer;
                     class
+                } else if let Home(_) = op {
+                    self.running_class(ctx, source)?
                 } else {
                     self.class_object(ctx, source)?
                 };
@@ -478,6 +485,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
+            (DynamicData, Expr::JsonParse(text)) => self.parse_json_text(ctx, text, expected)?,
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
             (ResultType(ty) | TypedArray(ty), _) => {
                 let spread = matches!(expr, Expr::ObjectSpread { .. });
@@ -500,16 +508,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     Some(context)
                         if !(dynamic_aggregate || self.shapes.types.source.is_promise_ty(ty))
-                            && matches!(
-                                Kind::of(ctx, present_type(ctx, context)),
+                            && match Kind::of(ctx, present_type(ctx, context)) {
                                 Some(
-                                    Kind::Record
-                                        | Kind::Callable
-                                        | Kind::Variant
-                                        | Kind::ValueUnion
-                                        | Kind::Array
-                                )
-                            ) =>
+                                    Kind::Record | Kind::Callable | Kind::Variant | Kind::Array,
+                                ) => true,
+                                Some(Kind::ValueUnion) => !spread,
+                                _ => false,
+                            } =>
                     {
                         context
                     }
@@ -562,15 +567,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let call = site
                     .source_call(expr)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
-                return self.invoke_site(ctx, target, call, required);
+                return self.invoke_site(ctx, target, call);
             }
-            (
-                Promise {
-                    value_loc,
-                    executor,
-                },
-                Expr::New { args, .. },
-            ) => self.new_promise(ctx, value_loc, executor, args)?,
+            (Promise { promise, executor }, Expr::New { args, .. }) => {
+                self.new_promise(ctx, promise, executor, args)?
+            }
             (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
                 let value = self.box_json(ctx, value)?;

@@ -1,6 +1,6 @@
 use crate::law::{Order, least};
 verus! {
-broadcast use { crate::law::dominated, crate::law::reflexive };
+broadcast use crate::law::order;
 impl<T: Order> Order for Option<T> {
     open spec fn le(self, b: Self) -> bool { self matches Some(x) ==> b matches Some(y) && x.le(y) }
     proof fn ordered(self, b: Self, c: Self) {

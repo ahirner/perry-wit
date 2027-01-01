@@ -12,6 +12,12 @@
 // - Node prints a warning to stderr for a `null` listener and for more listeners than the maximum;
 //   here neither prints.
 
+export interface PromiseWithResolvers<T> {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+}
+
 /** A Node error: `error` with the own property `code`. */
 export function coded(error: Error, code: string): Error {
   (error as Error & { code?: string }).code = code;

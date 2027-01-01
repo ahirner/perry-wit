@@ -4,122 +4,14 @@
 // that module's do. Each ambient `json_` function is the perry-std intrinsic of that name.
 
 declare function js_throw_reference_error_tdz(name: string): never;
-declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
-declare function json_error_to_string(error: unknown): string;
-declare function json_primitive_value(value: unknown): any;
-declare function uint8_array_new(buffer: ArrayBuffer | undefined, offset: number, length: number | undefined): Uint8Array;
-declare function bytes_new(length: number): Uint8Array;
 declare function matchingArrayLayouts(...sources: unknown[]): boolean;
 declare function appendArraySlot<T, V>(array: T, value: V): void;
 declare function copyArraySlots(...sources: unknown[]): unknown[];
 declare function representedAs<T>(value: unknown): boolean;
-declare function bytes_from_array(values: number[]): Uint8Array;
-declare function bytes_copy(source: Uint8Array): Uint8Array;
-declare function bytes_from_buffer(source: ArrayBuffer): Uint8Array;
-declare function json_is_finite(value: unknown): boolean;
-declare function json_is_integer(value: unknown): boolean;
-declare function json_is_nan(value: unknown): boolean;
-declare function json_is_safe_integer(value: unknown): boolean;
-declare function json_is_error(value: unknown): boolean;
-declare function json_is_array(value: unknown): boolean;
-declare function json_is_constructor(value: unknown): boolean;
-declare function bytes_length(bytes: Uint8Array): number;
-declare function bytes_offset(bytes: Uint8Array): number;
-declare function bytes_buffer(bytes: Uint8Array): ArrayBuffer;
-declare function bytes_to_base64(bytes: Uint8Array, url: boolean, omitPadding: boolean): string;
-declare function bytes_from_base64(text: string, url: boolean, tail: string): Uint8Array;
-declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
-declare function buffer_new(length: number): ArrayBuffer;
-declare function json_is_view(value: unknown): boolean;
-declare function json_has_brand(value: unknown, name: string): boolean;
-declare function buffer_transfer(buffer: ArrayBuffer, size: number): ArrayBuffer;
-declare function buffer_detached(buffer: ArrayBuffer): boolean;
-declare function buffer_length(buffer: ArrayBuffer): number;
-declare function data_view_new(buffer: ArrayBuffer, offset: number, length: number | undefined): DataView;
-declare function data_view_buffer(view: DataView): ArrayBuffer;
-declare function data_view_offset(view: DataView): number;
-declare function data_view_length(view: DataView): number;
-declare function json_typed_array_bytes(value: unknown): Uint8Array | undefined;
 declare function nativeTypedArray(value: unknown): boolean;
 declare function nativeArrayIterator(value: unknown): boolean;
-declare function json_typed_array_range<A>(view: A, start: number, end: number, copyLength: number | undefined): A;
-declare function json_typed_array_fill(view: unknown, value: number, start: number, end: number): void;
-declare function json_typed_array_set_from(target: unknown, source: unknown, offset: number): void;
-declare function json_typed_array_join(view: unknown, length: number, separator: string): string;
-declare function json_typed_array_checked_length(view: unknown): number;
-declare function json_is_typed_array(view: unknown): boolean;
-declare function json_is_bigint_array(view: unknown): boolean;
-declare function json_to_element_bigint(value: unknown): bigint;
-declare function json_typed_array_bigint_fill(view: unknown, value: bigint, start: number, end: number): void;
-declare function json_typed_array_length(value: unknown): number;
-declare function json_bytes_to_string_tag(value: unknown): unknown;
-declare function string_array_join(values: string[], separator: string): string;
 /** Whether the types prove `value` an instance of the built-in class `name`, false for a dynamic value: a constant. */
 declare function instanceOf<T>(value: T, name: string): boolean;
-declare function json_array_push(array: unknown, items: unknown[]): number;
-declare function json_descriptor(object: unknown, key: unknown): unknown;
-declare function json_descriptors(object: unknown): unknown;
-declare function json_names(object: unknown): string[];
-declare function json_symbols(object: unknown): unknown;
-declare function json_has_prototype(value: unknown, prototype: unknown): boolean;
-declare function json_has_property(object: unknown, key: unknown, inherited: boolean): boolean;
-declare function json_enumerable_property(object: unknown, key: unknown): boolean;
-declare function json_create_with(prototype: unknown, properties: unknown): unknown;
-declare function json_define_property(object: unknown, key: unknown, descriptor: unknown): unknown;
-declare function json_define_properties(object: unknown, properties: unknown): unknown;
-declare function json_bind(target: unknown, args: unknown[], prototype: unknown, length: number, name: string): unknown;
-declare function json_get_prototype(object: unknown): unknown;
-declare function json_set_prototype(object: unknown, prototype: unknown): unknown;
-declare function json_is_extensible(object: unknown): boolean;
-declare function json_is_frozen(object: unknown): boolean;
-declare function json_is_sealed(object: unknown): boolean;
-declare function json_object_to_string(value: unknown): string;
-declare function json_date(value: unknown): Date;
-declare function date_time(date: Date): number;
-declare function date_from_time(time: number): Date;
-declare function date_now(): number;
-declare function date_parse(text: string): number;
-declare function date_utc(year: number, month: number, day: number, hours: number, minutes: number, seconds: number, ms: number): number;
-declare function date_part(date: Date, part: number): number;
-declare function date_set(date: Date, part: number, count: number, a: number, b: number, c: number, d: number): number;
-declare function date_iso(date: Date): string;
-declare function date_json(date: Date): string | null;
-declare function date_text(date: Date, form: number, names: string, zone: string): string;
-declare function json_arguments(items: unknown[]): unknown;
-declare function json_array_construct(items: unknown[]): unknown;
-declare function json_iter_begin(iterator: unknown): unknown;
-declare function json_iter_advance(iterator: unknown, length: number): number;
-declare function json_iter_next(iterator: unknown, done: unknown): unknown;
-declare function json_collection_iter_next(iterator: unknown, done: unknown): unknown;
-declare function string_from_code_point(point: number): string;
-declare function string_surrogate(unit: number): string;
-declare function string_char_at(text: string, index: number): string;
-declare function string_char_code_at(text: string, index: number): number;
-declare function string_code_point_at(text: string, index: number): number | undefined;
-declare function string_at(text: string, index: number): string | undefined;
-declare function string_pad_start(text: string, length: number, fill: string): string;
-declare function string_pad_end(text: string, length: number, fill: string): string;
-declare function string_slice(text: string, start: number, end: number): string;
-declare function string_substring(text: string, start: number, end: number): string;
-declare function string_index_of(text: string, search: string, position: number): number;
-declare function string_last_index_of(text: string, search: string, position: number): number;
-declare function string_starts_with(text: string, search: string, position: number): boolean;
-declare function string_ends_with(text: string, search: string, position: number): boolean;
-declare function string_trim(text: string): string;
-declare function string_trim_start(text: string): string;
-declare function string_trim_end(text: string): string;
-declare function string_lower(text: string): string;
-declare function string_upper(text: string): string;
-declare function string_repeat(text: string, count: number): string;
-declare function string_normalize(text: string, form: string): string;
-declare function string_split(text: string, separator: string): string[];
-declare function string_replace(text: string, search: string, replacement: string): string;
-declare function string_replace_all(text: string, search: string, replacement: string): string;
-declare function number_to_string(value: number): string;
-declare function number_to_string_radix(value: number, radix: number): string;
-declare function number_to_fixed(value: number, digits: number): string;
-declare function bigint_to_string(value: bigint, radix: number): string;
-declare function bigint_display(value: bigint): string;
 
 export function jsonParse(text: any, reviver: any): any {
   if (typeof reviver === "function") throw new TypeError("JSON revivers are not supported");
@@ -140,18 +32,18 @@ export function numberCall(...values: unknown[]): number { return values.length 
 export function stringNew(...values: unknown[]): string { return values.length === 0 ? "" : text(values[0], []); }
 export function booleanCall(value: unknown): boolean { return !!value; }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
-export function errorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "Error"); }
-export function typeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "TypeError"); }
-export function rangeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "RangeError"); }
-export function referenceErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "ReferenceError"); }
-export function syntaxErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "SyntaxError"); }
+export function errorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "Error"); }
+export function typeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "TypeError"); }
+export function rangeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "RangeError"); }
+export function referenceErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "ReferenceError"); }
+export function syntaxErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message === undefined ? undefined : text(message, []), options, "SyntaxError"); }
 export function objectCall(value: unknown): unknown { return Object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
 export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
   if (representedAs<number>(source)) { return bytes_new(source); }
   if (representedAs<Uint8Array>(source)) { return bytes_copy(source); }
-  if (representedAs<number[]>(source)) { return bytes_from_array(source); }
+  if (representedAs<number[]>(source) && nativeArrayIterator(source)) { return bytes_from_array(source); }
   if (representedAs<ArrayBuffer>(source) && offset === undefined && length === undefined) {
     return bytes_from_buffer(source);
   }
@@ -161,7 +53,7 @@ export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }
 export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
-  if (map === undefined && representedAs<number[]>(source)) { return bytes_from_array(source); }
+  if (map === undefined && representedAs<number[]>(source) && nativeArrayIterator(source)) { return bytes_from_array(source); }
   return typedFrom(source, map, self, size => bytes_new(size));
 }
 export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }
@@ -232,12 +124,14 @@ export function objectSetPrototypeOf(object: unknown, prototype: unknown): unkno
 export function objectIsExtensible(object: unknown): boolean { return json_is_extensible(object); }
 export function objectIsFrozen(object: unknown): boolean { return json_is_frozen(object); }
 export function objectIsSealed(object: unknown): boolean { return json_is_sealed(object); }
-declare function json_keys(object: unknown): string[];
 export function keys<T>(object: T): string[] { return json_keys(object); }
+
+/** The names for a caller that skips the built-in members, which are not enumerable. */
+function ownNames<T>(object: T) { return Object.getOwnPropertyNames(object); }
 
 export function entries<T>(object: T) {
   const result: [string, T[keyof T]][] = [];
-  for (const key of Object.getOwnPropertyNames(object)) {
+  for (const key of ownNames(object)) {
     if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
   }
   return result;
@@ -245,7 +139,7 @@ export function entries<T>(object: T) {
 
 export function values<T>(object: T) {
   const result = [];
-  for (const key of Object.getOwnPropertyNames(object)) {
+  for (const key of ownNames(object)) {
     if (json_enumerable_property(object, key)) { result.push(object[key]); }
   }
   return result;
@@ -293,6 +187,26 @@ export function objectIsPrototypeOf(this: unknown, value: unknown): boolean {
 }
 export function objectHasOwnProperty(this: unknown, key: unknown): boolean { return json_has_property(this, key, false); }
 export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean { return json_enumerable_property(this, key); }
+function defineAccessor(receiver: unknown, key: unknown, name: string, accessor: unknown): void {
+  const {} = receiver;
+  if (typeof accessor !== "function") { throw new TypeError("Object.prototype.__define" + name + "__: Expecting function"); }
+  const attributes = name === "Getter" ? { get: accessor, enumerable: true, configurable: true } : { set: accessor, enumerable: true, configurable: true };
+  json_define_property(Object(receiver), propertyKey(key), attributes);
+}
+export function objectDefineGetter(this: unknown, key: unknown, getter: unknown): void { defineAccessor(this, key, "Getter", getter); }
+export function objectDefineSetter(this: unknown, key: unknown, setter: unknown): void { defineAccessor(this, key, "Setter", setter); }
+/** The nearest property that `key` names on `receiver` or its prototypes. */
+function inheritedDescriptor(receiver: unknown, key: unknown): any {
+  const {} = receiver;
+  const name = propertyKey(key);
+  for (let holder = Object(receiver); holder !== null; holder = json_get_prototype(holder)) {
+    const found = json_descriptor(holder, name);
+    if (found !== undefined) { return found; }
+  }
+  return {};
+}
+export function objectLookupGetter(this: unknown, key: unknown): unknown { return inheritedDescriptor(this, key).get; }
+export function objectLookupSetter(this: unknown, key: unknown): unknown { return inheritedDescriptor(this, key).set; }
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 
@@ -301,12 +215,12 @@ function bytesThis<T>(receiver: T, name: string): Uint8Array {
   if (isUint8Array(receiver)) {
     return receiver;
   }
-  return incompatibleCollection(receiver, name);
+  return incompatibleReceiver(receiver, name);
 }
 
 function typedArrayBytes<T>(receiver: T, member: string): Uint8Array {
   const view = json_typed_array_bytes(receiver);
-  if (!nativeTypedArray(receiver) && view === undefined) { return incompatibleCollection(receiver, member); }
+  if (!nativeTypedArray(receiver) && view === undefined) { return incompatibleReceiver(receiver, member); }
   return view;
 }
 export function bytesBuffer(this: unknown): ArrayBuffer { return bytes_buffer(typedArrayBytes(this, "get %TypedArray%.prototype.buffer")); }
@@ -314,12 +228,12 @@ export function bytesByteOffset(this: unknown): number { return bytes_offset(typ
 export function bytesByteLength(this: unknown): number { return bytes_length(typedArrayBytes(this, "get TypedArray.prototype.byteLength")); }
 export function bytesLength(this: unknown): number {
   const length = json_typed_array_length(this);
-  if (!nativeTypedArray(this) && length < 0) { return incompatibleCollection(this, "get TypedArray.prototype.length"); }
+  if (!nativeTypedArray(this) && length < 0) { return incompatibleReceiver(this, "get TypedArray.prototype.length"); }
   return length;
 }
 function requireTypedArray<A>(view: A, member?: string): void {
   if (json_is_typed_array(view)) { return; }
-  if (member !== undefined) { return incompatibleCollection(view, member); }
+  if (member !== undefined) { return incompatibleReceiver(view, member); }
   throw new TypeError("this is not a typed array.");
 }
 export function bytesSlice<S, E>(this: unknown, start: S, end: E) {
@@ -435,7 +349,7 @@ export function bufferCall(): never { throw new TypeError("Constructor ArrayBuff
 export function bufferIsView(value: unknown): boolean { return json_is_view(value); }
 
 function bufferThis<T>(receiver: T, member: string): ArrayBuffer {
-  return json_has_brand(receiver, "ArrayBuffer") ? receiver : incompatibleCollection(receiver, member);
+  return json_has_brand(receiver, "ArrayBuffer") ? receiver : incompatibleReceiver(receiver, member);
 }
 
 export function bufferByteLength(this: unknown): number {
@@ -477,7 +391,7 @@ export function dataViewCall(): never { throw new TypeError("Constructor DataVie
 function viewBoundsError(): string { return "Offset is outside the bounds of the DataView"; }
 
 function viewThis<T>(receiver: T, name: string): DataView {
-  return json_has_brand(receiver, "DataView") ? receiver : incompatibleCollection(receiver, name);
+  return json_has_brand(receiver, "DataView") ? receiver : incompatibleReceiver(receiver, name);
 }
 
 export function viewBuffer(this: unknown): ArrayBuffer { return data_view_buffer(viewThis(this, "get DataView.prototype.buffer")); }
@@ -536,6 +450,30 @@ export function bigintValueOf(this: unknown): bigint { return primitiveThis(this
 export function bigintToString<R>(this: unknown, radix: R): string {
   const value = primitiveThis(this, "BigInt", "toString");
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
+}
+
+function bitCount<B>(bits: B): bigint {
+  const count = integerOf(bits);
+  if (count < 0 || count > 9007199254740991) {
+    throw new RangeError("Invalid value: not (convertible to) a safe integer");
+  }
+  return BigInt(count);
+}
+
+export function bigintAsUintN<B, V>(bits: B, value: V): bigint {
+  const count = bitCount(bits);
+  const integer = elementBigInt(value);
+  return integer >> count === 0n ? integer : integer & ((1n << count) - 1n);
+}
+
+export function bigintAsIntN<B, V>(bits: B, value: V): bigint {
+  const count = bitCount(bits);
+  const integer = elementBigInt(value);
+  if (count === 0n) { return 0n; }
+  const signs = integer >> (count - 1n);
+  if (signs === 0n || signs === -1n) { return integer; }
+  const sign = 1n << (count - 1n);
+  return ((integer & ((sign << 1n) - 1n)) ^ sign) - sign;
 }
 
 /** The time value of the UTC fields of which a call passes `count`. */
@@ -699,6 +637,10 @@ export function toUpperCase(this: unknown): string { return string_upper(stringT
 export function repeat<C>(this: unknown, count: C): string { return string_repeat(stringThis(this, "repeat"), numberOr(count, 0)); }
 export function normalize<F>(this: unknown, form: F): string { return string_normalize(stringThis(this, "normalize"), textOr(form, "NFC")); }
 
+/** A string holds Unicode scalars, so a lone surrogate already reads as U+FFFD. */
+export function toWellFormed(this: unknown): string { return stringThis(this, "toWellFormed"); }
+export function isWellFormed(this: unknown): boolean { stringThis(this, "isWellFormed"); return true; }
+
 export function localeCompare<T>(this: unknown, that: T): number {
   const value = stringThis(this, "localeCompare");
   const other = textOr(that, "undefined");
@@ -718,29 +660,6 @@ export function stringToString(this: unknown): string { return primitiveThis(thi
 
 // Temporal in the ISO calendar. Parts, units and overflow are the codes of
 // `perry_abi::layout::time`: overflow reject 0 and constrain 1, units day 0 to year 3.
-declare function now_instant(): Temporal.Instant;
-declare function now_time_zone_id(): string;
-declare function now_plain_date(): Temporal.PlainDate;
-declare function now_plain_date_time(): Temporal.PlainDateTime;
-declare function now_plain_date_in_zone(zone: string): Temporal.PlainDate;
-declare function now_plain_date_time_in_zone(zone: string): Temporal.PlainDateTime;
-declare function instant_from_ms(ms: number): Temporal.Instant;
-declare function instant_from(text: string): Temporal.Instant;
-declare function instant_ms(instant: Temporal.Instant): number;
-declare function instant_string(instant: Temporal.Instant): string;
-declare function plain_date_from(text: string): Temporal.PlainDate;
-declare function plain_date_from_fields(year: number, month: number, day: number, overflow: number): Temporal.PlainDate;
-declare function plain_date_time_from(text: string): Temporal.PlainDateTime;
-declare function plain_date_time_from_fields(year: number, month: number, day: number, hour: number, minute: number, second: number,
-  millisecond: number, microsecond: number, nanosecond: number, overflow: number): Temporal.PlainDateTime;
-declare function plain_date_add_calendar(date: Temporal.PlainDate, years: number, months: number, weeks: number, days: number, overflow: number): Temporal.PlainDate;
-declare function plain_date_time_add_calendar(date: Temporal.PlainDateTime, years: number, months: number, weeks: number, days: number, overflow: number): Temporal.PlainDateTime;
-declare function plain_date_epoch_days(date: Temporal.PlainDate): number;
-declare function plain_date_until_part(start: Temporal.PlainDate, end: Temporal.PlainDate, unit: number, part: number): number;
-declare function plain_date_part(date: Temporal.PlainDate, part: number): number;
-declare function plain_date_time_part(date: Temporal.PlainDateTime, part: number): number;
-declare function plain_date_string(date: Temporal.PlainDate): string;
-declare function plain_date_time_string(date: Temporal.PlainDateTime): string;
 
 function instantThis<T>(receiver: T): Temporal.Instant {
   if (instanceOf(receiver, "Temporal.Instant")) { return receiver; }

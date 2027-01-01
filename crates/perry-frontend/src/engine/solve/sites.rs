@@ -1,11 +1,5 @@
-use super::{
-    BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Provenance, Runtime, Value,
-    property::{Property, Selector},
-};
-use crate::engine::{
-    boundary::Home,
-    types::{EdgeId, ExprIdx, Ty, TyKind, TypeTable},
-};
+use super::property::supplied;
+use crate::engine::types::{Layout, Ty, TypeTable};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Invocation {
@@ -29,68 +23,6 @@ impl Invocation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum ArgumentPack {
-    All,
-    Rest { first: u32, slot: LocId },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Operation {
-    Expression(ExprIdx),
-    Pair(ExprIdx),
-    Results(ExprIdx),
-    Keyed(ExprIdx, Property),
-    Invocation(InvocationId),
-    Settler(BoxedId),
-    Bound(ExprIdx),
-    Binding(LocalIdx),
-    External(LocalIdx),
-    Generated(Option<ExprIdx>, Runtime),
-    Recursive,
-    Step(ExprIdx),
-    Pack(ArgumentPack),
-    MapValue,
-    Builtin(Home, Option<ExprIdx>),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Role {
-    Call(usize),
-    Construct,
-    BoundCall,
-    BoundConstruct,
-    Get(Property),
-    Set(Property),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Site {
-    pub(super) owner: InstanceId,
-    pub(super) operation: Operation,
-    pub(super) context: Option<(EdgeId, Option<EdgeId>)>,
-}
-
-impl Site {
-    pub(super) fn new(owner: InstanceId, operation: Operation) -> Self {
-        Self {
-            owner,
-            operation,
-            context: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Actuals<'a> {
-    pub(super) site: Site,
-    pub(super) receiver: Provenance,
-    pub(super) function: Provenance,
-    pub(super) reject: Option<Provenance>,
-    pub(super) args: &'a [Value],
-    pub(super) spread: Option<usize>,
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum PropertyCall {
     Get,
@@ -102,12 +34,11 @@ pub(in crate::engine) enum PropertyCall {
 }
 
 impl PropertyCall {
-    pub(super) fn write_slot(self, position: usize) -> Option<Selector> {
-        match (self, position) {
-            (Self::MapSet | Self::SetAdd, 0) => Some(Selector::CollectionKey),
-            (Self::MapSet, 1) => Some(Selector::CollectionValue),
-            _ => None,
-        }
+    fn stores_argument(self, position: usize) -> bool {
+        matches!(
+            (self, position),
+            (Self::MapSet | Self::SetAdd, 0) | (Self::MapSet, 1)
+        )
     }
 
     pub(super) fn write_context(
@@ -117,66 +48,12 @@ impl PropertyCall {
         inputs: &(Vec<Ty>, Option<usize>),
     ) -> Option<Ty> {
         let position = supplied(&inputs.0, inputs.1).1?;
-        self.write_slot(position)?;
-        let TyKind::Generic { args, .. } = types.kind(receiver) else {
+        let Some(Layout::Collection { slots, .. }) = types.layout(receiver) else {
             return None;
         };
-        types.literal_context(*types.ty_slice(args).get(position)?)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Edge {
-    pub(super) caller: InstanceId,
-    pub(super) operation: Operation,
-    pub(super) role: Role,
-}
-
-pub(super) enum Effect<'a> {
-    Read(Ty),
-    Write(Ty),
-    Sources(&'a [Value]),
-}
-
-/// An array spread stands for any number of arguments. Only the prefix has fixed positions.
-pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
-    match spread {
-        Some(i) => (&args[..i.min(args.len())], None),
-        None => (args, Some(args.len())),
-    }
-}
-
-impl<'a> Actuals<'a> {
-    pub(super) fn plain(site: Site, args: &'a [Value]) -> Self {
-        Self {
-            site,
-            args,
-            receiver: Provenance::EMPTY,
-            function: Provenance::EMPTY,
-            spread: None,
-            reject: None,
+        if !self.stores_argument(position) {
+            return None;
         }
-    }
-
-    pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge, Effect<'a>) {
-        let edge = Edge {
-            caller: self.site.owner,
-            operation: self.site.operation,
-            role,
-        };
-        let (fixed, count) = supplied(self.args, self.spread);
-        let key = if fixed.len() > 1 {
-            fixed[1].ty
-        } else {
-            Ty::DYNAMIC
-        };
-        let effect = match call {
-            Some(PropertyCall::Get) => Effect::Read(key),
-            Some(PropertyCall::Set) => Effect::Write(key),
-            Some(PropertyCall::Assign) if count.is_none() => Effect::Write(Ty::DYNAMIC),
-            Some(PropertyCall::Assign) if fixed.len() > 1 => Effect::Sources(&fixed[1..]),
-            _ => Effect::Sources(&[]),
-        };
-        (edge, effect)
+        types.literal_context(*types.ty_slice(slots).get(position)?)
     }
 }

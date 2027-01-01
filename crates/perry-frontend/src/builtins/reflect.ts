@@ -9,8 +9,6 @@ export function reflectApply(target: unknown, receiver: unknown, list: unknown):
   return Reflect.apply(target, receiver, argumentList(target, list));
 }
 
-declare function json_is_builtin_constructor(value: unknown): boolean;
-declare function json_reads_prototype_last(callee: unknown, argument: unknown): boolean;
 
 export function reflectConstruct(target: unknown, list: unknown, newTarget: unknown = undefined): any {
   const requested = arguments.length < 3 ? target : newTarget;

@@ -1,9 +1,13 @@
 use vstd::prelude::*;
 verus! {
-pub broadcast proof fn pop_push<T>(s: Seq<T>)
-    requires s.len() > 0,
-    ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s,
+pub broadcast proof fn insert_keeps<T>(s: Set<T>, a: T, x: T)
+    ensures #![trigger s.insert(a), s.contains(x)] s.contains(x) ==> s.insert(a).contains(x),
 {}
+
+pub broadcast proof fn pop_set<T>(s: Seq<T>)
+    requires s.len() > 0,
+    ensures s.to_set() =~= (#[trigger] s.subrange(0, s.len() - 1)).to_set().insert(s.last()), s.to_set().contains(s.last()),
+{ assert(s.subrange(0, s.len() - 1).push(s.last()) =~= s); }
 
 pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
     requires s.len() > 0, s.no_duplicates(),
@@ -11,48 +15,24 @@ pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
 {
     let t = s.subrange(1, s.len() as int);
     if s.contains(x) && x != s[0] { assert(t[s.index_of(x) - 1] == x); }
-    if t.contains(x) { assert(s[t.index_of(x) + 1] == x); }
 }
 
-pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
-    requires 0 <= i < s.len(),
-    ensures (#[trigger] s.take(i).any(p)) || p(s[i]) ==> s.any(p),
+pub broadcast proof fn inserts<T>(s: Seq<T>, i: int, x: T)
+    requires 0 <= i <= s.len(),
+    ensures (#[trigger] s.insert(i, x)).to_set() =~= s.to_set().insert(x),
 {
-    if s.take(i).any(p) { let j = choose |j: int| 0 <= j < i && #[trigger] p(s.take(i)[j]); assert(p(s[j])); }
+    let t = s.insert(i, x);
+    assert(t[i] == x);
+    assert forall |y: T| s.contains(y) implies t.contains(y) by {
+        let j = s.index_of(y);
+        assert(t[if j < i { j } else { j + 1 }] == y);
+    }
 }
 
-pub broadcast proof fn word_quotient(n: int, d: int)
-    requires d == 8 || d == 16,
-    ensures #[trigger] (n / d) == if d == 16 { n / 16 } else { n / 8 },
-{}
+pub type Cases<T> = spec_fn(T) -> bool;
+pub open spec fn covers<T>(fact: Cases<T>, cases: Cases<T>) -> bool { forall |x: T| #[trigger] cases(x) ==> fact(x) }
 
-pub open spec fn projected<T>(stored: Set<T>, p: spec_fn(T) -> T) -> bool { forall |x: T| #[trigger] stored.contains(x) ==> p(x) == x }
-pub open spec fn disjoint_classes<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T) -> bool {
-    forall |a: T, b: T| #[trigger] s.contains(a) && #[trigger] t.contains(b) && p(a) == p(b) ==> a == b
-}
-pub broadcast proof fn stored_once<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T)
-    requires projected(s, p), projected(t, p),
-    ensures #[trigger] disjoint_classes(s, t, p),
-{}
-
-pub open spec fn total<T>(s: Seq<T>, f: spec_fn(T) -> nat) -> nat decreases s.len() {
-    if s.len() == 0 { 0 } else { total(s.drop_last(), f) + f(s.last()) }
-}
-pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) -> nat)
-    requires 0 <= i < s.len(),
-    ensures #[trigger] total(s.update(i, x), f) + f(s[i]) == total(s, f) + f(x),
-    decreases s.len(),
-{
-    let z = s.update(i, x);
-    if i == s.len() - 1 { assert(z.drop_last() =~= s.drop_last()); }
-    else { assert(z.drop_last() =~= s.drop_last().update(i, x)); total_update(s.drop_last(), i, x, f); }
-}
-
-/// Equal keys select interchangeable requests.
-pub open spec fn faithful<T, K>(key: spec_fn(T) -> K, same: spec_fn(T, T) -> bool) -> bool {
-    forall |a: T, b: T| #[trigger] key(a) == #[trigger] key(b) ==> same(a, b)
-}
-
+pub open spec fn between(a: int, x: int, b: int) -> bool { a <= x <= b || b <= x <= a }
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)
@@ -61,9 +41,10 @@ pub trait Order: Sized + Structural {
 pub open spec fn least<T: Order>(a: T, b: T, j: T) -> bool {
     a.le(j) && b.le(j) && forall |u: T| a.le(u) && b.le(u) ==> #[trigger] j.le(u)
 }
+pub broadcast group order { dominated, reflexive }
 pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
     requires #[trigger] least(a, b, j),
-    ensures a.le(b) <==> j == b, b.le(a) <==> j == a,
+    ensures a.le(b) <==> j == b,
 {
     a.ordered(b, j); b.ordered(a, j); j.ordered(a, b); j.ordered(b, a);
 }

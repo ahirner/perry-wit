@@ -1,20 +1,13 @@
 //! Attributes of the `perry` dialect.
-use crate::types::NumericType;
-use perry_abi::join::Monotone;
-use perry_abi::layout::numeric::Interval;
+use perry_abi::layout::range::Operator;
 use pliron::{
     attribute::Attribute,
     builtin::{
-        attr_interfaces::{MaterializableAttr, TypedAttrInterface},
         attributes::{FPDoubleAttr, IntegerAttr},
-        ops::ConstantOp,
         types::Signedness,
     },
-    context::{Context, Ptr},
-    derive::{attr_interface_impl, pliron_attr},
-    op::Op,
-    operation::Operation,
-    r#type::TypeHandle,
+    context::Context,
+    derive::pliron_attr,
 };
 
 /// Measurements of the numeric solver and convergent cleanup for one compilation.
@@ -33,9 +26,11 @@ pub struct OptimizationStatistics {
 }
 
 mod absence;
-pub use absence::{Absence, AbsenceStorage};
+mod keys;
+pub use absence::Absence;
+pub use keys::ArrayKeys;
 
-/// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
+/// Operators on numbers and bigints with ECMAScript semantics (`%` on numbers is `fmod`).
 #[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum BinaryKind {
@@ -44,11 +39,27 @@ pub enum BinaryKind {
     Mul,
     Div,
     Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
 }
 
 impl BinaryKind {
-    pub(crate) fn is_ring_operation(self) -> bool {
-        matches!(self, Self::Add | Self::Sub | Self::Mul)
+    pub fn operator(self) -> Operator {
+        match self {
+            Self::Add => Operator::Add,
+            Self::Sub => Operator::Sub,
+            Self::Mul => Operator::Mul,
+            Self::Div => Operator::Div,
+            Self::Rem => Operator::Rem,
+            Self::And => Operator::And,
+            Self::Or => Operator::Or,
+            Self::Xor => Operator::Xor,
+            Self::Shl => Operator::Shl,
+            Self::Shr => Operator::Shr,
+        }
     }
 }
 
@@ -80,7 +91,7 @@ impl CompareKind {
             Self::Le => Less as i32 | Equal as i32,
             Self::Gt => Greater as i32,
             Self::Ge => Greater as i32 | Equal as i32,
-            Self::Eq => Equal as i32 | SameAbsence as i32,
+            Self::Eq => Equal as i32,
             Self::Ne => Less as i32 | Greater as i32 | Unordered as i32,
         }
     }
@@ -140,112 +151,52 @@ pub struct ReuseOperands(pub Vec<u32>);
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct FieldOrder(pub Vec<u32>);
 
-/// An exact signed/unsigned integer or the bit pattern of an IEEE double.
-#[pliron_attr(name = "perry.numeric_constant", format, verifier = "succ")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NumericConstant {
-    Signed(i64),
-    Unsigned(u64),
-    Float(u64),
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Integral {
     Literal(i128),
     Bound(i128),
 }
 
-impl NumericConstant {
-    /// The exact value of a constant attribute: an integer by its type's signedness (signless
-    /// as signed), a double by its bits, or a numeric constant itself.
+impl Integral {
     pub(crate) fn of(ctx: &Context, attr: &dyn Attribute) -> Option<Self> {
-        if let Some(&number) = attr.downcast_ref::<Self>() {
-            Some(number)
-        } else if let Some(integer) = attr.downcast_ref::<IntegerAttr>() {
-            Some(
+        if let Some(integer) = attr.downcast_ref::<IntegerAttr>() {
+            let value = integer.value();
+            return Some(Self::Literal(
                 if integer.get_type().deref(ctx).signedness() == Signedness::Unsigned {
-                    Self::Unsigned(integer.value().to_u64())
+                    value.to_u64().into()
                 } else {
-                    Self::Signed(integer.value().to_i64())
+                    value.to_i64().into()
                 },
-            )
-        } else {
-            let value = f64::from(attr.downcast_ref::<FPDoubleAttr>()?.clone());
-            Some(Self::Float(value.to_bits()))
+            ));
         }
+        Self::of_number(f64::from(attr.downcast_ref::<FPDoubleAttr>()?.clone()))
     }
 
-    pub(crate) fn from_scalar(ctx: &Context, attr: &dyn Attribute) -> Option<Self> {
-        let scalar = Self::of(ctx, attr)?;
-        if let Self::Float(_) = scalar
-            && let Some(value) = scalar.integer_literal()
-            && Interval::point(value).is_subset_of(Interval::CONSECUTIVE_DOUBLES)
-        {
-            return Some(Self::Signed(value as i64));
-        }
-        Some(scalar)
-    }
-
-    /// An integer that can replace the constant without changing its value or the sign of zero.
-    pub fn integer_literal(self) -> Option<i128> {
-        match self.integral()? {
-            Integral::Literal(value) => Some(value),
-            Integral::Bound(_) => None,
-        }
-    }
-
-    /// The bounds of -0 and 0 agree, but an integer replacement loses the sign.
-    pub(crate) fn integral(self) -> Option<Integral> {
-        let Self::Float(bits) = self else {
-            return self.integer().map(Integral::Literal);
-        };
-        let float = f64::from_bits(bits);
+    pub(crate) fn of_number(number: f64) -> Option<Self> {
         let min = i128::MIN as f64;
-        if !(min..-min).contains(&float) || float.fract() != 0.0 {
+        if !(min..-min).contains(&number) || number.fract() != 0.0 {
             return None;
         }
-        let value = float as i128;
-        Some(
-            if bits == (-0.0f64).to_bits()
-                || !(i64::MIN as i128..=u64::MAX as i128).contains(&value)
-            {
-                Integral::Bound(value)
-            } else {
-                Integral::Literal(value)
-            },
-        )
+        let value = number as i128;
+        let register = i64::MIN as i128..=u64::MAX as i128;
+        let negative_zero = value == 0 && number.is_sign_negative();
+        Some(if negative_zero || !register.contains(&value) {
+            Self::Bound(value)
+        } else {
+            Self::Literal(value)
+        })
     }
 
-    pub(crate) fn integer(self) -> Option<i128> {
+    pub(crate) fn literal(self) -> Option<i128> {
         match self {
-            Self::Signed(value) => Some(value.into()),
-            Self::Unsigned(value) => Some(value.into()),
-            Self::Float(_) => None,
-        }
-    }
-
-    /// The value as the ABI's number.
-    pub fn number(self) -> perry_abi::number::Number {
-        match self {
-            Self::Signed(value) => perry_abi::number::Number::Signed(value),
-            Self::Unsigned(value) => perry_abi::number::Number::Unsigned(value),
-            Self::Float(bits) => perry_abi::number::Number::Float(f64::from_bits(bits)),
+            Self::Literal(value) => Some(value),
+            Self::Bound(_) => None,
         }
     }
 }
 
-#[attr_interface_impl]
-impl TypedAttrInterface for NumericConstant {
-    fn get_type(&self, ctx: &Context) -> TypeHandle {
-        NumericType::get(ctx).into()
-    }
-}
-
-#[attr_interface_impl]
-impl MaterializableAttr for NumericConstant {
-    fn materialize(&self, ctx: &mut Context) -> Ptr<Operation> {
-        ConstantOp::new(ctx, Box::new(*self)).get_operation()
-    }
+pub fn integer_literal(number: f64) -> Option<i128> {
+    Integral::of_number(number)?.literal()
 }
 
 /// Per-function metadata flags for exports, async splitting, entry specialization, and atomic construction.

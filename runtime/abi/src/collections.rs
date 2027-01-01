@@ -29,8 +29,8 @@ impl CollectionKind {
             .find(|k| k.descriptor() == code)
     }
 
-    pub fn from_type_name(name: &str) -> Option<Self> {
-        match Home::prototype(name).first()? {
+    pub fn of_home(home: Home) -> Option<Self> {
+        match home {
             Home::MapPrototype => Some(Self::Map),
             Home::SetPrototype => Some(Self::Set),
             _ => None,
@@ -155,8 +155,6 @@ pub const STRING_ITERATOR: u32 = 38;
 macro_rules! views {
     ($($code:literal $name:ident $record:literal => $family:ident($($view:tt)*)),+ $(,)?) => {
         impl IteratorView {
-            pub const ALL: &[Self] = &[$(Self::$family($($view)*)),+];
-
             pub fn name(self) -> &'static str {
                 match self { $(Self::$family($($view)*) => stringify!($name),)+ }
             }
@@ -220,12 +218,6 @@ pub enum IterableRecord {
 }
 
 impl IterableRecord {
-    pub fn from_type_name(name: &str) -> Option<Self> {
-        CollectionKind::from_type_name(name)
-            .map(Self::Collection)
-            .or_else(|| IteratorView::from_name(name).map(Self::Iterator))
-    }
-
     pub fn view(self) -> IteratorView {
         match self {
             Self::Collection(kind) => IteratorView::Collection(kind.default_view()),

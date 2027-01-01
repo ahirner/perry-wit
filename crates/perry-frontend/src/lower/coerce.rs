@@ -1,5 +1,6 @@
 //! Value kinds and the ECMAScript conversions between typed MIR values.
 use super::*;
+use crate::engine::solve::Runtime;
 use perry_mir::join::Monotone;
 
 enum Primitive {
@@ -53,6 +54,12 @@ pub(super) fn kind(ctx: &Context, value: Value) -> Result<Kind> {
         .ok_or_else(|| Diagnostic::unsupported("unsupported value type in expression"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Side {
+    Host,
+    Guest,
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
     /// Exact integer fields and assignments expose their values as source BigInts.
     pub(super) fn bigint_view(&mut self, ctx: &mut Context, value: Value) -> Value {
@@ -77,12 +84,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Value> {
-        let value = match Kind::of(ctx, value.get_type(ctx)) {
-            // A typed object converts through its methods, which the solver boxed.
-            Some(Kind::Record | Kind::Callable) => self.box_json(ctx, value)?,
-            Some(Kind::Json) => value,
-            _ => return Ok(value),
+        let ty = present_type(ctx, value.get_type(ctx));
+        let scalar = |ty| Kind::of(ctx, ty).is_none_or(|kind| kind.scalar().is_some());
+        let native = match Kind::of(ctx, ty) {
+            Some(Kind::ValueUnion) => (perry_mir::variant_cases(ctx, ty).to_diag(ctx)?.iter())
+                .all(|(_, payload)| payload.is_none_or(scalar)),
+            kind => kind.is_none_or(Kind::converts_natively),
         };
+        if native {
+            return Ok(value);
+        }
+        let value = self.box_json(ctx, value)?;
         let (Primitive::Guest(result) | Primitive::Builtin(result)) =
             self.primitive(ctx, value, hint)?;
         Ok(result)
@@ -128,15 +140,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let locations = &self.shapes.locations;
         use crate::engine::types::LocalFlags;
-        let dynamic_or_asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
-            let info = self.shapes.specialization.instances.local(*id)?;
-            info.declared_dynamic()
-                || info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
+        let plans = &self.shapes.specialization.instances;
+        let asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+            let info = plans.local(*id)?;
+            info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
         } else {
             false
         };
         let op = if locations.is_javascript(byte_offset)
-            || dynamic_or_asserted
+            || asserted
+            || plans.expressions().declares_present_receiver(site)
             || locations.asserted_receiver(byte_offset)
         {
             UnwrapOp::new(ctx, value)
@@ -249,10 +262,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         let wanted = present_type(ctx, target);
         if ty.deref(ctx).is::<JsonType>() && !target.deref(ctx).is::<ExceptionType>() {
             if perry_mir::JsonSchema::supports_descriptor(ctx, target) {
-                return self.decode_json(ctx, value, target);
+                return self.unbox_json(ctx, value, target);
             }
             if target.deref(ctx).is::<perry_mir::DateType>() {
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]));
+            }
+            if target.deref(ctx).is::<perry_mir::ByteInputType>() {
+                let bytes = self.intrinsic(ctx, Intrinsic::JsonIsBytes, vec![value]);
+                return self.choose(
+                    ctx,
+                    target,
+                    bytes,
+                    |b, ctx| b.decode_json(ctx, value, BytesType::get(ctx).into()),
+                    |b, ctx| b.decode_json(ctx, value, StringType::get(ctx).into()),
+                );
             }
         }
         if source == wanted {
@@ -265,32 +288,29 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(OptionalCastOp::new(ctx, value, target), ctx)
             });
         }
-        if perry_mir::can_widen(ctx, ty, target) {
-            return Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx));
+        if wanted.deref(ctx).is::<NeverType>() && ty == source {
+            let undefined = self.absent_literal(ctx, Absent::Undefined, None)?;
+            let never = self.defined(ctx, undefined)?;
+            return self.fit(ctx, never, target);
+        }
+        if let Some(stored) = self.view(ctx, value, target) {
+            return Ok(stored);
+        }
+        if let (Some(from), Some(to)) = (
+            perry_mir::typed::<RecordType>(ctx, ty),
+            perry_mir::typed::<RecordType>(ctx, wanted),
+        ) && from.deref(ctx).kind() == RecordKind::Callable
+            && to.deref(ctx).kind() == RecordKind::Callable
+        {
+            let function = self.copy_record(ctx, value, to, Self::fit)?;
+            return self.fit(ctx, function, target);
         }
         if wanted.deref(ctx).is::<JsonType>() {
             let boxed = self.box_json(ctx, value)?;
             return self.fit(ctx, boxed, target);
         }
         if ty != source {
-            let Some(states) = absence(ctx, target) else {
-                let value = self.defined(ctx, value)?;
-                return self.fit(ctx, value, target);
-            };
-            return self.map_present(
-                ctx,
-                value,
-                target,
-                |b, ctx, state| {
-                    if Absence::matching(state, false).is_subset_of(states) {
-                        b.absent_literal(ctx, state, Some(target))
-                    } else {
-                        let value = b.defined(ctx, value)?;
-                        b.fit(ctx, value, target)
-                    }
-                },
-                |b, ctx, value| b.fit(ctx, value, target),
-            );
+            return self.fit_present(ctx, value, target, Self::fit);
         }
         if crate::lower::value_unions::is_value_union(ctx, wanted)
             && let Some(tag) = perry_mir::value_tag(ctx, ty)
@@ -314,29 +334,21 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             return self.fit(ctx, boxed, target);
         }
-        if !crate::lower::value_unions::is_value_union(ctx, wanted)
-            && crate::lower::value_unions::is_value_union(ctx, ty)
-            && perry_mir::VariantType::of(ctx, ty)
-                .to_diag(ctx)?
-                .cases()
-                .iter()
-                .any(|(_, payload)| *payload == Some(wanted))
+        if crate::lower::value_unions::is_value_union(ctx, ty)
+            && perry_mir::projected_cases(ctx, ty, wanted).is_ok()
         {
             let payload =
                 self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, payload, target);
         }
-        if target.deref(ctx).is::<perry_mir::ByteInputType>() {
-            let convert = if ty.deref(ctx).is::<StringType>() {
-                Some(Intrinsic::StringByteInput)
-            } else if ty.deref(ctx).is::<BytesType>() {
-                Some(Intrinsic::BytesByteInput)
-            } else {
-                None
-            };
-            if let Some(convert) = convert {
-                return Ok(self.intrinsic(ctx, convert, vec![value]));
-            }
+        if let Some(shared) = crate::lower::value_unions::shared_members(ctx, ty, wanted) {
+            let value = self.fit(ctx, value, shared)?;
+            return self.fit(ctx, value, target);
+        }
+        if target.deref(ctx).is::<perry_mir::ByteInputType>()
+            && let Some(view) = self.byte_input(ctx, value, target)?
+        {
+            return Ok(view);
         }
         if target.deref(ctx).is::<ExceptionType>() {
             let payload = self.box_json(ctx, value)?;
@@ -352,36 +364,82 @@ impl<'s> FunctionBuilder<'s, '_> {
             let casted = self.emit_value(NumericCastOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
-        if let Some(dst_rec) = record_projection(ctx, ty, wanted)
-            && (!dst_rec.deref(ctx).fields().to_diag(ctx)?.is_empty()
-                || self.shapes.class_of_type(ctx, wanted).is_some())
-        {
-            let record = self.copy_record(ctx, value, dst_rec, Self::fit)?;
-            return self.fit(ctx, record, target);
-        }
-        // A tuple converts to the array of its elements, as positional records convert.
-        if let Some(tuple) = perry_mir::typed::<RecordType>(ctx, ty)
-            && tuple.deref(ctx).is_tuple()
-            && let Some(array) = perry_mir::typed::<ArrayType>(ctx, wanted)
-        {
-            let element = array.deref(ctx).element();
-            let names: Vec<String> = (tuple.deref(ctx).fields().to_diag(ctx)?.iter())
-                .map(|(name, _)| name.clone())
-                .collect();
-            let mut items = Vec::with_capacity(names.len());
-            for name in &names {
-                let item = self.record_field(ctx, value, name)?;
-                items.push(self.fit(ctx, item, element)?);
-            }
-            let array = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
-            return self.fit(ctx, array, target);
-        }
         let actual = self.shapes.describe_type(ctx, ty);
         let expected = self.shapes.describe_type(ctx, target);
         bail_diag!(
             codes::TYPE_MISMATCH,
             "value type {actual} differs from the expected type {expected}"
         )
+    }
+
+    fn byte_input(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        view: TypeHandle,
+    ) -> Result<Option<Value>> {
+        let ty = value.get_type(ctx);
+        let convert = if ty.deref(ctx).is::<StringType>() {
+            Intrinsic::StringByteInput
+        } else if ty.deref(ctx).is::<BytesType>() {
+            Intrinsic::BytesByteInput
+        } else if crate::lower::value_unions::is_value_union(ctx, ty) {
+            let member = |b: &mut Self, ctx: &mut Context, member| {
+                let member = b.fit(ctx, value, member)?;
+                b.fit(ctx, member, view)
+            };
+            let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
+            let text = self.string(ctx, perry_mir::ValueClass::String.type_of().name());
+            let is_text = self.compare(ctx, CompareKind::Eq, tag, text);
+            let chosen = self.choose(
+                ctx,
+                view,
+                is_text,
+                |b, ctx| member(b, ctx, StringType::get(ctx).into()),
+                |b, ctx| member(b, ctx, BytesType::get(ctx).into()),
+            )?;
+            return Ok(Some(chosen));
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(self.intrinsic(ctx, convert, vec![value])))
+    }
+
+    fn fit_present(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+        convert: impl Fn(&mut Self, &mut Context, Value, TypeHandle) -> Result<Value>,
+    ) -> Result<Value> {
+        let Some(states) = absence(ctx, target) else {
+            let value = self.defined(ctx, value)?;
+            return convert(self, ctx, value, target);
+        };
+        self.map_present(
+            ctx,
+            value,
+            target,
+            |b, ctx, state| {
+                if Absence::matching(state, false).is_subset_of(states) {
+                    b.absent_literal(ctx, state, Some(target))
+                } else {
+                    let value = b.defined(ctx, value)?;
+                    convert(b, ctx, value, target)
+                }
+            },
+            |b, ctx, value| convert(b, ctx, value, target),
+        )
+    }
+
+    pub(super) fn view(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+    ) -> Option<Value> {
+        perry_mir::can_widen(ctx, value.get_type(ctx), target)
+            .then(|| self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
     }
 
     /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
@@ -394,28 +452,85 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         target: TypeHandle,
+        side: Side,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        if perry_mir::can_widen(ctx, ty, target) {
+            return self.fit(ctx, value, target);
+        }
+        let wanted = present_type(ctx, target);
         let elements =
             |ty| perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
-        if let (Some(from), Some(to)) = (elements(ty), elements(target))
+        if let (Some(from), Some(to)) = (elements(ty), elements(wanted))
             && from != to
         {
             use crate::lower::control_flow::{ArrayOutput, Holes, Input};
             let converted = self.collect_items(
                 ctx,
                 Input::Array(value, Holes::Dense),
-                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to).map(ArrayOutput::Item),
+                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to, side).map(ArrayOutput::Item),
             )?;
+            return self.fit(ctx, converted, target);
+        }
+        let slots = |ty| {
+            let record = perry_mir::typed::<RecordType>(ctx, ty)?;
+            let record = record.deref(ctx);
+            record
+                .is_tuple()
+                .then(|| record.fields().ok().map(<[_]>::to_vec))?
+        };
+        if let (Some(slots), Some(element)) = (slots(ty), elements(wanted)) {
+            let mut items = Vec::with_capacity(slots.len());
+            for (slot, _) in &slots {
+                let item = self.record_field(ctx, value, slot)?;
+                items.push(self.boundary_fit(ctx, item, element, side)?);
+            }
+            let converted = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
+            return self.fit(ctx, converted, target);
+        }
+        if elements(ty).is_some()
+            && let Some(slots) = slots(wanted)
+            && let Some(record) = perry_mir::typed::<RecordType>(ctx, wanted)
+        {
+            let length = self.array_length(ctx, value);
+            let expected = self.number(ctx, slots.len() as f64);
+            let differs = self.compare(ctx, CompareKind::Ne, length, expected);
+            let message = "The array does not have the length of its tuple type";
+            self.raise_if(ctx, differs, ErrorKind::TypeError, message);
+            let mut items = Vec::with_capacity(slots.len());
+            for (index, (_, slot)) in slots.into_iter().enumerate() {
+                let index = self.number(ctx, index as f64);
+                let item = self.array_value(ctx, value, index)?;
+                items.push(self.boundary_fit(ctx, item, slot, side)?);
+            }
+            let converted = self.emit_value(AllocOp::new(ctx, record, items), ctx);
             return self.fit(ctx, converted, target);
         }
         // An absent dynamic value is the dynamic value `undefined`, which converts as one.
         if optional_value(ctx, ty).is_some_and(|payload| payload.deref(ctx).is::<JsonType>()) {
             let boxed = self.box_json(ctx, value)?;
-            return self.boundary_fit(ctx, boxed, target);
+            return self.boundary_fit(ctx, boxed, target, side);
+        }
+        if let (Some(from), Some(to)) = (absence(ctx, ty), absence(ctx, target))
+            && !from.is_subset_of(to)
+        {
+            return self.map_present(
+                ctx,
+                value,
+                target,
+                |b, ctx, _| b.absent_literal(ctx, to.prefer_null(), Some(target)),
+                |b, ctx, value| b.boundary_fit(ctx, value, target, side),
+            );
+        }
+        if optional_value(ctx, ty).is_some() && present_type(ctx, ty) != wanted {
+            return self.fit_present(ctx, value, target, |b, ctx, value, target| {
+                b.boundary_fit(ctx, value, target, side)
+            });
         }
         if ty.deref(ctx).is::<JsonType>() && ty != target {
-            if target.deref(ctx).is::<BytesType>() {
+            if target.deref(ctx).is::<BytesType>()
+                || target.deref(ctx).is::<perry_mir::ByteInputType>()
+            {
                 let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
                 return self.choose(
                     ctx,
@@ -433,23 +548,165 @@ impl<'s> FunctionBuilder<'s, '_> {
                     nullish,
                     |b, ctx| b.absent_literal(ctx, states.prefer_null(), Some(target)),
                     |b, ctx| {
-                        let present = b.boundary_fit(ctx, value, payload)?;
+                        let present = b.boundary_fit(ctx, value, payload, side)?;
                         b.fit(ctx, present, target)
                     },
                 );
             }
             if let Some(parts) = self.dynamic_parts(ctx, target)? {
+                let value = self.evaluated(ctx, value)?;
                 let decoded = self.decode_json(ctx, value, parts)?;
-                return self.boundary_fit(ctx, decoded, target);
+                return self.boundary_fit(ctx, decoded, target, side);
+            }
+            if matches!(
+                Kind::of(ctx, target),
+                Some(Kind::Array | Kind::Record | Kind::Variant)
+            ) {
+                let value = self.evaluated(ctx, value)?;
+                return self.decode_json(ctx, value, target);
             }
         }
-        if ty != target
-            && let Some(record) = record_projection(ctx, ty, target)
+        if let (Some(from), Some(to)) = (
+            perry_mir::typed::<PromiseType>(ctx, ty),
+            perry_mir::typed::<PromiseType>(ctx, wanted),
+        ) && from != to
         {
-            let record = self.copy_record(ctx, value, record, Self::boundary_fit)?;
-            return self.fit(ctx, record, target);
+            let settled = to.deref(ctx).value();
+            let promise = self.coerce_promise(ctx, value, settled, Adoption::Import)?;
+            return self.fit(ctx, promise, target);
+        }
+        if side == Side::Host
+            && (self.gained_field(ctx, ty, wanted) || names_entries(ctx, ty, wanted))
+        {
+            let boxed = self.box_json(ctx, value)?;
+            return self.boundary_fit(ctx, boxed, target, side);
+        }
+        if ty != target
+            && let Some(record) = record_projection(ctx, ty, wanted)
+        {
+            let kind = record.deref(ctx).kind();
+            let copy = self.copy_record(ctx, value, record, |b, ctx, value, target| {
+                b.boundary_fit(ctx, value, target, side)
+            })?;
+            if side == Side::Guest && kind == RecordKind::Object {
+                self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
+            }
+            return self.fit(ctx, copy, target);
+        }
+        if let Some(converted) = self.boundary_alternative(ctx, value, wanted, side)? {
+            return self.fit(ctx, converted, target);
+        }
+        if ty != wanted
+            && [ty, wanted]
+                .iter()
+                .all(|&ty| Kind::of(ctx, ty) == Some(Kind::Variant))
+        {
+            let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
+            let tag = self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx);
+            let converted = self.boundary_variant(ctx, value, tag, &cases, wanted, side)?;
+            return self.fit(ctx, converted, target);
+        }
+        let kinds = [ty, wanted].map(|ty| Kind::of(ctx, ty));
+        if ty != wanted
+            && matches!(
+                kinds,
+                [_, Some(Kind::Variant)] | [Some(Kind::Variant), Some(Kind::Record)]
+            )
+        {
+            let boxed = self.box_json(ctx, value)?;
+            return self.boundary_fit(ctx, boxed, target, side);
         }
         self.fit(ctx, value, target)
+    }
+
+    fn boundary_alternative(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        wanted: TypeHandle,
+        side: Side,
+    ) -> Result<Option<Value>> {
+        use crate::lower::value_unions::is_value_union;
+        let ty = value.get_type(ctx);
+        let (union, other) = match (is_value_union(ctx, ty), is_value_union(ctx, wanted)) {
+            (true, false) => (ty, wanted),
+            (false, true) => (wanted, ty),
+            _ => return Ok(None),
+        };
+        let Some(tag) = perry_mir::value_tag(ctx, other) else {
+            return Ok(None);
+        };
+        let payload = perry_mir::VariantType::of(ctx, union)
+            .to_diag(ctx)?
+            .case(tag)
+            .flatten();
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        if union == ty {
+            let payload =
+                self.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
+            return self.boundary_fit(ctx, payload, wanted, side).map(Some);
+        }
+        let payload = self.boundary_fit(ctx, value, payload, side)?;
+        let case = perry_mir::VariantNewOp::new(ctx, wanted, tag, Some(payload));
+        Ok(Some(self.emit_value(case, ctx)))
+    }
+
+    fn boundary_variant(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        tag: Value,
+        cases: &[(String, Option<TypeHandle>)],
+        target: TypeHandle,
+        side: Side,
+    ) -> Result<Value> {
+        let Some(((name, payload), rest)) = cases.split_first() else {
+            return self.fit(ctx, value, target);
+        };
+        let convert = |b: &mut Self, ctx: &mut Context| {
+            let wanted = perry_mir::VariantType::of(ctx, target)
+                .to_diag(ctx)?
+                .case(name)
+                .flatten();
+            let payload = match (*payload, wanted) {
+                (Some(payload), Some(wanted)) => {
+                    let payload =
+                        b.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, payload), ctx);
+                    Some(b.boundary_fit(ctx, payload, wanted, side)?)
+                }
+                _ => None,
+            };
+            let case = perry_mir::VariantNewOp::new(ctx, target, name, payload);
+            Ok(b.emit_value(case, ctx))
+        };
+        if rest.is_empty() {
+            return convert(self, ctx);
+        }
+        let name = self.string(ctx, name);
+        let matches = self.compare(ctx, CompareKind::Eq, tag, name);
+        self.choose(ctx, target, matches, convert, |b, ctx| {
+            b.boundary_variant(ctx, value, tag, rest, target, side)
+        })
+    }
+
+    fn gained_field(&self, ctx: &Context, ty: TypeHandle, wanted: TypeHandle) -> bool {
+        let gained = &self.shapes.specialization.instances.generated_calls.gained;
+        let [Some(own), Some(wanted)] =
+            [ty, wanted].map(|ty| perry_mir::typed::<RecordType>(ctx, ty))
+        else {
+            return false;
+        };
+        let (own, wanted) = (own.deref(ctx), wanted.deref(ctx));
+        !own.is_tuple()
+            && (wanted.fields().into_iter().flatten())
+                .any(|(name, _)| own.field(name).is_none() && gained.contains(name))
+    }
+
+    fn evaluated(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let copy = self.runtime_call(ctx, Runtime::EvaluatedData, &[value])?;
+        Ok(copy.unwrap_or(value))
     }
 
     /// `ty` with each `Uint8Array` part and each option in arrays, objects and tuples replaced by
@@ -458,7 +715,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The decoder admits only the absence states of its target, while an option at the
     /// boundary also takes a missing property.
     fn dynamic_parts(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Option<TypeHandle>> {
-        if ty.deref(ctx).is::<BytesType>() || optional_value(ctx, ty).is_some() {
+        if ty.deref(ctx).is::<BytesType>()
+            || ty.deref(ctx).is::<perry_mir::ByteInputType>()
+            || optional_value(ctx, ty).is_some()
+        {
             return Ok(Some(JsonType::get(ctx).into()));
         }
         if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
@@ -608,7 +868,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         want: Kind,
         what: &str,
     ) -> Result<Value> {
-        let value = self.defined_operand(ctx, expr)?;
+        let mut value = self.defined_operand(ctx, expr)?;
+        if kind(ctx, value)? == Kind::Json {
+            let target = match want {
+                Kind::String => StringType::get(ctx).into(),
+                Kind::Bytes => BytesType::get(ctx).into(),
+                _ => bail_internal!("{what} has no dynamic conversion"),
+            };
+            value = self.fit(ctx, value, target)?;
+        }
         ensure_diag!(
             kind(ctx, value)? == want,
             codes::TYPE_MISMATCH,
@@ -791,6 +1059,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 }
 
+fn names_entries(ctx: &Context, source: TypeHandle, wanted: TypeHandle) -> bool {
+    collections::dict_entry_types(ctx, source).is_some()
+        && perry_mir::typed::<RecordType>(ctx, wanted)
+            .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Object)
+}
+
 /// A destination record whose required fields exist on the source.
 fn record_projection(
     ctx: &Context,
@@ -800,9 +1074,6 @@ fn record_projection(
     let src_rec = perry_mir::typed::<RecordType>(ctx, source)?;
     let dst_rec = perry_mir::typed::<RecordType>(ctx, wanted)?;
     let (src, dst) = (src_rec.deref(ctx), dst_rec.deref(ctx));
-    if src.kind() == RecordKind::Callable && dst.kind() == RecordKind::Callable {
-        return Some(dst_rec);
-    }
     let fields = src.fields().ok()?;
     if src.is_tuple() || dst.is_tuple() {
         // Positional records convert element by element.
@@ -813,7 +1084,7 @@ fn record_projection(
         .ok()?
         .iter()
         .all(|(name, ty)| {
-            admits_undefined(ctx, *ty) || fields.iter().any(|(source, _)| source == name)
+            absence(ctx, *ty).is_some() || fields.iter().any(|(source, _)| source == name)
         })
         .then_some(dst_rec)
 }

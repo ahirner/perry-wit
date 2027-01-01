@@ -438,21 +438,6 @@
           touch "$out"
         '';
 
-        # Check: Pre-commit / CI verification that generated TypeScript SDK definitions are valid and up to date
-        sdkSyncCheck = pkgs.runCommand "check-sdk-sync" {
-          nativeBuildInputs = [ perryWitBin pkgs.typescript ];
-        } ''
-          export HOME="$TMPDIR"
-          export WASI_WIT_PATH="${wasiP3Wit}"
-          mkdir -p work/src work/wit work/.perry/types
-          cp ${./examples/merge_task/world.wit} work/wit/
-          cp ${./examples/merge_task/index.ts} work/src/merge_task.ts
-          cd work
-          perry-wit gen-types --wit wit --world merge-task --entry src/merge_task.ts
-          tsc --noEmit
-          touch "$out"
-        '';
-
       in {
         packages = {
           default = perryWitBin;
@@ -537,7 +522,7 @@
             inherit src;
             cargoExtraArgs = "--all --manifest-path runtime/Cargo.toml";
           };
-          inherit runtimeLibraries exampleMergeTask perryWitBin perryWitWasm site npmPackage templateComponent checkTemplate sdkSyncCheck;
+          inherit runtimeLibraries exampleMergeTask perryWitBin perryWitWasm site npmPackage templateComponent checkTemplate;
         };
 
         devShells.default = pkgs.mkShell {

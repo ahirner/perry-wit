@@ -95,3 +95,74 @@ const larger = moved.transferToFixedLength(34);
 console.log("detached", storage.detached, moved.byteLength, words.length, words[0]);
 console.log("transfer", new Uint16Array(larger, 2, 4).join(), new Uint8Array(larger)[33]);
 try { view.getUint8(0); } catch (e) { console.log("detached view", e instanceof TypeError); }
+
+{
+  const detach = (view: Uint8Array<ArrayBuffer>) => { const length = view.length; view.buffer.transfer(0); return length > 0 ? view[0] ?? "gone" : "empty"; };
+  const during = (view: Uint8Array<ArrayBuffer>, value: any) => { let text = ""; for (let i = 0; i < view.length; i++) { text += value; text += view[i] ?? "gone"; } return text; };
+  const shared = new Uint8Array([10, 20]);
+  const text = new Uint8Array([65, 66]);
+  const kept = text.buffer.transfer(4);
+  console.log("detached reads", detach(new Uint8Array([10, 20])), during(shared, { toString() { shared.buffer.transfer(); return "s"; } }),
+    "[" + new TextDecoder().decode(text) + "]", kept.byteLength);
+  const listed: number[] = [1, 2, 3];
+  Object.defineProperty(listed, Symbol.iterator, { value: function* () { yield 9; } });
+  const holed: number[] = [1, 2, 3];
+  delete holed[1];
+  Reflect.setPrototypeOf(holed, Object.create(Array.prototype, { 1: { value: 6 } }));
+  for (const source of [listed, holed]) console.log("iterated source", new Int16Array(source).join(), Uint8Array.from(source).join(), new Uint8Array(source).join());
+  const changing: any[] = [{ valueOf() { changing[1] = 7; return 1; } }, 2];
+  console.log("source snapshot", new Uint8Array(changing).join(), new Uint8Array(changing).join());
+  const joined = new Uint8Array([1, 2]);
+  Object.defineProperty(joined, "join", { value: () => "own" });
+  const plain = new Uint8Array([1, 2]);
+  Object.defineProperty(plain, "join", { value: 5 });
+  console.log("text", joined.toString(), String(joined), plain.toString());
+  (plain as any).at = () => 77;
+  (view as any).getUint8 = () => 78;
+  console.log("assigned members", plain.at(0), view.getUint8(0));
+  const short = new Uint16Array([1, 2, 3]);
+  Object.setPrototypeOf(short, Object.create(Object.prototype));
+  const half: any = Uint16Array.prototype.slice.call(short, 1);
+  console.log("default species", half instanceof Uint16Array, half.length);
+}
+
+{
+  type Body = string | Uint8Array;
+  const body = (n: number): Body => n > 1 ? "text" : new Uint8Array([1, 2, 3]);
+  const maybe = (n: number): Body | null => n === 0 ? null : body(n);
+  const parts: Body[] = [body(1), "part", body(2)];
+  const message: { body: Body; note?: Body } = { body: body(2) };
+  message.body = parts[0];
+  message.note = "note";
+  const boxed: any = { bytes: body(1), text: body(2) };
+  const held = new Map<string, Body>([["text", "x"], ["bytes", new Uint8Array([7])]]);
+  let items = "";
+  for (const [name, value] of held) items += name + (typeof value === "string" ? value : value[0]);
+  for (const part of parts) for (const item of part) items += item;
+  const same = body(1);
+  console.log("text-or-bytes", JSON.stringify(parts), message.body.length, message.note, items, boxed.bytes.length, boxed.text,
+    same === body(1), same === same, body(2) === "text", new Set<Body>([same, same, "a", "a"]).size, same.slice(1).length);
+  console.log("text-or-bytes", maybe(0), maybe(1)?.length, maybe(2) ?? "none", `${same}`, body(2) + "!", same instanceof Uint8Array, message.body !== structuredClone(message).body);
+  const sources: Body[] = [new Uint8Array([1, 2]), "text"];
+  const cloned = [structuredClone({ body: sources[0] }).body, structuredClone({ body: new Uint8Array([1, 2]) }).body];
+  for (const copy of cloned) console.log("cloned bytes", copy instanceof Uint8Array, copy.length, copy === sources[0]);
+  const original = new Uint8Array([1, 2]);
+  const copied = structuredClone(original);
+  original[0] = 5;
+  console.log("cloned bytes", copied.join());
+}
+
+{
+  type Data = string | Uint8Array;
+  type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: string };
+  const load = (binary: boolean): Data => binary ? new Uint8Array([1, 2]) : "ab";
+  const first = (data: Data) => data[0];
+  const bytes = load(true);
+  (bytes as Uint8Array)[1] = 7;
+  if (bytes instanceof Uint8Array) bytes[0]++;
+  const make = (round: boolean): Shape =>
+    round ? { kind: "circle", radius: 1 } : { kind: "square", side: "s" };
+  const field = (shape: Shape, key: string) => (shape as any)[key];
+  console.log("union items", first(bytes), first(load(false)), (bytes as Uint8Array)[1],
+    field(make(true), "radius"), field(make(false), "side"), field(make(false), "radius"));
+}

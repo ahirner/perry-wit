@@ -1,4 +1,6 @@
-use super::{Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range};
+use super::{
+    Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range, precision,
+};
 use crate::join::Monotone;
 use crate::{
     attrs::CompareKind,
@@ -34,27 +36,66 @@ pub(crate) struct Order {
 }
 
 impl Order {
-    pub(super) fn constrain(&self, value: Value, range: Range, bound: Interval) -> Range {
-        let gap = i128::from(self.strict);
-        let interval = if value == self.smaller {
-            Interval {
-                lower: i128::MIN,
-                upper: bound.upper.saturating_sub(gap),
-            }
+    pub(super) fn constrain(
+        &self,
+        value: Value,
+        range: Range,
+        bound: impl Fn(Value) -> Range,
+    ) -> Range {
+        if value == self.smaller {
+            range.below(bound(self.larger), self.strict)
         } else if value == self.larger {
-            Interval {
-                lower: bound.lower.saturating_add(gap),
-                upper: i128::MAX,
-            }
+            range.above(bound(self.smaller), self.strict)
         } else {
-            return range;
-        };
-        range.intersect(Range::Bounds(interval))
+            range
+        }
     }
 }
 
+#[derive(Default)]
+pub(super) struct Orders(HMap<Value, Vec<Order>>);
+
+impl Orders {
+    pub(super) fn of(ctx: &Context, function: &FuncOp) -> Self {
+        let mut orders = Self::default();
+        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
+            if let Some(branch) = conditional_branch(ctx, block) {
+                orders.add(ctx, &branch);
+            }
+        }
+        orders
+    }
+
+    fn add(&mut self, ctx: &Context, branch: &CondBrOp) {
+        for order in orders(ctx, branch).into_iter().flatten() {
+            for value in [order.smaller, order.larger] {
+                self.0.entry(value).or_default().push(order);
+            }
+        }
+    }
+
+    pub(super) fn at<'a>(
+        &'a self,
+        ctx: &'a Context,
+        dominance: &'a mut DomInfo,
+        block: Ptr<BasicBlock>,
+        value: Value,
+    ) -> impl Iterator<Item = Order> + 'a {
+        self.0
+            .get(&value)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |order| dominates(ctx, dominance, order.target, block))
+    }
+}
+
+fn conditional_branch(ctx: &Context, block: Ptr<BasicBlock>) -> Option<CondBrOp> {
+    Operation::get_op::<CondBrOp>(block.deref(ctx).get_terminator(ctx)?, ctx)
+}
+
 /// The comparisons established by the two arms of a conditional branch.
-pub(super) fn orders(ctx: &Context, branch: &CondBrOp) -> [Option<Order>; 2] {
+fn orders(ctx: &Context, branch: &CondBrOp) -> [Option<Order>; 2] {
     let terminator = branch.get_operation();
     let Some(compare) = branch
         .get_operand_condition(ctx)
@@ -100,9 +141,9 @@ enum Requirement {
 /// Solved facts refined by the branch edges that dominate a use.
 pub(crate) struct GuardedFacts<'a> {
     ctx: &'a Context,
-    facts: &'a ProgramFacts,
+    pub(crate) facts: &'a ProgramFacts,
     cache: HMap<(Ptr<BasicBlock>, Value), Range>,
-    orders: HMap<Value, Vec<Order>>,
+    orders: Orders,
     /// The function body, whose dominator tree orders the branch edges.
     region: Ptr<Region>,
     /// The condition and the truth holding in each branch successor with a single predecessor.
@@ -113,15 +154,11 @@ pub(crate) struct GuardedFacts<'a> {
 
 impl<'a> GuardedFacts<'a> {
     pub(crate) fn new(ctx: &'a Context, facts: &'a ProgramFacts, function: &FuncOp) -> Self {
-        let mut by_operand: HMap<_, Vec<_>> = HMap::new();
+        let mut orders = Orders::default();
         let mut branches = HMap::new();
         let region = function.get_region(ctx);
         for block in region.deref(ctx).iter(ctx) {
-            let Some(branch) = block
-                .deref(ctx)
-                .get_terminator(ctx)
-                .and_then(|op| Operation::get_op::<CondBrOp>(op, ctx))
-            else {
+            let Some(branch) = conditional_branch(ctx, block) else {
                 continue;
             };
             for (index, target) in branch.get_operation().deref(ctx).successors().enumerate() {
@@ -131,16 +168,12 @@ impl<'a> GuardedFacts<'a> {
                     branches.insert(target, (condition, truth));
                 }
             }
-            for order in orders(ctx, &branch).into_iter().flatten() {
-                for value in [order.smaller, order.larger] {
-                    by_operand.entry(value).or_default().push(order);
-                }
-            }
+            orders.add(ctx, &branch);
         }
         Self {
             ctx,
             facts,
-            orders: by_operand,
+            orders,
             cache: HMap::new(),
             region,
             branches,
@@ -149,18 +182,31 @@ impl<'a> GuardedFacts<'a> {
         }
     }
 
-    pub(crate) fn orders_at<'b>(
-        &'b self,
-        dominance: &'b mut DomInfo,
-        block: Ptr<BasicBlock>,
-        value: Value,
-    ) -> impl Iterator<Item = Order> + 'b {
-        self.orders
-            .get(&value)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(move |order| dominates(self.ctx, dominance, order.target, block))
+    pub(crate) fn orders_into(
+        &self,
+        target: Ptr<BasicBlock>,
+        smaller: Value,
+    ) -> impl Iterator<Item = Order> + '_ {
+        let orders = self.orders.0.get(&smaller).into_iter().flatten().copied();
+        orders.filter(move |order| order.target == target && order.smaller == smaller)
+    }
+
+    pub(crate) fn rise_above_first_operand(&self, op: Ptr<Operation>) -> Option<i128> {
+        let ctx = self.ctx;
+        let result = op.deref(ctx).get_result(0);
+        let operand = |i| self.facts.range(ctx, op.deref(ctx).get_operand(i));
+        let (exact, rise) = if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) {
+            let (kind, lhs, rhs) = (binary.kind(ctx), operand(0), operand(1));
+            (
+                arithmetic_range(kind, lhs, rhs, precision(ctx, result)),
+                kind.operator().rise(lhs, rhs)?,
+            )
+        } else if Operation::is_op::<NumericCastOp>(op, ctx) {
+            (operand(0), 0)
+        } else {
+            return None;
+        };
+        holds_exactly(ctx, result, exact).then_some(rise)
     }
 
     /// The conditions and their truth on the branch edges into `block` and its dominators.
@@ -382,39 +428,33 @@ impl<'a> GuardedFacts<'a> {
             let derived = if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) {
                 let lhs = self.range(dominance, block, operand(0), depth - 1);
                 let rhs = self.range(dominance, block, operand(1), depth - 1);
-                arithmetic_range(binary.kind(ctx), lhs, rhs, None)
+                arithmetic_range(binary.kind(ctx), lhs, rhs, precision(ctx, value))
             } else if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
                 self.range(dominance, block, operand(0), depth - 1)
             } else {
                 Range::Unknown
             };
-            let ty = value.get_type(ctx);
-            let fits = if ty.deref(ctx).is::<FP64Type>() {
-                derived.fits_exact_number()
-            } else {
-                Integer::from_type(ctx, ty).is_some_and(
-                    |domain| matches!(derived, Range::Bounds(interval) if interval.is_subset_of(domain.limits())),
-                )
-            };
-            if fits {
+            if holds_exactly(ctx, value, derived) {
                 range = range.intersect(derived);
             }
         }
         // Bounds for both operands exclude NaN, including on a false edge.
         if matches!(self.facts.range(ctx, value), Range::Bounds(_)) {
-            for order in self.orders_at(dominance, block, value) {
-                let other = if value == order.smaller {
-                    order.larger
-                } else {
-                    order.smaller
-                };
-                if let Range::Bounds(bound) = self.facts.range(ctx, other) {
-                    range = order.constrain(value, range, bound);
-                }
+            for order in self.orders.at(ctx, dominance, block, value) {
+                range = order.constrain(value, range, |bound| self.facts.range(ctx, bound));
             }
         }
         self.cache.insert((block, value), range);
         range
+    }
+}
+
+fn holds_exactly(ctx: &Context, value: Value, result: Range) -> bool {
+    let ty = value.get_type(ctx);
+    if ty.deref(ctx).is::<FP64Type>() {
+        result.fits_exact_number()
+    } else {
+        Integer::from_type(ctx, ty).is_some_and(|domain| result.fits(domain))
     }
 }
 
@@ -445,6 +485,7 @@ fn predicate(
                         return None;
                     };
                     (crate::scalar::is_bool(ctx, tested)
+                        && crate::optional::absence(ctx, constant.get_type(ctx)).is_none()
                         && lower == upper
                         && (lower == 0 || lower == 1))
                         .then_some((tested, lower != 0))
@@ -517,6 +558,24 @@ fn incoming(ctx: &Context, value: Value) -> Option<Vec<Edge>> {
             ))
         })
         .collect()
+}
+
+pub(crate) fn values_from_predecessors(
+    ctx: &Context,
+    block: Ptr<BasicBlock>,
+    value: Value,
+) -> Option<Vec<(Ptr<BasicBlock>, Value)>> {
+    if value.defining_block() != Some(block) {
+        let predecessors = block.preds(ctx);
+        return Some(predecessors.into_iter().map(|from| (from, value)).collect());
+    }
+    let edges = incoming(ctx, value)?;
+    Some(
+        edges
+            .into_iter()
+            .map(|(from, _, _, operand)| (from, operand))
+            .collect(),
+    )
 }
 
 /// Join properties of definitions reachable before slot promotion.

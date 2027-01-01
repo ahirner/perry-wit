@@ -21,7 +21,6 @@ pub(in crate::lower) enum Member<'a> {
     Typed(Value, &'static perry_mir::TypedArrayOps),
     Length,
     LastIndex,
-    UrlPathname,
     Accessors { call: MemberCall, strict: bool },
     Dynamic(Value),
     Private(Value, hir_compat::PrivateName<'a>),
@@ -93,10 +92,6 @@ impl<'a> Member<'a> {
             }
             Self::Typed(index, ops) => b.intrinsic(ctx, ops.get, vec![object, index]),
             Self::Length => b.array_length(ctx, object),
-            Self::UrlPathname => {
-                let pathname = b.number(ctx, 2.0);
-                b.intrinsic(ctx, Intrinsic::UrlGet, vec![object, pathname])
-            }
             Self::LastIndex => b.intrinsic(ctx, Intrinsic::RegexLastIndex, vec![object]),
             Self::Private(key, _) | Self::Dynamic(key) => {
                 b.dynamic_property(ctx, object, key, None)?
@@ -164,10 +159,6 @@ impl<'a> Member<'a> {
                 b.intrinsic_void(ctx, ops.set, vec![object, index, stored]);
             }
             Self::Length => b.set_array_length(ctx, object, value)?,
-            Self::UrlPathname => {
-                let stored = b.display(ctx, value)?;
-                b.intrinsic_void(ctx, VoidIntrinsic::UrlSetPathname, vec![object, stored])
-            }
             Self::LastIndex => {
                 let stored = b.require_number(ctx, value)?;
                 b.intrinsic_void(ctx, VoidIntrinsic::RegexSetLastIndex, vec![object, stored])
@@ -221,7 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .shapes
                 .class_records
                 .get(&record.into())
-                .and_then(|class| class.fields().nth(index))
+                .and_then(|class| class.fields.get(index))
             {
                 Member::definition(field, ty)
             } else {
@@ -253,9 +244,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             MemberKey::Named(field, _) => {
                 if kind == Kind::Array && field == "length" {
                     return Ok(Member::Length);
-                }
-                if kind == Kind::Url && field == "pathname" {
-                    return Ok(Member::UrlPathname);
                 }
                 if kind == Kind::Regex && field == "lastIndex" {
                     return Ok(Member::LastIndex);
@@ -303,7 +291,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             key,
             access,
         } = reference;
-        let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember(_)));
+        let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember));
         let locals = &self.shapes.specialization.instances.locals;
         if let Some((id, expr)) = locals.checked_class_write(reference) {
             let ty = self.local_binding(ctx, id)?.writes.carrier;
@@ -449,7 +437,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     std::iter::once(object),
                 )
             }
-            Some(SiteResolution::DynamicMember(_)) => {
+            Some(SiteResolution::DynamicMember) => {
                 let slot = self.member_slot(ctx, site, JsonType::get(ctx).into(), key)?;
                 let object = self.receiver(ctx, site, value, key.offset())?;
                 receiver = self.box_json(ctx, object)?;
@@ -603,7 +591,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let [old, next] = self.map_numeric(ctx, value, |b, ctx, old, bigint| {
             let one = if bigint {
-                b.bigint_literal(ctx, "1")?
+                b.bigint_constant(ctx, 1)
             } else {
                 b.number(ctx, 1.0)
             };

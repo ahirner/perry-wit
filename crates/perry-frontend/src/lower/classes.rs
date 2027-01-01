@@ -185,38 +185,38 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         class: &'s crate::source::InstanceClass<'s>,
-        arguments: Option<&[Value]>,
     ) -> Result<Value> {
         if class.mode.reflective() {
             return self.class_this(ctx);
         }
         let class_name = class.name.as_str();
-        let rec_ty = self.shapes.resolved_binding(class.ty)?.carrier;
+        let instance =
+            (class.instance).ok_or_else(|| internal!("missing instance of {class_name}"))?;
+        let rec_ty = self.shapes.resolved_binding(instance)?.carrier;
         let rec = TypedHandle::<RecordType>::from_handle(rec_ty, ctx)
             .map_err(|_| internal!("expected class record for {class_name}"))?;
-        let fields: Vec<_> = crate::shapes::ClassShape::Instance(class)
-            .fields()
+        let fields: Vec<_> = (class.fields.iter())
             .zip(rec.deref(ctx).fields().to_diag(ctx)?)
-            .map(|((field, _), (_, ty))| (field, *ty))
+            .map(|(&(field, _), (_, ty))| (field, *ty))
             .collect();
         let mut operands = Vec::with_capacity(fields.len());
         let mut order = Vec::new();
         for (index, &(field, ty)) in fields.iter().enumerate() {
-            let value = if let Some(args) = arguments {
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| internal!("missing direct field argument"))?;
+            let value = if class.direct_constructor {
+                let assigned = hir_compat::assigned_value(class.declaration, index)
+                    .ok_or_else(|| internal!("missing direct field value"))?;
                 if !hir_compat::hidden_field(field) {
                     order.push(index as u32);
                 }
-                self.fit(ctx, *value, ty)?
+                let value = self.expression_with(ctx, assigned, Some(ty))?;
+                self.fit(ctx, value, ty)?
             } else {
                 self.emit_value(OmittedOp::with_type(ctx, ty), ctx)
             };
             operands.push(value);
         }
         let instance = self.emit_value(AllocOp::ordered(ctx, rec, operands, order), ctx);
-        if arguments.is_none() {
+        if !class.direct_constructor {
             self.frame.this = This::Bound(instance);
         }
         Ok(instance)
@@ -274,9 +274,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Write => ("write", "to"),
         };
         let missing = self.not(ctx, held);
-        let next = self.enter_case(ctx, missing);
-        self.raise_error(ctx,ErrorKind::TypeError,&format!("Cannot {verb} private member {} {preposition} an object whose class did not declare it",name.text));
-        self.switch_to(next);
+        let message = format!(
+            "Cannot {verb} private member {} {preposition} an object whose class did not declare it",
+            name.text
+        );
+        self.raise_if(ctx, missing, ErrorKind::TypeError, &message);
         if name.setter_only() && access == Read {
             self.raise_error(
                 ctx,
@@ -305,7 +307,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .and_then(|s| s.class_id())
                     .ok_or_else(|| internal!("missing class for capture registration"))?;
                 let env = self.shared_class_environment(ctx, id.0)?;
-                self.write_class_captures(ctx, env, captures)?;
+                self.refresh_class_captures(ctx, env, captures, |b, id| {
+                    b.frame.next_iteration.contains(&id)
+                })?;
                 return Ok(None);
             }
             Expr::RefreshClassExprCaptures {
@@ -317,7 +321,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let present = self.truthy(ctx, class)?;
                 let done = self.enter_case(ctx, present);
                 let env = self.function_environment(ctx, class);
-                self.write_class_captures(ctx, env, captures)?;
+                self.refresh_class_captures(ctx, env, captures, |b, id| {
+                    let locals = &b.shapes.specialization.instances.locals;
+                    matches!(
+                        locals.binding(id),
+                        Some(hir_compat::Binding::PerIteration { .. })
+                    )
+                })?;
                 self.jump(ctx, done);
                 self.switch_to(done);
                 return Ok(None);
@@ -374,6 +384,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         captures: &'s [Expr],
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
+            let value = self.class_capture(ctx, value)?;
+            self.json_put(ctx, env, &index.to_string(), value);
+        }
+        Ok(())
+    }
+
+    /// HIR registers all captures again after the declaration of each one and after each write.
+    fn refresh_class_captures(
+        &mut self,
+        ctx: &mut Context,
+        env: Value,
+        captures: &'s [Expr],
+        stale: impl Fn(&Self, LocalId) -> bool,
+    ) -> Result<()> {
+        for (index, value) in captures.iter().enumerate() {
+            if let Expr::LocalGet(id) = value
+                && (self.shapes.bindings.get(*id).is_none() || stale(self, *id))
+            {
+                continue;
+            }
             let value = self.class_capture(ctx, value)?;
             self.json_put(ctx, env, &index.to_string(), value);
         }
@@ -648,13 +678,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             This::Derived { slot, .. } => {
                 let value = self.load(ctx, slot)?;
                 let missing = self.absence_match(ctx, value, Absence::Undefined)?;
-                let next = self.enter_case(ctx, missing);
-                self.raise_error(
-                    ctx,
-                    ErrorKind::ReferenceError,
-                    hir_compat::THIS_BEFORE_SUPER,
-                );
-                self.switch_to(next);
+                let message = hir_compat::THIS_BEFORE_SUPER;
+                self.raise_if(ctx, missing, ErrorKind::ReferenceError, message);
                 Ok(value)
             }
             This::Unbound => self.absent_literal(ctx, Absent::Undefined, None),
@@ -662,7 +687,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn is_proven_this_class(&self, ctx: &Context, class_name: &str) -> bool {
-        matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name()==class_name))
+        matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name==class_name))
     }
 }
 

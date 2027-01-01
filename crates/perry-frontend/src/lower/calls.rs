@@ -1,6 +1,6 @@
 //! Calls: module functions, WIT imports, imported built-ins and `Promise` statics.
 use super::*;
-use crate::engine::solve::{CallTarget, FunctionTarget, Runtime};
+use crate::engine::solve::{CallTarget, FunctionTarget};
 use crate::engine::types::{BoxedId, InstanceId};
 use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
 
@@ -173,9 +173,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let element = JsonType::get(ctx).into();
         if let Arguments::Packed(list) = args {
-            let values = self.expression(ctx, list)?;
-            let packed = ArrayType::get(ctx, element).into();
-            return self.fit(ctx, values, packed);
+            let list = self.expression(ctx, list)?;
+            return self.array_of(ctx, list, element);
         }
         if let Some(args) = args.plain() {
             let values = self.dynamic_arguments(ctx, args)?;
@@ -206,6 +205,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             .ok_or_else(|| internal!("unknown function {}", id))
     }
 
+    pub(super) fn bind_value(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        binding: BindingType,
+        value: Value,
+    ) -> Result<()> {
+        if let Some(crate::engine::Storage::Boxed { ty, local }) = self.local_storage(id) {
+            let layout = self.shapes.box_layout(ctx, ty, local)?;
+            return self.declare_cell(ctx, id, layout, value, true);
+        }
+        let slot = self.declare_slot(ctx, id, LocalBinding::slot(binding.carrier, binding))?;
+        let value = self.fit(ctx, value, binding.carrier)?;
+        self.store(ctx, slot, value);
+        Ok(())
+    }
+
     pub(super) fn bind_argument(
         &mut self,
         ctx: &mut Context,
@@ -216,20 +232,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             program::Parameter::Source(source)
             | program::Parameter::Arguments(source, _)
             | program::Parameter::Capture(source, _) => {
-                if let Some(crate::engine::Storage::Boxed { ty, local }) =
-                    self.local_storage(source.id)
-                {
-                    let layout = self.shapes.box_layout(ctx, ty, local)?;
-                    return self.declare_cell(ctx, source.id, layout, value);
-                }
-                let binding = param.binding;
-                let slot = self.declare_slot(
-                    ctx,
-                    source.id,
-                    LocalBinding::slot(binding.carrier, binding),
-                )?;
-                let value = self.fit(ctx, value, binding.carrier)?;
-                self.store(ctx, slot, value);
+                self.bind_value(ctx, source.id, param.binding, value)?;
             }
             program::Parameter::ClassEnvironment(id) => {
                 self.frame.class_environment = Some((id, value))
@@ -295,7 +298,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         target: CallTarget,
         call: crate::source::SourceCall<'s>,
-        required: bool,
     ) -> Result<Option<Value>> {
         use crate::source::Callee;
         let args = CallArguments::Expressions(call.args);
@@ -312,6 +314,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self
                     .invoke_constructor(ctx, callee, call.args, new_target)
                     .map(Some);
+            }
+            Callee::Builtin(function @ ("bigintAsIntN" | "bigintAsUintN"))
+                if let Some([bits, value]) = call.args.plain()
+                    && let Some(width @ 1..=64) = hir_compat::literal_count(bits) =>
+            {
+                let value = self.expression(ctx, value)?;
+                if value.get_type(ctx).deref(ctx).is::<BigIntType>() {
+                    let signed = function == "bigintAsIntN";
+                    return Ok(Some(self.low_bits(ctx, value, width, signed)));
+                }
+                let bits = self.number(ctx, width.into());
+                let args = CallArguments::Values(&[bits, value]);
+                return target.invoke(self, ctx, None, None, args);
             }
             _ => return self.invoke_static_callee(ctx, target, call, args),
         };
@@ -330,7 +345,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .plain()
                     .ok_or_else(|| internal!("spread arguments of a built-in method"))?;
                 return self
-                    .invoke_replaceable(ctx, method, (direct, original), receiver, args, required)
+                    .invoke_replaceable(ctx, method, (direct, original), receiver, args)
                     .map(Some);
             }
             let (callable, read_base) = if target.needs_value()
@@ -357,6 +372,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         target.invoke(self, ctx, callable, receiver, args)
     }
 
+    fn low_bits(&mut self, ctx: &mut Context, value: Value, width: u32, signed: bool) -> Value {
+        let mask = self.bigint_constant(ctx, u64::MAX >> (64 - width));
+        let bits = self.binary(ctx, BinaryKind::And, value, mask);
+        if !signed {
+            return bits;
+        }
+        let sign = self.bigint_constant(ctx, 1 << (width - 1));
+        let flipped = self.binary(ctx, BinaryKind::Xor, bits, sign);
+        self.binary(ctx, BinaryKind::Sub, flipped, sign)
+    }
+
     /// Call the built-in `original` through its instance `direct` while `method` still is that
     /// function, and `method` otherwise.
     fn invoke_replaceable(
@@ -366,7 +392,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         (direct, original): (InstanceId, BoxedId),
         receiver: Value,
         args: &'s [Expr],
-        required: bool,
     ) -> Result<Value> {
         let mut values = vec![receiver];
         for arg in args {
@@ -375,29 +400,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         let slot = self.builtin_slot(ctx, original)?;
         let original = self.load_initialized(ctx, slot)?;
         let unchanged = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![method, original]);
-        let result = self.signatures.solved.instance(direct)?.result;
-        let result = result.filter(|_| required).map(|result| result.carrier);
-        let ty = result.unwrap_or_else(|| JsonType::get(ctx).into());
+        let json = JsonType::get(ctx).into();
         self.choose(
             ctx,
-            ty,
+            json,
             unchanged,
             |b, ctx| match b.call_instance(ctx, direct, &values)? {
-                Some(value) if result.is_some() => Ok(value),
-                _ => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
+                Some(value) => b.box_json(ctx, value),
+                None => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             },
             |b, ctx| {
                 let packed = b.packed_values(ctx, &values[1..])?;
-                let value =
-                    b.dispatch_packed(ctx, method, packed, Invocation::Call(Some(receiver)))?;
-                let convertible = perry_mir::JsonSchema::supports_descriptor(ctx, ty)
-                    || ty.deref(ctx).is::<JsonType>()
-                    || ty.deref(ctx).is::<perry_mir::DateType>();
-                if !convertible {
-                    let message = "a replaced built-in method returned an unsupported value";
-                    return Ok(b.raise_error(ctx, perry_mir::ErrorKind::TypeError, message));
-                }
-                b.fit(ctx, value, ty)
+                b.dispatch_packed(ctx, method, packed, Invocation::Call(Some(receiver)))
             },
         )
     }
@@ -505,6 +519,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::Throw(kind, message) => {
                     Ok(Some(self.raise_error(ctx, kind, &message)))
                 }
+                RuntimeCall::AppendTextFields(headers, source) => {
+                    let headers = self.expression(ctx, headers)?;
+                    let source = self.expression(ctx, source)?;
+                    let record = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
+                        .ok_or_else(|| internal!("text fields need a record"))?;
+                    let names: Vec<_> = (record.deref(ctx).fields().to_diag(ctx)?.iter())
+                        .map(|(name, _)| name.clone())
+                        .collect();
+                    for name in names {
+                        let value = self.record_field(ctx, source, &name)?;
+                        let name = self.string(ctx, &name);
+                        let operands = vec![headers, name, value];
+                        self.intrinsic_void(ctx, VoidIntrinsic::HeadersAppend, operands);
+                    }
+                    Ok(None)
+                }
                 RuntimeCall::MapStorage(rows) => {
                     let rows = self.defined_operand(ctx, rows)?;
                     let storage = perry_mir::typed::<ArrayType>(ctx, rows.get_type(ctx))
@@ -530,22 +560,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let source = self.defined_operand(ctx, source)?;
                     self.iterator_method(ctx, source, view).map(Some)
                 }
-                RuntimeCall::CollectionEpoch => Ok(Some(self.number(ctx, 0.0))),
-                RuntimeCall::CollectionCursor { collection, index } => {
-                    let collection = self.expression(ctx, collection)?;
-                    let index = self.expression(ctx, index)?;
-                    let len = self.array_length(ctx, collection);
-                    let in_bounds = self.compare(ctx, CompareKind::Lt, index, len);
-                    let absent = self.number(ctx, -1.0);
-                    self.choose(
-                        ctx,
-                        FP64Type::get(ctx).into(),
-                        in_bounds,
-                        |_, _| Ok(index),
-                        |_, _| Ok(absent),
-                    )
-                    .map(Some)
-                }
                 RuntimeCall::ExitCode(args) => {
                     let [code] = args else {
                         bail_diag!(codes::TYPE_MISMATCH, "process.exitCode takes one value");
@@ -559,6 +573,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
                 RuntimeCall::Is(..)
                 | RuntimeCall::CaptureFree
+                | RuntimeCall::TextFields
                 | RuntimeCall::NativeTypedArray
                 | RuntimeCall::NativeArrayIterator
                 | RuntimeCall::RepresentedAs
@@ -694,77 +709,45 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(value))
     }
 
-    pub(super) fn clone_structured_value(
-        &mut self,
-        ctx: &mut Context,
-        val: Value,
-    ) -> Result<Value> {
-        let ty = val.get_type(ctx);
-        if ty.deref(ctx).is::<JsonType>() {
-            return self
-                .runtime_call(ctx, Runtime::CloneData, &[val])?
-                .ok_or_else(|| internal!("missing dynamic clone"));
+    pub(super) fn clone_layout(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        if optional_parts(ctx, ty).is_some() {
+            return self.map_present(
+                ctx,
+                value,
+                ty,
+                |b, ctx, state| b.absent_literal(ctx, state, Some(ty)),
+                |b, ctx, value| {
+                    let copy = b.clone_layout(ctx, value)?;
+                    b.fit(ctx, copy, ty)
+                },
+            );
         }
         if perry_mir::typed::<ArrayType>(ctx, ty).is_some() {
-            return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx));
+            return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![value]), ctx));
         }
-        if let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) {
-            return self.copy_record(ctx, val, rec, |b, ctx, value, _| {
-                b.clone_structured_value(ctx, value)
-            });
-        }
-        Ok(val)
-    }
-
-    fn narrow_result_expected(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        expected: TypeHandle,
-    ) -> Result<Option<TypeHandle>> {
-        let Some(record) = perry_mir::typed::<RecordType>(ctx, expected) else {
-            return Ok(None);
-        };
-        let fields = {
-            let binding = record.deref(ctx);
-            let Ok(fields) = binding.fields() else {
-                return Ok(None);
-            };
-            fields.to_vec()
-        };
-        let has_ok = fields.iter().any(|(name, ty)| {
-            name == perry_mir::RESULT_TAG
-                && ty
-                    .deref(ctx)
-                    .downcast_ref::<IntegerType>()
-                    .is_some_and(|int| int.width() == 1)
-        });
-        if !has_ok
-            || !fields.iter().all(|(name, _)| {
-                name == perry_mir::RESULT_TAG || perry_mir::RESULT_PAYLOADS.contains(&name.as_str())
-            })
-        {
-            return Ok(None);
-        }
-        let Some(pairs) = self.object_literal_pairs(expr) else {
-            return Ok(None);
-        };
-        let present: Vec<&str> = pairs.map(|(k, _)| k).collect();
-        if present.len() >= fields.len() {
-            return Ok(None);
-        }
-        let mut narrowed = Vec::with_capacity(present.len());
-        for (name, ty) in fields {
-            if present.contains(&name.as_str()) {
-                narrowed.push((name, ty));
-            } else if !admits_undefined(ctx, ty) {
-                return Ok(None);
+        if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
+            let copy = self.copy_record(ctx, value, record, Self::fit)?;
+            if record.deref(ctx).kind() == RecordKind::Object {
+                self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![copy, value]);
             }
+            return Ok(copy);
         }
-        if narrowed.len() != present.len() {
-            return Ok(None);
+        let kind = kind(ctx, value)?;
+        if let Some(ops) = kind.typed_array() {
+            let start = self.number(ctx, 0.0);
+            let end = self.intrinsic(ctx, ops.length, vec![value]);
+            let copied = self.optional(ctx, end);
+            return Ok(self.intrinsic(ctx, ops.range, vec![value, start, end, copied]));
         }
-        Ok(Some(self.shapes.mir_record(ctx, narrowed)?.into()))
+        Ok(match kind {
+            Kind::Date => {
+                let time = self.intrinsic(ctx, Intrinsic::DateTime, vec![value]);
+                self.intrinsic(ctx, Intrinsic::DateFromTime, vec![time])
+            }
+            Kind::Regex => self.intrinsic(ctx, Intrinsic::RegexClone, vec![value]),
+            _ => value,
+        })
     }
 
     pub(super) fn static_call(
@@ -799,11 +782,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.as_promise_value(ctx, value)
             }
             (Resolve(Settlement::Direct(_)), [value]) => {
-                let narrowed = match expected_settled {
-                    Some(target) => self.narrow_result_expected(ctx, value, target)?,
-                    None => None,
-                };
-                let value = self.expression_with(ctx, value, narrowed.or(expected_settled))?;
+                let value = self.expression_with(ctx, value, expected_settled)?;
                 let value = match expected_settled {
                     Some(target)
                         if !perry_mir::accepts_import_input(ctx, value.get_type(ctx), target) =>
@@ -821,7 +800,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Combine(combinator, value), [inputs]) => {
                 let inputs = self.combinator_inputs(ctx, inputs, value)?;
-                let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
+                let op = PromiseCombinatorOp::new(ctx, combinator, inputs).map_err(|_| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
                 Ok(self.emit_value(op, ctx))
@@ -850,7 +829,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let input = match perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx)) {
             Some(ty) if ty.deref(ctx).element() == promise => return Ok(array),
             Some(_) => Input::Array(array, Holes::Dense),
-            None => self.iterable_input(ctx, array)?,
+            None => self.iterable_input(ctx, array, None)?,
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = match plan {

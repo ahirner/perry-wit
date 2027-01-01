@@ -1,25 +1,20 @@
 //! Native values crossing the JSON descriptor interpreter.
-use perry_abi::layout::descriptor::{self as d, Absent, Codec, NativeValue};
+use perry_abi::layout::descriptor::{self as d, Absent, Codec};
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_store_slot(schema: u32, at: *mut u8, bits: u64, tag: i32) {
-    unsafe { NativeValue { bits, tag }.write(at, d::header(schema).1.elements()) }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_absent_bits(schema: u32, tag: i32) -> u64 {
+pub(crate) unsafe extern "C" fn perry_absent_bits(schema: u32, absent: u32) -> u64 {
     let (_, repr) = unsafe { d::header(schema) };
-    match Absent::from_tag(tag).and_then(|a| a.bits(repr)) {
+    match Absent::from_offset(absent.into()).and_then(|a| a.bits(repr)) {
         Some(sentinel) => sentinel.payload(),
         None => panic!("invalid native absence"),
     }
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_field_present(schema: u32, at: *const u8) -> bool {
+pub(crate) unsafe extern "C" fn perry_field_present(schema: u32, at: *const u64) -> bool {
     let (_, repr) = unsafe { d::header(schema) };
-    let value = unsafe { NativeValue::read(at, repr.elements()) }.normalized(repr);
-    !Absent::reads_undefined(value.absence(repr, schema))
+    let bits = repr.normalize(unsafe { *at });
+    !Absent::reads_undefined(repr.absence(bits, schema))
 }
 
 #[unsafe(no_mangle)]
@@ -27,25 +22,22 @@ pub(crate) unsafe extern "C" fn perry_copy_value(
     schema: u32,
     plan: *const u32,
     bits: u64,
-    tag: i32,
     position: i32,
 ) -> i32 {
     // A native decoder consumes this result before it descends into a child.
-    let out = unsafe { *plan } as *mut NativeValue;
+    let out = unsafe { *plan } as *mut u64;
     let source = unsafe { *plan.add(1) };
     let (_, repr) = unsafe { d::header(source) };
     let value = match position {
-        d::COPY_ROOT => Some(NativeValue { bits, tag }),
+        d::COPY_ROOT => Some(bits),
         d::COPY_ELEMENT if bits == 0 => None,
-        d::COPY_ELEMENT | d::COPY_FIELD => {
-            Some(unsafe { NativeValue::read(bits as *const u8, repr.elements()) })
-        }
+        d::COPY_ELEMENT | d::COPY_FIELD => Some(unsafe { *(bits as *const u64) }),
         _ => return d::TYPE_MISMATCH,
     }
-    .map(|v| v.normalized(repr));
-    let absent = if let Some(value) = value {
-        unsafe { out.write(value) };
-        value.absence(repr, source)
+    .map(|bits| repr.normalize(bits));
+    let absent = if let Some(bits) = value {
+        unsafe { out.write(bits) };
+        repr.absence(bits, source)
     } else {
         Some(Absent::Omitted)
     };
@@ -54,11 +46,11 @@ pub(crate) unsafe extern "C" fn perry_copy_value(
         Some(a) => a.serialized(position),
         None => match Codec::of(target) {
             Codec::Number => {
-                let Some(number) = value.and_then(|v| v.number(repr)) else {
+                let Some(number) = value.and_then(|bits| repr.number(bits)) else {
                     return d::TYPE_MISMATCH;
                 };
-                if let Some(bits) = d::json_float(number.as_f64().to_bits()) {
-                    unsafe { out.write(NativeValue::word(bits)) };
+                if let Some(bits) = d::json_float(number.to_bits()) {
+                    unsafe { out.write(bits) };
                     return 0;
                 }
                 Some(Absent::Null)
@@ -72,12 +64,7 @@ pub(crate) unsafe extern "C" fn perry_copy_value(
         && missing.allowed(schema)
         && let Some(sentinel) = missing.bits(target_repr)
     {
-        unsafe {
-            out.write(NativeValue {
-                bits: sentinel.payload(),
-                tag: missing.tag(),
-            })
-        };
+        unsafe { out.write(sentinel.payload()) };
         0
     } else {
         d::COPY_MISMATCH

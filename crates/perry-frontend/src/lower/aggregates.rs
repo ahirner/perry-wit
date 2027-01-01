@@ -2,7 +2,6 @@
 mod records;
 
 use super::*;
-use perry_mir::join::NoConsensus;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn literal_operation(
@@ -175,8 +174,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if values.len() == 1 {
                 let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
                 let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
-                let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
-                self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
+                self.append_dynamic(ctx, array, values);
                 return Ok(array);
             }
             let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
@@ -184,39 +182,24 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let element = expected
             .and_then(|ty| perry_mir::typed::<ArrayType>(ctx, present_type(ctx, ty)))
-            .map(|array| array.deref(ctx).element());
+            .map(|array| array.deref(ctx).element())
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    codes::MISSING_TYPE_ANNOTATION,
+                    "an empty array literal needs a declared element type",
+                )
+            })?;
         let mut values = Vec::with_capacity(items.len());
         for item in items {
-            let value = self.expression_with(ctx, item, element)?;
-            let value = match element {
-                Some(element) => self.fit(ctx, value, element)?,
-                None => value,
-            };
-            values.push(value);
+            let value = self.expression_with(ctx, item, Some(element))?;
+            values.push(self.fit(ctx, value, element)?);
         }
-        let element = if let Some(declared) = element {
-            declared
-        } else {
-            let inferred = match perry_mir::common_carrier(ctx, &values) {
-                Ok(ty) => ty,
-                Err(NoConsensus::Mixed) => {
-                    let fields = values.iter().map(|v| v.get_type(ctx));
-                    let record = self
-                        .shapes
-                        .positional_record(ctx, RecordKind::Tuple, fields)?;
-                    return Ok(self.emit_value(AllocOp::new(ctx, record, values), ctx));
-                }
-                Err(NoConsensus::Empty) => bail_diag!(
-                    codes::MISSING_TYPE_ANNOTATION,
-                    "an empty array literal needs a declared element type"
-                ),
-            };
-            for value in &mut values {
-                *value = self.fit(ctx, *value, inferred)?;
-            }
-            inferred
-        };
         Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx))
+    }
+
+    fn append_dynamic(&mut self, ctx: &mut Context, array: Value, values: Vec<Value>) {
+        let packed = self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), values), ctx);
+        self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
     }
 
     pub(super) fn append_slot(
@@ -225,6 +208,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         value: &'s Expr,
     ) -> Result<()> {
+        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let value = self.dynamic_operand(ctx, value)?;
+            self.append_dynamic(ctx, array, vec![value]);
+            return Ok(());
+        }
         let element = self.array_element(ctx, array)?;
         let value = self.coerced_operand(ctx, value, element)?;
         self.emit(ArrayPushOp::new(ctx, array, value), ctx);

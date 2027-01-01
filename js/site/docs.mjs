@@ -253,7 +253,10 @@ const GLOBALS = [
   ['Time', 'Temporal.PlainDate.from', 'Temporal.PlainDate.from("2024-02-29")'],
   ['Time', 'Temporal.PlainDate.compare', 'Temporal.PlainDate.compare(Temporal.PlainDate.from("2024-02-29"), Temporal.PlainDate.from("2024-03-01"))'],
   ['Time', 'Temporal.PlainDateTime.from', 'Temporal.PlainDateTime.from("2024-02-29T10:00")'],
-  ['Binary, text', 'Uint8Array', 'new Uint8Array(4)'],
+  ['Binary, text', 'ArrayBuffer', 'new ArrayBuffer(4)'],
+  ['Binary, text', 'ArrayBuffer.isView', 'ArrayBuffer.isView(new Uint8Array(4))'],
+  ...['Uint8', 'Uint8Clamped', 'Int8', 'Uint16', 'Int16', 'Uint32', 'Int32', 'Float16', 'Float32', 'Float64', 'BigInt64', 'BigUint64']
+    .map(element => ['Binary, text', `${element}Array`, `new ${element}Array(4)`]),
   ['Binary, text', 'DataView', 'new DataView(new Uint8Array(4).buffer)'],
   ['Binary, text', 'TextEncoder', 'new TextEncoder()'],
   ['Binary, text', 'TextDecoder', 'new TextDecoder().decode(new Uint8Array(1))'],
@@ -261,7 +264,10 @@ const GLOBALS = [
   ['Collections', 'Set', 'new Set<number>()'],
   ['Collections', 'WeakMap', 'new WeakMap<object, number>()'],
   ['Collections', 'WeakSet', 'new WeakSet<object>()'],
-  ['Collections', 'WeakRef', 'new WeakRef({ a: 1 })'],
+  ['Collections', 'WeakRef', 'new WeakRef({})'],
+  ['Number', 'BigInt', 'BigInt(1)'],
+  ['Number', 'BigInt.asIntN', 'BigInt.asIntN(8, 255n)'],
+  ['Number', 'BigInt.asUintN', 'BigInt.asUintN(8, 256n)'],
   ['Web', 'URL', 'new URL("https://example.test/a")'],
   ['Web', 'AbortController', 'new AbortController()'],
   ['Web', 'crypto.getRandomValues', 'crypto.getRandomValues(new Uint8Array(4))'],
@@ -293,15 +299,19 @@ async function inventory(repository, compiler) {
   const globals = new Map();
   for (const [group, label] of GLOBALS) globals.set(group, [...(globals.get(group) ?? []), label]);
 
-  const lower = join(repository, 'crates/perry-frontend/src/lower');
   const table = await readFile(join(repository, 'crates/perry-frontend/src/engine/boundary/table.rs'), 'utf8');
   const objects = await readFile(join(repository, 'runtime/abi/src/builtin.rs'), 'utf8');
   const receivers = new Map([...objects.matchAll(/^\s*\w+ "([^"]+)"(?: \| "[^"]+")* => (\w+Prototype)\b/gm)]
     .map(([, receiver, home]) => [home, receiver]));
-  const methods = new Map();
+  const accessors = [...table.matchAll(/^        (\w+), \w+, (?:number|bigint), \w+;$/gm)].map(([, element]) => element);
+  if (!accessors.length) throw new Error('No DataView accessors in the standard-library inventory');
+  const methods = new Map([
+    ['DataView', new Set(accessors.flatMap(element => [`get${element}`, `set${element}`]))],
+    [receivers.get('TypedArrayPrototype'), new Set(['BYTES_PER_ELEMENT'])],
+  ]);
   for (const [, home, descriptor] of table.matchAll(/^\s*(\w+Prototype), ([^\n]+);$/gm)) {
     if (/\bThrows\(/.test(descriptor)) continue;
-    const keys = [...descriptor.matchAll(/(?:^|, alias )(Name|Getter|Field|Symbol|SymbolGetter)\("([^"]+)"\)/g)]
+    const keys = [...descriptor.matchAll(/(?:^|, alias )(Name|Getter|Setter|Field|Symbol|SymbolGetter)\("([^"]+)"\)/g)]
       .map(([, kind, key]) => kind.startsWith('Symbol') ? `[Symbol.${key}]` : key);
     if (!keys.length) throw new Error(`Unknown built-in member key: ${descriptor}`);
     const owners = [home, ...[...descriptor.matchAll(/, also (\w+)/g)].map(([, owner]) => owner)];
@@ -323,17 +333,20 @@ async function inventory(repository, compiler) {
   for (const [, name] of table.matchAll(/^\s*"([^"]+)" => Math\w+/gm)) {
     namespaces.get('Math').functions.push(name);
   }
-  for (const [, home, name] of table.matchAll(/^\s*(\w+), Name\("([^"]+)"\), \d+, false, Script\(/gm)) {
+  for (const [, home, name] of table.matchAll(/^\s*(\w+), Name\("([^"]+)"\), \d+, Script\(/gm)) {
     namespaces.get(home)?.functions.push(name);
   }
-  const program = await readFile(join(lower, 'program.rs'), 'utf8');
+  const imports = await readFile(join(repository, 'crates/perry-frontend/src/shapes/imports.rs'), 'utf8');
+  const imported = module => [...imports.matchAll(new RegExp(`\\(Self::${module}, "([^"]+)"\\)`, 'g'))].map(([, name]) => name);
   const modules = [
     ...[...namespaces.values()].map(({ name, functions }) => [`\`${name}\``, functions]),
-    ['`node:fs/promises`', [...program.matchAll(/\(BuiltinModule::Fs,\s*"([^"]+)"\)/g)].map(match => match[1])],
+    ['`node:fs/promises`', imported('Fs')],
     ['`node:timers`', ['setTimeout', 'setInterval', 'setImmediate', 'clearTimeout', 'clearInterval']],
-    ['`node:timers/promises`', [...program.matchAll(/\(BuiltinModule::Timers,\s*"([^"]+)"\)/g)].map(match => match[1])],
-    ['`node:stream`', [...program.matchAll(/\(BuiltinModule::Stream,\s*"([^"]+)"\)/g)].map(match => `${match[1]}.toWeb`)],
+    ['`node:timers/promises`', imported('PromiseTimers')],
+    ['`node:stream`', ['Writable.toWeb']],
   ];
+  const empty = modules.filter(([, functions]) => !functions.length).map(([name]) => name);
+  if (empty.length) throw new Error(`No functions in the standard-library inventory: ${empty.join(', ')}`);
   const code = names => [...names].map(name => `\`${name}\``).join(', ');
   return [
     '| Globals | |', '| :--- | :--- |', ...[...globals].map(([group, labels]) => `| ${group} | ${code(labels)} |`), '',

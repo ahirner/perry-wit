@@ -20,6 +20,8 @@ unsafe extern "C" {
 pub(crate) struct Heap {
     end: Option<NonNull<u8>>,
     started: bool,
+    #[cfg(feature = "collectible")]
+    fragments: usize,
 }
 
 impl Heap {
@@ -27,6 +29,8 @@ impl Heap {
         Self {
             end: None,
             started: false,
+            #[cfg(feature = "collectible")]
+            fragments: 0,
         }
     }
 }
@@ -52,6 +56,10 @@ unsafe impl Source for Heap {
                     return Ok(());
                 }
             }
+        }
+        #[cfg(feature = "collectible")]
+        if layout.size() <= perry_abi::layout::ALLOCATION_PAGE as usize {
+            talc.source.fragments = talc.counters().available_bytes;
         }
         let required = layout.size() + layout.align() + 64;
         let pages = required.div_ceil(PAGE);
@@ -102,6 +110,12 @@ impl Allocator {
         } else {
             counters.available_bytes
         }
+    }
+    /// The free bytes that held no page of the collector when the memory last grew for one.
+    #[cfg(feature = "collectible")]
+    pub(crate) fn fragments(&self) -> usize {
+        // SAFETY: no other allocator reference is active.
+        unsafe { (&mut *self.0.get()).get_mut() }.source.fragments
     }
     /// Grow an exclusive allocation in place. Failure preserves its layout.
     ///

@@ -69,7 +69,64 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
         }
         "#,
         &[("indirect", &[], 7.), ("inherited", &[], 5.)],
+    )?;
+    assert_numbers(
+        include_str!("../fixtures/observations/edits.ts"),
+        &[
+            ("inheritedGetter", &[], 2.),
+            ("sharedLayout", &[], 53.),
+            ("emptyLiteral", &[], 2.),
+            ("hole", &[], 3.),
+            ("computedKey", &[1.], 4.),
+            ("computedKey", &[0.], 1.),
+            ("untypedCallee", &[0.], -1.),
+            ("untypedCallee", &[1.], 2.),
+            ("untypedCallee", &[2.], -1.),
+            ("untypedCallee", &[3.], 4.),
+            ("laterJob", &[], 2.),
+            ("parsedMembers", &[], 3.),
+            ("builtinSubclass", &[], 519.),
+        ],
     )
+}
+
+#[test]
+fn later_code_leaves_the_methods_of_a_list_in_place() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+const numbers = [1], texts = ["a"];
+const adds = (value: any) => typeof value.push === "function";
+const found = adds(numbers);
+const lists = [numbers, texts];
+export function run(): number { return found ? lists.length : -1; }
+"#,
+        &[("run", &[], 2.)],
+    )
+}
+
+#[test]
+fn calling_a_method_that_a_value_lacks_throws() -> anyhow::Result<()> {
+    for value in [
+        "[n]",
+        "[n, 'a']",
+        "n",
+        "`${n}`",
+        "/a/",
+        "new Date(n)",
+        "new Map([[n, n]])",
+    ] {
+        let source = format!(
+            r#"
+export function run(n: number): number {{
+    const value = {value};
+    try {{ return (value as any).missing(() => 1); }}
+    catch (error) {{ return error instanceof TypeError ? n : -1; }}
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[1.], 1.)])?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -109,6 +166,119 @@ export function run(n: number) {
 }
 "#,
         &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
+    )
+}
+
+#[test]
+fn code_can_change_a_record_that_has_a_tag_and_a_value() -> anyhow::Result<()> {
+    for (change, expected) in [
+        ("if (item.tag === 'n') item.val = 7", 7.),
+        ("delete item.val", -1.),
+        ("Object.assign(item, { val: 7 })", 7.),
+        (
+            "const held: Item | number[] = n ? item : [n]; if ('tag' in held && held.tag === 'n') held.val = 7",
+            7.,
+        ),
+    ] {
+        let source = format!(
+            r#"
+type Item = {{ tag: 'n', val?: number }} | {{ tag: 's', val?: string }};
+export function run(n: number): number {{
+    const item: Item = n ? {{ tag: 'n', val: n }} : {{ tag: 's', val: 'q' }};
+    {change};
+    return item.val === undefined ? -1 : +item.val;
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[1.], expected)])?;
+    }
+    assert_numbers(
+        r#"
+type Item = { tag: 'n', val: number } | { tag: 'p', val: { x: number } };
+const point = { x: 2 };
+function move(item: Item) {
+    const held = item.val;
+    if (typeof held === 'object') held.x++;
+}
+export function run(n: number): number {
+    move({ tag: 'n', val: n });
+    move({ tag: 'p', val: point });
+    return point.x;
+}
+"#,
+        &[("run", &[1.], 3.)],
+    )?;
+    assert_numbers(
+        r#"
+const grown = { size: 1 };
+(grown as { label?: string }).label = "late";
+const named = { label: 5, size: 2 };
+export function run(n: number): number {
+    const held = n ? grown : named;
+    named.label = 6;
+    return held === grown && (held as { label?: unknown }).label === "late" ? 0 : (held as typeof named).label;
+}
+"#,
+        &[("run", &[1.], 0.), ("run", &[0.], 6.)],
+    )?;
+    assert_numbers(
+        r#"
+const base = { a: 1 };
+export function run(n: number): number {
+    const item: { slot: number | { a: number, b: string } } = { slot: n };
+    item.slot = { ...base, b: "xyz" };
+    return typeof item.slot === "number" ? -1 : item.slot.a + item.slot.b.length;
+}
+"#,
+        &[("run", &[7.], 4.)],
+    )?;
+    assert_numbers(
+        r#"
+const held: { b?: unknown, c: number } = { b: 1, c: 1 };
+const rows = [{ c: 0 }, held];
+export function run(n: number): number {
+    held.b = JSON.parse("[1]")[n];
+    return Object.keys(rows[1]).length;
+}
+"#,
+        &[("run", &[0.], 2.), ("run", &[3.], 2.)],
+    )?;
+    assert_numbers(
+        r#"
+const pick = (first: boolean, a: any, b: any) => first ? a : b;
+const grown: any = { c: 2.5 };
+const grow = () => { grown.a = grown; };
+grow();
+export function run(first: number): number {
+    const { a = 1 } = pick(first === 1, grown, { a: 5 });
+    return a === grown ? 7 : a;
+}
+"#,
+        &[("run", &[0.], 5.), ("run", &[1.], 7.)],
+    )?;
+    assert_numbers(
+        r#"
+const inner = { b: 7, c: undefined };
+const rows = [inner, { c: inner }];
+export function run(n: number): number {
+    const read = inner.c;
+    return read === undefined ? rows.length + n : 0;
+}
+"#,
+        &[("run", &[1.], 3.)],
+    )?;
+    assert_numbers(
+        r#"
+const label = { a: 1, c: "m" };
+const holder = { a: label, c: "m" };
+const count = (...values: (boolean | string)[]) => values.filter((v) => v === "m").length;
+export function run(n: number): number {
+    const found = count(n > 0, label.c);
+    (holder as any).a = { c: n };
+    return found + (holder.a.c as any as number);
+}
+"#,
+        &[("run", &[2.5], 3.5)],
     )
 }
 
@@ -271,10 +441,55 @@ export function run() {
     const aliases = [f, f];
     function make() { return () => 1; }
     const fresh = [make(), make()];
-    return Object.is(aliases[0], aliases[1]) && !Object.is(fresh[0], fresh[1]) ? 0 : 4;
+    if (!Object.is(aliases[0], aliases[1]) || Object.is(fresh[0], fresh[1])) return 4;
+    var compare = (left: number, right: number) => left - right;
+    return [2, 1].sort(compare)[0] === 1 ? 0 : 5;
 }
 "#,
         &[("run", &[], 0.0)],
+    )?;
+    assert_numbers(
+        r#"
+const steps = new Map([[2, () => 1]]);
+export function run(): number {
+    let sum = 0;
+    for (const [key, step] of steps) sum += key * step();
+    steps.forEach((step) => { sum += step(); });
+    let [first, second] = [() => 10, () => 100];
+    [first, second] = [second, first];
+    return sum + first() - second();
+}
+"#,
+        &[("run", &[], 93.0)],
+    )?;
+    assert_numbers(
+        r#"
+export function run(): number {
+    const mixed = [...JSON.parse("[1]"), () => 3, { step: () => 4 }];
+    return mixed[0] + mixed[1]() + mixed[2].step();
+}
+"#,
+        &[("run", &[], 8.0)],
+    )?;
+    assert_numbers(
+        r#"
+class Task {
+    step: () => number;
+    weight: number;
+    constructor(step: () => number, weight: number) { this.step = step; this.weight = weight; }
+}
+const total = (...steps: (() => number)[]) => {
+    let sum = 0;
+    for (const step of steps) sum += step();
+    return sum + steps.filter((step) => step() > 1).length;
+};
+export function run(): number {
+    const task = new Task(() => 2, 5);
+    task.step = () => 3;
+    return task.step() * task.weight + total();
+}
+"#,
+        &[("run", &[], 15.0)],
     )
 }
 

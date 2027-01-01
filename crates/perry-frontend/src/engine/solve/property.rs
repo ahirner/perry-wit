@@ -1,307 +1,195 @@
 use super::{
-    InstanceId, InvocationId, LocId, LocalId, LocalIdx,
+    InstanceId,
     events::Fact,
-    facts::Subscriptions,
-    scheduling::Worklist,
-    sites::{Actuals, Invocation},
+    subscriptions::{Subscriptions, Worklist},
 };
-use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
-use pliron::context::Context;
+use crate::engine::types::{Layout, NameId, Ty, TypeTable, materialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum CallProbe {
-    Known,
-    Opaque,
-}
-
-// Lookup slots use the settled empty type when a callback has no addressable arm.
-impl CallProbe {
-    pub(super) fn evidence(self) -> Ty {
-        match self {
-            Self::Opaque => Ty::NEVER,
-            Self::Known => Ty::BOOLEAN,
-        }
-    }
-
-    pub(super) fn observed(ty: Ty) -> Option<Self> {
-        match ty {
-            Ty::BOTTOM => None,
-            Ty::NEVER => Some(Self::Opaque),
-            _ => Some(Self::Known),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Probe {
-    Field(NameId),
-    Method(Property),
-    Hiding(NameId),
-    Prototype(Property),
-    Holes,
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Probe {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.selector()))]
-    pub(super) fn selector(self) -> Selector {
-        match self {
-            Self::Field(name) | Self::Hiding(name) => Selector::Has(Property::Field(name)),
-            Self::Method(key) => Selector::Has(key),
-            Self::Prototype(_) => Selector::Prototype,
-            Self::Holes => Selector::Holes,
-        }
-    }
-
-    /// The question to deny before a built-in member is used without a lookup.
-    /// Without a name, only the prototype matters.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guards(reached, array, member, out)))]
-    pub(super) fn guarding(member: Option<NameId>, array: bool, reached: bool) -> Option<Self> {
-        match member {
-            _ if !reached => None,
-            Some(name) if !array => Some(Self::Hiding(name)),
-            Some(name) => Some(Self::Prototype(Property::Field(name))),
-            None => Some(Self::Prototype(Property::Any)),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub(super) enum Inventory {
-    Own,
-    Accessors,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Part {
-    Data,
-    Getter,
-    Setter,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Property {
+pub(in crate::engine) enum Property {
     Field(NameId),
     Argument(u32),
     Symbol(NameId),
     AnySymbol,
     Item(u32),
     Element,
-    Index,
+    Text,
     Any,
+    Entry(u32),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Write {
-    Property(Option<OriginId>, Property),
-    Reentry,
-    Local(LocalId),
-    Decrement(LocalId),
-    Call(InvocationId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
-pub(super) enum Selector {
-    Member(Part, Property),
-    Reentry,
-    Own(Part, Property),
-    Enumerated(Part, Property),
-    Prototype,
-    Integrity,
-    /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
-    Absent(Property),
-    /// A descriptor definition (`Object.defineProperty` / `Reflect.defineProperty`) can install
-    /// non-default attributes or accessors that fixed record or array layouts cannot represent.
-    Reconfigured(Property),
-    /// Only the caller can establish whether a symbolic input has this property.
-    Lookup(Probe),
-    Has(Property),
-    Holes,
-    Accessor,
-    Iterated,
-    Sent,
-    Step,
-    CollectionKey,
-    CollectionValue,
-    WeakTarget,
-    Fulfilled,
-    Rejected,
-    Capture(LocalIdx),
-    Binding(LocalIdx),
-    This,
-    BoundTarget,
-    Prefix,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Change {
-    /// A guest write may shadow a built-in property.
-    Protocol,
-    /// A guest write can reach any object that another body reads.
-    Indirect,
-    /// The prototype of a possible built-in was replaced, which also changes every inherited key.
-    Prototype,
-    /// A descriptor change can require dynamic storage on an escaped input.
+    Value,
+    Absent,
     Descriptor,
+    Accessor,
+    Prototype,
+    Integrity,
+    Undeclared,
 }
 
-type Edit = (Change, Property);
+pub(super) type Edit = (Change, Property);
 
-impl Change {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns covers(self, asked)))]
-    fn covers(self, asked: Self) -> bool {
-        self == asked || matches!((self, asked), (Self::Prototype, Self::Indirect))
+#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(ensures forall |t: &TypeTable, probe: Probe| #[trigger] decides(t, probe, edit) ==> decides(t, probe, filed(edit)), returns filed(edit)))]
+pub(super) fn filed(edit: Edit) -> Edit {
+    match edit {
+        (_, Property::Argument(_))
+        | (Change::Prototype | Change::Integrity | Change::Undeclared, _) => {
+            (edit.0, Property::Any)
+        }
+        _ => edit,
     }
 }
 
-pub(super) struct Body {
-    pub invocation: Invocation,
-    pub runtime: bool,
-    pub constructor: bool,
-    pub hosted: bool,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Probe {
+    Member(Property),
+    Overwritten(Property),
+    Prototype,
+    Holes,
+    Descriptor(Property),
+    Accessor(Property),
 }
 
-impl Body {
-    /// Boxed functions, constructors and host entries can run without a call edge.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns detached(*self)))]
-    fn is_detached(&self) -> bool {
-        self.invocation.boxed() || self.constructor || self.hosted
+impl Probe {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.key()))]
+    fn key(self) -> Property {
+        match self {
+            Self::Member(key)
+            | Self::Overwritten(key)
+            | Self::Descriptor(key)
+            | Self::Accessor(key) => key,
+            Self::Prototype => Property::Any,
+            Self::Holes => Property::Element,
+        }
     }
 
-    /// Whether an object can change without a caller that reports it to this body.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns unreported(*self, exposed, symbolic)))]
-    pub(super) fn misses_changes(&self, exposed: bool, symbolic: bool) -> bool {
-        exposed || symbolic && self.is_detached()
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures decides(types, self, edit) ==> out))]
+    pub(super) fn answered_by(self, edit: Edit, types: &TypeTable) -> bool {
+        let (change, key) = edit;
+        match (self, change) {
+            (
+                Self::Member(_) | Self::Overwritten(_) | Self::Accessor(_) | Self::Prototype,
+                Change::Prototype,
+            )
+            | (Self::Member(_), Change::Undeclared) => true,
+            (Self::Member(asked), Change::Value | Change::Descriptor | Change::Accessor)
+            | (
+                Self::Overwritten(asked),
+                Change::Value | Change::Descriptor | Change::Accessor | Change::Absent,
+            )
+            | (Self::Descriptor(asked), Change::Descriptor | Change::Accessor)
+            | (Self::Accessor(asked), Change::Accessor) => key.overlaps(asked, types),
+            (Self::Holes, Change::Absent) => key.overlaps(Property::Element, types),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Reach {
+    Named,
+    Dynamic,
+}
+
+impl Reach {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns asked is Named || self is Dynamic))]
+    fn includes(self, asked: Self) -> bool {
+        matches!(asked, Self::Named) || matches!(self, Self::Dynamic)
     }
 }
 
 #[derive(Default)]
-pub(super) struct Changes(Vec<Vec<Edit>>);
+pub(super) struct Edits(Vec<Vec<(Reach, Edit)>>);
 
-impl Changes {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), finite(rows), ensures self.probed(types, reader, target is Effects, key, rows.remaining(), *old(subs), *final(subs), out)))]
-    pub(super) fn probe(
-        &self,
-        types: &TypeTable,
-        reader: InstanceId,
-        target: Fact,
-        key: Selector,
-        rows: impl Iterator<Item = (Selector, LocId)>,
-        subs: &mut Subscriptions,
-    ) -> Option<CallProbe> {
-        let residual = matches!(target, Fact::Effects(_));
-        let mut opaque = false;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque)))]
-        for (field, _) in rows {
-            if key.overlaps(field, types) {
-                if !residual || !field.erases_origin() {
-                    return Some(CallProbe::Known);
-                }
-                opaque = true;
-            }
-        }
-        let asked = match key {
-            Selector::Has(name) => Some((Change::Indirect, name)),
-            Selector::Prototype => Some((Change::Prototype, Property::Any)),
-            _ => None,
-        };
-        if let Some((kind, name)) = asked {
-            opaque = opaque || residual && self.observes(types, kind, name, subs, reader);
-        }
-        if opaque {
-            Some(CallProbe::Opaque)
-        } else {
-            None
-        }
-    }
+#[cfg_attr(verus_keep_ghost, verus_spec(row => ensures row@ == Seq::<(Reach, Edit)>::empty()))]
+fn no_edits() -> Vec<(Reach, Edit)> {
+    Vec::new()
+}
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, native, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
-    pub(super) fn install(
-        &mut self,
-        site: Body,
-        base: Provenance,
-        native: bool,
-        field: Selector,
-        subs: &mut Subscriptions,
-        jobs: &mut Worklist,
-    ) {
-        let (kind, key) = match field {
-            Selector::Member(_, key) => (Change::Indirect, key),
-            Selector::Prototype if native => (Change::Prototype, Property::Any),
-            Selector::Prototype => (Change::Indirect, Property::Any),
-            _ => return,
-        };
-        let reachable = !matches!(base, Provenance::Known(Members::Empty));
-        if reachable && !site.invocation.runs_natively(site.runtime) {
-            self.record(kind, key, subs, jobs);
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).recorded(*final(self), kind, key, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
+impl Edits {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).recorded(*final(self), reach, edit, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn record(
         &mut self,
-        kind: Change,
-        key: Property,
+        reach: Reach,
+        edit: Edit,
         subs: &mut Subscriptions,
         jobs: &mut Worklist,
     ) {
-        let target = Fact::Property(key.bucket());
-        let row = materialize(&mut self.0, target.key().1, Vec::new);
-        let entry = (kind, key.unresolved());
-        if !row.contains(&entry) {
-            row.push(entry);
-            subs.announce(jobs, target, None);
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), ensures self.observed(types, kind, key, *old(subs), *final(subs), owner, out)))]
-    pub(super) fn observes(
-        &self,
-        types: &TypeTable,
-        kind: Change,
-        key: Property,
-        subs: &mut Subscriptions,
-        owner: InstanceId,
-    ) -> bool {
-        let row = key.bucket();
-        if row.is_none() && kind != Change::Prototype {
-            return true;
-        }
-        subs.subscribe(owner, Fact::Property(None), false);
-        if self.touches(types, kind, key, None) {
-            return true;
-        }
-        if row.is_none() {
-            return false;
-        }
-        subs.subscribe(owner, Fact::Property(row), false);
-        self.touches(types, kind, key, row)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.known(types, kind, key, name)))]
-    fn touches(
-        &self,
-        types: &TypeTable,
-        kind: Change,
-        key: Property,
-        name: Option<NameId>,
-    ) -> bool {
-        let Some(row) = self.0.get(Fact::Property(name).key().1) else {
-            return false;
-        };
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
-        for &(change, stored) in row {
-            if change.covers(kind) && stored.overlaps(key, types) {
-                return true;
+        let edit = filed(edit);
+        let target = Fact::Property(edit.1.bucket());
+        let row = materialize(&mut self.0, target.key().1, no_edits);
+        let entry = (reach, edit);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !row@.take(it.index@).contains(entry)))]
+        for &known in row.iter() {
+            if known == entry {
+                return;
             }
         }
-        false
+        row.push(entry);
+        subs.announce(jobs, target);
+        subs.announce(jobs, Fact::Published);
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), ensures self.answered(types, reach, probe, *old(subs), *final(subs), reader, out)))]
+    pub(super) fn answer(
+        &self,
+        types: &TypeTable,
+        reach: Reach,
+        probe: Probe,
+        subs: &mut Subscriptions,
+        reader: InstanceId,
+    ) -> bool {
+        let Some(name) = probe.key().bucket() else {
+            subs.read(reader, Fact::Published);
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |n: int, i: int| 0 <= n < it.index@ && 0 <= i < self.0@[n]@.len() ==> !hits(types, reach, probe, #[trigger] self.0@[n]@[i])))]
+            for row in &self.0 {
+                if touches(row, types, reach, probe) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        subs.read(reader, Fact::Property(None));
+        subs.read(reader, Fact::Property(Some(name)));
+        self.touches(types, reach, probe, None) || self.touches(types, reach, probe, Some(name))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |i: int| 0 <= i < self.row(name).len() ==> !hits(types, reach, probe, #[trigger] self.row(name)[i])))]
+    fn touches(&self, types: &TypeTable, reach: Reach, probe: Probe, name: Option<NameId>) -> bool {
+        let row = Fact::Property(name).key().1;
+        row < self.0.len() && touches(&self.0[row], types, reach, probe)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |i: int| 0 <= i < row@.len() ==> !hits(types, reach, probe, #[trigger] row@[i])))]
+fn touches(row: &[(Reach, Edit)], types: &TypeTable, reach: Reach, probe: Probe) -> bool {
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !hits(types, reach, probe, #[trigger] row@[i])))]
+    for &(reached, edit) in row {
+        if reached.includes(reach) && probe.answered_by(edit, types) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Edits {
+    pub(super) fn all(
+        &self,
+        subs: &mut Subscriptions,
+        reader: InstanceId,
+        test: impl Fn(Edit) -> bool,
+    ) -> bool {
+        subs.read(reader, Fact::Published);
+        (self.0.iter().flatten())
+            .filter(|(reach, _)| *reach == Reach::Dynamic)
+            .all(|&(_, edit)| test(edit))
     }
 }
 
@@ -314,6 +202,14 @@ impl Property {
         }
     }
 
+    pub(super) fn names_element(self) -> bool {
+        matches!(self, Self::Item(_) | Self::Element)
+    }
+
+    pub(super) fn is_of_list(self, length: Self) -> bool {
+        self.names_element() || self == length
+    }
+
     pub(super) fn item(i: usize) -> Self {
         if i < u32::MAX as usize {
             Self::Item(i as u32)
@@ -321,10 +217,12 @@ impl Property {
             Self::Any
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns overlap(types, self, other)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && other.names(types, k) ==> out))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
+            (Entry(slot), Entry(other)) => slot == other,
+            (Entry(_), _) | (_, Entry(_)) => false,
             (Any, _)
             | (_, Any)
             | (Argument(_), _)
@@ -333,220 +231,120 @@ impl Property {
             | (Symbol(_), AnySymbol)
             | (Item(_), Element)
             | (Element, Item(_))
-            | (Field(_) | Item(_) | Element, Index)
-            | (Index, Field(_) | Item(_) | Element) => true,
+            | (Field(_) | Item(_) | Element, Text)
+            | (Text, Field(_) | Item(_) | Element) => true,
             (Field(name), Item(position)) | (Item(position), Field(name)) => {
-                matches!(perry_mir::array_index(types.bytes(name)), Some(i) if i == position)
-            }
-            (Field(name), Element) | (Element, Field(name)) => types.numeric(name),
-            _ => self == other,
-        }
-    }
-}
-
-impl Write {
-    pub(super) fn overlaps(self, base: OriginId, field: Property, types: &TypeTable) -> bool {
-        matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
-            && key.overlaps(field, types))
-    }
-}
-
-use Part::Data;
-impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns anonymous(self)))]
-    pub(super) fn erases_origin(self) -> bool {
-        use Property::*;
-        match self {
-            Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k) => {
-                matches!(k, Any | Argument(_) | Index | AnySymbol)
-            }
-            _ => false,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |t: &TypeTable, q: Selector| keyed(q) && #[trigger] sees(t, q, self) ==> out || indexed(q, self)))]
-    pub(super) fn answers_other_keys(self) -> bool {
-        match self {
-            Self::Member(_, key) | Self::Absent(key) | Self::Reconfigured(key) => {
-                !matches!(key, Property::Field(_))
-            }
-            Self::Reentry | Self::Prototype | Self::Own(..) => true,
-            _ => false,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns sees(types, self, other)))]
-    pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
-        use Selector::*;
-        match (self, other) {
-            (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => {
-                true
-            }
-            (Has(_), Prototype) => true,
-            (Has(a), Member(_, b)) => a.overlaps(b, types),
-            (Holes, Absent(k)) => k.overlaps(Property::Element, types),
-            (Has(_) | Holes, _) => false,
-            (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
-            (Absent(key), Member(Data, Property::Field(name)))
-            | (Member(Data, Property::Field(name)), Absent(key)) => {
-                key.overlaps(Property::Field(name), types)
-            }
-            _ => self == other,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Value {
-    pub(super) ty: Ty,
-    pub(super) origin: Provenance,
-}
-
-impl Value {
-    pub(super) fn computed_key(self, receiver: TyKind, number: bool) -> Option<Property> {
-        match (self.ty, self.origin) {
-            (Ty::BOTTOM, _) => None,
-            (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if matches!(receiver, TyKind::Object { index: Some(_), .. }) => Some(Property::Index),
-            _ if number => Some(Property::Element),
-            _ if matches!(receiver, TyKind::Object { .. } | TyKind::ClassInst(_)) => {
-                Some(Property::Index)
-            }
-            _ => Some(Property::Any),
-        }
-    }
-
-    pub(super) fn pending(ty: Ty) -> Self {
-        Self {
-            ty,
-            origin: Provenance::Pending,
-        }
-    }
-
-    pub(super) fn dynamic(origin: Provenance) -> Self {
-        Self {
-            ty: Ty::DYNAMIC,
-            origin,
-        }
-    }
-
-    pub(super) fn scalar(ty: Ty) -> Self {
-        Self {
-            ty,
-            origin: Provenance::EMPTY,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) enum Provenance {
-    #[default]
-    Pending,
-    Known(Members),
-    Open(Members),
-    /// An unmodified scalar argument can specialize a property key or stored value.
-    Parameter(u32),
-    /// A scalar depends on a field without aliasing the receiver.
-    Field(Members, NameId),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) enum Members {
-    #[default]
-    Empty,
-    One(OriginId),
-    Set(OriginSetId),
-}
-
-impl Provenance {
-    pub(super) fn members(self) -> Members {
-        match self {
-            Self::Pending | Self::Parameter(_) | Self::Field(..) => Members::Empty,
-            Self::Known(members) | Self::Open(members) => members,
-        }
-    }
-
-    pub(super) const EMPTY: Self = Self::Known(Members::Empty);
-    pub(super) const UNKNOWN: Self = Self::Open(Members::Empty);
-
-    pub(super) fn one(id: OriginId) -> Self {
-        Self::Known(Members::One(id))
-    }
-
-    pub(super) fn is_open(self) -> bool {
-        matches!(self, Self::Open(_))
-    }
-}
-
-impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns canonical(self)))]
-    pub(super) fn unresolved(self) -> Self {
-        match self {
-            Self::Argument(_) => Self::Any,
-            _ => self,
-        }
-    }
-
-    pub(super) fn import_property(
-        self,
-        types: &mut TypeTable,
-        ctx: &Context,
-        call: Actuals<'_>,
-    ) -> Self {
-        let Self::Argument(index) = self else {
-            return self;
-        };
-        let (fixed, _) = super::sites::supplied(call.args, call.spread);
-        if let Some(value) = fixed.get(index as usize) {
-            match (types.kind(value.ty), value.origin) {
-                (TyKind::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
-                (_, Provenance::Parameter(j)) => return Self::Argument(j),
-                _ => {}
-            }
-        }
-        self.unresolved()
-    }
-}
-
-impl Selector {
-    pub(super) fn import_key(
-        mut self,
-        types: &mut TypeTable,
-        ctx: &Context,
-        call: Actuals<'_>,
-    ) -> Self {
-        let key = match &mut self {
-            Self::Member(_, k) => k,
-            Self::Own(_, k) => k,
-            Self::Enumerated(_, k) => k,
-            Self::Absent(k) => k,
-            Self::Reconfigured(k) => k,
-            _ => return self,
-        };
-        *key = key.import_property(types, ctx, call);
-        self
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(candidates), ensures exclusive(types, field, candidates.remaining(), out)))]
-pub(super) fn exclusive_data(
-    types: &TypeTable,
-    field: Property,
-    candidates: impl Iterator<Item = (Selector, LocId)>,
-) -> Option<LocId> {
-    let mut slot = None;
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), sole(types, field, it.seq().take(it.index@), slot)))]
-    for (selector, id) in candidates {
-        match selector {
-            Selector::Member(Part::Data, k) if k == field => slot = Some(id),
-            Selector::Member(_, k) | Selector::Absent(k) | Selector::Reconfigured(k) => {
-                if k.overlaps(field, types) {
-                    return None;
+                match perry_mir::array_index(types.bytes(name)) {
+                    Some(i) => i == position,
+                    None => false,
                 }
             }
-            Selector::Prototype | Selector::Integrity | Selector::Reentry => return None,
-            _ => {}
+            (Field(name), Element) | (Element, Field(name)) => {
+                perry_mir::array_index(types.bytes(name)).is_some() || types.numeric(name)
+            }
+            _ => self == other,
         }
     }
-    slot
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |k: Name| #[trigger] self.names(types, k) && !(k is Entry) ==> item(k, out as nat) || out == u32::MAX))]
+    fn extent(self, types: &TypeTable) -> u32 {
+        let position = match self {
+            Self::Field(name) => perry_mir::array_index(types.bytes(name)),
+            Self::Item(position) => Some(position),
+            Self::Entry(_) => return 0,
+            _ => None,
+        };
+        match position {
+            Some(position) => position.saturating_add(1),
+            None => u32::MAX,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> forall |k: Name, n: nat| #[trigger] self.names(types, k) ==> !#[trigger] item(k, n)))]
+    fn names_item(self, types: &TypeTable) -> bool {
+        match self {
+            Self::Field(name) => perry_mir::array_index(types.bytes(name)).is_some(),
+            Self::Symbol(_) | Self::AnySymbol | Self::Entry(_) => false,
+            _ => true,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Needs {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
+    pub(super) fn of(edit: Edit, types: &TypeTable) -> Self {
+        let (change, key) = edit;
+        let length = match change {
+            Change::Value => key.extent(types),
+            Change::Absent if !key.names_item(types) => 0,
+            Change::Absent | Change::Descriptor | Change::Accessor | Change::Prototype => u32::MAX,
+            Change::Integrity | Change::Undeclared => 0,
+        };
+        let properties = match change {
+            Change::Value => key.overlaps(Property::AnySymbol, types),
+            Change::Absent | Change::Undeclared => false,
+            Change::Descriptor | Change::Accessor | Change::Prototype | Change::Integrity => true,
+        };
+        Self { length, properties }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.suffices(types, edit)))]
+    pub(super) fn of_dynamic(edit: Edit, types: &TypeTable) -> Self {
+        let needs = Self::of(edit, types);
+        match edit.0 {
+            Change::Value => needs.join(Self::of_list()),
+            _ => needs,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) struct Needs {
+    length: u32,
+    properties: bool,
+}
+
+impl Needs {
+    pub(super) fn of_list() -> Self {
+        Self {
+            length: u32::MAX,
+            properties: false,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.within(out), other.within(out)))]
+    pub(super) fn join(self, other: Self) -> Self {
+        let length = if self.length < other.length {
+            other.length
+        } else {
+            self.length
+        };
+        Self {
+            length,
+            properties: self.properties || other.properties,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_none() ==> self.met(layout), out matches Some(next) ==> !self.met(layout) && self.met(next)))]
+    pub(super) fn reshaped(self, types: &TypeTable, layout: Layout) -> Option<Layout> {
+        match layout {
+            Layout::Tuple(slots) if types.ty_slice(slots).len() < self.length as usize => {
+                Some(Layout::Array(Ty::NEVER))
+            }
+            Layout::Dictionary(item) if self.properties && item != Ty::DYNAMIC => {
+                Some(Layout::Dictionary(Ty::DYNAMIC))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// An array spread stands for any number of arguments. Only the prefix has fixed positions.
+pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
+    match spread {
+        Some(i) => (&args[..i.min(args.len())], None),
+        None => (args, Some(args.len())),
+    }
 }

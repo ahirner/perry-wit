@@ -107,7 +107,7 @@ test("64-bit WIT imports accept safe integer literals in the declared domain", a
 });
 
 test("reports diagnostics as a CompileError", async () => {
-  const error = await compile({ source: { path: "src/main.ts", contents: "export function run(n) { const a = []; a.push(a); return n + a.length; }" }, wit }).then(
+  const error = await compile({ source: { path: "src/main.ts", contents: "export function run(n) { return missing(n); }" }, wit }).then(
     () => assert.fail("expected a CompileError"),
     (error: unknown) => error,
   );
@@ -117,10 +117,10 @@ test("reports diagnostics as a CompileError", async () => {
   assert.ok(first);
   assert.equal(error.primary, first);
   assert.equal(first.kind, "type-check");
-  assert.equal(first.code, "missing-type-annotation");
+  assert.equal(first.code, "type-mismatch");
   assert.equal(first.span?.file, "src/main.ts");
   assert.equal(typeof first.span?.startByte, "number");
-  assert.match(error.message, /^src\/main\.ts:1:\d+: error\[missing-type-annotation\]:/);
+  assert.match(error.message, /^src\/main\.ts:1:\d+: error\[type-mismatch\]:/);
 
   const mutable = [first];
   const snapshotError = new CompileError(mutable);

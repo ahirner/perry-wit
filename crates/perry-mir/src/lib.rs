@@ -29,7 +29,6 @@ mod json_schema;
 mod lifetimes;
 use pliron_control::liveness;
 mod locals;
-mod operation_schema;
 mod optional;
 mod outline;
 mod pipeline;
@@ -85,8 +84,8 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, AbsenceStorage, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind,
-    FieldOrder, NumericConstant, Tier,
+    Absence, ArrayKeys, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder,
+    Tier, integer_literal,
 };
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, is_async, is_exported, set_async,
@@ -96,7 +95,7 @@ pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
     ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, JsonBoxing,
-    NativeJsonOp, StringConstOp, StringLenOp,
+    JsonUnboxOp, NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::{integer_constant, is_constant};
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};
@@ -120,16 +119,16 @@ pub use intrinsics::{
     AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
     JsonStringifyOp, MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
     PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps,
-    ValueIntrinsic, VoidIntrinsic, may_throw,
+    ValueIntrinsic, VoidIntrinsic, intrinsic_of, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
 pub use liveness::{LiveSet, LiveValues};
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
-    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
-    WrapOp, absence, admits_undefined, field_order_may_change, new_absent, optional_parts,
-    optional_value, present_type, stored_absence, void_type,
+    Holder, IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
+    UnwrapOp, WrapOp, absence, absence_holder, admits_undefined, field_order_may_change,
+    new_absent, optional_parts, optional_value, present_type, stored_absence, void_type,
 };
 pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
@@ -137,8 +136,10 @@ pub use perry_abi::json::function;
 pub use perry_abi::json::{
     Absent, PrivateAccess, TypeOf, ValueClass, array_index, member as property_flags, numeric_index,
 };
-pub use perry_abi::layout::array::ArrayExtent;
+pub use perry_abi::layout::array::{byte_lengths, dense_capacity, dense_indices, dense_lengths};
 pub use perry_abi::layout::exception::error_statuses;
+pub use perry_abi::layout::numeric::{Integer, Interval};
+pub use perry_abi::layout::range::{Operator, Range};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
 pub mod integrity {

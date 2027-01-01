@@ -8,8 +8,8 @@ An integer `add` export compiles to 100 bytes, and a string `trim` export stays 
 
 - **Dual-mode authoring**: Write CLI commands with top-level `await`, export typed functions, resource classes, or HTTP handlers, or combine both in one module whose top-level code initializes state once before any export runs.
 - **Node-compatible**: Standard TypeScript modules run directly under Node.js, and property-based differential contracts (`perry-conformance`) compare their behavior in Node.js and Wasmtime.
-- **WIT-refined numbers**: Specialize `u8`–`s64` parameters and in-range arithmetic to native `i32` and `i64` instructions via forward range and backward bitwidth analysis while preserving IEEE 754 `f64` semantics for unconstrained `number` values.
-- **Tiered memory reclamation**: Persist module-level state across calls while reclaiming temporaries through SROA, bounded activation frames, and per-call task regions or precise safe-point collection.
+- **Refined numbers**: Range and bitwidth analysis lowers `number` arithmetic within ±2<sup>53</sup> and `bigint` arithmetic within 64 bits to native `i32` and `i64` instructions, starting from literals, comparisons and WIT `u8`–`s64` parameters. Every other `number` stays an IEEE 754 `f64`.
+- **Tiered memory reclamation**: Persist module-level state across calls while reclaiming temporaries through SROA, bounded activation frames, and per-call task regions or collection at safe points.
 - **[Async execution](docs/src/semantics.md#async)** uses WASI 0.3 callbacks for timers, streams and other host operations.
 - **Toolchain-free embedding**: Compile from in-memory buffers via `perry_wit::api` or the standalone WASI 0.2 compiler component (`perry-wit.wasm`), or from Node.js and browsers via the `perry-wit` npm package, without an external Rust or LLVM toolchain.
 
@@ -49,18 +49,24 @@ The handbook's Authoring chapter covers commands, HTTP handlers and the project 
 Enter the pinned development shell with `direnv allow` or `nix develop`.
 It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT_PATH` to the WASI 0.3 packages, and shares runtime builds through `PERRY_RUNTIME_TARGET_DIR`.
 
+`scripts/check.sh` runs what CI runs, from the fastest stage to the slowest. Name stages to run only those.
+
+| Stage | Checks |
+| :--- | :--- |
+| `proofs` | Trusted contracts, Verus and the known defects that the proofs must reject |
+| `suites` | Clippy, compiler and runtime tests, benchmark record and conformance contracts |
+| `upstream` | jq-ts and Zod test suites against the release compiler |
+
+Narrower commands while editing:
+
 ```sh
-cargo fetch --manifest-path runtime/Cargo.toml --locked    # once: runtime builds run offline
-cargo test --workspace                                     # compiler tests; edited runtime modules rebuild
 cargo test -p perry-mir                                    # one compiler crate, without runtime modules or Wasmtime
 cargo test --test integration stream                       # integration tests matching a name
-cargo test --manifest-path runtime/Cargo.toml --workspace  # runtime unit tests
 cargo run -p perry-conformance -- check --select node.fs   # conformance contracts with an ID prefix
-cargo test --test benchmark -- --ignored                   # sizes, fuel and memory against tests/benchmark.json
-nix flake check   # rustfmt (both workspaces), WASI WIT, CLI, Wasm compiler, npm package, site, SDK sync, template and example runs
+nix flake check                                            # formatting, packages, site, template and examples
 ```
 
-Benchmark sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying, with Wasmtime's platform-specific copy-on-write initialization disabled. When a change moves benchmark numbers on purpose, run the benchmark with `PERRY_EXPECT_BENCH=1` and commit the rewritten `tests/benchmark.json` with it.
+`PERRY_EXPECT_BENCH=1 cargo test --test benchmark` rewrites `tests/benchmark.json`. Commit it together with the change that moves the numbers on purpose. Sizes exclude custom sections such as debug names. Initialization fuel includes explicit data copying.
 
 ### Flake outputs
 

@@ -36,3 +36,38 @@ pair[Symbol.iterator] = () => [shared, shared].values()
 const [, alias] = pair
 alias.value = { deep: 2 }
 console.log(shared.value.deep)
+
+{
+  const named: [number, string] = [1, "a"], marked: [number, string] = [2, "b"], linked: [number, string] = [3, "c"], assigned: [number, string] = [4, "d"];
+  Object.defineProperty(named, "label", { value: "first", enumerable: true });
+  Object.defineProperty(marked, Symbol("mark"), { value: 0 });
+  Object.setPrototypeOf(linked, { inherited: 0 });
+  Object.assign(assigned, { extra: 0 });
+  console.log("tuple-properties", Object.keys(named).join(), named[0], marked[0], linked[0], Object.keys(assigned).join(), assigned[0]);
+}
+
+{
+  const held: any = {};
+  const log: any[] = [];
+  function* source(): any {
+    try { for (let n = 5; ; n++) { log.push(n); yield n; } } finally { log.push("closed"); }
+  }
+  function* nested(): any {
+    const all = [[held[yield "a"]], , held[yield "b"] = 9, ...held[yield "c"]] = [[1], 2, undefined, 3, 4];
+    return all.length;
+  }
+  function* lazy(): any {
+    [held[yield "x"], held[yield "y"]] = source();
+    return "done";
+  }
+  const run = (steps: any, keys: string[]) => {
+    log.push(steps.next().value);
+    for (const key of keys) log.push(steps.next(key).value);
+    return steps;
+  };
+  run(nested(), ["one", "two", "rest"]);
+  run(lazy(), ["p", "q"]);
+  log.push(run(lazy(), ["r"]).return("left").value);
+  try { run(lazy(), ["s"]).throw(new Error("thrown")); } catch (error: any) { log.push(error.message); }
+  console.log("suspended-targets", JSON.stringify(log), JSON.stringify(held));
+}

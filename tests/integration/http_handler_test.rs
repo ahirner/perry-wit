@@ -194,6 +194,8 @@ async function awaitTransmission(
   } catch {}
 }
 
+function asBytes(value: unknown): Uint8Array { return value as Uint8Array; }
+
 export async function handlerHandle(request: WasiRequest) {
   const method = request.getMethod();
   const path = request.getPathWithQuery() ?? "/";
@@ -217,7 +219,7 @@ export async function handlerHandle(request: WasiRequest) {
   const payload = encoder.encode(
     method.tag + " " + path + " " + String(headerPairs.length) + " " + bodyText,
   );
-  const contents = payload.length === 0 ? null : new Response(payload).body;
+  const contents = payload.length === 0 ? null : new Response(asBytes(payload)).body;
   const created = WasiResponse.new(
     headers,
     contents,

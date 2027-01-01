@@ -1,5 +1,5 @@
 //! Deterministic compiler and guest benchmarks.
-//! Run with `cargo test --test benchmark -- --ignored --nocapture`.
+//! `cargo test --test benchmark -- --nocapture` prints the table.
 //!
 //! Every workload's sizes, fuel, memory and optimization statistics must equal
 //! `tests/benchmark.json`. `PERRY_EXPECT_BENCH=1` rewrites that record instead, so its git
@@ -617,7 +617,6 @@ fn examples() -> Result<Vec<Row>> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "performance campaign; run explicitly"]
 async fn benchmark() -> Result<()> {
     let mut rows = components().await?;
     rows.extend(microbenchmarks()?);

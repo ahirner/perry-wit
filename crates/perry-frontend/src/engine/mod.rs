@@ -3,6 +3,7 @@ use self::types::Idx;
 pub(crate) type BitSet = types::Bitmap;
 pub(crate) mod boundary;
 pub(crate) mod builtins;
+mod function_ids;
 mod instances;
 mod plans;
 pub(crate) mod solve;
@@ -16,25 +17,29 @@ pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
 use types::TypeTable;
 
-fn fresh_func_id(last: &mut FuncId) -> Result<FuncId> {
-    *last = last
-        .checked_add(1)
-        .ok_or_else(|| perry_wit_diagnostics::Diagnostic::internal("function identifier limit"))?;
-    Ok(*last)
+impl function_ids::FunctionIds {
+    fn assign(&mut self, original: Option<FuncId>) -> Result<FuncId> {
+        self.next(original)
+            .ok_or_else(|| perry_wit_diagnostics::internal!("function identifier limit"))
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
     UnusedArgument,
-    ErasedFunction(Option<FuncId>),
+    ErasedFunction {
+        identity: types::FuncIdentity,
+        passed: Option<FuncId>,
+    },
     Value(types::Ty),
-    Boxed { ty: types::Ty, local: LocalId },
-    Promise(types::Ty),
+    Boxed {
+        ty: types::Ty,
+        local: LocalId,
+    },
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceResult {
-    Source,
     Value(types::Ty),
     ErasedFunction,
 }
@@ -101,8 +106,7 @@ impl EnvironmentField {
     pub(crate) fn storage(&self) -> Storage {
         match *self {
             Self::Capture { local, ty, cell } => Storage::local(ty, cell.then_some(local)),
-            Self::Receiver(ty) => Storage::Value(ty),
-            Self::Settler(ty) => Storage::Promise(ty),
+            Self::Receiver(ty) | Self::Settler(ty) => Storage::Value(ty),
             Self::ClassEnvironment(_) | Self::GeneratorProperties(_) => {
                 Storage::Value(types::Ty::DYNAMIC)
             }
@@ -115,12 +119,6 @@ impl EnvironmentField {
 pub(crate) struct Environment {
     pub(crate) record: pliron::r#type::TypedHandle<perry_mir::RecordType>,
     pub(crate) fields: types::EnvFieldSpan,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ClosureValue {
-    pub(crate) identity: types::FuncIdentity,
-    pub(crate) conversions: types::CaptureConversionSpan,
 }
 
 #[derive(Default)]
@@ -180,10 +178,6 @@ pub(crate) struct InstancePlans<'s> {
     decisions: plans::Decisions<'s>,
     pub(crate) targets: CallTargets<FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
-    pub(crate) capture_conversions: types::Pool<
-        types::CaptureConversionSpan,
-        (perry_hir::types::LocalId, solve::ValueCoercion),
-    >,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
 }
@@ -196,12 +190,10 @@ pub(crate) struct InstalledBuiltin {
 pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
-    function_templates: Vec<Option<types::TemplateId>>,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
     pub(crate) builtins: Vec<InstalledBuiltin>,
-    pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) capture_free: BitSet,
 
     pub(crate) instances: InstancePlans<'s>,
@@ -261,21 +253,6 @@ impl<'s> Specialization<'s> {
                 .shared
                 .contains_key(&solve::Runtime::StackAccessors)
     }
-
-    pub(crate) fn closure_value(&self, owner: BodyOwner, id: FuncId) -> Option<ClosureValue> {
-        let template = self
-            .function_templates
-            .get(id as usize)
-            .copied()
-            .flatten()?;
-        let boundary::TemplateKind::Closure(index) = self.templates[template].kind else {
-            return None;
-        };
-        self.instances
-            .decisions
-            .site_at(owner, index)?
-            .environment()
-    }
 }
 
 pub(crate) fn lower_module<'r>(
@@ -293,7 +270,6 @@ pub(crate) fn lower_module<'r>(
         world,
         &mut types,
     )?;
-    types.absence_storage = builtins::absence_storage(ctx, &decls);
     let resources = std::mem::take(&mut source.resources);
     let (solved, exports) = solve::solve(
         ctx,
@@ -329,11 +305,9 @@ pub(crate) fn lower_module<'r>(
             solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
         }),
         templates: index.views,
-        function_templates: index.functions,
         bodies,
         flags: solved.flags,
         builtins: solved.builtins,
-        locations: solved.locations,
         capture_free,
 
         instances,
@@ -382,7 +356,7 @@ impl<'s> InstancePlans<'s> {
             .map(|local| local.id)
     }
 
-    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo> {
+    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'_>> {
         self.locals
             .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
@@ -429,15 +403,49 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{TemplateId, Ty, TypeTable};
+    use super::types::{Access, Layout, TemplateId, Ty, TypeTable};
     use crate::Absence;
-    use perry_hir::types::Type as HirType;
     use pliron::context::Context;
     use std::collections::BTreeMap;
 
     #[test]
-    fn type_table_canonical_unions_and_joins() {
+    fn a_list_that_holds_itself_keeps_one_layout() {
+        let mut table = TypeTable::new();
+        let lists = [(); 2].map(|()| table.allocate(Layout::Array(Ty::BOTTOM), Ty::OPEN));
+        for list in lists {
+            table.store(list, Layout::Array(list));
+        }
+        let joined = table.join(lists[0], lists[1]);
+        assert_eq!(lists.map(|list| table.canonical(list)), [joined; 2]);
+        assert_eq!(table.element_slot(joined), Some(joined));
+    }
+
+    #[test]
+    fn a_union_follows_the_layouts_of_its_objects() {
+        let mut table = TypeTable::new();
         let ctx = Context::new();
+        let tags = ["one", "two"].map(|tag| table.literal(&ctx, tag));
+        let [one, two, wide] = [tags[0], tags[1], Ty::STRING].map(|tag| {
+            let field = table.property("kind", tag, false);
+            let record = table.object(&[field], None);
+            table.layout(record).expect("a record layout")
+        });
+        let [one, two] = [one, two].map(|layout| table.allocate(layout, Ty::OPEN));
+        let union = table.union(&[one, two]);
+        assert_eq!(table.alternatives(union), [one, two]);
+        table.take_accesses();
+        table.alternatives(union);
+        table.store(one, wide);
+        let object = table.canonical(union);
+        assert_eq!([one, two].map(|ty| table.canonical(ty)), [object; 2]);
+        assert_eq!(table.layout(object), Some(wide));
+        let accesses = table.take_accesses();
+        assert_eq!(accesses[0], Access::Read(union));
+        assert!(accesses.contains(&Access::Changed(union)));
+    }
+
+    #[test]
+    fn type_table_canonical_unions_and_joins() {
         let mut table = TypeTable::new();
 
         let u1 = table.union(&[Ty::STRING, Ty::NUMBER]);
@@ -496,16 +504,14 @@ mod tests {
         let o2 = table.object(&[a, b], None);
         assert_ne!(o1, o2);
 
-        let nullable = table.union(&[Ty::NULL, o1]);
-        let pending = table.promise_rejecting(Ty::NULL, Ty::NUMBER);
-        let resolved = table.promise_rejecting(nullable, Ty::STRING);
-        let joined = table.promise_rejecting(nullable, u1);
-        assert_eq!(table.join(pending, resolved), joined);
+        let record = table.allocate(table.layout(o1), Ty::OPEN);
+        let nullable = table.union(&[Ty::NULL, record]);
+        let pending = table.allocate(Layout::Promise(Ty::NULL, Ty::NUMBER), Ty::OPEN);
+        let resolved = table.allocate(Layout::Promise(nullable, Ty::STRING), Ty::OPEN);
+        let joined = table.join(pending, resolved);
         assert_eq!(table.join(resolved, pending), joined);
-
-        let hir_u = HirType::Union(vec![HirType::String, HirType::Number, HirType::Void]);
-        let interned = table.intern_hir(&ctx, &hir_u, true);
-        assert_eq!(interned, u3);
+        assert_eq!(table.canonical(pending), table.canonical(resolved));
+        assert_eq!(table.layout(joined), Some(Layout::Promise(nullable, u1)));
 
         // Verify name interning roundtrips cleanly across many distinct identifiers.
         for i in 0..200u32 {

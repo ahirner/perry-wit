@@ -49,10 +49,11 @@ export async function jsonBody(text:string) {
   if(view!==text || value.escaped!=='é')throw 2;
   return JSON.stringify(value);
 }
-// A dynamic or undefined result converts to its WIT type after the promise settles.
+const fields: string[] = await setTimeout(1, ['name']);
+// A dynamic or undefined result converts to its WIT type after the module state and the promise settle.
 export async function jsonField(text:string) {
   const value=await new Response(text).json();
-  return value.name;
+  return value[fields[0]];
 }
 async function finishAdopt(label:string, fail:boolean) {
   await setTimeout(1);
@@ -333,7 +334,7 @@ async fn timers_and_awaits_cross_host_suspensions() -> Result<()> {
         completion.call_async(&mut store, (true,)).await?,
         (Err("failed".into()),)
     );
-    for round in 0..20 {
+    for round in 0..100 {
         let (observation,) = run.call_async(&mut store, (3.5,)).await?;
         assert_eq!(
             observation,
@@ -348,7 +349,7 @@ async fn timers_and_awaits_cross_host_suspensions() -> Result<()> {
         assert_eq!(total, 10);
         store.assert_concurrent_state_empty();
         assert!(store.data().table.is_empty(), "host resources leaked");
-        if round == 2 {
+        if round == 49 {
             store.data_mut().memory.peak = 0;
         }
     }
@@ -470,5 +471,30 @@ async fn native_events_cover_observers_chains_and_combinator_cleanup() -> Result
     assert_eq!(reobserve.call_async(&mut store, ()).await?.0, 49.0);
     store.assert_concurrent_state_empty();
     assert!(store.data().table.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn top_level_code_has_only_the_effects_of_what_it_runs() -> Result<()> {
+    let wit = "package test:effects; world api { import wasi:cli/stderr@0.3.0; export run: async func(key: string) -> string; }";
+    for member in ["kept[key]", "kept.body"] {
+        let source = format!(
+            "const value = String(JSON.parse('[1]')[0]);
+            export async function run(key: string): Promise<string> {{
+                const kept = JSON.parse('{{}}');
+                {member} = new Response(value).body;
+                return String({member}.locked) + value;
+            }}"
+        );
+        let bytes = crate::world::Compiler::Standard.component(wit, "api", "run.ts", &source)?;
+        let (mut store, instance) =
+            wasi_host::instantiate(&async_engine()?, &bytes, Host::default()).await?;
+        let run = instance.get_typed_func::<(&str,), (String,)>(&mut store, "run")?;
+        assert_eq!(
+            run.call_async(&mut store, ("body",)).await?.0,
+            "false1",
+            "{member}"
+        );
+    }
     Ok(())
 }

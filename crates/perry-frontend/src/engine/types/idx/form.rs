@@ -1,6 +1,8 @@
-use super::{CasesId, ClassInstId, FuncIdentity, LocId, PropertiesId, Ty, TypeListId};
+use super::{
+    CasesId, ClassInstId, Collection, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId,
+};
 use crate::{shapes::TypeName, source::ClassId};
-use perry_mir::{Absent, RegexShape, ValueClass, ValueKind};
+use perry_mir::{Absent, BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScalarEquality {
@@ -26,17 +28,39 @@ pub(crate) fn scalar_equality(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum CellKind {
-    Array,
-    LocalArray,
-    Promise,
+pub(crate) enum Callee {
+    Body(FuncIdentity),
+    Constructor(ClassId),
+    Declared {
+        params: PropertiesId,
+        result: Ty,
+        is_async: bool,
+        is_generator: bool,
+    },
 }
-impl CellKind {
-    pub(crate) fn is_array(self) -> bool {
-        matches!(self, Self::Array | Self::LocalArray)
-    }
-    pub(crate) fn is_promise(self) -> bool {
-        matches!(self, Self::Promise)
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Layout {
+    Array(Ty),
+    Tuple(TypeListId),
+    Record(PropertiesId),
+    Dictionary(Ty),
+    Collection {
+        class: Collection,
+        slots: TypeListId,
+    },
+    /// Fulfillment value and rejection reason.
+    Promise(Ty, Ty),
+    Function(Callee),
+    Instance {
+        class: ClassInstId,
+        fields: PropertiesId,
+    },
+}
+
+impl Layout {
+    pub(in crate::engine) fn lists(self) -> bool {
+        matches!(self, Self::Array(_) | Self::Tuple(_))
     }
 }
 
@@ -57,73 +81,66 @@ pub(crate) enum TyKind {
     String,
     Symbol,
     Timer,
-    Named(TypeName),
+    Native(BuiltinHome),
+    Integer(Integer),
     Literal(TypeName),
     Regex(RegexShape),
     WitCarrier(pliron::r#type::TypeHandle),
     Variant(CasesId),
-    Signature {
-        params: PropertiesId,
-        result: Ty,
-        is_async: bool,
-        is_generator: bool,
-    },
-    TypeVar(TypeName),
-    Array(Ty),
-    Cell {
-        loc: LocId,
-        kind: CellKind,
-    },
+    At(ObjectId),
+    Layout(Layout),
     /// An unknown thrown value whose exception owner already holds its boxed representation.
     BoxedReason,
     /// An exception owner carrying a source-level thrown value.
     Caught(Ty),
-    /// Fulfillment value and rejection reason.
-    Promise(Ty, Ty),
-    Tuple(TypeListId),
     Union(TypeListId),
-    Generic {
-        base: TypeName,
-        args: TypeListId,
-    },
-    Object {
-        props: PropertiesId,
-        index: Option<Ty>,
-    },
-    Func(FuncIdentity),
-    ClassConstructor(ClassId),
-    ClassInst(ClassInstId),
 }
 
 impl TyKind {
     pub(in crate::engine) fn is_array(&self) -> bool {
-        matches!(self, Self::Array(_)) || self.is_array_cell()
+        matches!(self, Self::Layout(Layout::Array(_)))
     }
 
-    pub(in crate::engine) fn is_array_cell(&self) -> bool {
-        matches!(self, Self::Cell { kind, .. } if kind.is_array())
+    pub(in crate::engine) fn lists(self) -> bool {
+        matches!(self, Self::Layout(Layout::Array(_) | Layout::Tuple(_)))
     }
 
     pub(crate) fn function(self) -> Option<FuncIdentity> {
         match self {
-            Self::Func(f) => Some(f),
+            Self::Layout(Layout::Function(Callee::Body(f))) => Some(f),
             _ => None,
         }
     }
 
     pub(in crate::engine) fn is_promise(&self) -> bool {
-        matches!(
-            self,
-            Self::Promise(..)
-                | Self::Cell {
-                    kind: CellKind::Promise,
-                    ..
-                }
-        )
+        matches!(self, Self::Layout(Layout::Promise(..)))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
-        self.direct()?.scalar()
+        match self.direct() {
+            Some(kind) => kind.scalar(),
+            None => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.refers()))]
+    pub(crate) fn refers(self) -> bool {
+        self.scalar().is_none()
+            && !matches!(self, Self::Void | Self::Null | Self::Never | Self::Symbol)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.thrown_as_is()))]
+    pub(crate) fn thrown_as_is(self) -> bool {
+        matches!(self, Self::Layout(Layout::Array(_) | Layout::Record(_)))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.unnamed()))]
+    pub(crate) fn unnamed(self) -> bool {
+        matches!(
+            self,
+            Self::Open | Self::Dynamic | Self::BoxedReason | Self::Caught(_)
+        )
     }
 
     pub(crate) fn known_class(self) -> Option<ValueClass> {
@@ -132,14 +149,20 @@ impl TyKind {
             Self::Void => Some(Absent::Undefined.class()),
             Self::Null => Some(Absent::Null.class()),
             Self::Symbol => Some(ValueClass::Symbol),
-            Self::ClassConstructor(_) => K::Callable.class(),
-            Self::Object { .. } | Self::Tuple(_) | Self::ClassInst(_) => K::Record.class(),
+            Self::Layout(Layout::Function(Callee::Constructor(_))) => K::Callable.class(),
+            Self::Layout(
+                Layout::Record(_)
+                | Layout::Dictionary(_)
+                | Layout::Tuple(_)
+                | Layout::Instance { .. },
+            ) => K::Record.class(),
             Self::Regex(_) => K::Regex.class(),
             form if form.is_array() => K::Array.class(),
             _ => self.direct()?.class(),
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.direct()))]
     pub(crate) fn direct(self) -> Option<ValueKind> {
         use ValueKind as K;
         match self {
@@ -147,11 +170,12 @@ impl TyKind {
             Self::String | Self::Literal(_) => Some(K::String),
             Self::Boolean | Self::BooleanLiteral(_) => Some(K::Boolean),
             Self::BigInt => Some(K::BigInt),
-            Self::Func(_) => Some(K::Callable),
+            Self::Layout(Layout::Function(Callee::Body(_))) => Some(K::Callable),
             _ => None,
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.widened(ty)))]
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,
@@ -165,6 +189,7 @@ impl TyKind {
 macro_rules! builtins {
     (@index $id:expr;) => {};
     (@index $id:expr; $next:ident, $($tail:ident,)*) => {
+        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
         pub(crate) const $next: Self=Self($id);
         builtins!(@index $id+1; $($tail,)*);
     };
@@ -173,6 +198,7 @@ macro_rules! builtins {
             builtins!(@index 0; $($name,)*);
         }
 
+        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
         pub(crate) const INITIAL_KINDS: [TyKind; 15] = [$($form,)*];
     }
 }
@@ -192,5 +218,5 @@ builtins! {
     SYMBOL => TyKind::Symbol,
     TIMER => TyKind::Timer,
     BOXED_REASON => TyKind::BoxedReason,
-    DYNAMIC_ARRAY => TyKind::Array(Ty::DYNAMIC),
+    DYNAMIC_ARRAY => TyKind::Layout(Layout::Array(Ty::DYNAMIC)),
 }

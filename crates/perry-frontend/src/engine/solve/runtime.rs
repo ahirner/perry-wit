@@ -5,14 +5,14 @@ use super::*;
 
 pub(super) enum Iteration {
     Native(Option<Ty>),
-    Protocol(Ty),
+    Protocol,
 }
 
 impl Iteration {
     pub(super) fn element(self) -> Option<Ty> {
         match self {
             Self::Native(element) => element,
-            Self::Protocol(element) => Some(element),
+            Self::Protocol => Some(Ty::DYNAMIC),
         }
     }
 }
@@ -54,8 +54,8 @@ impl Runtime {
     }
 }
 
-use super::protocol::{CallSite, Sites, at};
-use crate::engine::types::ExprIdx;
+use super::protocol::{Sites, at};
+use crate::engine::types::{ChildPairs, ExprIdx};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -63,6 +63,7 @@ pub(crate) struct GeneratedCalls {
     pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
     pub(super) iterations: Sites<IteratorTargets>,
     pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
+    pub(crate) gained: std::collections::BTreeSet<String>,
 }
 
 impl GeneratedCalls {
@@ -96,12 +97,13 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         function: Runtime,
-    ) -> Result<(CallSite, InstanceId)> {
+        operands: &[(&Expr, Ty)],
+    ) -> Result<()> {
         let site = self.generated_site(caller);
-        let target = self.resolve_runtime(caller, function)?;
+        let target = self.resolve_runtime(caller, function, &Inputs::plain(operands))?;
         self.generated_calls.by_body[caller]
-            .insert((super::protocol::position(site.1), function as u32), target);
-        Ok((site, target))
+            .insert((super::protocol::position(site), function as u32), target);
+        Ok(())
     }
 
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
@@ -121,14 +123,12 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         function: Runtime,
-        operands: &[Value],
+        operands: &[(&Expr, Ty)],
     ) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let (site, target) = self.plan_runtime_call(caller, function)?;
-        self.apply_generated(site, function, target, operands);
-        Ok(())
+        self.plan_runtime_call(caller, function, operands)
     }
 
     pub(super) fn plan_property_calls(&mut self) -> Result<()> {
@@ -160,6 +160,53 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
+    pub(super) fn plan_decoded(&mut self, reader: InstanceId, ty: Ty) -> Result<()> {
+        let mut parts = Vec::new();
+        self.types.holds(ty, &mut |_, part| {
+            parts.push(part);
+            false
+        });
+        let accessor = Probe::Accessor(Property::Any);
+        if (parts.into_iter()).any(|part| self.changed(reader, part, accessor)) {
+            self.require_shared(Runtime::EvaluatedData)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn plan_gained(&mut self, reader: InstanceId, ty: Ty, host: Ty) {
+        let mut pending = vec![(ty, host)];
+        let mut seen = std::collections::HashSet::new();
+        while let Some((ty, host)) = pending.pop() {
+            if !seen.insert((ty, host)) {
+                continue;
+            }
+            for arm in self.types.alternatives(ty).to_vec() {
+                for choice in self.types.alternatives(host).to_vec() {
+                    let (Some(own), Some(wanted)) =
+                        (self.types.layout(arm), self.types.layout(choice))
+                    else {
+                        continue;
+                    };
+                    if let (Layout::Record(own), Layout::Record(wanted)) = (own, wanted) {
+                        for field in self.types.object_slice(wanted).to_vec() {
+                            let shown = (self.types.object_slice(own).iter())
+                                .any(|own| own.name == field.name);
+                            let name = self.types.name_str(field.name).to_owned();
+                            if !shown && self.gains_member(reader, arm, &name) {
+                                self.generated_calls.gained.insert(name);
+                            }
+                        }
+                    }
+                    if let Some(mut pairs) = ChildPairs::new(own, wanted) {
+                        while let Some(pair) = pairs.next_match(self.types) {
+                            pending.push(pair);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
         if !self.generated_calls.shared.contains_key(&function) {
             let target = self.runtime_instance(function, None)?;
@@ -170,7 +217,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
         if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
-            self.plan_runtime_call(caller, Runtime::CopyProperties)?;
+            self.plan_runtime_call(caller, Runtime::CopyProperties, &[])?;
         }
         Ok(())
     }
@@ -211,7 +258,7 @@ impl<'h> Solver<'h, '_> {
                 | Runtime::DefineProperties
                 | Runtime::Create
         ) {
-            self.plan_runtime_call(caller, function)?;
+            self.plan_runtime_call(caller, function, &[])?;
             if let (Runtime::DefineProperty | Runtime::ReflectDefineProperty, [_, key, ..]) =
                 (function, operands)
             {
@@ -227,40 +274,18 @@ impl<'h> Solver<'h, '_> {
             (Runtime::ToPrimitive, [value, ..]) => std::slice::from_ref(value),
             (_, args) => args,
         };
-        let args = operands
-            .iter()
-            .map(|(expr, _)| Value::dynamic(self.operand(expr).origin))
-            .collect::<Vec<_>>();
-        self.record_runtime_call(caller, function, &args)
+        self.record_runtime_call(caller, function, operands)
     }
 
     pub(super) fn native_sequence(&self, ty: Ty) -> bool {
         let kind = self.types.kind(ty);
         kind.is_array()
-            || matches!(kind, TyKind::Tuple(_))
-            || builtins::typed_array(self.ctx, self.decls, kind).is_some()
+            || matches!(kind, TyKind::Layout(Layout::Tuple(_)))
+            || kind.typed_array().is_some()
     }
 
-    pub(super) fn iterator_overridden(
-        &mut self,
-        caller: InstanceId,
-        source: Ty,
-        operand: &Expr,
-    ) -> bool {
-        let sequence = self
-            .types
-            .alternatives(&source)
-            .iter()
-            .any(|&ty| self.native_sequence(ty));
-        let replaceable = sequence
-            || self.may_be_object(source)
-                && builtins::iterated_element(self.ctx, self.decls, self.types, source).is_none();
-        replaceable
-            && self.has_property(
-                caller,
-                self.operand(operand).origin,
-                origins::Probe::Method(self.iterator_key),
-            )
+    pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
+        self.changed(caller, source, Probe::Member(self.iterator_key))
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.
@@ -276,81 +301,86 @@ impl<'h> Solver<'h, '_> {
         if source.is_nullish_or_never() {
             return Ok(Iteration::Native(Some(Ty::NEVER)));
         }
-        let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
-        let mut overridden = self.iterator_overridden(caller, source, operand);
+        if let Some(reason) = self.caught_reason(source) {
+            self.observe_exception(reason);
+            return self.iteration_of(caller, Ty::DYNAMIC, operand);
+        }
+        let view = self.types.kind(source).iterator_view();
+        let sparse = matches!(view, Some(perry_mir::iteration::IteratorView::Array(_)))
+            && self.facts.has_source(caller, DynamicSource::SparseArrays);
+        let read = match self.types.layout(source) {
+            Some(layout) if sparse => {
+                let layout = (self.types).map_layout(layout, |types, item| {
+                    types.with_absences(item, Absence::Undefined)
+                });
+                self.types.describe(layout)
+            }
+            _ => source,
+        };
+        let element = self.iterated_item(read);
+        let declared = element.is_none()
+            && self
+                .member_function(source, BuiltinKey::Symbol("iterator"))?
+                .is_some();
+        let mut overridden = declared || self.iterator_overridden(caller, source);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
-                if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
+                if let Some(view) = self.types.kind(self.types[id]).iterator_view() {
                     self.read_home(caller, view.home());
                     overridden = true;
                 }
             }
         }
-        let generator = matches!(
-            builtins::generator(self.ctx, self.decls, self.types, source),
-            Some((builtins::GeneratorKind::Sync, _))
-        );
         if overridden
-            || generator
+            || (self.types.alternatives(source).iter())
+                .any(|&arm| self.types.kind(arm).dynamic_view().is_some())
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
-                && (self
-                    .facts
-                    .has_source(caller, DynamicSource::CallableProperty)
+                && (self.reads_iterators(caller)
+                    || self
+                        .facts
+                        .has_source(caller, DynamicSource::CallableProperty)
                     || self
                         .facts
                         .has_source(caller, DynamicSource::DynamicIterable)
-                    || self.facts.modified_at(
-                        self.types,
-                        caller,
-                        Change::Protocol,
-                        self.iterator_key,
-                    ))
+                    || self.protocol_write(caller, self.iterator_key))
         {
             self.plan_iteration(caller)?;
         }
         if overridden {
             self.reach_homes(source);
-            self.record_conversion(
-                caller,
-                operand,
-                ValueCoercion::Widen {
-                    from: source,
-                    to: Ty::DYNAMIC,
-                },
-            );
+            self.site_mut(caller, operand)?.protocol = true;
         }
         if !overridden && source != Ty::DYNAMIC {
             return Ok(Iteration::Native(element));
         }
-        let declared = self.declared_element(caller, operand);
-        let element = declared.unwrap_or(Ty::DYNAMIC);
-        Ok(Iteration::Protocol(element.yielded(declared.is_some())))
+        Ok(Iteration::Protocol)
     }
 
-    fn declared_element(&mut self, caller: InstanceId, source: &Expr) -> Option<Ty> {
-        let input = match source {
-            Expr::Call { callee, .. } => callee.as_ref(),
-            _ => source,
-        };
-        let Expr::LocalGet(id) = input else {
-            return None;
-        };
-        let local = self.index.locals.row(*id)?;
-        if !local.flags.contains(LocalFlags::PARAM_ANNOTATED) {
-            return None;
+    fn reads_iterators(&mut self, caller: InstanceId) -> bool {
+        let mut reads = false;
+        let iterators = (Home::ALL.iter().copied())
+            .filter(|home| home.chain()[1..].contains(&Home::IteratorPrototype));
+        for home in iterators {
+            if self.facts.reaches(caller, Homes::of(&[home])) {
+                self.read_home(caller, home);
+                reads = true;
+            }
         }
-        let declared =
-            self.index
-                .substitute(self.types, local.declared, &self.type_bindings[caller]);
-        let iterable = match source {
-            Expr::Call { .. } => match self.types.kind(declared) {
-                TyKind::Signature { result, .. } => result,
-                _ => return None,
-            },
-            _ => declared,
-        };
-        builtins::iterated_element(self.ctx, self.decls, self.types, iterable)
-            .filter(|&element| !self.types.contains_func(element))
+        reads
+    }
+
+    pub(super) fn iterated_item(&mut self, source: Ty) -> Option<Ty> {
+        builtins::iterated_element(self.types, source)
+    }
+
+    pub(super) fn items_of(
+        &mut self,
+        caller: InstanceId,
+        source: Ty,
+        operand: &Expr,
+    ) -> Result<Ty> {
+        let element = self.iteration_of(caller, source, operand)?.element();
+        Ok(self.element_read(caller, source, element.unwrap_or(Ty::DYNAMIC)))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
@@ -380,7 +410,7 @@ impl<'h> Solver<'h, '_> {
         if !self.may_be_object(ty) {
             return false;
         }
-        if let TyKind::Object { props, index: None } = self.types.kind(ty)
+        if let Some(Layout::Record(props)) = self.types.layout(ty)
             && let Some(mut fields) = self.index.expressions.object_fields(expr)
         {
             return fields.any(|(name, value)| {
@@ -390,7 +420,7 @@ impl<'h> Solver<'h, '_> {
                     .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
-        self.reflective_sources(caller, converts)
+        !self.is_plain(caller, ty) && self.reflective_sources(caller, converts)
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed
@@ -400,6 +430,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn eval_bridged_intrinsic(
         &mut self,
         s: &mut EvalState,
+        expr: &'h Expr,
         op: perry_mir::Intrinsic,
         args: &'h [Expr],
         arg_tys: &[Ty],
@@ -412,9 +443,9 @@ impl<'h> Solver<'h, '_> {
                     perry_mir::Intrinsic::JsonKeys | perry_mir::Intrinsic::JsonNames
                 ) {
                     self.reach_homes(ty);
-                    self.box_own_methods(ty);
+                    self.box_own_properties(ty);
                 } else {
-                    self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                    self.record_coercion(s.inst, ty, Ty::DYNAMIC);
                 }
                 operands.push((arg, ty));
             }
@@ -425,7 +456,8 @@ impl<'h> Solver<'h, '_> {
         {
             return Ok(Ty::NEVER);
         }
-        Ok(builtins::intrinsic_result(self.ctx, self.types, op))
+        let result = builtins::signature_result(self.ctx, self.types, op.result_kinds());
+        self.fresh_array(s.inst, expr, result)
     }
 
     /// Records that code in `reader` converts a value of type `ty` with ToPrimitive, which calls
@@ -449,16 +481,16 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<Ty> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
-            if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
+            if let Some(domain) = self.types.integer_domain(*operand) {
                 *operand = Ty::integer_value(domain);
             } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
-                *operand = self
-                    .facts
-                    .read_storage(reader, self.instances[target].return_loc)
-                    .1;
+                *operand = self.read_slot(reader, self.instances[target].return_loc);
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;
+                if self.native_error(*operand) {
+                    *operand = Ty::DYNAMIC;
+                }
             }
             if *operand == Ty::NEVER {
                 break;
@@ -487,20 +519,21 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn conversion_may_change(&mut self, reader: InstanceId, ty: Ty) -> bool {
-        // Temporal values have no dynamic form on which to install a conversion hook.
-        let temporal = builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
-            .is_some_and(perry_mir::ValueKind::is_temporal);
-        !temporal && self.conversion_changed(reader)
+        !self.lacks_dynamic_form(ty)
+            && (self.conversion_members().into_iter())
+                .any(|key| self.changed(reader, ty, Probe::Member(key)))
     }
 
     fn conversion_changed(&mut self, reader: InstanceId) -> bool {
-        let primitive =
-            origins::Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
-        self.facts
-            .modified_at(self.types, reader, Change::Protocol, primitive)
-            || events::CONVERSION_KEYS
-                .into_iter()
-                .any(|key| self.protocol_write(reader, key))
+        self.conversion_members()
+            .into_iter()
+            .any(|key| self.protocol_write(reader, key))
+    }
+
+    fn conversion_members(&mut self) -> Vec<Property> {
+        let primitive = Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
+        let named = events::CONVERSION_KEYS.map(|key| Property::Field(self.types.intern_name(key)));
+        named.into_iter().chain([primitive]).collect()
     }
 
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
@@ -520,7 +553,7 @@ impl<'h> Solver<'h, '_> {
         {
             return Ok(None);
         }
-        let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
+        let date = self.types.instance_test(ty, "Date") == Some(true);
         let keys: &[&str] = match hint {
             "number" => &["valueOf", "toString"],
             "default" if !date => &["valueOf", "toString"],
@@ -537,33 +570,10 @@ impl<'h> Solver<'h, '_> {
         Ok(None)
     }
 
-    /// Demand `ToPrimitive` when a `Response` / `Response.json` init options bag has a dynamic
-    /// or object `status` field.
-    pub(super) fn demand_response_init_hooks(
-        &mut self,
-        caller: InstanceId,
-        init_ty: Ty,
-    ) -> Result<()> {
-        let stripped = self.types.strip_nullish(init_ty).0;
-        if matches!(stripped, Ty::BOTTOM | Ty::NEVER) {
-            return Ok(());
-        }
-        let needs_hook = self.object_props_of(stripped).is_none_or(|props| {
-            props
-                .iter()
-                .find(|p| self.types.name_str(p.name) == "status")
-                .is_some_and(|p| self.may_be_object(p.ty))
-        });
-        if needs_hook {
-            self.reflective_call(caller, Runtime::ToPrimitive, None)?;
-        }
-        Ok(())
-    }
-
     /// Records that the program stores a value of type `value` in a property, a descriptor or a
     /// prototype, where a getter, a `toJSON` or a conversion method is looked up.
     pub(super) fn place(&mut self, value: Ty) -> Result<()> {
-        if self.places_dynamic || !self.types.alternatives(&value).contains(&Ty::DYNAMIC) {
+        if self.places_dynamic || !self.types.alternatives(value).contains(&Ty::DYNAMIC) {
             return Ok(());
         }
         self.places_dynamic = true;

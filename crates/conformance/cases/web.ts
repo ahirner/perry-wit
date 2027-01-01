@@ -101,6 +101,23 @@ try {
 } catch (e) {
   if (e instanceof TypeError) console.log(e.message);
 }
+const loose: Record<string, any> = {
+  bytes: new Uint8Array([104, 105]),
+  text: "hé",
+  absent: null,
+  count: 5,
+  init: { status: 201, headers: { "x-count": 1 } },
+};
+for (const key of ["bytes", "text", "absent", "count"]) {
+  const response = new Response(loose[key], loose.init);
+  const request = new Request("https://example.test", { method: "POST", body: loose[key], headers: loose.init.headers });
+  console.log(key, response.status, response.headers.get("x-count"), response.headers.get("content-type"), await response.text());
+  console.log(request.headers.get("x-count"), request.headers.get("content-type"), await request.text());
+}
+function textOrBytes(text: boolean): string | Uint8Array<ArrayBuffer> { return text ? "text" : new Uint8Array([98]); }
+console.log(await new Response(textOrBytes(true)).text(), await new Response(textOrBytes(false)).text());
+console.log(crypto.getRandomValues(loose.bytes as Uint8Array<ArrayBuffer>) === loose.bytes);
+console.log(new Headers([["x-a", "1"], ["x-a", "2"]]).get("x-a"), Response.json({ a: 1 }, loose.init).status);
 
 // Object spreads over JSON values, property order, `json()` and array destructuring.
 const a = JSON.parse('{"b":1,"2":[1],"1":true,"b":3,"x":{"z":null,"10":"t"}}');
@@ -288,4 +305,40 @@ try {
   await failing;
 } catch (error) {
   console.log("emitter-once-reject", (error as Error).message, emitter.listenerCount("later"));
+}
+{
+  const address = new URL("https://a.example/x");
+  address.pathname = "/typed";
+  const typed = address.href;
+  (address as any)["path" + "name"] = "/computed";
+  const { get, set } = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")!;
+  const computed = address.href;
+  set!.call(address, "/called");
+  console.log("url-pathname", typed, computed, get!.call(address), get!.name, set!.name, set!.length);
+  (address as any).toString = () => "https://b.example/own";
+  console.log("url-own-text", new URL(address).href, address.href);
+}
+{
+  const headers = new Headers({ ...await Promise.resolve({ b: "2" }), a: "1" });
+  headers.append("b", "3");
+  headers.append("Set-Cookie", "x");
+  headers.append("set-cookie", "y");
+  const seen: string[] = [];
+  headers.forEach((value, name, all) => seen.push(name + value + (all === headers)));
+  for (const [name, value] of headers) seen.push(name + value);
+  console.log("header-lists", seen.join(), JSON.stringify([...headers.entries()]), [...headers.keys()].join(), [...headers.values()].join());
+  headers.forEach((_, name) => name === "a" && headers.append("aa", "4"));
+  for (const name of headers.keys()) headers.delete(name);
+  console.log("header-changes", [...headers].join());
+  const sent = await new Response("23").arrayBuffer();
+  const asked = await new Request("https://example.test", { method: "POST", body: "é" }).arrayBuffer();
+  console.log("body-buffers", sent.byteLength, new Uint8Array(asked).join(), sent instanceof ArrayBuffer);
+  const silent = new ReadableStream<Uint8Array>();
+  const before = silent.locked;
+  const reader = silent.getReader();
+  const pending = reader.read();
+  await reader.cancel();
+  console.log("empty-stream", before, silent.locked, (await pending).done);
+  const { done, value } = await new Response("").body!.getReader().read();
+  console.log("empty-body", done, value === undefined);
 }

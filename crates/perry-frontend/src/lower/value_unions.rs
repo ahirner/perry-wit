@@ -7,6 +7,27 @@ pub(super) fn is_value_union(ctx: &Context, ty: TypeHandle) -> bool {
         .is::<perry_mir::ValueUnionType>()
 }
 
+pub(super) fn shared_members(
+    ctx: &Context,
+    left: TypeHandle,
+    right: TypeHandle,
+) -> Option<TypeHandle> {
+    if !is_value_union(ctx, left) || !is_value_union(ctx, right) {
+        return None;
+    }
+    let members = perry_mir::VariantType::of(ctx, right).ok()?;
+    let mut shared = perry_mir::VariantType::of(ctx, left).ok()?.cases().to_vec();
+    shared.retain(|(tag, ty)| members.case(tag) == Some(*ty));
+    match shared[..] {
+        [] => None,
+        [(_, member)] => member,
+        _ => {
+            let variants = perry_mir::VariantType::get(ctx, shared).into();
+            Some(perry_mir::ValueUnionType::get(ctx, variants).into())
+        }
+    }
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn value_union_member(
         &mut self,

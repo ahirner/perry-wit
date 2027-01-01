@@ -1,4 +1,4 @@
-use super::{DecimalSyntax, Number, parse_integer, scan_decimal, split_sign};
+use super::{DecimalSyntax, parse_integer, scan_decimal, split_sign, string_to_number, to_int32};
 
 #[test]
 fn decimal_grammars_preserve_token_and_error_boundaries() {
@@ -119,56 +119,40 @@ fn decimal_tokens_round_trip_float_bits() {
 }
 
 #[test]
-fn parse_integer_handles_exact_64_bit_bounds_and_overflow() {
-    for (magnitude, negative) in [
-        (0, false),
-        (1 << 63, true),
-        (i64::MAX as u64, false),
-        (u64::MAX, false),
-    ] {
+fn integers_of_any_length_round_once() {
+    let half_even = [
+        1u64 << 53 | 1,
+        1 << 53 | 3,
+        (1 << 54) - 1,
+        u64::MAX,
+        1 << 63,
+    ];
+    for magnitude in half_even {
         for radix in 2..=36 {
             let mut buffer = [0; 66];
-            let text = super::format_integer(magnitude, negative, radix, &mut buffer);
-            let text = core::str::from_utf8(text).expect("integer digits are ASCII");
-            let actual = parse_integer(text, Number::Unsigned(u64::from(radix)));
-            let expected = if negative {
-                Number::Signed(i64::MIN)
-            } else if magnitude <= i64::MAX as u64 {
-                Number::Signed(magnitude as i64)
-            } else {
-                Number::Unsigned(magnitude)
-            };
-            assert_eq!(actual, expected, "{text} in base {radix}");
+            let digits = super::format_integer(magnitude, false, radix, &mut buffer);
+            let digits = core::str::from_utf8(digits).expect("integer digits are ASCII");
+            for zeros in [0, 1, 30, 200, 2000] {
+                for last in ["", "1"] {
+                    let text = std::format!("{digits}{}{last}", "0".repeat(zeros));
+                    let expected = match radix {
+                        10 => text.parse().expect("decimal digits"),
+                        _ if radix.is_power_of_two() => {
+                            let sticky = u128::from(magnitude) << 2 | u128::from(!last.is_empty());
+                            let places = (zeros + last.len()) as i32 * radix.ilog2() as i32;
+                            sticky as f64 / 4.0 * 2f64.powi(places)
+                        }
+                        _ if zeros == 0 && last.is_empty() => magnitude as f64,
+                        _ => continue,
+                    };
+                    let radix = f64::from(radix);
+                    assert_eq!(parse_integer(&text, radix), expected, "{text} base {radix}");
+                    assert_eq!(parse_integer(&std::format!("-{text}"), radix), -expected);
+                }
+            }
         }
     }
-    assert_eq!(
-        parse_integer("9007199254740993", Number::Float(f64::NAN)),
-        Number::Signed(9_007_199_254_740_993)
-    );
-    assert_eq!(
-        parse_integer("9223372036854775807", Number::Float(f64::NAN)),
-        Number::Signed(i64::MAX)
-    );
-    assert_eq!(
-        parse_integer("9223372036854775808", Number::Float(f64::NAN)),
-        Number::Unsigned(1 << 63)
-    );
-    assert_eq!(
-        parse_integer("18446744073709551615", Number::Float(f64::NAN)),
-        Number::Unsigned(u64::MAX)
-    );
-    assert_eq!(
-        parse_integer("-9223372036854775808", Number::Float(f64::NAN)),
-        Number::Signed(i64::MIN)
-    );
-    assert!(matches!(
-        parse_integer("18446744073709551616", Number::Float(f64::NAN)),
-        Number::Float(v) if v.is_nan()
-    ));
-    assert!(matches!(
-        parse_integer("-9223372036854775809", Number::Float(f64::NAN)),
-        Number::Float(v) if v.is_nan()
-    ));
+    assert_eq!(string_to_number(b"0x200000000000011"), 144115188075855904.0);
 }
 
 #[test]
@@ -178,31 +162,18 @@ fn float_to_int32_keeps_low_bits_across_the_i64_limit() {
         for offset in [-1, 0, 1, 5] {
             let value = f64::from_bits(start.to_bits().wrapping_add_signed(offset));
             for x in [value, -value] {
-                assert_eq!(Number::Float(x).to_int32(), x as i128 as i32, "{x}");
+                assert_eq!(to_int32(x), x as i128 as i32, "{x}");
             }
         }
     }
     for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-        assert_eq!(Number::Float(value).to_int32(), 0);
+        assert_eq!(to_int32(value), 0);
     }
 }
 
 #[test]
 fn parse_integer_wraps_radix_by_to_int32() {
-    assert_eq!(
-        parse_integer("10", Number::Float(4_294_967_298.0)),
-        Number::Signed(2)
-    );
-    assert_eq!(
-        parse_integer("10", Number::Unsigned(4_294_967_298)),
-        Number::Signed(2)
-    );
-    assert_eq!(
-        parse_integer("0x10", Number::Float(4_294_967_296.0)),
-        Number::Signed(16)
-    );
-    assert!(matches!(
-        parse_integer("10", Number::Float(37.0)),
-        Number::Float(v) if v.is_nan()
-    ));
+    assert_eq!(parse_integer("10", 4_294_967_298.0), 2.0);
+    assert_eq!(parse_integer("0x10", 4_294_967_296.0), 16.0);
+    assert!(parse_integer("10", 37.0).is_nan());
 }

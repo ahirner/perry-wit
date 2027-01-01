@@ -17,11 +17,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .types
             .erased_function(ty, &self.solved.escaping_env_templates)
         {
-            return Some(Storage::ErasedFunction(
-                flags
-                    .contains(LocalFlags::PARAM)
-                    .then(|| self.index.view(ident.template).func_id),
-            ));
+            let passed = flags.contains(LocalFlags::PARAM);
+            return Some(Storage::ErasedFunction {
+                identity: ident,
+                passed: passed.then(|| self.index.view(ident.template).func_id),
+            });
         }
         if !self.is_resolved(ty) {
             return None;
@@ -45,13 +45,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         {
             return Ok(Some(Storage::UnusedArgument));
         }
-        let (loc, resolved) = self
-            .local_value(CaptureOwner::Instance(inst_id), index)
-            .unzip();
+        let slot = self.local_value(CaptureOwner::Instance(inst_id), index);
+        let resolved = slot.map(|(_, ty)| ty);
         let cell = local.cell().then_some(id);
         if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
             return Ok(Some(storage));
         }
+        let declared = slot.and_then(|(slot, _)| self.solved.declared.get(&slot));
+        let declared = Storage::local(declared.copied().unwrap_or(Ty::OPEN), cell);
         let name = match binding {
             Binding::Parameter(param) => {
                 if !inst.is_witness && local.implicit_parameter() {
@@ -60,45 +61,23 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     .with_help("Add a concrete type annotation to this binding, parameter, or function return.");
                     return Err(self.attach_inst_chain(self.annotate_local(err, id), inst_id));
                 }
-                return Ok(Some(Storage::local(local.declared, cell)));
+                return Ok(Some(declared));
             }
             Binding::Local(name) => name,
         };
         match resolved {
-            Some(t)
-                if let TyKind::Cell { loc, kind } = self.types.kind(t)
-                    && kind.is_array() =>
-            {
-                let mut err = diag!(
+            Some(t) if matches!(self.types.layout(t), Some(Layout::Array(_))) => {
+                let err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"
                 )
                 .with_help(format!(
                     "Add a concrete element type annotation to '{name}'."
                 ));
-                if self.solved.self_nested_locs.contains(loc.index()) {
-                    err = err.with_note("its inferred element type nests itself");
-                }
                 let err = self.annotate_local(err, id);
                 Err(self.attach_inst_chain(err, inst_id))
             }
-            Some(Ty::OPEN)
-                if !local.flags.is_explicit()
-                    && loc
-                        .is_some_and(|loc| self.solved.self_nested_locs.contains(loc.index())) =>
-            {
-                let err = diag!(
-                    codes::MISSING_TYPE_ANNOTATION,
-                    "cannot infer type of '{name}': inferred type nests itself"
-                )
-                .with_help("Add a concrete type annotation to this binding.");
-                let err = self.annotate_local(err, id);
-                Err(self.attach_inst_chain(err, inst_id))
-            }
-            _ => Ok(cell.map(|id| Storage::Boxed {
-                ty: local.declared,
-                local: id,
-            })),
+            _ => Ok(Some(declared)),
         }
     }
 }

@@ -5,10 +5,9 @@
 //! [Intrinsic]. Codegen maps each intrinsic to Wasm instructions or a runtime function and
 //! verifies that the WIT world imports the required host interfaces. Services that may throw
 //! report their exception contract through [Intrinsic::throws] and [may_throw].
-use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
-use perry_abi::layout::ElementKind;
+use perry_abi::layout::{ElementKind, numeric::Integer, range::Operator};
 use pliron::{
     builtin::types::IntegerType,
     common_traits::Verify,
@@ -20,6 +19,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use pliron_control::op_schema;
 
 mod catalog;
 mod promises;
@@ -49,7 +49,9 @@ impl TypePattern for Operand {
             Operand::Reference => crate::types::is_reference(ctx, ty),
             Operand::Aggregate => {
                 let deref = ty.deref(ctx);
-                deref.is::<crate::types::RecordType>() || deref.is::<crate::types::VariantType>()
+                deref.is::<crate::types::ArrayType>()
+                    || deref.is::<crate::types::RecordType>()
+                    || deref.is::<crate::types::VariantType>()
             }
         }
     }
@@ -62,7 +64,7 @@ pub struct TypedArrayOps {
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
     pub iter_length: ValueIntrinsic,
-    range: Intrinsic,
+    pub range: ValueIntrinsic,
     fill: Intrinsic,
     set_from: Intrinsic,
     join: Intrinsic,
@@ -72,7 +74,7 @@ impl TypedArrayOps {
     pub fn bigint(&self) -> bool {
         self.element.bigint()
     }
-    const fn new(home: crate::BuiltinHome, range: Intrinsic) -> Self {
+    const fn new(home: crate::BuiltinHome, range: ValueIntrinsic) -> Self {
         let element = ElementKind::from_descriptor(home.descriptor()).unwrap();
         Self {
             element,
@@ -102,7 +104,7 @@ impl TypedArrayOps {
             JsonTypedArrayBytes => |_| TypedArrayBytes,
             JsonTypedArrayLength => |ops| ops.length.kind(),
             JsonTypedArrayCheckedLength => |ops| ops.iter_length.kind(),
-            JsonTypedArrayRange => |ops| ops.range,
+            JsonTypedArrayRange => |ops| ops.range.kind(),
             JsonTypedArrayFill => |ops| ops.fill,
             JsonTypedArrayBigIntFill => |_| TypedArrayBigIntFill,
             JsonTypedArraySetFrom => |ops| ops.set_from,
@@ -124,13 +126,13 @@ macro_rules! typed_arrays {
                         set: VoidIntrinsic::BytesSet,
                         length: ValueIntrinsic::BytesLength,
                         iter_length: ValueIntrinsic::BytesCheckedLength,
-                        range: BytesRange,
+                        range: ValueIntrinsic::BytesRange,
                         fill: BytesFill,
                         set_from: BytesSetFrom,
                         join: BytesJoin,
                     },
                     $(Self::$kind => &const {
-                        TypedArrayOps::new(crate::BuiltinHome::$prototype, $range)
+                        TypedArrayOps::new(crate::BuiltinHome::$prototype, ValueIntrinsic::$range)
                     },)*
                     _ => return None,
                 })
@@ -244,6 +246,8 @@ macro_rules! intrinsics {
                     $(Self::$variant => intrinsics!(@call $variant $($result),*),)*
                 }
             }
+
+            pub const DECLARATIONS: &'static str = concat!($("declare function ", $name, "(...operands: any[]): any;\n"),*);
 
             pub fn name(self) -> &'static str {
                 match self {
@@ -372,18 +376,30 @@ impl Intrinsic {
         self.throws() && !self.bounded_buffer(ctx, op)
     }
 
+    pub fn edits_properties(self) -> bool {
+        matches!(
+            self,
+            Self::JsonPropertyWrite
+                | Self::JsonSpreadProperties
+                | Self::JsonDefine
+                | Self::JsonDefineProperty
+                | Self::JsonDefineProperties
+                | Self::JsonReflectDefineProperty
+                | Self::JsonDelete
+                | Self::JsonReflectDelete
+        )
+    }
+
     /// Whether the service may throw (as an ECMAScript exception).
     pub fn throws(self) -> bool {
         self.policy().effect == ServiceEffect::Throws
     }
 
-    /// `Math.floor`, `ceil`, `trunc`, `round`, `abs`, `min` and `max`: an integer (or lossless
-    /// numeric) operand type carries over to the result.
     pub(crate) fn preserves_integers(self) -> bool {
         matches!(
             self.policy().numeric,
             Some(
-                BuiltinContract::Round
+                BuiltinContract::IntegerIdentity
                     | BuiltinContract::Abs
                     | BuiltinContract::Min
                     | BuiltinContract::Max
@@ -391,28 +407,31 @@ impl Intrinsic {
         )
     }
 
-    /// Bitwise operators and `Math.imul`: operands convert with `ToInt32` or `ToUint32`, so
-    /// the result is a 32-bit integer whatever the operand types.
-    pub(crate) fn int32_operands(self) -> bool {
-        self.policy().numeric == Some(BuiltinContract::Signed32) || self == Self::ShiftRightUnsigned
+    pub fn word_operator(self) -> Option<(Operator, Integer)> {
+        Some(match self {
+            Self::MathImul => (Operator::Mul, Integer::I32),
+            Self::BitAnd => (Operator::And, Integer::I32),
+            Self::BitOr => (Operator::Or, Integer::I32),
+            Self::BitXor | Self::BitNot => (Operator::Xor, Integer::I32),
+            Self::ShiftLeft => (Operator::Shl, Integer::I32),
+            Self::ShiftRight => (Operator::Shr, Integer::I32),
+            Self::ShiftRightUnsigned => (Operator::Shr, Integer::U32),
+            _ => return None,
+        })
     }
 }
 
 /// Builtin numeric and value-range contract for `ProgramFacts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinContract {
-    /// `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round`: identity on exact integers.
-    Round,
+    IntegerIdentity,
     /// `Math.abs`: preserves integer domain and non-negative bounds when negation cannot overflow.
     Abs,
     /// `Math.min`: preserves common integer domain and elementwise minimum bounds.
     Min,
     /// `Math.max`: preserves common integer domain and elementwise maximum bounds.
     Max,
-    /// Unsigned 32-bit result, such as a byte/buffer length, offset or unsigned shift.
-    UnsignedCount,
-    /// Signed 32-bit result of bitwise operations or `Math.imul`.
-    Signed32,
+    ByteLength,
     /// Unsigned byte read (`0..=255`).
     ByteValue,
     /// Produces or consumes an IEEE-754 `f64` number (`Math.sqrt`, `parseInt`, `parseFloat`, `Number(s)`).
@@ -422,7 +441,7 @@ pub(crate) enum BuiltinContract {
 }
 
 /// The service `op` calls, if it is a `perry.intrinsic`.
-pub(crate) fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsic> {
+pub fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsic> {
     Operation::get_op::<IntrinsicOp>(op, ctx).map(|op| op.intrinsic(ctx))
 }
 
@@ -434,39 +453,19 @@ pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
     crate::semantics::exception(ctx, op).is_some()
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum IntrinsicErr {
-    #[error("missing intrinsic attribute")]
-    Missing,
-    #[error("intrinsic {0} has the wrong operand or result types")]
-    Signature(String),
-    #[error("perry.json_stringify produces a string, or string | undefined for an optional value")]
-    Stringify,
-    #[error("perry.promise_combinator takes an array of promises of one type")]
-    Combinator,
-    #[error("{0} has an invalid promise result type")]
-    PromiseResult(&'static str),
-    #[error(
-        "perry.promise_settle takes a perry.promise and a matching fulfillment value or rejection reason"
-    )]
-    Settle,
-}
-
 op_schema! {
     /// A call of a host or runtime service.
     pub IntrinsicOp(.._args) -> infallible;
     name = "perry.intrinsic";
     format = "attr($perry_intrinsic, $Intrinsic) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`))";
-    attributes = (perry_intrinsic: Intrinsic);
     constructors {
         pub new(intrinsic: Intrinsic, args: Vec<Value>) operands(args)
             => results(intrinsic.result_types(ctx).collect());
     }
-    attribute(intrinsic: Intrinsic, get_attr_perry_intrinsic, set_attr_perry_intrinsic) =
-        intrinsic => IntrinsicErr::Missing;
+    attribute(intrinsic: Intrinsic, perry_intrinsic: Intrinsic, get_attr_perry_intrinsic, set_attr_perry_intrinsic) = intrinsic;
     prepare(_this) { let intrinsic = *intrinsic; }
     result(ctx, intrinsic: Intrinsic): Intrinsic = intrinsic;
-    error = IntrinsicErr::Signature(intrinsic.name().into());
+    error = format!("{} has the wrong operand or result types", intrinsic.name());
 }
 
 impl OutputContract for Intrinsic {
@@ -484,8 +483,7 @@ impl OutputContract for Intrinsic {
             return false;
         };
         self.preserves_integers()
-            && (result.deref(ctx).is::<IntegerType>()
-                || result.deref(ctx).is::<crate::types::NumericType>())
+            && result.deref(ctx).is::<IntegerType>()
             && (Signature {
                 inputs: std::iter::repeat_n(result, inputs.len()),
                 outputs: [result],
@@ -499,7 +497,6 @@ op_schema! {
     /// `Uint8Array`s, JSON values and their optionals.
     pub JsonStringifyOp(_value) -> infallible;
     name = "perry.json_stringify";
-    format = "$0 ` : ` type($0)";
     constructors {
         pub new(_value: Value) => explicit({
             let ty = _value.get_type(ctx).deref(ctx);
@@ -513,30 +510,25 @@ op_schema! {
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
         Ty::String.matches(ctx, ty) || Ty::OptString.matches(ctx, ty)
     });
-    error = IntrinsicErr::Stringify;
 }
 
 op_schema! {
     /// Validate and construct the declared schema directly from text or an immutable JSON graph.
     pub JsonDecodeOp(source) -> infallible;
     name = "perry.json_decode";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
     result(ctx, source: Value): impl OutputContract = Accepts(move |ctx: &Context, ty| {
         if Ty::String.matches(ctx, source.get_type(ctx)) { crate::JsonSchema::supports_cursor(ctx, ty) }
         else { crate::JsonSchema::supports_descriptor(ctx, ty) }
     });
-    error = IntrinsicErr::Signature("json_decode".into());
-    check_before Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
-        => IntrinsicErr::Signature("json_decode".into());
+    check Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
+        => "expects JSON text or a dynamic value";
 }
 
 op_schema! {
     /// JSON round-trip normalization after schema compatibility has been proved.
     pub JsonCopyOp(source) -> infallible;
     name = "perry.json_copy";
-    format = "$0 ` : ` type($0)";
     constructors { pub new(source: Value, target: TypeHandle) => explicit(target); }
     result(ctx, source: Value): impl OutputContract = Accepts(move |ctx: &Context, ty| crate::JsonCopyPlan::compatible(ctx, (source.get_type(ctx), ty)));
-    error = IntrinsicErr::Signature("json_copy".into());
 }

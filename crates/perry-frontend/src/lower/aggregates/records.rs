@@ -154,27 +154,23 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn closure_value(
         &mut self,
         ctx: &mut Context,
-        closure: crate::engine::ClosureValue,
+        identity: FuncIdentity,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        let env = self.closure_environment(ctx, closure)?;
-        self.function_value(ctx, closure.identity, Some(env), expected)
+        let env = self.closure_environment(ctx, identity)?;
+        self.function_value(ctx, identity, Some(env), expected)
     }
 
     /// The environment record a closure captures, before any function-value wrapping.
     pub(in crate::lower) fn closure_environment(
         &mut self,
         ctx: &mut Context,
-        closure: crate::engine::ClosureValue,
+        identity: FuncIdentity,
     ) -> Result<Value> {
         use crate::engine::EnvironmentField;
-        let layout = self.shapes.environment(closure.identity)?;
+        let layout = self.shapes.environment(identity)?;
         let record = layout.record;
         let plans = &self.shapes.specialization.instances;
-        let mut conversions = plans.capture_conversions[closure.conversions]
-            .iter()
-            .copied()
-            .peekable();
         let fields = &plans.environment_fields[layout.fields];
         let mut values = Vec::with_capacity(fields.len());
         for &field in fields {
@@ -187,7 +183,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 EnvironmentField::ClassEnvironment(_) => self.frame.class_env()?,
                 EnvironmentField::Unit => self.number(ctx, 0.0),
                 EnvironmentField::GeneratorProperties(kind) => {
-                    self.new_generator_properties(ctx, closure.identity.template, kind)
+                    self.new_generator_properties(ctx, identity.template, kind)
                 }
                 EnvironmentField::Settler(_) => {
                     bail_internal!("promise settlement handle in a source closure")
@@ -198,13 +194,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let slot = self.local(ctx, local)?;
                     self.load(ctx, slot)?
                 }
-                EnvironmentField::Capture { local, .. } => {
-                    if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, |b, ctx, _| b.load_binding(ctx, local))?
-                    } else {
-                        self.load_binding(ctx, local)?
+                EnvironmentField::Capture { local, .. } => match self.local_storage(local) {
+                    Some(crate::engine::Storage::ErasedFunction { identity, .. }) => {
+                        self.function_value(ctx, identity, None, Some(ty))?
                     }
-                }
+                    _ => self.load_binding(ctx, local)?,
+                },
             };
             values.push(self.fit(ctx, value, ty)?);
         }
@@ -381,7 +376,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let source_shape = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
         for (name, ty) in fields {
             if source_shape.is_some_and(|r| r.deref(ctx).field(&name).is_none()) {
-                values.push(self.emit_value(OmittedOp::with_type(ctx, ty), ctx));
+                values.push(match absence(ctx, ty) {
+                    Some(Absence::Null) => self.absent_literal(ctx, Absent::Null, Some(ty))?,
+                    _ => self.emit_value(OmittedOp::with_type(ctx, ty), ctx),
+                });
                 continue;
             }
             let field = self.record_field(ctx, source, &name)?;
@@ -400,11 +398,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(value);
         }
-        let value = self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx);
-        // An object's dynamic properties carry over; a decoded tuple's extra word is its source.
-        if record.deref(ctx).kind() == RecordKind::Object {
-            self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![value, source]);
-        }
-        Ok(value)
+        Ok(self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx))
     }
 }

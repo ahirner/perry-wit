@@ -458,7 +458,8 @@ interface host {
 world boundary {
   import host;
   record reply { value: future<u32> }
-  record unit-reply { done: future }
+  record unit-reply { done: future, outcome: future<result> }
+  export put: func(name: string) -> u32;
   export measure: async func(input: future<string>, mode: u32) -> result<reply, string>;
   export ping: async func(done: future) -> result<unit-reply, string>;
   export echo-stream: async func(input: stream<u8>, copy: bool) -> result<stream<u8>, string>;
@@ -491,7 +492,13 @@ export async function measure(
 
 export async function ping(done: Promise<void>) {
   await done;
-  return { done: Promise.resolve() };
+  return { done: Promise.resolve(), outcome: Promise.resolve({ ok: true }) };
+}
+
+export function put(name: string) {
+  const kept: Record<string, string> = {};
+  kept[name] = name;
+  return kept[name].length;
 }
 
 export async function echoStream(
@@ -527,6 +534,7 @@ export async function echoStream(
     #[component(record)]
     struct UnitReply {
         done: FutureReader<()>,
+        outcome: FutureReader<std::result::Result<(), ()>>,
     }
 
     let bytes = MemoryChecked.component(wit, "boundary", "futures.ts", source)?;
@@ -602,17 +610,21 @@ export async function echoStream(
 
     // 3. Unit future -> unit future
     let pinged = store
-        .run_concurrent(async |accessor| -> Result<Option<()>> {
+        .run_concurrent(async |accessor| {
             let done = accessor
                 .with(|mut s| FutureReader::new(&mut s, async { Ok::<_, wasmtime::Error>(()) }))?;
             let (reply,) = ping.call_concurrent(accessor, (done,)).await?;
             let reply = reply.map_err(|e| anyhow::anyhow!(e))?;
             let (tx, rx) = tokio::sync::oneshot::channel();
             accessor.with(|mut s| reply.done.pipe(&mut s, TakeFuture(Some(tx))))?;
-            Ok(rx.await?)
+            let (outcome, settled) = tokio::sync::oneshot::channel();
+            accessor.with(|mut s| reply.outcome.pipe(&mut s, TakeFuture(Some(outcome))))?;
+            let received = (rx.await?, settled.await?);
+            tokio::task::yield_now().await;
+            anyhow::Ok(received)
         })
         .await??;
-    assert_eq!(pinged, Some(()));
+    assert_eq!(pinged, (Some(()), Some(Ok(()))));
     store.assert_concurrent_state_empty();
 
     // 4. Outbound stream<u8>: both direct forwarding (copy=false) and snapshot copy (copy=true)
