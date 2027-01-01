@@ -383,8 +383,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let holder = self.intrinsic(Intrinsic::JsonBuiltinPrototype, vec![name]);
             self.runtime_call(Runtime::InstallObjectAccessors, &[holder])?;
         }
-        // A global slot keeps the pair alive; the runtime holds the same pointer.
         if let Some(pair) = self.runtime_call(Runtime::StackAccessors, &[])? {
+            // The runtime retains the boxed pair, so the global must root that same view.
+            let pair = self.json_argument(pair);
             let slot = self.mir.named_global_slot(
                 self.ctx,
                 "error_stack_accessors".into(),

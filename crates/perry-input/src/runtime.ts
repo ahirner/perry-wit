@@ -1078,22 +1078,27 @@ function cloneValue(source: any, copies: Map<unknown, unknown>): any {
       return view;
     }
   }
-  const target: any = source instanceof Date ? new Date(source.getTime())
-    : source instanceof RegExp ? regex_clone(source)
-    : source instanceof Error ? new Error(source.message)
-    : source instanceof Map ? new Map<any, any>()
-    : source instanceof Set ? new Set<any>()
-    : Array.isArray(source) ? new Array(source.length) : {};
-  copies.set(source, target);
-  if (source instanceof Date || source instanceof RegExp) return target;
-  if (source instanceof Error) {
-    Object.defineProperty(target, "name", { value: source.name, writable: true, configurable: true });
-    if (Object.hasOwn(source, "cause")) {
+  if (json_is_error(source)) {
+    const name = source.name;
+    const message = json_has_own_data(source, "message") ? text(source.message, []) : undefined;
+    const target = json_new_error(message, undefined, name);
+    if (json_stack_pending(source)) source.stack = errorToString(source);
+    const stack = source.stack;
+    target.stack = typeof stack === "string" ? stack : undefined;
+    copies.set(source, target);
+    if (json_has_own_data(source, "cause")) {
       const value = cloneValue(source.cause, copies);
       Object.defineProperty(target, "cause", { value, writable: true, configurable: true });
     }
     return target;
   }
+  const target: any = source instanceof Date ? new Date(source.getTime())
+    : source instanceof RegExp ? regex_clone(source)
+    : source instanceof Map ? new Map<any, any>()
+    : source instanceof Set ? new Set<any>()
+    : Array.isArray(source) ? new Array(source.length) : {};
+  copies.set(source, target);
+  if (source instanceof Date || source instanceof RegExp) return target;
   if (source instanceof Map) {
     for (const [key, value] of [...source]) target.set(cloneValue(key, copies), cloneValue(value, copies));
     return target;

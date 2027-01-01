@@ -206,20 +206,14 @@ pub(crate) extern "C" fn std_json_is_bytes(value: Json) -> bool {
     view::native_schema(value, &[descriptor::JSON_BYTES]).is_some()
 }
 
-/// `new Error(message, options)` and the other native error constructors, by `class` name.
-///
-/// # Safety
-/// `class` is a string.
+/// Only ordinary native errors can be reconstructed by name. Other clones become Error.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_new_error(
-    message: Json,
-    options: Json,
-    class: *mut u8,
-) -> Json {
-    let Some(kind) = error_kind(unsafe { crate::runtime::bytes(class) }) else {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Unknown error class");
-        return null_mut();
-    };
+pub(crate) extern "C" fn std_json_new_error(message: Json, options: Json, name: Json) -> Json {
+    let kind = match tag(name) {
+        STRING => error_kind(string_bytes(name)).filter(|&k| k != SUPPRESSED_ERROR),
+        _ => None,
+    }
+    .unwrap_or(ERROR);
     let text = if message.is_null() {
         message
     } else {

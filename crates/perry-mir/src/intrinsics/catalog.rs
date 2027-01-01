@@ -239,6 +239,8 @@ macro_rules! intrinsic_catalog {
                 [std] json_has_private [(Json, Json, String, Index) -> (Bool), Throws, Conservative];
                 [std] json_has_property [(Json, Json, Bool) -> (Bool), Throws, Conservative];
                 [std] json_property_write [(Json, Json, Json, Bool) -> (Json), Throws, Conservative];
+                [std] json_has_own_data [(Json, Json) -> (Bool), Effectful, None];
+                [std] json_stack_pending [(Json) -> (Bool), Effectful, None];
                 [std] json_own_data [(Json, Json) -> (Json), Effectful, None];
                 [std] json_property_read [(Json, Json, Bool) -> (Json), Throws, Conservative];
                 [std] json_copy_keys [(Json) -> (JsonArray), Throws, Conservative];
@@ -494,7 +496,7 @@ macro_rules! intrinsic_catalog {
                 [std] json_order [(Json, Json) -> (Number), Throws, Conservative];
                 [std] json_to_bigint { JsonToBigInt = json_to_bigint (Json) -> (BigInt), Throws, Conservative; };
                 [std] json_strict_equal [(Json, Json) -> (Bool), Pure, None];
-                [std] json_new_error [(Json, Json, String) -> (Json), Throws, Conservative];
+                [std] json_new_error [(Json, Json, Json) -> (Json), Throws, Conservative];
                 [std] json_to_exception [(Json) -> (Exception), Throws, Conservative];
                 [std] json_exception_is [(Json, Index) -> (Bool), Pure, None];
                 [std] json_from_scalar (I32, I32) -> I32;

@@ -37,11 +37,13 @@ export function views(): number {
 
 export function builtins(): number {
     const cause = {n: 5};
-    const error: any = new Error("x", {cause});
+    const error: any = new TypeError("x", {cause});
     error.code = 7;
+    Object.defineProperty(error, "stack", { get() { return "original"; } });
     const copy = structuredClone({error, cause, pattern: /a/g});
     if (copy.error.cause !== copy.cause || copy.cause === cause || "code" in copy.error) return -1;
-    if (Object.keys(copy.error).length !== 0) return -2;
+    if (!(copy.error instanceof TypeError) || Object.hasOwn(copy.error, "name")) return -2;
+    if (Object.keys(copy.error).length !== 0 || copy.error.stack !== "original") return -3;
     copy.pattern.test("ba");
     return copy.pattern.lastIndex;
 }
