@@ -18,7 +18,7 @@ Each case declares what must happen:
 
 ## Commands
 
-`check` runs the contracts side by side and fails unless every one of them passes.
+`check` runs the contracts in parallel and requires all of them to pass.
 
 ```sh
 cargo run -p perry-conformance -- check
