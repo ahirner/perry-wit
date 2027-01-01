@@ -90,6 +90,8 @@ pub proof fn module(p: Source)
         lower(p).code.len() == p.code.len(),
         layout(p).len() == p.header.regions,
         forall |xs: History| #[trigger] agrees(p, layout(p), xs),
+        forall |xs: History, k: int| #[trigger] retained(p.header, guest(p), xs, k),
+        forall |xs: History, k: int| #[trigger] retained(p.header, compiled(lower(p), layout(p)), xs, k),
         forall |xs: History| #[trigger] trace(p.header, compiled(lower(p), layout(p)), xs)
             == trace(p.header, guest(p), xs),
         forall |other: Layout| #[trigger] improves(other, layout(p)) ==>
@@ -99,6 +101,12 @@ pub proof fn module(p: Source)
     inhabited(p);
     descend(p, general(p.header.regions));
     assert(minimal(p, layout(p)));
+    assert forall |xs: History, k: int| #[trigger] retained(p.header, guest(p), xs, k) by {
+        frame_preservation(p, layout(p), xs, k);
+    }
+    assert forall |xs: History, k: int| #[trigger] retained(p.header, compiled(lower(p), layout(p)), xs, k) by {
+        frame_preservation(p, layout(p), xs, k);
+    }
     assert forall |xs: History| #[trigger] trace(p.header, compiled(lower(p), layout(p)), xs)
         == trace(p.header, guest(p), xs) by {
         all_prefixes(p, layout(p), xs);

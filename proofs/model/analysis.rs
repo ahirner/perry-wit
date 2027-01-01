@@ -91,20 +91,20 @@ impl Interval {
 
     pub proof fn writes(self, p: Source, c: Cell)
         requires
-            forall |j: Job, heap: Heap, id: nat| j.valid(p.header.signatures)
-                && valid_heap(heap, p.header.signatures.store)
-                ==> (#[trigger] source_effect(p, j, heap, id).write matches Some(w)
-                    ==> w.place == c ==> self.gamma().contains(Data::Atom(w.value)))
+            forall |j: Job, heap: Heap, id: nat, live: Store| extends(p.header.signatures.store, live)
+                && j.valid(p.header.signatures.at(live)) && valid_heap(heap, live)
+                ==> (#[trigger] source_effect(p, j, heap, id, live).write matches Some(w)
+                    ==> w.place.address(live) == c ==> self.gamma().contains(Data::Atom(w.value)))
         ensures inductive(p, self.covers(c))
     {
         let holds = self.covers(c);
         assert forall |s: State, x: Input| valid(s, p.header.signatures) && holds(s)
             && legal(p.header, s, x) implies #[trigger] holds(source(p, s, x).1) by {
             if x is Run {
-                assert(s.ready[0].valid(p.header.signatures));
-                let e = source_effect(p, s.ready[0], s.heap, s.issued);
+                assert(s.ready[0].valid(p.header.signatures.at(s.store)));
+                let e = source_effect(p, s.ready[0], s.heap, s.issued, s.store);
                 if let Some(w) = e.write {
-                    if w.place == c { assert(self.gamma().contains(Data::Atom(w.value))); }
+                    if w.place.address(s.store) == c { assert(self.gamma().contains(Data::Atom(w.value))); }
                 }
             }
         }

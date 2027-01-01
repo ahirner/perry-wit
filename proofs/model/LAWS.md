@@ -69,8 +69,8 @@ preserve the chosen value while violating the [time bound](../README.md#time-com
 | Law | Level | Owner | Model result | Remaining obligation |
 | --- | --- | --- | --- | --- |
 | Arguments, slots and locations | R2 | Analysis | Spread positions and typed writes | Cover every possible binding and notify readers after writes. |
-| Variable aliases | R3 | Semantics | Shared captures and stable bindings | Resolve lexical owners and prove inferred reads cover earlier writes. |
-| Activations | R3 | Semantics | Fresh allocation and isolation | Connect parameter initialization to slot ownership, bounds and capacity. |
+| Variable aliases | R3 | Semantics | Shared captures and retained handles across frame growth | Resolve lexical owners and prove inferred reads cover earlier writes. |
+| Activations | R3 | Semantics | [Fresh bindings at one site](examples/make_counter.rs) across arbitrary call histories | Connect parameter initialization to slot ownership, bounds and capacity. |
 | Loop variables | R2 | Semantics | Fresh captured cells | Transport test, body and update writes across iteration environments. |
 | Block functions | R2 | Semantics | Lexical shadowing | Specify block function instantiation and parameter conflicts. |
 | Call effects | R3 | Semantics | Direct writes, aliases and handlers | Substitute receivers, keys, values and phases through calls and catches. |

@@ -297,7 +297,9 @@ proof fn integral_spacing(n: nat, e: nat)
 }
 
 proof fn above_safe_integer(e: nat)
-    ensures spacing(9007199254740993 * power(e), 9007199254740992) == 2 * power(e)
+    ensures
+        spacing(9007199254740992 * power(e), 9007199254740992) == 2 * power(e),
+        spacing(9007199254740993 * power(e), 9007199254740992) == 2 * power(e)
     decreases e
 {
     if e > 0 {
@@ -308,8 +310,9 @@ proof fn above_safe_integer(e: nat)
 }
 
 pub proof fn lost_digit()
-    ensures Float::from_integer(9007199254740993)
-        == Float::Finite(false, 9007199254740992 * unit())
+    ensures
+        Float::from_integer(9007199254740992) == Float::Finite(false, 9007199254740992 * unit()),
+        Float::from_integer(9007199254740993) == Float::Finite(false, 9007199254740992 * unit())
 {
     power_positive(1074);
     power_grows(1074, 1024);
@@ -318,6 +321,13 @@ pub proof fn lost_digit()
     assert(power(53) == 9007199254740992) by(compute);
     above_safe_integer(1074);
     let s = 2 * unit();
+    let exact = 9007199254740992 * unit();
+    assert(exact == s * 4503599627370496) by(nonlinear_arith)
+        requires exact == 9007199254740992 * unit(), s == 2 * unit();
+    vstd::arithmetic::div_mod::lemma_div_multiples_vanish(4503599627370496, s as int);
+    vstd::arithmetic::div_mod::lemma_mod_multiples_basic(4503599627370496, s as int);
+    assert(exact / 1 == exact);
+    assert(nearest(exact, s) == 4503599627370496);
     let m = 9007199254740993 * unit();
     vstd::arithmetic::div_mod::lemma_fundamental_div_mod(m as int, s as int);
     vstd::arithmetic::div_mod::lemma_mod_bound(m as int, s as int);
@@ -379,7 +389,10 @@ impl Format {
         if self is Binary32 { assert(body == 8388608 * exp + frac); }
         else { assert(body == 4503599627370496 * exp + frac); }
         assert(exp <= self.special());
-        if exp == 0 && frac > 0 {
+        assert((exp == 0 && frac == 0) <==> body == 0);
+        if frac == 0 {
+            assert(frac * self.quantum() == 0) by(nonlinear_arith) requires frac == 0;
+        } else if exp == 0 {
             assert(frac * self.quantum() > 0) by(nonlinear_arith)
                 requires frac > 0, self.quantum() > 0;
         }

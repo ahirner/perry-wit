@@ -1,17 +1,20 @@
 use crate::structure::Shape;
 use super::language::*;
+use crate::allocation;
 use vstd::prelude::*;
 
 verus! {
 
 pub struct State {
+    pub store: Store,
+    pub published: Set<Closure>,
     pub heap: Heap,
     pub ready: Seq<Job>,
     pub issued: nat,
     pub pending: Map<nat, Wait>,
 }
 
-pub enum Input { Call(nat, Data), Run, Complete(nat, bool, Atom) }
+pub enum Input { Call(nat, Data), Invoke(Closure), Run, Complete(nat, bool, Atom) }
 pub enum Status { Active, Waiting, Idle }
 
 pub open spec fn jobs(q: Seq<Job>, ctx: Context) -> bool {
@@ -19,16 +22,24 @@ pub open spec fn jobs(q: Seq<Job>, ctx: Context) -> bool {
 }
 
 pub open spec fn valid(s: State, ctx: Context) -> bool {
-    &&& valid_heap(s.heap, ctx.store)
-    &&& jobs(s.ready, ctx)
+    let live = ctx.at(s.store);
+    &&& extends(ctx.store, s.store)
+    &&& valid_heap(s.heap, s.store)
+    &&& forall |c: Cell| ctx.store.len() <= c.identity < s.store.len() ==>
+        #[trigger] s.heap.contains_key(c)
+    &&& jobs(s.ready, live)
+    &&& forall |f: Closure| #[trigger] s.published.contains(f) ==> f.accepts(live, Shape::Atom)
     &&& forall |id: nat| #[trigger] s.pending.contains_key(id) ==> {
         &&& id < s.issued
-        &&& prepared(s.pending[id], ctx)
+        &&& prepared(s.pending[id], live)
     }
 }
 
 pub open spec fn initial(h: Header) -> State {
-    State { heap: Map::empty(), ready: seq![h.initial], issued: 0, pending: Map::empty() }
+    State {
+        store: h.signatures.store, published: Set::empty(), heap: Map::empty(),
+        ready: seq![h.initial], issued: 0, pending: Map::empty(),
+    }
 }
 
 pub open spec fn status(s: State) -> Status {
@@ -40,6 +51,7 @@ pub open spec fn status(s: State) -> Status {
 pub open spec fn legal(h: Header, s: State, x: Input) -> bool {
     match x {
         Input::Call(i, v) => status(s) == Status::Idle && argument(h, i, v),
+        Input::Invoke(f) => status(s) == Status::Idle && s.published.contains(f),
         Input::Run => s.ready.len() > 0,
         Input::Complete(id, ok, v) => s.ready.len() == 0 && s.pending.contains_key(id)
             && completion(h, ok, v),
@@ -54,7 +66,15 @@ pub open spec fn enqueue(q: Seq<Job>, e: Effect) -> Seq<Job> {
 
 pub open spec fn commit(s: State, e: Effect) -> State {
     State {
-        heap: match e.write { Some(w) => s.heap.insert(w.place, w.value), None => s.heap },
+        store: e.after(s.store),
+        published: match e.event {
+            Event::Publish(f) => s.published.insert(f),
+            _ => s.published,
+        },
+        heap: match e.write {
+            Some(w) => s.heap.insert(w.place.address(s.store), w.value),
+            None => s.heap,
+        },
         ready: enqueue(s.ready, e),
         issued: if e.request is Some { s.issued + 1 } else { s.issued },
         pending: match e.request {
@@ -84,8 +104,11 @@ pub open spec fn source(p: Source, s: State, x: Input) -> Step {
         Input::Call(i, v) => (Event::Silent, State {
             ready: seq![p.header.exports[i as int].bind(v)], ..s
         }),
+        Input::Invoke(f) => (Event::Silent, State {
+            ready: seq![f.bind(Data::Atom(Atom::Undefined))], ..s
+        }),
         Input::Run => {
-            let e = source_effect(p, s.ready[0], s.heap, s.issued);
+            let e = source_effect(p, s.ready[0], s.heap, s.issued, s.store);
             (e.event, commit(s, e))
         },
         Input::Complete(id, ok, v) => (Event::Silent, settle(s, id, ok, v)),
@@ -118,31 +141,60 @@ pub proof fn fifo(q: Seq<Job>, e: Effect)
 }
 
 pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
-    requires valid(s, ctx), s.ready.len() > 0, links(e, ctx, n)
-    ensures valid(commit(s, e), ctx),
-        e.write matches Some(w) ==> w.place.read(commit(s, e).heap) == w.value,
-        forall |c: Cell| (e.write matches Some(w) ==> w.place != c) ==>
+    requires valid(s, ctx), s.ready.len() > 0, links(e, ctx.at(s.store), n)
+    ensures
+        valid(commit(s, e), ctx),
+        extends(s.store, commit(s, e).store),
+        assigned(s.store, n) ==> assigned(commit(s, e).store, n),
+        e.write matches Some(w) ==> w.place.address(s.store).read(commit(s, e).heap) == w.value,
+        forall |c: Cell| (e.write matches Some(w) ==> w.place.address(s.store) != c) ==>
             #[trigger] c.read(commit(s, e).heap) == c.read(s.heap)
 {
     let t = commit(s, e);
+    let old = ctx.at(s.store);
+    let next = ctx.at(t.store);
+    if let Some(w) = e.write {
+        match w.place {
+            Place::Existing(c) => allocation::write(s.store, s.heap, c, w.value),
+            Place::Fresh(b) => {
+                assert(t.store[s.store.len() as int] == b);
+                assert(b.domain.contains(Data::Atom(w.value)));
+                allocation::activate(s.store, s.heap, b, w.value);
+            },
+        }
+    }
+    assert forall |c: Cell| ctx.store.len() <= c.identity < t.store.len() implies
+        #[trigger] t.heap.contains_key(c) by {
+        if c.live(s.store) { assert(s.heap.contains_key(c)); }
+        else { assert(c == allocation::fresh(s.store)); }
+    }
+    assert(extends(s.store, t.store));
+    if assigned(s.store, n) {
+        assert forall |i: int| 0 <= i < t.store.len() implies (#[trigger] t.store[i]).region < n by {
+            if i < s.store.len() { assert(s.store[i].region < n); }
+            else { assert(i == s.store.len()); }
+        }
+    }
+    allocation::transitive(ctx.store, s.store, t.store);
     let q = s.ready;
     fifo(q, e);
-    assert forall |i: int| 0 <= i < t.ready.len() implies #[trigger] t.ready[i].valid(ctx) by {
+    assert forall |i: int| 0 <= i < t.ready.len() implies #[trigger] t.ready[i].valid(next) by {
         let k = i + 1 - (e.now is Some) as int;
         if 0 < k < q.len() {
-            assert(q[k].valid(ctx));
+            assert(q[k].valid(old));
+            allocation::retain(q[k].call, q[k].arg.shape(), old, t.store);
             assert(q[k] == t.ready[i]);
         }
     }
-    assert forall |id: nat| t.pending.contains_key(id) implies
-        id < t.issued && prepared(#[trigger] t.pending[id], ctx) by {
+    assert forall |f: Closure| #[trigger] t.published.contains(f) implies f.accepts(next, Shape::Atom) by {
+        if s.published.contains(f) { allocation::retain(f, Shape::Atom, old, t.store); }
+    }
+    assert forall |id: nat| #[trigger] t.pending.contains_key(id) implies
+        id < t.issued && prepared(t.pending[id], next) by {
         if id != s.issued || e.request is None {
             assert(s.pending.contains_key(id));
-            assert(prepared(s.pending[id], ctx));
+            allocation::retain_wait(s.pending[id], old, t.store);
         }
-    }
-    if let Some(w) = e.write {
-        crate::allocation::write(ctx.store, s.heap, w.place, w.value);
     }
 }
 
@@ -155,6 +207,7 @@ pub proof fn host_order(s: State, ctx: Context, id: nat, ok: bool, v: Atom)
             #[trigger] settle(s, id, ok, v).ready[i] ==
                 (if ok { s.pending[id][i].fulfilled } else { s.pending[id][i].rejected }).bind(Data::Atom(v))
 {
+    let ctx = ctx.at(s.store);
     let t = settle(s, id, ok, v);
     let w = s.pending[id];
     assert(prepared(w, ctx));
@@ -169,19 +222,27 @@ pub proof fn host_order(s: State, ctx: Context, id: nat, ok: bool, v: Atom)
 
 pub proof fn preservation(p: Source, s: State, x: Input)
     requires typed(p), valid(s, p.header.signatures), legal(p.header, s, x)
-    ensures valid(source(p, s, x).1, p.header.signatures)
+    ensures valid(source(p, s, x).1, p.header.signatures),
+        extends(s.store, source(p, s, x).1.store),
+        assigned(s.store, p.header.regions) ==> assigned(source(p, s, x).1.store, p.header.regions),
+        s.published.subset_of(source(p, s, x).1.published)
 {
     let ctx = p.header.signatures;
     match x {
         Input::Run => {
             let j = s.ready[0];
-            assert(j.valid(ctx));
-            block_lowering(p, j, s.heap, s.issued);
-            preserves(s, source_effect(p, j, s.heap, s.issued), ctx, p.header.regions);
+            assert(j.valid(ctx.at(s.store)));
+            block_lowering(p, j, s.heap, s.issued, s.store);
+            preserves(s, source_effect(p, j, s.heap, s.issued, s.store), ctx, p.header.regions);
         },
         Input::Call(i, v) => {
             let t = source(p, s, x).1;
-            assert(t.ready[0] == p.header.exports[i as int].bind(v));
+            let f = p.header.exports[i as int];
+            allocation::retain(f, v.shape(), ctx, s.store);
+            assert(t.ready[0] == f.bind(v));
+        },
+        Input::Invoke(f) => {
+            assert(source(p, s, x).1.ready[0] == f.bind(Data::Atom(Atom::Undefined)));
         },
         Input::Complete(id, ok, v) => host_order(s, ctx, id, ok, v),
     }

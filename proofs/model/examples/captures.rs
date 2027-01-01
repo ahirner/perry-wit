@@ -32,14 +32,15 @@ proof fn static_rejection(i: int)
     reveal_with_fuel(Term::<_>::eval, 2);
     reveal_with_fuel(Term::<_>::typed, 2);
     assert(byte().admits(ctx.store, v) == (0 <= i < 256));
+    assert(ctx.store[1] == restricted());
     if i < 0 || i >= 256 {
         let j = p.header.initial;
         let h = Map::empty();
         assert(valid_heap(h, ctx.store));
         assert(j.valid(ctx));
         let b = p.code[0];
-        let out = b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), 0);
-        assert(out.write == Some(Write { place: byte(), value: v }));
+        let out = b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), 0, ctx.store);
+        assert(out.write == Some(Write { place: Place::Existing(byte()), value: v }));
         assert(!links(out, ctx, 1));
         assert(!typed_block(p, 0));
     } else {
@@ -49,9 +50,10 @@ proof fn static_rejection(i: int)
             let b = p.code[k];
             if k != 0 { assert(k == 1); }
             assert(b.operand.typed(ctx.code[k].frame()));
-            assert forall |j: Job, h: Heap, id: nat|
-                j.call.pc == k && j.valid(ctx) && valid_heap(h, ctx.store) implies
-                links(#[trigger] b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), id), ctx, 1) by {
+            assert forall |j: Job, h: Heap, id: nat, live: Store|
+                j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(h, live) implies
+                links(#[trigger] b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), id, live),
+                    ctx.at(live), 1) by {
                 if k == 0 { assert(b.operand == e); }
             }
         }
@@ -111,19 +113,20 @@ proof fn counter_module()
         let block = p.code[k];
         assert(k == 0 || k == 1 || k == 2 || k == 3);
         assert(block.operand.typed(ctx.code[k].frame()));
-        assert forall |j: Job, heap: Heap, id: nat|
-            j.call.pc == k && j.valid(ctx) && valid_heap(heap, ctx.store) implies
-            links(#[trigger] block.action.effect(j.call.cell, heap, block.operand.eval(j.frame(heap)), id), ctx, 1) by {
+        assert forall |j: Job, heap: Heap, id: nat, live: Store|
+            j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
+            links(#[trigger] block.action.effect(j.call.cell, heap, block.operand.eval(j.frame(heap)), id, live),
+                ctx.at(live), 1) by {
             let c = j.call.cell;
-            assert(c.binding(ctx.store) == counter());
-            if heap.contains_key(c) { assert(c.admits(ctx.store, heap[c])); }
+            assert(c.binding(live) == counter());
+            if heap.contains_key(c) { assert(c.admits(live, heap[c])); }
             names_become_slots(j, heap);
         }
     }
 }
 
 spec fn state(heap: Heap, ready: Seq<Job>) -> State {
-    State { ready, heap, issued: 0, pending: Map::empty() }
+    State { store: second().store, published: Set::empty(), ready, heap, issued: 0, pending: Map::empty() }
 }
 
 spec fn boot() -> History { seq![Input::Run, Input::Run, Input::Run] }

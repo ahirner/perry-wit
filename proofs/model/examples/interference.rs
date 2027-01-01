@@ -33,16 +33,18 @@ proof fn bounded(xs: History)
         let b = p.code[k];
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
         assert(b.operand.typed(ctx.code[k].frame()));
-        assert forall |j: Job, heap: Heap, id: nat|
-            j.call.pc == k && j.valid(ctx) && valid_heap(heap, ctx.store) implies
-            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id), ctx, 1) by {}
+        assert forall |j: Job, heap: Heap, id: nat, live: Store|
+            j.call.pc == k && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
+            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id, live),
+                ctx.at(live), 1) by {}
     }
-    assert forall |j: Job, heap: Heap, id: nat| j.valid(ctx) && valid_heap(heap, ctx.store)
-        implies (#[trigger] source_effect(p, j, heap, id).write matches Some(w)
-            ==> w.place == cell() ==> range().gamma().contains(atom(w.value))) by {
+    assert forall |j: Job, heap: Heap, id: nat, live: Store|
+        extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live)
+        implies (#[trigger] source_effect(p, j, heap, id, live).write matches Some(w)
+            ==> w.place.address(live) == cell() ==> range().gamma().contains(atom(w.value))) by {
         let k = j.call.pc;
         assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5);
-        if let Some(w) = source_effect(p, j, heap, id).write {
+        if let Some(w) = source_effect(p, j, heap, id, live).write {
             assert(w.value == big(1) || w.value == big(4294967296));
             Interval::singleton(1).sound(Interval::singleton(4294967296), 256, w.value, big(1));
         }
@@ -71,7 +73,7 @@ proof fn await_order()
     assert(s.ready[1].call == at(3));
     assert(j.valid(p.header.signatures));
     assert(p.header.signatures.store[0] == shared());
-    block_lowering(p, j, s.heap, 0);
+    block_lowering(p, j, s.heap, 0, s.store);
 }
 
 proof fn cannot_resume_inline()

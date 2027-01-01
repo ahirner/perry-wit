@@ -3,7 +3,8 @@
 [`optimal::module`](optimal.rs) proves that a single well-formed translation
 of a typed module preserves every legal history of calls and host
 completions. After each step the source and target agree on the event,
-scheduler status and set of pending request IDs.
+scheduler status, pending request IDs, store typing and callable handles.
+Every prefix retains the bindings and handles established earlier.
 
 This [R1 proof](../README.md#verification-boundary) ends at a model of the
 pliron handoff. Its [Verus root](verify.rs) imports only the model and
@@ -20,11 +21,10 @@ guarantees. The [syntax map](COVERAGE.md) lists the HIR and MIR cases.
 | [Simulation](simulation.rs) | A relation connects initial states, preserves legal inputs and observations, and relates successors. [History preservation](histories.rs) composes structural lowering to logical MIR with physical lowering. |
 | [Numeric demand](observation.rs) | Exact reads distinguish signed zeros. Low-bit reads compare residues after truncation. Integer addition preserves agreement at any bit width. |
 
-The allocation proof constructs a store for the module. Its bindings stay
-fixed during replay. The source and MIR share primitive action semantics.
-The physical model [encodes and decodes writes](physical.rs) and dispatches
-jobs separately. Dynamic frame allocation, compiler inference and concrete
-pliron execution remain outside the module theorem.
+The source and MIR share primitive action semantics. The physical model
+[encodes initializers and later writes](physical.rs) and dispatches jobs
+separately. Compiler inference, concrete frame layout, reclamation and
+pliron execution remain outside the theorem.
 
 ## Legal histories
 
@@ -36,10 +36,34 @@ for fulfillment and rejection, and which live cells the host may reference.
 | --- | --- |
 | `Run` | Execute the first ready block. Its immediate continuation goes first. Scheduled work, including a ready `await`, joins the back of the queue. |
 | `Call` | When no jobs or requests remain, enter an export with an admitted argument. The heap persists across calls. |
+| `Invoke` | When idle, call a previously published closure with no arguments. |
 | `Complete` | When the queue is empty, consume a pending request once and enqueue its reactions in registration order. |
 
 The host may defer a completion indefinitely. The proof compares every
 finite prefix, even when execution never returns.
+
+## Dynamic frames
+
+[`Enter`](language.rs) creates one fresh binding during replay, initializes
+its cell and transfers control to the frame body. `Publish` returns a
+callable handle that captures the cell. The handle remains valid across
+later allocations, including calls to the same site.
+
+```ts
+function makeCounter() {
+    let x = 0
+    return () => ++x
+}
+
+const a = makeCounter()
+const b = makeCounter()
+const results = [a(), b(), a()] // [1, 1, 2]
+```
+
+The [counter proof](examples/make_counter.rs) indexes handles by creation
+order. For every finite interleaving of creation and invocation, a call
+returns its own invocation count up to 2⁵³. Further increments round back
+to 2⁵³ under binary64 addition. All activations share one storage region.
 
 ## Storage
 
@@ -58,6 +82,7 @@ Each witness exercises a general law and distinguishes a specific error.
 | --- | --- |
 | [`presence`, `classes`](examples/values.rs) | An optional field admits omission and present `undefined` but rejects `null` of the same shape. A predicate separates Boolean and BigInt members of a union. |
 | [`suffix`](examples/values.rs) | At every rest length, the required suffix follows the actual arguments. Dropping it fails membership. |
+| [`arbitrary_activations`, `make_counter`](examples/make_counter.rs) | After any number of factory calls, every returned handle is distinct and callable. Each invocation changes only its own counter. |
 | [`shared_captures`](examples/captures.rs) | Incrementing the first counter, reading the second and reading the first again returns `1, 0, 1` through compiled exports. |
 | [`static_rejection`](examples/captures.rs) | A write through a byte alias is typable exactly for safe integers in 0…255. |
 | [`guarded_increment`](examples/interference.rs) | For positive values below 256 on a reachable branch, adding one round-trips through an unsigned 32-bit carrier. |

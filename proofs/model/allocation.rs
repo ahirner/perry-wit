@@ -65,4 +65,32 @@ pub proof fn activate(store: Store, heap: Heap, b: Binding, v: Atom)
     write(store.push(b), heap, fresh(store), v);
 }
 
+pub proof fn transitive(a: Store, b: Store, c: Store)
+    requires extends(a, b), extends(b, c)
+    ensures extends(a, c)
+{
+    assert forall |i: int| 0 <= i < a.len() implies #[trigger] c[i] == a[i] by {
+        assert(b[i] == a[i]);
+    }
+}
+
+pub proof fn retain(f: Closure, arg: crate::structure::Shape, ctx: Context, next: Store)
+    requires extends(ctx.store, next), f.accepts(ctx, arg)
+    ensures f.accepts(ctx.at(next), arg)
+{
+    assert(next[f.cell.identity as int] == ctx.store[f.cell.identity as int]);
+}
+
+pub proof fn retain_wait(w: Wait, ctx: Context, next: Store)
+    requires extends(ctx.store, next), prepared(w, ctx)
+    ensures prepared(w, ctx.at(next))
+{
+    assert forall |i: int| 0 <= i < w.len() implies
+        (#[trigger] w[i]).fulfilled.accepts(ctx.at(next), crate::structure::Shape::Atom)
+        && w[i].rejected.accepts(ctx.at(next), crate::structure::Shape::Atom) by {
+        retain(w[i].fulfilled, crate::structure::Shape::Atom, ctx, next);
+        retain(w[i].rejected, crate::structure::Shape::Atom, ctx, next);
+    }
+}
+
 }

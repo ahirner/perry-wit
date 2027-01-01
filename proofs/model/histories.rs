@@ -36,6 +36,8 @@ pub open spec fn replay(h: Header, run: Machine, xs: History) -> Option<Step> {
 
 pub open spec fn seen(h: Header, a: Step, b: Step) -> bool {
     &&& a.0 == b.0
+    &&& a.1.store == b.1.store
+    &&& a.1.published == b.1.published
     &&& status(a.1) == status(b.1)
     &&& a.1.pending.dom() == b.1.pending.dom()
     &&& valid(b.1, h.signatures)
@@ -68,8 +70,8 @@ pub proof fn structural_pass(p: Source)
         if legal(h, a, x) {
             preservation(p, a, x);
             if x is Run {
-                assert(a.ready[0].valid(h.signatures));
-                block_lowering(p, a.ready[0], a.heap, a.issued);
+                assert(a.ready[0].valid(h.signatures.at(a.store)));
+                block_lowering(p, a.ready[0], a.heap, a.issued, a.store);
             }
             assert(mir_step(lower(p), b, x) == source(p, a, x));
         }
@@ -178,6 +180,58 @@ pub proof fn all_prefixes(p: Source, l: Layout, xs: History)
         assert(agrees(p, l, xs.take(i)));
     }
     assert(a =~= b);
+}
+
+pub open spec fn retained(h: Header, run: Machine, xs: History, k: int) -> bool {
+    0 <= k <= xs.len() ==> (replay(h, run, xs) matches Some((_, end)) ==>
+        (replay(h, run, xs.take(k)) matches Some((_, earlier))
+            && assigned(end.store, h.regions) && extends(earlier.store, end.store)
+            && earlier.published.subset_of(end.published)))
+}
+
+proof fn source_growth(p: Source, xs: History, k: int)
+    requires typed(p), 0 <= k <= xs.len()
+    ensures retained(p.header, guest(p), xs, k)
+    decreases xs.len()
+{
+    let h = p.header;
+    let run = guest(p);
+    if k == xs.len() {
+        let placed = |s: State| assigned(s.store, h.regions);
+        assert forall |s: State, x: Input| valid(s, h.signatures) && placed(s) && legal(h, s, x)
+            implies #[trigger] placed(source(p, s, x).1) by {
+            preservation(p, s, x);
+        }
+        crate::analysis::reachable(p, placed, xs);
+        assert(xs.take(k) =~= xs);
+    } else {
+        reveal(execute);
+        let pre = xs.drop_last();
+        source_growth(p, pre, k);
+        assert(pre.take(k) =~= xs.take(k));
+        if let Some((_, s)) = replay(h, run, pre) {
+            if legal(h, s, xs.last()) {
+                history(p, pre);
+                preservation(p, s, xs.last());
+                let earlier = replay(h, run, pre.take(k)).unwrap().1;
+                crate::allocation::transitive(earlier.store, s.store, source(p, s, xs.last()).1.store);
+            }
+        }
+    }
+}
+
+pub proof fn frame_preservation(p: Source, l: Layout, xs: History, k: int)
+    requires typed(p), eligible(p, l)
+    ensures
+        retained(p.header, guest(p), xs, k),
+        retained(p.header, compiled(lower(p), l), xs, k)
+{
+    if 0 <= k <= xs.len() {
+        source_growth(p, xs, k);
+        same_protocol(p, l, xs, Input::Run);
+        assert(agrees(p, l, xs));
+        assert(agrees(p, l, xs.take(k)));
+    }
 }
 
 }

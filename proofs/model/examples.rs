@@ -9,6 +9,7 @@ use vstd::prelude::*;
 
 mod values;
 mod captures;
+mod make_counter;
 mod storage;
 mod scheduling;
 mod interference;
@@ -85,7 +86,10 @@ proof fn last_step(h: Header, run: Machine, xs: History, x: Input, a: Step)
 }
 
 spec fn stored(x: int, q: Seq<Job>) -> State {
-    State { heap: Map::empty().insert(cell(), big(x)), ready: q, issued: 0, pending: Map::empty() }
+    State {
+        store: seq![shared(), restricted()], published: Set::empty(),
+        heap: Map::empty().insert(cell(), big(x)), ready: q, issued: 0, pending: Map::empty(),
+    }
 }
 
 proof fn initialized(h: Header, run: Machine)
@@ -118,9 +122,10 @@ proof fn unbounded_execution(n: nat)
     names_become_slots(h.initial, s.heap);
     assert(typed_block(p, 0)) by {
         let b = p.code[0];
-        assert forall |j: Job, heap: Heap, id: nat|
-            j.call.pc == 0 && j.valid(ctx) && valid_heap(heap, ctx.store) implies
-            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id), ctx, 1) by {
+        assert forall |j: Job, heap: Heap, id: nat, live: Store|
+            j.call.pc == 0 && extends(ctx.store, live) && j.valid(ctx.at(live)) && valid_heap(heap, live) implies
+            links(#[trigger] b.action.effect(j.call.cell, heap, b.operand.eval(j.frame(heap)), id, live),
+                ctx.at(live), 1) by {
             names_become_slots(j, heap);
         }
     }

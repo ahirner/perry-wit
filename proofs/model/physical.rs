@@ -90,8 +90,10 @@ pub open spec fn pack(store: Store, layout: Layout, e: Effect) -> Option<Effect>
     match e.write {
         None => Some(e),
         Some(w) => {
-            let r = w.place.binding(store).region;
-            if !w.place.live(store) || r >= layout.len() { None } else {
+            let c = w.place.address(store);
+            let next = e.after(store);
+            let r = c.binding(next).region;
+            if !c.live(next) || r >= layout.len() { None } else {
                 match layout[r as int].encode(w.value) {
                     None => None,
                     Some(word) => Some(Effect { write: Some(Write { value: word.decode(), ..w }), ..e }),
@@ -99,6 +101,18 @@ pub open spec fn pack(store: Store, layout: Layout, e: Effect) -> Option<Effect>
             }
         },
     }
+}
+
+pub proof fn pack_initializer(store: Store, l: Layout, e: Effect, b: Binding, v: Atom, word: Word)
+    requires
+        e.write == Some(Write { place: Place::Fresh(b), value: v }),
+        b.region < l.len(),
+        l[b.region as int].encode(v) == Some(word)
+    ensures pack(store, l, e) == Some(Effect {
+        write: Some(Write { place: Place::Fresh(b), value: word.decode() }), ..e
+    })
+{
+    assert(store.push(b)[store.len() as int] == b);
 }
 
 // The current continuation goes before existing jobs. Scheduled work goes after them.
@@ -129,8 +143,11 @@ pub open spec fn mir_step(m: Mir, s: State, x: Input) -> Step {
         Input::Call(i, v) => (Event::Silent, State {
             ready: seq![m.header.exports[i as int].bind(v)], ..s
         }),
+        Input::Invoke(f) => (Event::Silent, State {
+            ready: seq![f.bind(Data::Atom(Atom::Undefined))], ..s
+        }),
         Input::Run => {
-            let e = target_effect(m, s.ready[0], s.heap, s.issued);
+            let e = target_effect(m, s.ready[0], s.heap, s.issued, s.store);
             (e.event, commit(s, e))
         },
         Input::Complete(id, ok, v) => (Event::Silent, settle(s, id, ok, v)),
@@ -139,17 +156,15 @@ pub open spec fn mir_step(m: Mir, s: State, x: Input) -> Step {
 
 pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
     match x {
-        Input::Call(i, v) => Some((Event::Silent, State {
-            ready: seq![m.header.exports[i as int].bind(v)], ..s
-        })),
+        Input::Call(..) | Input::Invoke(_) => Some(mir_step(m, s, x)),
         Input::Run => {
-            let e = target_effect(m, s.ready[0], s.heap, s.issued);
-            match pack(m.header.signatures.store, l, e) {
+            let e = target_effect(m, s.ready[0], s.heap, s.issued, s.store);
+            match pack(s.store, l, e) {
                 Some(out) => Some((out.event, dispatch(s, out))),
                 None => None,
             }
         },
-        Input::Complete(id, ok, v) => Some((Event::Silent, settle(s, id, ok, v))),
+        Input::Complete(..) => Some(mir_step(m, s, x)),
     }
 }
 
@@ -163,18 +178,28 @@ pub proof fn faithful_step(m: Mir, s: State, x: Input)
         Input::Run => {
             let j = s.ready[0];
             let n = m.header.regions;
-            assert(j.valid(ctx));
-            let e = target_effect(m, j, s.heap, s.issued);
-            assert(links(e, ctx, n));
+            assert(j.valid(ctx.at(s.store)));
+            let e = target_effect(m, j, s.heap, s.issued, s.store);
+            assert(links(e, ctx.at(s.store), n));
             if let Some(w) = e.write {
-                assert(general(n)[w.place.binding(ctx.store).region as int] == Carrier::General);
+                let c = w.place.address(s.store);
+                assert(general(n)[c.binding(e.after(s.store)).region as int] == Carrier::General);
+                if let Place::Fresh(b) = w.place {
+                    assert(e.after(s.store)[s.store.len() as int] == b);
+                    pack_initializer(s.store, general(n), e, b, w.value, Word::General(w.value));
+                }
             }
-            assert(pack(ctx.store, general(n), e) == Some(e));
+            assert(pack(s.store, general(n), e) == Some(e));
             dispatch_order(s, e);
             preserves(s, e, ctx, n);
         },
         Input::Call(i, v) => {
-            assert(mir_step(m, s, x).1.ready[0] == m.header.exports[i as int].bind(v));
+            let f = m.header.exports[i as int];
+            crate::allocation::retain(f, v.shape(), ctx, s.store);
+            assert(mir_step(m, s, x).1.ready[0] == f.bind(v));
+        },
+        Input::Invoke(f) => {
+            assert(mir_step(m, s, x).1.ready[0] == f.bind(Data::Atom(Atom::Undefined)));
         },
         Input::Complete(id, ok, v) => host_order(s, ctx, id, ok, v),
     }
