@@ -379,8 +379,7 @@ pub(crate) fn aggregate_op(body: &mut Body<'_, '_>, op: Ptr<Operation>) -> Resul
                         let schema = body.i32_const(schema as i32);
                         let property = vec![array, key, bits, schema];
                         body.runtime_void(Runtime::StdArraySetProperty, property);
-                        let status = body.runtime(Runtime::Status, vec![]);
-                        exceptions::throw_status_if(body, status, status);
+                        exceptions::check_status(body);
                         let end = body.new_block(vec![]);
                         body.br(end, vec![]);
                         body.block = elements;

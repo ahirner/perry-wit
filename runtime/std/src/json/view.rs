@@ -84,7 +84,7 @@ fn slot_bits(desc: u32, value: Json) -> Option<u64> {
     let (kind, repr) = unsafe { d::header(desc) };
     match d::Absent::from_json(tag(value)) {
         Some(missing) if missing.allowed(desc) => missing.bits(repr).map(d::Sentinel::payload),
-        Some(d::Absent::Omitted) if kind == d::JSON_VALUE => Some(0),
+        Some(d::Absent::Omitted) if matches!(kind, d::JSON_VALUE | d::JSON_CHOICE) => Some(0),
         _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
         _ => word_bits(schema, value),
     }
@@ -98,7 +98,7 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
         d::NUMBER => json_number(value).map(f64::to_bits),
         d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
         d::STRING => (tag == STRING).then(|| u64::from(address(value))),
-        d::JSON_VALUE => Some(u64::from(address(value))),
+        d::JSON_VALUE | d::JSON_CHOICE => Some(u64::from(address(value))),
         kind @ (d::SIGNED_INT | d::UNSIGNED_INT) => {
             let domain = Integer::new(unsafe { word(schema, 4) }, kind == d::SIGNED_INT)?;
             if domain.bits() == 64 {

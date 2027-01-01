@@ -296,8 +296,7 @@ pub(crate) fn binary(
             BinaryKind::Shr => Runtime::StdBigintShr,
         };
         let value = body.runtime(runtime, operands);
-        let status = body.runtime(Runtime::Status, vec![]);
-        exceptions::throw_status_if(body, status, status);
+        exceptions::check_status(body);
         return Ok(value);
     }
     if let Some(domain) = integer_domain(body.ctx, ty) {

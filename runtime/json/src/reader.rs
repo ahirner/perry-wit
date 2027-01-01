@@ -24,19 +24,13 @@ impl<'a> Reader<'a> {
         let (literal, negative) = self.scan_number::<false>()?;
         literal.float(negative).ok_or(Error::Syntax(self.position))
     }
-    pub(super) fn signed_integer(&mut self) -> Result<Option<i64>, Error> {
+    pub(super) fn integer(&mut self, signed: bool) -> Result<Option<u64>, Error> {
         let (literal, negative) = self.scan_number::<true>()?;
-        Ok(literal
-            .decimal
-            .finish_i64(literal.mantissa, negative, literal.exponent))
+        Ok(literal.integer(negative).bits(signed))
     }
-    pub(super) fn unsigned_integer(&mut self) -> Result<Option<u64>, Error> {
-        let (literal, negative) = self.scan_number::<true>()?;
-        Ok(literal
-            .decimal
-            .finish_u64(literal.mantissa, negative, literal.exponent))
-    }
-    fn scan_number<const EXACT: bool>(&mut self) -> Result<(DecimalLiteral<'a>, bool), Error> {
+    pub(super) fn scan_number<const EXACT: bool>(
+        &mut self,
+    ) -> Result<(DecimalLiteral<'a>, bool), Error> {
         let negative = self.peek() == Some(b'-');
         self.position += usize::from(negative);
         let start = self.position;

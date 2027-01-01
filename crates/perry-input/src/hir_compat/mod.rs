@@ -364,6 +364,7 @@ impl VisitMut for Prepare<'_> {
         } else {
             expr.visit_mut_children_with(self);
         }
+        methods::preserve_parse_type(expr, self.unresolved);
         // HIR folds typeof Function.prototype to "object" and classifies
         // a rewritten async generator as a synchronous constructor source.
         let preserve = match expr {

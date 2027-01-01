@@ -278,6 +278,7 @@ macro_rules! intrinsic_catalog {
                 [] json_descriptor_project_graph (I32, I64, I32, I32, I32) -> I32;
                 [] json_descriptor_copy (I32, I64, I32, I32, I32) -> I32;
                 [] json_cursor_begin (I32) -> I32;
+                [] json_parse_integers (I32) -> I32;
                 [] json_cursor_finish (I32, I32);
                 [] json_parse_string { JsonParse = json_parse (String) -> (Json), Throws, Atomic; };
                 array_grow_collectible (I32, I32);

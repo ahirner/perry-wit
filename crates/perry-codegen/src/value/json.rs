@@ -6,7 +6,7 @@ use crate::{
         runtime::Runtime,
     },
     repr::{is_traced, repr},
-    value::{exceptions, numeric, optional, variants},
+    value::{exceptions, numeric, optional},
 };
 use perry_abi::layout::{
     ElementKind, descriptor,
@@ -104,6 +104,7 @@ fn descriptor_for(
         Storage::Into(dest) => Some(dest),
         _ => None,
     };
+    let boxed = (storage == Storage::Boxed).then(|| JsonType::get(ctx).into());
     let schema = JsonSchema::of(ctx, ty);
     let project = |name: &str, field| -> Result<_> {
         let member = match target {
@@ -119,11 +120,9 @@ fn descriptor_for(
     let choice = definition.downcast_ref::<perry_mir::JsonChoiceType>();
     let mut arms = Vec::new();
     if let Some(choice) = choice {
-        let slot = match storage {
-            Storage::Boxed => Storage::Into(JsonType::get(ctx).into()),
-            _ => storage,
-        };
+        let slot = boxed.map_or(storage, Storage::Into);
         arms.extend(choice.members.iter().map(|&m| (m, slot)));
+        arms.sort_by_cached_key(|&(ty, _)| JsonSchema::integer_paths(ctx, ty));
     } else if let Some(JsonSchema::ValueUnion(table)) = schema {
         for (tag, member) in table.deref(ctx).payloads() {
             arms.push((member, project(tag, member)?.0));
@@ -133,13 +132,10 @@ fn descriptor_for(
     }
     let source = perry_mir::typed::<RecordType>(ctx, ty);
     let dictionary = matches!(schema, Some(JsonSchema::Dictionary { .. }));
-    let array_item = match storage {
-        Storage::Boxed if !dictionary => Some(JsonType::get(ctx).into()),
-        Storage::Into(dest) => {
-            perry_mir::typed::<ArrayType>(ctx, dest).map(|a| a.deref(ctx).element())
-        }
-        _ => None,
-    };
+    let array_item = target
+        .and_then(|t| perry_mir::typed::<ArrayType>(ctx, t))
+        .map(|a| a.deref(ctx).element())
+        .or(boxed.filter(|_| !dictionary));
     let sequence = source
         .filter(|r| {
             matches!(
@@ -181,7 +177,8 @@ fn descriptor_for(
         let mut words = vec![kind, arms.len() as u32];
         for (arm, slot) in arms {
             words.extend([
-                variants::member_head(ctx, arm)?,
+                JsonSchema::input_head(ctx, arm)
+                    .ok_or_else(|| Diagnostic::internal("unclassified JSON member"))?,
                 descriptor_for(state, ctx, arm, slot)?,
             ]);
         }
@@ -225,11 +222,22 @@ fn descriptor_for(
                 None => slot.ty,
             };
             let name_addr = state.data.string(name);
-            let field = descriptor_for(state, ctx, field_ty, storage.child(|_| slot.ty))?;
+            let destination = boxed.map_or_else(|| storage.child(|_| slot.ty), Storage::Into);
+            let field = descriptor_for(state, ctx, field_ty, destination)?;
             words.extend([name_addr, field, slot.offset]);
             needed += u32::from(required(ctx, field_ty));
         }
-        let shape = state.static_table(ctx, StaticTable::PointerShape(layout.record, true))?;
+        let shape = if boxed.is_some() {
+            let offsets: Vec<_> = layout
+                .fields
+                .values()
+                .map(|slot| slot.offset)
+                .chain([perry_abi::layout::record::JSON])
+                .collect();
+            state.data.pointer_shape(&offsets)
+        } else {
+            state.static_table(ctx, StaticTable::PointerShape(layout.record, true))?
+        };
         let table = state.static_table(ctx, StaticTable::FieldNames(layout.record))?;
         words.extend([layout.size, shape, table, needed]);
         words
@@ -349,8 +357,7 @@ pub(crate) fn json_stringify(body: &mut Body<'_, '_>, op: Ptr<Operation>) -> Res
     };
     let result = body.runtime(runtime, vec![bits, schema]);
     if stringify {
-        let status = body.runtime(Runtime::Status, vec![]);
-        exceptions::throw_status_if(body, status, status);
+        exceptions::check_status(body);
     }
     body.define(op, result);
     Ok(())

@@ -86,7 +86,7 @@ impl<'h> Solver<'h, '_> {
                 self.declare_layout(object, ty);
                 return self.types.canonical(object);
             }
-            Layout::Array(item) if self.holds_integers(item) => return ty,
+            Layout::Array(item) if self.holds_narrow_integers(item) => return ty,
             Layout::Collection { class, .. } if class.record().is_none() => return ty,
             Layout::Function(_) | Layout::Instance { .. } => return ty,
             Layout::Array(_)
@@ -115,8 +115,8 @@ impl<'h> Solver<'h, '_> {
         object
     }
 
-    fn holds_integers(&self, ty: Ty) -> bool {
-        (self.types.integer_domain(ty)).is_some()
+    fn holds_narrow_integers(&self, ty: Ty) -> bool {
+        self.types.integer_domain(ty).is_some_and(|d| d.bits() < 64)
     }
 
     pub(super) fn declared_entry(&mut self, ty: Ty) -> Option<Ty> {
@@ -445,7 +445,7 @@ impl<'h> Solver<'h, '_> {
         if self.types.is_open(declared) {
             return value;
         }
-        let integers = matches!(self.types.layout(declared), Some(Layout::Array(item)) if self.holds_integers(item));
+        let integers = matches!(self.types.layout(declared), Some(Layout::Array(item)) if self.holds_narrow_integers(item));
         let domain = self.types.integer_domain(declared);
         if integers || domain.is_some_and(|domain| value == Ty::integer_value(domain)) {
             return declared;
@@ -464,6 +464,11 @@ impl<'h> Solver<'h, '_> {
         let value = self.stored_layout(declared, value);
         let value = self.realize(stored, value);
         let joined = self.types.join(stored, value);
+        let joined = if joined != stored && self.types.wide_integer(stored) {
+            self.types.grow(joined, Ty::DYNAMIC)
+        } else {
+            joined
+        };
         self.share_slot(joined);
         joined
     }

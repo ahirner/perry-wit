@@ -19,7 +19,7 @@ pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use objects::Access;
 mod rewrite;
-pub(super) use rewrite::ChildPairs;
+pub(super) use rewrite::{ChildPairs, Slot};
 mod wit;
 use super::BitSet;
 pub(crate) use crate::narrowing::comparison;
@@ -403,6 +403,10 @@ impl TypeTable {
             TyKind::Integer(domain) => Some(domain),
             _ => None,
         }
+    }
+
+    pub(in crate::engine) fn wide_integer(&self, ty: Ty) -> bool {
+        self.integer_domain(ty).is_some_and(|d| d.bits() == 64)
     }
 
     fn normalize_atom(&self, ty: Ty) -> Ty {

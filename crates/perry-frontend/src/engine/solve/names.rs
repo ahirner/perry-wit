@@ -1,6 +1,6 @@
 use super::declared::Arguments;
 use super::*;
-use crate::engine::types::PropertiesId;
+use crate::engine::types::{PropertiesId, Slot};
 use crate::shapes::{Declaration, TypeName};
 use perry_hir::{
     ir::Interface,
@@ -522,7 +522,7 @@ impl<'h> Solver<'h, '_> {
             let (present, absence) = self.types.strip_nullish(ty);
             let mut arms = self.types.alternatives(present).to_vec();
             let present = if let [member] = arms.as_slice() {
-                self.json_schema(*member)
+                self.json_slot(*member)
             } else if let Some(record) = self.types.covering_record(&arms) {
                 self.json_schema(record)
             } else {
@@ -540,32 +540,48 @@ impl<'h> Solver<'h, '_> {
             self.names.schemas.insert(ty, schema);
             return schema;
         }
-        let record = self.types.closed_record(ty).is_some();
-        let child = |s: &mut Self, field| {
-            if record && let TyKind::Literal(name) = s.types.form(field) {
-                s.types.json_literal(name)
-            } else {
-                s.json_schema(field)
-            }
-        };
-        if self.types.object_of(ty).is_none() {
-            return TypeTable::map_children(self, ty, child);
-        }
-        let declared = self.types.annotation(ty);
+        let declared = self.declared_type(ty);
         let Some(layout) = self.types.layout(declared) else {
             return declared;
         };
-        let schema = self.types.allocate(None, declared);
-        self.names.schemas.insert(ty, schema);
-        let fields = TypeTable::map_layout(self, layout, child);
-        self.types.store(schema, fields);
-        schema
+        let schema = self.types.object_of(ty).map(|_| {
+            let schema = self.types.allocate(None, declared);
+            self.names.schemas.insert(ty, schema);
+            schema
+        });
+        let Ok(fields) = TypeTable::try_map_slots(self, layout, |s, slot, field| {
+            Ok::<_, std::convert::Infallible>(match (layout, slot) {
+                (Layout::Record(_), _) if let TyKind::Literal(name) = s.types.form(field) => {
+                    s.types.json_literal(name)
+                }
+                (Layout::Array(_) | Layout::Dictionary(_), _) => s.json_slot(field),
+                (Layout::Record(_), Slot::Property(_, prop)) if prop.optional => s.json_slot(field),
+                _ => s.json_schema(field),
+            })
+        });
+        if let Some(schema) = schema {
+            self.types.store(schema, fields);
+            schema
+        } else if fields == layout {
+            declared
+        } else {
+            self.types.describe(fields)
+        }
+    }
+
+    /// Missing slots need a marker. A full-width integer uses every bit pattern.
+    fn json_slot(&mut self, field: Ty) -> Ty {
+        if self.types.wide_integer(field) {
+            self.types.json_choice(&[field])
+        } else {
+            self.json_schema(field)
+        }
     }
 
     fn json_alternatives(&self, arms: &[Ty]) -> bool {
         if arms
             .iter()
-            .any(|&a| self.types.kind(a).list_or_dictionary())
+            .any(|&a| self.types.kind(a).list_or_dictionary() || self.types.wide_integer(a))
         {
             return true;
         }

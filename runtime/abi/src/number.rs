@@ -4,6 +4,7 @@ mod big;
 mod decimal;
 #[cfg(test)]
 mod tests;
+use crate::layout::numeric::IntegerToken;
 use big::Big;
 pub use decimal::{DecimalLiteral, DecimalSyntax, scan_decimal, split_sign};
 
@@ -25,13 +26,10 @@ impl Decimal {
         self.trailing = if byte == b'0' { self.trailing + 1 } else { 0 };
     }
 
-    pub fn finish_u64(&self, mantissa: &[u8], negative: bool, exponent: i64) -> Option<u64> {
+    fn magnitude(&self, mantissa: &[u8], exponent: i64) -> Option<u64> {
         let significant = self.count - self.trailing;
         if significant == 0 {
             return Some(0);
-        }
-        if negative {
-            return None;
         }
         let exponent10 = exponent - self.fraction_digits + self.trailing as i64;
         if exponent10 < 0 || significant as i64 + exponent10 > 20 {
@@ -46,17 +44,16 @@ impl Decimal {
         }
         Some(value)
     }
+}
 
-    pub fn finish_i64(&self, mantissa: &[u8], negative: bool, exponent: i64) -> Option<i64> {
-        let significant = self.count - self.trailing;
-        if significant == 0 {
-            return Some(0);
-        }
-        let mag = self.finish_u64(mantissa, false, exponent)?;
-        if negative {
-            i64::MIN.checked_add_unsigned((1u64 << 63).checked_sub(mag)?)
-        } else {
-            i64::try_from(mag).ok()
+impl DecimalLiteral<'_> {
+    pub fn integer(&self, negative: bool) -> IntegerToken {
+        match self.decimal.magnitude(self.mantissa, self.exponent) {
+            Some(magnitude) => IntegerToken::Exact {
+                negative,
+                magnitude,
+            },
+            None => IntegerToken::Invalid,
         }
     }
 }

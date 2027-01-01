@@ -268,8 +268,7 @@ pub(crate) fn op(body: &mut Body<'_, '_>, op: Ptr<Operation>) -> Result<()> {
         let status = values.pop_if(|_| callee_throws);
         body.bind_values(mir_results, values)?;
         if let Some(status) = status {
-            let throw = exceptions::throw_target(body, status);
-            body.br_if(status, throw);
+            exceptions::throw_status(body, status);
         }
         return Ok(());
     }

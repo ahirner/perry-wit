@@ -4,6 +4,34 @@ use std::collections::HashSet;
 use swc_common::util::take::Take;
 use swc_ecma_utils::ExprFactory;
 
+/// Keep the original name through Perry's eager JSON.parse<T> alias expansion.
+/// A one-member union leaves imported names and array elements for the solver.
+pub(super) fn preserve_parse_type(expr: &mut ast::Expr, unresolved: swc_common::SyntaxContext) {
+    let (value, hint) = match expr {
+        ast::Expr::TsAs(a) => (a.expr.unwrap_parens_mut(), Some(&a.type_ann)),
+        ast::Expr::TsTypeAssertion(a) => (a.expr.unwrap_parens_mut(), Some(&a.type_ann)),
+        ast::Expr::Call(c) if c.type_args.is_some() => (expr, None),
+        _ => return,
+    };
+    if let ast::Expr::Call(call) = value
+        && let ast::Callee::Expr(callee) = &call.callee
+        && let ast::Expr::Member(m) = &**callee
+        && matches!(&*m.obj, ast::Expr::Ident(id) if id.ctxt == unresolved && id.sym == "JSON")
+        && crate::names::static_name(&m.prop) == Some("parse")
+    {
+        let types = match (&mut call.type_args, hint) {
+            (Some(args), None) if args.params.len() == 1 => std::mem::take(&mut args.params),
+            (None, Some(ty)) => vec![ty.clone()],
+            _ => return,
+        };
+        let span = call.span;
+        call.type_args = Some(Box::new(ast::TsTypeParamInstantiation {
+            span,
+            params: vec![Box::new(ast::TsUnionType { span, types }.into())],
+        }));
+    }
+}
+
 pub(super) fn preserve_arguments(
     call: &mut ast::CallExpr,
     unresolved: swc_common::SyntaxContext,

@@ -117,7 +117,7 @@ impl<S: GraphStorage> Parser<'_, S> {
     }
 }
 
-pub(super) fn pooled(
+pub(super) fn pooled<const EXACT: bool>(
     input: &str,
     start: usize,
     complete: bool,
@@ -130,7 +130,7 @@ pub(super) fn pooled(
     let mut parser = Parser {
         reader,
         initial_depth,
-        output: super::pool::Pooled { residue, shapes },
+        output: super::pool::Pooled::<EXACT> { residue, shapes },
     };
     let root = parser.document(complete)?;
     Ok((root, parser.reader.position))

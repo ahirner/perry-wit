@@ -1,4 +1,4 @@
-use super::{Callee, Layout, Members, NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{Callee, Layout, Members, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
 pub(in crate::engine) struct ChildPairs<T = Layout> {
@@ -8,8 +8,8 @@ pub(in crate::engine) struct ChildPairs<T = Layout> {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::engine) enum Slot {
-    Property(usize, NameId),
+pub(in crate::engine) enum Slot<'a> {
+    Property(usize, &'a ObjectProp),
     Item(usize),
     Terminal,
 }
@@ -43,13 +43,13 @@ impl Layout {
         }
     }
 
-    fn at(self, types: &Members, slot: Slot) -> Option<Ty> {
+    fn at(self, types: &Members, slot: Slot<'_>) -> Option<Ty> {
         use Slot::*;
         let (items, props, last) = self.components(types);
         match slot {
             Property(..) if matches!(self, Self::Dictionary(_)) => last,
-            Property(i, name) if !matches!(self, Self::Function(_)) => {
-                super::field(props, i, name).map(|(_, field)| field.ty)
+            Property(i, prop) if !matches!(self, Self::Function(_)) => {
+                super::field(props, i, prop.name).map(|(_, field)| field.ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
             Item(_) if matches!(self, Self::Array(_)) => last,
@@ -96,7 +96,7 @@ impl ChildPairs {
             let Some(p) = props.get(i).filter(|_| i < n) else {
                 return last.zip(tail).filter(|_| i == n);
             };
-            if let Some(other) = self.right.at(types, Slot::Property(i, p.name)) {
+            if let Some(other) = self.right.at(types, Slot::Property(i, p)) {
                 return Some((p.ty, other));
             }
         }
@@ -220,10 +220,10 @@ impl TypeTable {
         mapped
     }
 
-    fn try_map_slots<C: AsMut<TypeTable>, E>(
+    pub(in crate::engine) fn try_map_slots<C: AsMut<TypeTable>, E>(
         ctx: &mut C,
         mut layout: Layout,
-        mut map: impl FnMut(&mut C, Slot, Ty) -> Result<Ty, E>,
+        mut map: impl FnMut(&mut C, Slot<'_>, Ty) -> Result<Ty, E>,
     ) -> Result<Layout, E> {
         if let Layout::Record(props)
         | Layout::Instance { fields: props, .. }
@@ -233,7 +233,7 @@ impl TypeTable {
                 ctx,
                 |m| &m.properties[*props],
                 |ctx, i, mut field| {
-                    field.ty = map(ctx, Slot::Property(i, field.name), field.ty)?;
+                    field.ty = map(ctx, Slot::Property(i, &field), field.ty)?;
                     Ok(field)
                 },
             )?;

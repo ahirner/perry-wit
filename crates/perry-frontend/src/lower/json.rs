@@ -250,7 +250,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    /// Unsupported cursor targets retain the JSON value for later coercion.
     pub(super) fn parse_json_text(
         &mut self,
         input: &'s Expr,
@@ -263,17 +262,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         }) else {
             return Ok(self.intrinsic(Intrinsic::JsonParse, vec![text]));
         };
-        let source = if JsonSchema::supports_cursor(self.ctx, schema) {
-            text
-        } else {
-            self.intrinsic(Intrinsic::JsonParse, vec![text])
-        };
         if schema != storage && perry_mir::can_widen(self.ctx, schema, storage) {
-            let native = self.decode_json(source, schema)?;
+            let native = self.decode_json(text, schema)?;
             return self.fit(native, storage);
         }
         Ok(self.mir.emit_value(
-            perry_mir::JsonDecodeOp::new(self.ctx, source, schema, storage),
+            perry_mir::JsonDecodeOp::new(self.ctx, text, schema, storage),
             self.ctx,
         ))
     }

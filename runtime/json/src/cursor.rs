@@ -99,7 +99,7 @@ impl Cursor {
         if self.error.is_some() {
             return core::ptr::null_mut();
         }
-        match super::parse::pooled(
+        match super::parse::pooled::<false>(
             self.text,
             self.position,
             false,
@@ -223,11 +223,11 @@ pub(crate) unsafe extern "C" fn json_cursor_number(value: u32) -> f64 {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_i64(value: u32) -> i64 {
-    unsafe { cursor(value) }.scalar(ValueClass::Number, Reader::signed_integer)
+    unsafe { cursor(value) }.scalar(ValueClass::Number, |r| r.integer(true)) as i64
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_u64(value: u32) -> u64 {
-    unsafe { cursor(value) }.scalar(ValueClass::Number, Reader::unsigned_integer)
+    unsafe { cursor(value) }.scalar(ValueClass::Number, |r| r.integer(false))
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_failed(value: u32) -> u32 {

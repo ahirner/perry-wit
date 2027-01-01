@@ -79,6 +79,37 @@ integers! {
     u64, i64 => U64, I64;
 }
 
+/// A number may be read as a double by one candidate and an exact integer by another.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum IntegerToken {
+    Live,
+    Invalid,
+    Exact { negative: bool, magnitude: u64 },
+}
+
+impl IntegerToken {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.decoded(signed, out)))]
+    pub fn bits(self, signed: bool) -> Option<u64> {
+        match self {
+            Self::Exact {
+                negative: true,
+                magnitude,
+            } if magnitude != 0 => {
+                if signed && magnitude <= 0x8000_0000_0000_0000 {
+                    Some(0u64.wrapping_sub(magnitude))
+                } else {
+                    None
+                }
+            }
+            Self::Exact { magnitude, .. } if !signed || magnitude <= i64::MAX as u64 => {
+                Some(magnitude)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub struct Interval {

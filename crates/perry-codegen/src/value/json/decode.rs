@@ -3,7 +3,7 @@ use crate::{
     value::{exceptions, json},
 };
 use perry_abi::layout::{array, descriptor};
-use perry_mir::{JsonCopyPlan, PlironResultExt};
+use perry_mir::{JsonCopyPlan, JsonSchema, PlironResultExt};
 use perry_wit_diagnostics::{Result, internal};
 use pliron::{
     context::Context,
@@ -45,32 +45,48 @@ pub(crate) fn json_decode(
         let inputs = [bits, plan, position];
         (Runtime::JsonDescriptorCopy, inputs, address, None)
     } else {
-        let scalar = source;
         let text = from.deref(body.ctx).is::<perry_mir::StringType>();
-        let cursor = text.then(|| body.runtime(Runtime::JsonCursorBegin, vec![scalar]));
-        let bits = body.slot_bits(cursor.unwrap_or(scalar));
-        let mode = body.i32_const(i32::from(text));
+        let cursor = text && JsonSchema::supports_cursor(body.ctx, declared);
+        let input = if cursor {
+            body.runtime(Runtime::JsonCursorBegin, vec![source])
+        } else if text {
+            let parser = if JsonSchema::has_wide_integers(body.ctx, declared) {
+                Runtime::JsonParseIntegers
+            } else {
+                Runtime::JsonParseString
+            };
+            let graph = body.runtime(parser, vec![source]);
+            exceptions::check_status(body);
+            graph
+        } else {
+            source
+        };
+        let bits = body.slot_bits(input);
         let zero = body.i32_const(0);
-        let decoder = match (text, storage.is_some()) {
+        let decoder = match (cursor, storage.is_some()) {
             (true, false) => Runtime::JsonDescriptorDecodeCursor,
             (false, false) => Runtime::JsonDescriptorDecodeGraph,
             (true, true) => Runtime::JsonDescriptorProjectCursor,
             (false, true) => Runtime::JsonDescriptorProjectGraph,
         };
-        let inputs = [bits, mode, zero];
-        (decoder, inputs, json_result(body.state, None), cursor)
+        let inputs = [bits, zero, zero];
+        (
+            decoder,
+            inputs,
+            json_result(body.state, None),
+            cursor.then_some(input),
+        )
     };
     let out = body.i32_const(address as i32);
     let [bits, mode, position] = inputs;
     let failed = body.runtime(decoder, vec![schema, bits, mode, position, out]);
     let bits = body.load(MemKind::I64, out, 0);
-    let status = if let Some(input) = cursor {
+    if let Some(input) = cursor {
         body.runtime_void(Runtime::JsonCursorFinish, vec![input, failed]);
-        body.runtime(Runtime::Status, vec![])
+        exceptions::check_status(body);
     } else {
-        failed
-    };
-    exceptions::throw_status_if(body, status, status);
+        exceptions::throw_status(body, failed);
+    }
     let value = body.repack_bits(bits, crate::repr::wasm_type(body.ctx, ty)?);
     body.define(op, value);
     Ok(())
@@ -85,8 +101,7 @@ pub(crate) fn json_unbox(
     let schema = json::layout_descriptor(body, ty)?;
     let schema = body.i32_const(schema as i32);
     let bits = body.runtime(Runtime::StdJsonUnbox, vec![source, schema]);
-    let status = body.runtime(Runtime::Status, vec![]);
-    exceptions::throw_status_if(body, status, status);
+    exceptions::check_status(body);
     let value = body.repack_bits(bits, crate::repr::wasm_type(body.ctx, ty)?);
     body.define(op, value);
     Ok(())

@@ -42,7 +42,7 @@ impl TypeTable {
             });
         }
         let objects = arms.iter().filter(|&&arm| !self.scalar_or_absent(arm));
-        if arms.len() > 1 && objects.count() == 1 {
+        if arms.len() > 1 && objects.count() == 1 && !arms.iter().any(|&a| self.wide_integer(a)) {
             let members = arms.to_vec();
             return self.union(&members);
         }

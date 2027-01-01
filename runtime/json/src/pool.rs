@@ -194,11 +194,11 @@ impl Shapes {
 }
 
 /// Graph storage for `JSON.parse`: leaves in the residue, arrays and objects on the traced heap.
-pub(super) struct Pooled<'a> {
+pub(super) struct Pooled<'a, const EXACT: bool> {
     pub(super) residue: &'a mut Residue,
     pub(super) shapes: &'a mut Shapes,
 }
-impl Pooled<'_> {
+impl<const EXACT: bool> Pooled<'_, EXACT> {
     fn scalar(&mut self, tag: u32, bits: u64) -> *mut u8 {
         let node = self.residue.alloc(NODE_BYTES, 8);
         unsafe {
@@ -210,7 +210,7 @@ impl Pooled<'_> {
     }
 }
 
-impl GraphStorage for Pooled<'_> {
+impl<const EXACT: bool> GraphStorage for Pooled<'_, EXACT> {
     type Node = *mut u8;
 
     fn literal(&mut self, value: Option<bool>) -> Self::Node {
@@ -220,7 +220,16 @@ impl GraphStorage for Pooled<'_> {
         }
     }
     fn number(&mut self, reader: &mut Reader<'_>) -> Result<Self::Node, Error> {
-        Ok(self.scalar(kind::NUMBER, reader.numeric()?.to_bits()))
+        if !EXACT {
+            return Ok(self.scalar(kind::NUMBER, reader.numeric()?.to_bits()));
+        }
+        let (literal, negative) = reader.scan_number::<true>()?;
+        let value = literal
+            .float(negative)
+            .ok_or(Error::Syntax(reader.position))?;
+        let node = self.scalar(kind::NUMBER, value.to_bits());
+        unsafe { runtime::json::integer_token(node).write(literal.integer(negative)) };
+        Ok(node)
     }
     fn string(&mut self, reader: &mut Reader<'_>) -> Result<Self::Node, Error> {
         Ok(json_text(text::<true>(reader)?, self.residue))
@@ -269,17 +278,17 @@ pub(super) fn raise_error(input: &str, error: Error) {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_parse_text(string: *mut u8) -> u64 {
     let input = unsafe { core::str::from_utf8_unchecked(runtime::bytes(string)) };
-    match document(input) {
+    match document::<false>(input) {
         Ok(value) => u64::from(value),
         Err(error) => 1 << 32 | u64::from(error_offset(error) as u32),
     }
 }
 
 /// A complete document parsed into a traced graph: its root.
-fn document(input: &str) -> Result<u32, Error> {
+fn document<const EXACT: bool>(input: &str) -> Result<u32, Error> {
     let mut residue = Residue::new(input);
     let mut shapes = Shapes::new();
-    super::parse::pooled(input, 0, true, 0, &mut residue, &mut shapes)
+    super::parse::pooled::<EXACT>(input, 0, true, 0, &mut residue, &mut shapes)
         .map(|(root, _)| address(root))
 }
 
@@ -294,8 +303,19 @@ fn error_offset(error: Error) -> usize {
 /// `string` is a live Perry string with immutable UTF-8 bytes.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_parse_string(string: *mut u8) -> u32 {
+    unsafe { parse::<false>(string) }
+}
+
+/// # Safety
+/// The guest string must be live and immutable through the decode.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn json_parse_integers(string: *mut u8) -> u32 {
+    unsafe { parse::<true>(string) }
+}
+
+unsafe fn parse<const EXACT: bool>(string: *mut u8) -> u32 {
     let input = unsafe { core::str::from_utf8_unchecked(runtime::bytes(string)) };
-    document(input).unwrap_or_else(|error| {
+    document::<EXACT>(input).unwrap_or_else(|error| {
         raise_error(input, error);
         0
     })

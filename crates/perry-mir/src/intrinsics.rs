@@ -518,9 +518,8 @@ op_schema! {
     constructors { create(source: Value, storage: TypeHandle) => explicit(storage); }
     prepare(this) { let schema = this.schema(ctx); }
     result(ctx, source: Value, schema: TypeHandle): impl OutputContract = Accepts(move |ctx: &Context, storage| {
-        crate::views::decodes_into(ctx, schema, storage) && crate::JsonSchema::supports_descriptor(ctx, storage) &&
-        if Ty::String.matches(ctx, source.get_type(ctx)) { crate::JsonSchema::supports_cursor(ctx, schema) }
-        else { crate::JsonSchema::supports_descriptor(ctx, schema) }
+        crate::JsonSchema::supports_descriptor(ctx, schema) && (schema == storage ||
+            crate::JsonSchema::supports_descriptor(ctx, storage) && crate::views::decodes_into(ctx, schema, storage))
     });
     check Ty::Json.matches(ctx, source.get_type(ctx)) || Ty::String.matches(ctx, source.get_type(ctx))
         => "expects JSON text or a dynamic value";

@@ -216,12 +216,6 @@ pub(crate) fn intrinsic(
             );
             None
         }
-        Intrinsic::JsonParse => {
-            let value = body.runtime(Runtime::JsonParseString, args);
-            let status = body.runtime(Runtime::Status, vec![]);
-            exceptions::throw_status_if(body, status, status);
-            Some(value)
-        }
         Intrinsic::NowInstant
         | Intrinsic::NowTimeZoneId
         | Intrinsic::NowPlainDate
@@ -370,9 +364,8 @@ pub(crate) fn intrinsic(
             })
         }
     };
-    if intrinsic != Intrinsic::JsonParse && perry_mir::may_throw(body.ctx, op) {
-        let status = body.runtime(Runtime::Status, vec![]);
-        exceptions::throw_status_if(body, status, status);
+    if perry_mir::may_throw(body.ctx, op) {
+        exceptions::check_status(body);
     }
     if let Some(mut value) = value {
         let ty = op.deref(body.ctx).get_result(0).get_type(body.ctx);

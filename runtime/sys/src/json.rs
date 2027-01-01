@@ -2,6 +2,15 @@
 pub use perry_abi::json::*;
 pub mod object;
 
+/// The unused half of a number node is zero (live) or holds the lexical integer.
+///
+/// # Safety
+/// The node must be an aligned, zero-initialized or previously tagged NUMBER of NODE_BYTES bytes.
+pub unsafe fn integer_token(number: *mut u8) -> *mut crate::layout::numeric::IntegerToken {
+    const { assert!(16 + size_of::<crate::layout::numeric::IntegerToken>() <= NODE_BYTES as usize) };
+    unsafe { number.add(16).cast() }
+}
+
 /// Read a 32-bit word at `offset` bytes from `node`.
 ///
 /// # Safety

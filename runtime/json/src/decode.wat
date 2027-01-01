@@ -540,12 +540,7 @@
             (call $decode (local.get $child) (local.get $bits) (local.get $mode) (local.get $position))
             local.set $failed local.set $bits
             (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
-            @input.GRAPH@
-            (return (i64.extend_i32_u (local.get $source)) (i32.const 0))
-            @input.END_GRAPH@
-            @input.CURSOR@
             (return (i64.extend_i32_u (call $box (local.get $bits) (local.get $child))) (i32.const 0))
-            @input.END_CURSOR@
             ))))
     @input.END_PROJECT@
     (block $aggregate

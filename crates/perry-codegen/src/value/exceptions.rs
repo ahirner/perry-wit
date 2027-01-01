@@ -226,8 +226,12 @@ pub(crate) fn throw_if(body: &mut Body<'_, '_>, failed: Value, kind: ErrorKind) 
     body.block = next;
 }
 
-/// Throw with `status` if `failed` is non-zero.
-pub(crate) fn throw_status_if(body: &mut Body<'_, '_>, failed: Value, status: Value) {
+pub(crate) fn check_status(body: &mut Body<'_, '_>) {
+    let status = body.runtime(Runtime::Status, vec![]);
+    throw_status(body, status);
+}
+
+pub(crate) fn throw_status(body: &mut Body<'_, '_>, status: Value) {
     let throw = throw_target(body, status);
-    body.br_if(failed, throw);
+    body.br_if(status, throw);
 }
