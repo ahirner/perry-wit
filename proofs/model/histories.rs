@@ -1,12 +1,13 @@
 use super::language::*;
 use super::jobs::*;
 use super::physical::*;
+use crate::simulation::*;
 use vstd::prelude::*;
 
 verus! {
 
 pub type History = Seq<Input>;
-pub type Machine = spec_fn(State, Input) -> Option<Step>;
+pub type Machine = Transition<State>;
 
 pub open spec fn guest(p: Source) -> Machine {
     |s: State, x: Input| Some(source(p, s, x))
@@ -16,17 +17,21 @@ pub open spec fn compiled(m: Mir, l: Layout) -> Machine {
     |s: State, x: Input| target(m, l, s, x)
 }
 
-#[verifier::opaque]
-pub open spec fn replay(h: Header, run: Machine, xs: History) -> Option<Step>
-    decreases xs.len()
-{
-    if xs.len() == 0 { Some((Event::Silent, initial(h))) }
-    else {
-        match replay(h, run, xs.drop_last()) {
-            Some((_, s)) if legal(h, s, xs.last()) => run(s, xs.last()),
-            _ => None,
-        }
+pub open spec fn logical(m: Mir) -> Machine {
+    |s: State, x: Input| Some(mir_step(m, s, x))
+}
+
+pub open spec fn system(h: Header, run: Machine) -> System<State> {
+    System {
+        start: initial(h),
+        accepts: |s: State, x: Input| legal(h, s, x),
+        step: run,
+        observe: |s: State| (status(s), s.pending.dom()),
     }
+}
+
+pub open spec fn replay(h: Header, run: Machine, xs: History) -> Option<Step> {
+    execute(system(h, run), xs)
 }
 
 pub open spec fn seen(h: Header, a: Step, b: Step) -> bool {
@@ -46,26 +51,65 @@ pub open spec fn eligible(p: Source, l: Layout) -> bool {
     l.len() == p.header.regions && forall |xs: History| #[trigger] agrees(p, l, xs)
 }
 
+pub open spec fn same(h: Header) -> Relation<State, State> {
+    |a: State, b: State| a == b && valid(a, h.signatures)
+}
+
+pub proof fn structural_pass(p: Source)
+    requires typed(p)
+    ensures simulates(system(p.header, guest(p)), system(p.header, logical(lower(p))), same(p.header))
+{
+    start(p);
+    let h = p.header;
+    let f = system(h, guest(p));
+    let g = system(h, logical(lower(p)));
+    assert forall |a: State, b: State, x: Input| same(h)(a, b) implies
+        #[trigger] advances(f, g, same(h), a, b, x) by {
+        if legal(h, a, x) {
+            preservation(p, a, x);
+            if x is Run {
+                assert(a.ready[0].valid(h.signatures));
+                block_lowering(p, a.ready[0], a.heap, a.issued);
+            }
+            assert(mir_step(lower(p), b, x) == source(p, a, x));
+        }
+    }
+}
+
+pub proof fn physical_pass(m: Mir)
+    requires well_formed(m)
+    ensures simulates(system(m.header, logical(m)),
+        system(m.header, compiled(m, general(m.header.regions))), same(m.header))
+{
+    let h = m.header;
+    let f = system(h, logical(m));
+    let g = system(h, compiled(m, general(h.regions)));
+    assert(initial(h).ready[0] == h.initial);
+    assert forall |a: State, b: State, x: Input| same(h)(a, b) implies
+        #[trigger] advances(f, g, same(h), a, b, x) by {
+        if legal(h, a, x) { faithful_step(m, a, x); }
+    }
+}
+
 pub proof fn history(p: Source, xs: History)
     requires typed(p)
     ensures
         replay(p.header, guest(p), xs) matches Some((_, s)) ==> valid(s, p.header.signatures),
         replay(p.header, guest(p), xs) ==
             replay(p.header, compiled(lower(p), general(p.header.regions)), xs)
-    decreases xs.len()
 {
-    reveal(replay);
     let h = p.header;
-    if xs.len() == 0 { start(p); }
-    else {
-        let prefix = xs.drop_last();
-        history(p, prefix);
-        if let Some((_, s)) = replay(h, guest(p), prefix) {
-            if legal(h, s, xs.last()) {
-                preservation(p, s, xs.last());
-                faithful_step(p, s, xs.last());
-            }
-        }
+    let f = system(h, guest(p));
+    let g = system(h, logical(lower(p)));
+    let t = system(h, compiled(lower(p), general(h.regions)));
+    typed_lowering(p);
+    structural_pass(p);
+    physical_pass(lower(p));
+    compose(f, g, t, same(h), same(h));
+    histories(f, t, chain(same(h), same(h)), xs);
+    if let Some((_, a)) = execute(f, xs) {
+        let b = execute(t, xs).unwrap().1;
+        let mid = choose |s: State| #[trigger] same(h)(a, s) && same(h)(s, b);
     }
 }
 
@@ -88,7 +132,7 @@ pub proof fn continuation(p: Source, l: Layout, xs: History, a: Step, x: Input)
             && seen(p.header, source(p, a.1, x), t)
 {
     let h = p.header;
-    reveal(replay);
+    reveal(execute);
     let more = xs.push(x);
     assert(agrees(p, l, xs));
     assert(more.drop_last() =~= xs);
@@ -109,7 +153,7 @@ pub proof fn same_protocol(p: Source, l: Layout, xs: History, input: Input)
     decreases xs.len()
 {
     assert(agrees(p, l, xs));
-    reveal(replay);
+    reveal(execute);
     if xs.len() > 0 {
         same_protocol(p, l, xs.drop_last(), xs.last());
         assert(agrees(p, l, xs.drop_last()));

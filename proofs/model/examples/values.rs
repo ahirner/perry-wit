@@ -1,0 +1,152 @@
+use super::*;
+use crate::logical::{self, Presence, Sequence};
+use crate::numbers::Numeric;
+
+verus! {
+
+spec fn record(id: nat, first: nat, x: bool, second: nat, y: bool) -> Value<bool> {
+    Value::Named(id, Box::new(Value::Field(first, Box::new(Value::Atom(x)),
+        Box::new(Value::Field(second, Box::new(Value::Atom(y)), Box::new(Value::End))))))
+}
+
+proof fn opposite_orders(x: bool, y: bool)
+    ensures ({
+        let a = record(1, 4, x, 5, y);
+        let b = record(2, 5, y, 4, x);
+        let e = Term::<bool>::Get(4, Box::new(Term::Input));
+        &&& a.shape() != b.shape()
+        &&& e.specialize(a.shape()).run(a) == Value::Atom(x)
+        &&& e.specialize(b.shape()).run(b) == Value::Atom(x)
+        &&& x != y ==> b.slot(a.shape().index(4)) != e.eval(b)
+    })
+{
+    let a = record(1, 4, x, 5, y);
+    let b = record(2, 5, y, 4, x);
+    let e = Term::<bool>::Get(4, Box::new(Term::Input));
+    reveal_with_fuel(Value::<_>::lookup, 3);
+    reveal_with_fuel(Value::<_>::slot, 3);
+    reveal_with_fuel(Value::<_>::shape, 4);
+    reveal_with_fuel(Term::<_>::typed, 2);
+    reveal_with_fuel(Term::<_>::eval, 2);
+    reveal_with_fuel(Shape::member, 3);
+    reveal_with_fuel(Shape::index, 3);
+    crate::schemes::open_row(4, a, Shape::Atom);
+    crate::schemes::open_row(4, b, Shape::Atom);
+    specialize(e, a);
+    specialize(e, b);
+    assert(b.slot(a.shape().index(4)) == Value::Atom(y));
+}
+
+spec fn object(v: Atom) -> Data {
+    Data::Field(7, Box::new(atom(v)), Box::new(Data::End))
+}
+
+proof fn presence()
+    ensures ({
+        let missing = Data::End;
+        let present = object(Atom::Undefined);
+        let null = object(Atom::Null);
+        let undefined = logical::literal(atom(Atom::Undefined));
+        let optional = logical::member(7, undefined, false);
+        &&& present.shape() == null.shape()
+        &&& optional.contains(missing) && optional.contains(present) && !optional.contains(null)
+        &&& !logical::member(7, undefined, true).contains(missing)
+        &&& logical::field(missing, 7) == Presence::Absent
+        &&& logical::field(present, 7) == Presence::Present(atom(Atom::Undefined))
+        &&& logical::field(null, 7) == Presence::Present(atom(Atom::Null))
+        &&& undefined.contains(get(7).specialize(present.shape()).run(present))
+        &&& !undefined.contains(get(7).specialize(null.shape()).run(null))
+    })
+{
+    let t = logical::literal(atom(Atom::Undefined));
+    let v = object(Atom::Undefined);
+    let u = object(Atom::Null);
+    reveal_with_fuel(Value::<_>::shape, 2);
+    reveal_with_fuel(logical::row, 2);
+    reveal_with_fuel(Term::<_>::typed, 2);
+    reveal_with_fuel(Term::<_>::eval, 2);
+    logical::read_member(7, t, false, Data::End);
+    logical::read_member(7, t, false, v);
+    logical::membership(t, get(7), v);
+    logical::membership(t, get(7), u);
+}
+
+proof fn classes(v: Atom)
+    ensures ({
+        let flags = logical::atoms(|a: Atom| a is Bool);
+        let integers = logical::atoms(|a: Atom| a matches Atom::Num(Numeric::Big(_)));
+        let either = logical::join(flags, integers);
+        let test = |x: Data| x matches Data::Atom(Atom::Bool(_));
+        &&& atom(Atom::Bool(true)).shape() == atom(big(1)).shape()
+        &&& either.contains(atom(Atom::Bool(true))) && either.contains(atom(big(1)))
+        &&& logical::refine(either, test).contains(atom(v)) == flags.contains(atom(v))
+        &&& !logical::tagged(1, either).contains(Data::Variant(2, Box::new(atom(big(1)))))
+    })
+{
+    let flags = logical::atoms(|a: Atom| a is Bool);
+    let integers = logical::atoms(|a: Atom| a matches Atom::Num(Numeric::Big(_)));
+    logical::exact(flags, integers, ISet::full(), |x: Data| x matches Data::Atom(Atom::Bool(_)), atom(v));
+}
+
+spec fn variadic() -> Sequence<Atom> {
+    Sequence {
+        prefix: seq![logical::literal(atom(Atom::Bool(true)))],
+        optional: seq![logical::literal(atom(Atom::Undefined))],
+        rest: Some(logical::atoms(|a: Atom| a matches Atom::Num(Numeric::Big(_)))),
+        suffix: seq![logical::literal(atom(Atom::Null))],
+    }
+}
+
+spec fn values(n: nat) -> Seq<Data> {
+    Seq::new(n + 2, |i: int|
+        if i == 0 { atom(Atom::Bool(true)) }
+        else if i == n + 1 { atom(Atom::Null) }
+        else if i == 1 { atom(Atom::Undefined) }
+        else { atom(big(i)) })
+}
+
+proof fn suffix(n: nat)
+    ensures ({
+        let t = variadic();
+        let xs = values(n);
+        &&& t.admits(xs)
+        &&& !t.admits(xs.drop_last())
+        &&& t.meaning().contains(crate::schemes::tuple(xs, 0))
+        &&& crate::schemes::tuple(xs, 0).slot(n + 1) == atom(Atom::Null)
+    })
+{
+    let t = variadic();
+    let xs = values(n);
+    let last = (n + 1) as int;
+    assert(t.prefix[0] == logical::literal(atom(Atom::Bool(true))));
+    assert(t.optional[0] == logical::literal(atom(Atom::Undefined)));
+    assert(t.suffix[0] == logical::literal(atom(Atom::Null)));
+    assert forall |i: int| 0 <= i < xs.len() implies #[trigger] t.at(xs.len(), i).contains(xs[i]) by {}
+    t.read(xs, last);
+    let short = xs.drop_last();
+    assert(short[n as int] == xs[n as int]);
+    if n > 0 { assert(!t.at(short.len(), n as int).contains(short[n as int])); }
+}
+
+spec fn null_argument() -> Header {
+    let h = script(seq![block(get(0), Action::Return)], seq![at(0)]).header;
+    Header { host: Host { arguments: |_: nat| logical::literal(atom(Atom::Null)), ..h.host }, ..h }
+}
+
+proof fn host_boundary()
+    ensures ({
+        let h = null_argument();
+        let granted = Header { host: Host { aliases: set![cell()], ..h.host }, ..h };
+        &&& argument(h, 0, atom(Atom::Null)) && !argument(h, 0, atom(big(1)))
+        &&& !completion(h, true, Atom::Alias(cell()))
+        &&& completion(granted, true, Atom::Alias(cell()))
+        &&& !completion(granted, true, Atom::Alias(Cell { identity: 99 }))
+        &&& !completion(granted, false, Atom::Function(at(0)))
+    })
+{
+    let h = null_argument();
+    assert(h.exports[0] == at(0));
+    assert(h.signatures.store[0] == shared());
+}
+
+}

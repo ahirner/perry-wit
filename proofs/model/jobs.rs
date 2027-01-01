@@ -19,7 +19,7 @@ pub open spec fn jobs(q: Seq<Job>, ctx: Context) -> bool {
 }
 
 pub open spec fn valid(s: State, ctx: Context) -> bool {
-    &&& valid_heap(s.heap)
+    &&& valid_heap(s.heap, ctx.store)
     &&& jobs(s.ready, ctx)
     &&& forall |id: nat| #[trigger] s.pending.contains_key(id) ==> {
         &&& id < s.issued
@@ -39,10 +39,10 @@ pub open spec fn status(s: State) -> Status {
 
 pub open spec fn legal(h: Header, s: State, x: Input) -> bool {
     match x {
-        Input::Call(i, v) => status(s) == Status::Idle && i < h.exports.len()
-            && h.exports[i as int].accepts(h.signatures, v.shape()),
+        Input::Call(i, v) => status(s) == Status::Idle && argument(h, i, v),
         Input::Run => s.ready.len() > 0,
-        Input::Complete(id, _, _) => s.ready.len() == 0 && s.pending.contains_key(id),
+        Input::Complete(id, ok, v) => s.ready.len() == 0 && s.pending.contains_key(id)
+            && completion(h, ok, v),
     }
 }
 
@@ -141,8 +141,8 @@ pub proof fn preserves(s: State, e: Effect, ctx: Context, n: nat)
             assert(prepared(s.pending[id], ctx));
         }
     }
-    assert forall |c: Cell| t.heap.contains_key(c) implies c.admits(#[trigger] t.heap[c]) by {
-        if s.heap.contains_key(c) { assert(c.admits(s.heap[c])); }
+    if let Some(w) = e.write {
+        crate::allocation::write(ctx.store, s.heap, w.place, w.value);
     }
 }
 
@@ -188,37 +188,17 @@ pub proof fn preservation(p: Source, s: State, x: Input)
 }
 
 pub proof fn progress(h: Header, s: State)
+    requires interface(h)
     ensures
         status(s) == Status::Active ==> legal(h, s, Input::Run),
-        status(s) == Status::Waiting ==> exists |id: nat| #[trigger] legal(h, s, Input::Complete(id, true, Atom::Null)),
+        status(s) == Status::Waiting ==> exists |id: nat, ok: bool, v: Atom|
+            #[trigger] legal(h, s, Input::Complete(id, ok, v)),
         status(s) == Status::Idle ==> s.ready.len() == 0 && s.pending.dom().is_empty()
 {
     if status(s) == Status::Waiting {
         let id = choose |id: nat| s.pending.dom().contains(id);
-        assert(legal(h, s, Input::Complete(id, true, Atom::Null)));
-    }
-}
-
-pub open spec fn sample(t: Shape) -> Data
-    decreases t
-{
-    match t {
-        Shape::End => Data::End,
-        Shape::Atom => Data::Atom(Atom::Null),
-        Shape::Field(k, x, xs) => Data::Field(k, Box::new(sample(*x)), Box::new(sample(*xs))),
-        Shape::Variant(x) => Data::Variant(0, Box::new(sample(*x))),
-        Shape::Named(id, x) => Data::Named(id, Box::new(sample(*x))),
-    }
-}
-
-pub proof fn shape_inhabited(t: Shape)
-    ensures sample(t).shape() == t
-    decreases t
-{
-    match t {
-        Shape::Field(_, x, xs) => { shape_inhabited(*x); shape_inhabited(*xs); }
-        Shape::Variant(x) | Shape::Named(_, x) => shape_inhabited(*x),
-        _ => (),
+        let (ok, v) = choose |ok: bool, v: Atom| completion(h, ok, v);
+        assert(legal(h, s, Input::Complete(id, ok, v)));
     }
 }
 
@@ -226,10 +206,9 @@ pub proof fn callable(h: Header, s: State, i: nat)
     requires interface(h), i < h.exports.len(), status(s) == Status::Idle
     ensures exists |v: Data| #[trigger] legal(h, s, Input::Call(i, v))
 {
-    let f = h.exports[i as int];
-    let t = h.signatures[f.pc as int].arg;
-    shape_inhabited(t);
-    assert(legal(h, s, Input::Call(i, sample(t))));
+    assert(callable_export(h, i));
+    let v = choose |v: Data| argument(h, i, v);
+    assert(legal(h, s, Input::Call(i, v)));
 }
 
 }

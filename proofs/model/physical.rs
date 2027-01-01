@@ -86,12 +86,12 @@ impl Carrier {
 
 pub open spec fn general(n: nat) -> Layout { Seq::new(n, |_: int| Carrier::General) }
 
-pub open spec fn pack(layout: Layout, e: Effect) -> Option<Effect> {
+pub open spec fn pack(store: Store, layout: Layout, e: Effect) -> Option<Effect> {
     match e.write {
         None => Some(e),
         Some(w) => {
-            let r = w.place.region;
-            if r >= layout.len() { None } else {
+            let r = w.place.binding(store).region;
+            if !w.place.live(store) || r >= layout.len() { None } else {
                 match layout[r as int].encode(w.value) {
                     None => None,
                     Some(word) => Some(Effect { write: Some(Write { value: word.decode(), ..w }), ..e }),
@@ -124,6 +124,19 @@ pub proof fn dispatch_order(s: State, e: Effect)
     }
 }
 
+pub open spec fn mir_step(m: Mir, s: State, x: Input) -> Step {
+    match x {
+        Input::Call(i, v) => (Event::Silent, State {
+            ready: seq![m.header.exports[i as int].bind(v)], ..s
+        }),
+        Input::Run => {
+            let e = target_effect(m, s.ready[0], s.heap, s.issued);
+            (e.event, commit(s, e))
+        },
+        Input::Complete(id, ok, v) => (Event::Silent, settle(s, id, ok, v)),
+    }
+}
+
 pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
     match x {
         Input::Call(i, v) => Some((Event::Silent, State {
@@ -131,7 +144,7 @@ pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
         })),
         Input::Run => {
             let e = target_effect(m, s.ready[0], s.heap, s.issued);
-            match pack(l, e) {
+            match pack(m.header.signatures.store, l, e) {
                 Some(out) => Some((out.event, dispatch(s, out))),
                 None => None,
             }
@@ -140,21 +153,30 @@ pub open spec fn target(m: Mir, l: Layout, s: State, x: Input) -> Option<Step> {
     }
 }
 
-pub proof fn faithful_step(p: Source, s: State, x: Input)
-    requires typed(p), valid(s, p.header.signatures), legal(p.header, s, x)
-    ensures target(lower(p), general(p.header.regions), s, x) == Some(source(p, s, x))
+pub proof fn faithful_step(m: Mir, s: State, x: Input)
+    requires well_formed(m), valid(s, m.header.signatures), legal(m.header, s, x)
+    ensures target(m, general(m.header.regions), s, x) == Some(mir_step(m, s, x)),
+        valid(mir_step(m, s, x).1, m.header.signatures)
 {
-    if x is Run {
-        let j = s.ready[0];
-        let n = p.header.regions;
-        assert(j.valid(p.header.signatures));
-        block_lowering(p, j, s.heap, s.issued);
-        let e = source_effect(p, j, s.heap, s.issued);
-        if let Some(w) = e.write {
-            assert(general(n)[w.place.region as int] == Carrier::General);
-        }
-        assert(pack(general(n), e) == Some(e));
-        dispatch_order(s, e);
+    let ctx = m.header.signatures;
+    match x {
+        Input::Run => {
+            let j = s.ready[0];
+            let n = m.header.regions;
+            assert(j.valid(ctx));
+            let e = target_effect(m, j, s.heap, s.issued);
+            assert(links(e, ctx, n));
+            if let Some(w) = e.write {
+                assert(general(n)[w.place.binding(ctx.store).region as int] == Carrier::General);
+            }
+            assert(pack(ctx.store, general(n), e) == Some(e));
+            dispatch_order(s, e);
+            preserves(s, e, ctx, n);
+        },
+        Input::Call(i, v) => {
+            assert(mir_step(m, s, x).1.ready[0] == m.header.exports[i as int].bind(v));
+        },
+        Input::Complete(id, ok, v) => host_order(s, ctx, id, ok, v),
     }
 }
 

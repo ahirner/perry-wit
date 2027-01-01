@@ -1,15 +1,14 @@
 use crate::intent::{Site, Token, decode};
 use crate::structure::{Shape, Term, Tree, Value};
 use crate::numbers::{Float, Integer, Numeric, Width, magnitude, unit};
+use crate::logical::{Logical, atoms};
 use vstd::prelude::*;
 
 verus! {
 
-pub struct Cell {
-    pub region: nat,
-    pub identity: nat,
-    pub domain: Option<Integer>,
-}
+pub struct Cell { pub identity: nat }
+pub struct Binding { pub region: nat, pub domain: Logical<Atom> }
+pub type Store = Seq<Binding>;
 
 pub struct Closure { pub pc: nat, pub cell: Cell }
 
@@ -32,18 +31,25 @@ pub type Heap = Map<Cell, Atom>;
 pub open spec fn big(i: int) -> Atom { Atom::Num(Numeric::Big(i)) }
 pub open spec fn number(x: Float) -> Atom { Atom::Num(Numeric::Number(x)) }
 
+pub open spec fn integer(d: Integer) -> Logical<Atom> {
+    atoms(|a: Atom| match a {
+        Atom::Num(Numeric::Big(i)) => d.width == Width::W64 && d.fits(i),
+        Atom::Num(Numeric::Number(x)) => {
+            let i = x.trunc();
+            d.width != Width::W64 && d.fits(i)
+                && x == Float::Finite(i < 0, magnitude(i) * unit())
+        },
+        _ => false,
+    })
+}
+
 impl Cell {
-    pub open spec fn admits(self, a: Atom) -> bool {
-        match (self.domain, a) {
-            (None, _) => true,
-            (Some(d), Atom::Num(Numeric::Big(i))) => d.width == Width::W64 && d.fits(i),
-            (Some(d), Atom::Num(Numeric::Number(x))) => {
-                let i = x.trunc();
-                d.width != Width::W64 && d.fits(i)
-                    && x == Float::Finite(i < 0, magnitude(i) * unit())
-            },
-            _ => false,
-        }
+    pub open spec fn live(self, store: Store) -> bool { self.identity < store.len() }
+
+    pub open spec fn binding(self, store: Store) -> Binding { store[self.identity as int] }
+
+    pub open spec fn admits(self, store: Store, a: Atom) -> bool {
+        self.live(store) && self.binding(store).domain.contains(Data::Atom(a))
     }
 
     pub open spec fn read(self, h: Heap) -> Atom {
@@ -51,19 +57,18 @@ impl Cell {
     }
 }
 
-pub open spec fn valid_heap(h: Heap) -> bool {
-    forall |c: Cell| h.contains_key(c) ==> c.admits(#[trigger] h[c])
+pub open spec fn valid_heap(h: Heap, store: Store) -> bool {
+    forall |c: Cell| h.contains_key(c) ==> c.admits(store, #[trigger] h[c])
 }
 
 pub struct Job { pub call: Closure, pub arg: Data }
-pub struct Signature { pub region: nat, pub arg: Shape, pub domain: Option<Integer> }
-pub type Context = Seq<Signature>;
+pub struct Signature { pub capture: Binding, pub arg: Shape }
+pub struct Context { pub code: Seq<Signature>, pub store: Store }
 
 impl Closure {
     pub open spec fn accepts(self, ctx: Context, arg: Shape) -> bool {
-        self.pc < ctx.len() && ctx[self.pc as int] == (Signature {
-            region: self.cell.region, arg, domain: self.cell.domain,
-        })
+        self.cell.live(ctx.store) && self.pc < ctx.code.len()
+            && ctx.code[self.pc as int] == (Signature { capture: self.cell.binding(ctx.store), arg })
     }
 
     pub open spec fn bind(self, arg: Data) -> Job { Job { call: self, arg } }
@@ -251,11 +256,33 @@ pub open spec fn links(e: Effect, ctx: Context, regions: nat) -> bool {
     &&& e.now matches Some(j) ==> j.valid(ctx)
     &&& e.later matches Some(j) ==> j.valid(ctx)
     &&& e.request matches Some(w) ==> prepared(w, ctx)
-    &&& e.write matches Some(w) ==> w.place.region < regions && w.place.admits(w.value)
+    &&& e.write matches Some(w) ==> w.place.admits(ctx.store, w.value)
+        && w.place.binding(ctx.store).region < regions
 }
 
 pub struct Block<E> { pub operand: E, pub action: Action }
+pub struct Host {
+    pub arguments: spec_fn(nat) -> Logical<Atom>,
+    pub results: spec_fn(bool) -> ISet<Atom>,
+    pub aliases: Set<Cell>,
+}
+
+impl Host {
+    pub open spec fn allowed(self, store: Store, v: Data) -> bool
+        decreases v
+    {
+        match v {
+            Data::Atom(Atom::Alias(c)) => self.aliases.contains(c) && c.live(store),
+            Data::Atom(Atom::Function(_) | Atom::Token(_)) => false,
+            Data::Field(_, x, tail) => self.allowed(store, *x) && self.allowed(store, *tail),
+            Data::Named(_, x) | Data::Variant(_, x) => self.allowed(store, *x),
+            _ => true,
+        }
+    }
+}
+
 pub struct Header {
+    pub host: Host,
     pub signatures: Context,
     pub initial: Job,
     pub exports: Seq<Closure>,
@@ -268,30 +295,45 @@ pub type Mir = Program<Tree<Atom>>;
 pub open spec fn typed_block(p: Source, i: int) -> bool {
     let b = p.code[i];
     let ctx = p.header.signatures;
-    &&& b.operand.typed(ctx[i].frame())
+    &&& b.operand.typed(ctx.code[i].frame())
     &&& forall |j: Job, h: Heap, id: nat|
-        j.call.pc == i && j.valid(ctx) && valid_heap(h) ==>
+        j.call.pc == i && j.valid(ctx) && valid_heap(h, ctx.store) ==>
         links(#[trigger] b.action.effect(j.call.cell, h, b.operand.eval(j.frame(h)), id), ctx, p.header.regions)
+}
+
+pub open spec fn argument(h: Header, i: nat, v: Data) -> bool {
+    &&& i < h.exports.len()
+    &&& h.exports[i as int].accepts(h.signatures, v.shape())
+    &&& (h.host.arguments)(i).contains(v)
+    &&& h.host.allowed(h.signatures.store, v)
+}
+
+pub open spec fn completion(h: Header, ok: bool, v: Atom) -> bool {
+    (h.host.results)(ok).contains(v) && h.host.allowed(h.signatures.store, Data::Atom(v))
 }
 
 pub open spec fn interface(h: Header) -> bool {
     &&& h.initial.valid(h.signatures)
-    &&& forall |i: int| 0 <= i < h.exports.len() ==> {
-        let c = #[trigger] h.exports[i];
-        c.pc < h.signatures.len() && c.accepts(h.signatures, h.signatures[c.pc as int].arg)
-    }
+    &&& forall |i: int| 0 <= i < h.signatures.store.len() ==>
+        (#[trigger] h.signatures.store[i]).region < h.regions
+    &&& forall |i: nat| i < h.exports.len() ==> #[trigger] callable_export(h, i)
+    &&& exists |ok: bool, v: Atom| #[trigger] completion(h, ok, v)
+}
+
+pub open spec fn callable_export(h: Header, i: nat) -> bool {
+    exists |v: Data| #[trigger] argument(h, i, v)
 }
 
 pub open spec fn typed(p: Source) -> bool {
     let hdr = p.header;
-    &&& hdr.signatures.len() == p.code.len()
+    &&& hdr.signatures.code.len() == p.code.len()
     &&& interface(hdr)
     &&& forall |i: int| 0 <= i < p.code.len() ==> #[trigger] typed_block(p, i)
 }
 
 pub open spec fn lower(p: Source) -> Mir {
     Program { header: p.header, code: Seq::new(p.code.len(), |i: int| Block {
-        operand: p.code[i].operand.specialize(p.header.signatures[i].frame()),
+        operand: p.code[i].operand.specialize(p.header.signatures.code[i].frame()),
         action: p.code[i].action.resolve(),
     }) }
 }
@@ -307,7 +349,7 @@ pub open spec fn target_effect(m: Mir, j: Job, heap: Heap, id: nat) -> Effect {
 }
 
 pub proof fn block_lowering(p: Source, j: Job, h: Heap, id: nat)
-    requires typed(p), j.valid(p.header.signatures), valid_heap(h)
+    requires typed(p), j.valid(p.header.signatures), valid_heap(h, p.header.signatures.store)
     ensures
         j.call.pc < lower(p).code.len(),
         source_effect(p, j, h, id) == target_effect(lower(p), j, h, id),
@@ -316,7 +358,7 @@ pub proof fn block_lowering(p: Source, j: Job, h: Heap, id: nat)
     let i = j.call.pc as int;
     assert(typed_block(p, i));
     reveal_with_fuel(Value::<_>::shape, 3);
-    assert(j.frame(h).shape() == p.header.signatures[i].frame());
+    assert(j.frame(h).shape() == p.header.signatures.code[i].frame());
     crate::structure::specialize(p.code[i].operand, j.frame(h));
     p.code[i].action.resolution(j.call.cell, h, p.code[i].operand.eval(j.frame(h)), id);
 }
@@ -324,10 +366,10 @@ pub proof fn block_lowering(p: Source, j: Job, h: Heap, id: nat)
 pub open spec fn well_formed(m: Mir) -> bool {
     let ctx = m.header.signatures;
     &&& interface(m.header)
-    &&& m.code.len() == ctx.len()
+    &&& m.code.len() == ctx.code.len()
     &&& forall |i: int| 0 <= i < m.code.len() ==>
-        (#[trigger] m.code[i]).operand.check(ctx[i].frame()) is Some
-    &&& forall |j: Job, h: Heap, id: nat| j.valid(ctx) && valid_heap(h) ==>
+        (#[trigger] m.code[i]).operand.check(ctx.code[i].frame()) is Some
+    &&& forall |j: Job, h: Heap, id: nat| j.valid(ctx) && valid_heap(h, ctx.store) ==>
         links(#[trigger] target_effect(m, j, h, id), ctx, m.header.regions)
 }
 
@@ -338,11 +380,11 @@ pub proof fn typed_lowering(p: Source)
     let m = lower(p);
     let ctx = m.header.signatures;
     assert forall |i: int| 0 <= i < m.code.len() implies
-        (#[trigger] m.code[i]).operand.check(ctx[i].frame()) is Some by {
+        (#[trigger] m.code[i]).operand.check(ctx.code[i].frame()) is Some by {
         assert(typed_block(p, i));
-        crate::structure::check_specialization(p.code[i].operand, ctx[i].frame());
+        crate::structure::check_specialization(p.code[i].operand, ctx.code[i].frame());
     }
-    assert forall |j: Job, h: Heap, id: nat| j.valid(ctx) && valid_heap(h) implies
+    assert forall |j: Job, h: Heap, id: nat| j.valid(ctx) && valid_heap(h, ctx.store) implies
         links(#[trigger] target_effect(m, j, h, id), ctx, m.header.regions) by {
         block_lowering(p, j, h, id);
     }

@@ -103,6 +103,10 @@ The [selector](choice.rs) requests at most one validation per union member. This
 
 ### Verification boundary
 
+The [module model](model/README.md) has its own R1 proof root. Its
+[law map](model/LAWS.md) identifies the separate obligations behind each
+R2 and R3 guarantee.
+
 The [Verus harness](verify.rs) checks selected Rust functions. Each level applies only to the claim in its row. The proofs stop before WebAssembly execution.
 
 | Level | Scope |

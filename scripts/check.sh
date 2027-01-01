@@ -21,7 +21,10 @@ release_compiler() {
 }
 
 proofs() {
-  nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
+  local root
+  for root in proofs/verify.rs proofs/model/verify.rs; do
+    nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib "$root"
+  done
 }
 
 mutants() {

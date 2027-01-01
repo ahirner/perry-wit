@@ -59,7 +59,7 @@ pub proof fn origin(p: Source, xs: History, c: Cell, a: Step)
     ensures exists |i: int| #[trigger] wrote(p, xs, c, i)
     decreases xs.len()
 {
-    reveal(replay);
+    reveal(crate::simulation::execute);
     if xs.len() > 0 {
         let pre = xs.drop_last();
         let s = replay(p.header, guest(p), pre).unwrap();
