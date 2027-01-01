@@ -14,42 +14,6 @@ use pliron::{
 use pliron_control::op_schema;
 use std::{collections::HashSet, hash::Hash};
 
-impl VariantType {
-    /// The case layout shared by tagged variants and JavaScript value unions.
-    pub fn of(ctx: &Context, ty: TypeHandle) -> Result<std::cell::Ref<'_, Self>> {
-        let variants = ty
-            .deref(ctx)
-            .downcast_ref::<crate::ValueUnionType>()
-            .map_or(ty, |union| union.variants());
-        std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<Self>())
-            .map_err(|_| pliron::verify_error_noloc!(InvalidVariant))
-    }
-
-    pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
-        self.cases()
-            .iter()
-            .filter_map(|(name, ty)| ty.map(|t| (name.as_str(), t)))
-    }
-
-    pub fn payload_type(
-        &self,
-        ctx: &Context,
-        tags: Option<&HashSet<&str>>,
-    ) -> std::result::Result<TypeHandle, NoConsensus> {
-        let cases = self.cases().iter().map(|(name, ty)| (name.as_str(), *ty));
-        select_carrier(ctx, tags, cases)
-    }
-
-    /// A known tag can have an empty payload.
-    pub fn case(&self, tag: &str) -> Option<Option<TypeHandle>> {
-        let index = self
-            .cases()
-            .binary_search_by(|(name, _)| name.as_str().cmp(tag))
-            .ok()?;
-        self.cases().get(index).map(|(_, payload)| *payload)
-    }
-}
-
 pub fn variant_cases(ctx: &Context, ty: TypeHandle) -> Result<Vec<(String, Option<TypeHandle>)>> {
     Ok(VariantType::of(ctx, ty)?.cases().to_vec())
 }
@@ -97,7 +61,7 @@ op_schema! {
     check VariantType::of(ctx, value.get_type(ctx)).is_ok() => "has an invalid tag or payload type";
 }
 
-fn select_carrier<K: Eq + Hash>(
+pub(crate) fn select_carrier<K: Eq + Hash>(
     ctx: &Context,
     tags: Option<&HashSet<K>>,
     cases: impl Iterator<Item = (K, Option<TypeHandle>)>,
@@ -121,7 +85,11 @@ pub fn common_carrier(
     )
 }
 
-pub fn admits_payload(ctx: &Context, result: TypeHandle, payload: Option<TypeHandle>) -> bool {
+pub(crate) fn admits_payload(
+    ctx: &Context,
+    result: TypeHandle,
+    payload: Option<TypeHandle>,
+) -> bool {
     Carrier::of(ctx, result).admits_payload(payload.map(|ty| Carrier::of(ctx, ty)))
 }
 

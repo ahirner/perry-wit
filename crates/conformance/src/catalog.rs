@@ -736,18 +736,21 @@ const NAMESPACES: [(&str, &str); 4] = [
     ("wasi", "WASI 0.3 Host"),
 ];
 
-/// The position in [NAMESPACES] of the namespace contract `id` belongs to.
-pub(crate) fn namespace(id: &str) -> Option<usize> {
-    let prefix = id.split_once('.')?.0;
-    NAMESPACES.iter().position(|(name, _)| *name == prefix)
+/// The prefix in [NAMESPACES] of contract `id`.
+pub(crate) fn namespace(id: &str) -> Option<&'static str> {
+    let (prefix, _) = id.split_once('.')?;
+    NAMESPACES
+        .iter()
+        .find_map(|&(name, _)| (name == prefix).then_some(name))
 }
 
 /// The handbook's catalog page: a summary line and one table per namespace.
 pub(crate) fn render_markdown(all: &[CatalogEntry]) -> Result<String, String> {
-    let mut tables: [String; NAMESPACES.len()] = Default::default();
+    let mut tables = NAMESPACES.map(|(prefix, heading)| (prefix, heading, String::new()));
     for entry in all {
-        let table = namespace(entry.id)
-            .map(|index| &mut tables[index])
+        let (.., table) = tables
+            .iter_mut()
+            .find(|(prefix, ..)| namespace(entry.id) == Some(prefix))
             .ok_or_else(|| format!("unknown contract namespace in {}", entry.id))?;
         // Only a URL specification becomes a link; others (internal cost bounds) stay plain.
         if entry.specification.starts_with("https://") {
@@ -774,7 +777,7 @@ pub(crate) fn render_markdown(all: &[CatalogEntry]) -> Result<String, String> {
         "The registry holds **{}** capability contracts.\n",
         all.len(),
     );
-    for ((_, heading), rows) in NAMESPACES.iter().zip(&tables) {
+    for (_, heading, rows) in &tables {
         let _ = writeln!(out, "### {heading}\n");
         let _ = writeln!(
             out,

@@ -1,7 +1,7 @@
 //! Native record construction and projection.
 use super::*;
-use crate::engine::builtins::GeneratorKind;
 use crate::engine::solve::SiteResolution;
+use crate::engine::types::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, InstanceId, TemplateId};
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -304,6 +304,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(record) => record,
             None => self.shapes.mir_record(
                 ctx,
+                RecordKind::Object,
                 values
                     .iter()
                     .map(|(name, v)| (name.to_string(), v.get_type(ctx)))

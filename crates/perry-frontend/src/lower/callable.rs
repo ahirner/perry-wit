@@ -3,8 +3,9 @@ use super::*;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
-use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
-use crate::engine::solve::{ArmLink, CallTarget, Runtime};
+use crate::engine::builtins::GeneratorRequest;
+use crate::engine::solve::{ArmLink, Runtime};
+use crate::engine::types::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
 
 #[derive(Clone, Copy)]
@@ -30,19 +31,6 @@ impl IteratorCall {
             }
             _ => None,
         }
-    }
-}
-
-impl CallTarget {
-    pub(super) fn take_operand(self, args: &mut &[Value]) -> Result<Option<Value>> {
-        if !self.needs_value() {
-            return Ok(None);
-        }
-        let (&value, rest) = args
-            .split_first()
-            .ok_or_else(|| internal!("missing callback argument"))?;
-        *args = rest;
-        Ok(Some(value))
     }
 }
 
@@ -125,8 +113,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             same,
             |b, ctx| match call {
                 IteratorCall::Open => {
-                    let target = spec.instances.boxed_arm(id)?.1.target;
-                    b.call_instance(ctx, target, &[receiver])?
+                    let (_, arm) = spec.instances.boxed_arm(id)?;
+                    b.call_instance(ctx, arm.target, &[receiver])?
                         .ok_or_else(|| internal!("missing iterator receiver"))
                 }
                 IteratorCall::Next => {
@@ -166,7 +154,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
         let kind = if builtin.home == Home::Global {
-            let call = match spec.instances.boxed_arm(id)?.1.link {
+            let (_, arm) = spec.instances.boxed_arm(id)?;
+            let call = match arm.link {
                 ArmLink::Call(body) => spec.instances.boxed.get_index_of(&body),
                 _ => None,
             };
@@ -890,15 +879,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let tag = func_tag(identity);
         let payload = payload.unwrap_or_else(|| self.boolean(ctx, true));
-        let record = self
-            .shapes
-            .records
-            .structural(
-                ctx,
-                RecordKind::Callable,
-                vec![(tag, payload.get_type(ctx))],
-            )
-            .to_diag(ctx)?;
+        let fields = vec![(tag, payload.get_type(ctx))];
+        let record = (self.shapes).mir_record(ctx, RecordKind::Callable, fields)?;
         let value = self.emit_value(AllocOp::new(ctx, record, vec![payload]), ctx);
         match expected.filter(|&ty| {
             perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))

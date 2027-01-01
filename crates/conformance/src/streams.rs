@@ -7,18 +7,26 @@ use anyhow::{Result, ensure};
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// How a case reads its byte stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Reader {
+    #[default]
+    Default,
+    Byob,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamCase {
     pub(crate) bytes: Vec<u8>,
     pub(crate) cancel: bool,
     #[serde(default)]
-    pub(crate) byob: bool,
+    pub(crate) reader: Reader,
 }
 impl StreamCase {
     pub(crate) fn source(&self) -> String {
         let cancel = self.cancel;
-        let (mode, setup, read_loop, unlock_err, eof_err) = if self.byob {
-            (
+        let (mode, setup, read_loop, unlock_err, eof_err) = match self.reader {
+            Reader::Byob => (
                 r#"{mode:"byob"}"#,
                 "let buffer=new Uint8Array(8196);buffer[0]=19;buffer[8195]=23;",
                 format!(
@@ -39,9 +47,8 @@ impl StreamCase {
                 ),
                 7,
                 8,
-            )
-        } else {
-            (
+            ),
+            Reader::Default => (
                 "",
                 "",
                 format!(
@@ -57,7 +64,7 @@ impl StreamCase {
                 ),
                 4,
                 5,
-            )
+            ),
         };
         format!(
             r#"
@@ -124,12 +131,12 @@ fn check(case: &Case, evidence: &Evidence) -> Result<()> {
     );
     Ok(())
 }
-fn stream_contract(id: &'static str, byob: bool) -> Contract {
+fn stream_contract(id: &'static str, reader: Reader) -> Contract {
     let case = |length, cancel| {
         Case::Stream(StreamCase {
             bytes: (0..length).map(|i| (i * 37 + i / 251) as u8).collect(),
             cancel,
-            byob,
+            reader,
         })
     };
     Contract::checked(
@@ -146,7 +153,7 @@ fn stream_contract(id: &'static str, byob: bool) -> Contract {
                 Case::Stream(StreamCase {
                     bytes,
                     cancel,
-                    byob,
+                    reader,
                 })
             })
             .boxed(),
@@ -155,9 +162,9 @@ fn stream_contract(id: &'static str, byob: bool) -> Contract {
 }
 
 pub(crate) fn contract() -> Contract {
-    stream_contract("wasi.streams.incoming_bytes", false)
+    stream_contract("wasi.streams.incoming_bytes", Reader::Default)
 }
 
 pub(crate) fn byob_contract() -> Contract {
-    stream_contract("web.streams.byob_reader", true)
+    stream_contract("web.streams.byob_reader", Reader::Byob)
 }

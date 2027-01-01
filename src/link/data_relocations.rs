@@ -27,7 +27,7 @@ pub(super) fn fold<'a>(
         .map(|&(offset, bytes)| (u64::from(offset), u64::from(offset) + bytes.len() as u64))
         .collect();
     ranges.sort_unstable();
-    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+    if !ranges.is_sorted_by(|(_, end), (start, _)| end <= start) {
         return None;
     }
     let mut functions = BTreeSet::new();
@@ -67,12 +67,12 @@ pub(super) fn fold<'a>(
                         .pop()?
                         .checked_add(u32::try_from(memarg.offset).ok()?)?;
                     let relative = address.checked_sub(memory_base)?;
-                    let (offset, bytes) = segments.iter_mut().find(|(offset, bytes)| {
-                        relative >= *offset
-                            && u64::from(relative) + 4 <= u64::from(*offset) + bytes.len() as u64
+                    let word = segments.iter_mut().find_map(|(offset, bytes)| {
+                        let at = relative.checked_sub(*offset)? as usize;
+                        bytes.get(at..)?.first_chunk::<4>()?;
+                        bytes.to_mut().get_mut(at..)?.first_chunk_mut()
                     })?;
-                    let at = (relative - *offset) as usize;
-                    bytes.to_mut()[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                    *word = value.to_le_bytes();
                 }
                 Operator::MemoryFill { mem: 0 } => {
                     let size = stack.pop()?;
@@ -89,7 +89,9 @@ pub(super) fn fold<'a>(
                         let from = relative.max(*offset);
                         let to = end.min(offset.checked_add(bytes.len().try_into().ok()?)?);
                         if from < to {
-                            bytes.to_mut()[(from - *offset) as usize..(to - *offset) as usize]
+                            bytes
+                                .to_mut()
+                                .get_mut((from - *offset) as usize..(to - *offset) as usize)?
                                 .fill(0);
                         }
                     }

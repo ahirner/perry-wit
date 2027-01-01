@@ -1,6 +1,6 @@
 //! Scalar semantics for pliron's sparse conditional constant propagation.
 use crate::{
-    attrs::BinaryKind,
+    attrs::{BinaryKind, CompareKind},
     control::{BrOp, CondBrOp},
     scalar::{BinaryOp, CompareOp, NumericCastOp},
 };
@@ -18,7 +18,7 @@ use pliron::{
     irbuild::{IRStatus, rewriter::Rewriter},
     op::Op,
     opts::constants::{BranchOpFoldInterface, ConstFoldInterface},
-    r#type::Typed,
+    r#type::{TypeHandle, Typed},
     utils::apint::{APInt, bw},
 };
 use std::cmp::Ordering::{Equal, Greater, Less};
@@ -38,11 +38,12 @@ pub fn is_constant(ctx: &Context, value: &pliron::value::Value) -> bool {
 }
 
 macro_rules! scalar_folds {
-    ($($op:ty),+) => { $(
+    (|$op:ident, $ctx:ident, $operands:ident| $($ty:ty => $fold:expr;)+) => { $(
         #[op_interface_impl]
-        impl ConstFoldInterface for $op {
-            fn check_fold(&self, ctx: &Context, operands: &[Option<AttrObj>]) -> Vec<Option<AttrObj>> {
-                vec![self.folded_constant(ctx, operands)]
+        impl ConstFoldInterface for $ty {
+            fn check_fold(&self, $ctx: &Context, $operands: &[Option<AttrObj>]) -> Vec<Option<AttrObj>> {
+                let $op = self;
+                vec![$fold]
             }
 
             fn fold_in_place(
@@ -57,133 +58,135 @@ macro_rules! scalar_folds {
     )+ };
 }
 
-scalar_folds!(BinaryOp, NumericCastOp, CompareOp);
+scalar_folds! { |op, ctx, operands|
+    BinaryOp => fold_binary(op.kind(ctx), operands);
+    NumericCastOp => fold_cast(ctx, op.result_type(ctx), operands);
+    CompareOp => fold_comparison(ctx, op.kind(ctx), op.get_operation().deref(ctx).get_operand(0).get_type(ctx), operands);
+}
 
-impl BinaryOp {
-    fn folded_constant(&self, ctx: &Context, operands: &[Option<AttrObj>]) -> Option<AttrObj> {
-        let (lhs, rhs) = (operands[0].as_ref()?, operands[1].as_ref()?);
-        if let (Some(lhs), Some(rhs)) = (
-            lhs.downcast_ref::<FPDoubleAttr>(),
-            rhs.downcast_ref::<FPDoubleAttr>(),
-        ) {
-            let (lhs, rhs) = (f64::from(lhs.clone()), f64::from(rhs.clone()));
-            let result = match self.kind(ctx) {
-                BinaryKind::Add => lhs + rhs,
-                BinaryKind::Sub => lhs - rhs,
-                BinaryKind::Mul => lhs * rhs,
-                BinaryKind::Div => lhs / rhs,
-                BinaryKind::Rem => lhs % rhs,
-                _ => return None,
-            };
-            return Some(Box::new(FPDoubleAttr::from(result)));
-        }
-        let (lhs, rhs) = (
-            lhs.downcast_ref::<IntegerAttr>()?,
-            rhs.downcast_ref::<IntegerAttr>()?,
-        );
-        let result = match self.kind(ctx) {
-            BinaryKind::Add => lhs.value().add(&rhs.value()),
-            BinaryKind::Sub => lhs.value().sub(&rhs.value()),
-            BinaryKind::Mul => lhs.value().mul(&rhs.value()),
+fn fold_binary(kind: BinaryKind, operands: &[Option<AttrObj>]) -> Option<AttrObj> {
+    let [Some(lhs), Some(rhs)] = operands else {
+        return None;
+    };
+    if let (Some(lhs), Some(rhs)) = (
+        lhs.downcast_ref::<FPDoubleAttr>(),
+        rhs.downcast_ref::<FPDoubleAttr>(),
+    ) {
+        let (lhs, rhs) = (f64::from(lhs.clone()), f64::from(rhs.clone()));
+        let result = match kind {
+            BinaryKind::Add => lhs + rhs,
+            BinaryKind::Sub => lhs - rhs,
+            BinaryKind::Mul => lhs * rhs,
+            BinaryKind::Div => lhs / rhs,
+            BinaryKind::Rem => lhs % rhs,
             _ => return None,
         };
-        Some(Box::new(IntegerAttr::new(lhs.get_type(), result)))
+        return Some(Box::new(FPDoubleAttr::from(result)));
     }
+    let (lhs, rhs) = (
+        lhs.downcast_ref::<IntegerAttr>()?,
+        rhs.downcast_ref::<IntegerAttr>()?,
+    );
+    let result = match kind {
+        BinaryKind::Add => lhs.value().add(&rhs.value()),
+        BinaryKind::Sub => lhs.value().sub(&rhs.value()),
+        BinaryKind::Mul => lhs.value().mul(&rhs.value()),
+        _ => return None,
+    };
+    Some(Box::new(IntegerAttr::new(lhs.get_type(), result)))
 }
 
-impl NumericCastOp {
-    fn folded_constant(&self, ctx: &Context, operands: &[Option<AttrObj>]) -> Option<AttrObj> {
-        let input = operands[0].as_ref()?;
-        let target = self.get_result(ctx).get_type(ctx);
-        if target.deref(ctx).is::<crate::types::BigIntType>() {
-            return None;
-        }
-        let integer = input.downcast_ref::<IntegerAttr>().map(|integer| {
-            let value = integer.value();
-            if integer.get_type().deref(ctx).signedness() == Signedness::Unsigned {
-                (value.to_u64(), value.to_u64() as f64)
-            } else {
-                (value.to_i64() as u64, value.to_i64() as f64)
-            }
-        });
-        let double = || Some(f64::from(input.downcast_ref::<FPDoubleAttr>()?.clone()));
-        let Some(target) = crate::typed::<IntegerType>(ctx, target) else {
-            let number = integer.map(|(_, number)| number).or_else(double)?;
-            return Some(Box::new(FPDoubleAttr::from(number)));
-        };
-        let domain = target.deref(ctx);
-        let bits = match integer {
-            Some((bits, _)) => bits,
-            None => match double()? {
-                number if domain.width() <= 32 => perry_abi::number::to_int32(number) as u64,
-                number if domain.is_unsigned() => number as u64,
-                number => number as i64 as u64,
-            },
-        };
-        Some(Box::new(IntegerAttr::new(
-            target,
-            APInt::from_u64(bits, bw(domain.width() as usize)),
-        )))
+fn fold_cast(ctx: &Context, target: TypeHandle, operands: &[Option<AttrObj>]) -> Option<AttrObj> {
+    let input = operands.first()?.as_ref()?;
+    if target.deref(ctx).is::<crate::types::BigIntType>() {
+        return None;
     }
-}
-
-impl CompareOp {
-    fn folded_constant(&self, ctx: &Context, operands: &[Option<AttrObj>]) -> Option<AttrObj> {
-        let kind = self.kind(ctx);
-        let ty = self.get_operation().deref(ctx).get_operand(0).get_type(ctx);
-        let result = if let Some(ty) = crate::typed::<IntegerType>(ctx, ty) {
-            let ty = ty.deref(ctx);
-            use perry_abi::layout::numeric::Interval;
-            let bits = ty.width();
-            let unsigned = ty.is_unsigned() || bits == 1;
-            let integer = |attr: &Option<AttrObj>| {
-                Some(attr.as_ref()?.downcast_ref::<IntegerAttr>()?.value())
-            };
-            if bits > 64 {
-                let (a, b) = (integer(&operands[0])?, integer(&operands[1])?);
-                let less = if unsigned { APInt::ult } else { APInt::slt };
-                kind.accepts(Some(if a == b {
-                    Equal
-                } else if less(&a, &b) {
-                    Less
-                } else {
-                    Greater
-                }))
-            } else {
-                let bounds = |operand: &Option<AttrObj>| {
-                    if operand.is_some() {
-                        let value = integer(operand)?;
-                        Some(Interval::point(if unsigned {
-                            value.to_u64() as i128
-                        } else {
-                            value.to_i128()
-                        }))
-                    } else if unsigned {
-                        Some(Interval {
-                            lower: 0,
-                            upper: (1i128 << bits) - 1,
-                        })
-                    } else {
-                        let sign = 1i128 << (bits - 1);
-                        Some(Interval {
-                            lower: -sign,
-                            upper: sign - 1,
-                        })
-                    }
-                };
-                let [less, equal, greater] = [Less, Equal, Greater].map(|o| kind.accepts(Some(o)));
-                bounds(&operands[0])?.compare(bounds(&operands[1])?, less, equal, greater)?
-            }
+    let integer = input.downcast_ref::<IntegerAttr>().map(|integer| {
+        let value = integer.value();
+        if integer.get_type().deref(ctx).signedness() == Signedness::Unsigned {
+            (value.to_u64(), value.to_u64() as f64)
         } else {
-            let number = |attr: &Option<AttrObj>| {
-                Some(f64::from(
-                    attr.as_ref()?.downcast_ref::<FPDoubleAttr>()?.clone(),
-                ))
+            (value.to_i64() as u64, value.to_i64() as f64)
+        }
+    });
+    let double = || Some(f64::from(input.downcast_ref::<FPDoubleAttr>()?.clone()));
+    let Some(target) = crate::typed::<IntegerType>(ctx, target) else {
+        let number = integer.map(|(_, number)| number).or_else(double)?;
+        return Some(Box::new(FPDoubleAttr::from(number)));
+    };
+    let domain = target.deref(ctx);
+    let bits = match integer {
+        Some((bits, _)) => bits,
+        None => match double()? {
+            number if domain.width() <= 32 => perry_abi::number::to_int32(number) as u64,
+            number if domain.is_unsigned() => number as u64,
+            number => number as i64 as u64,
+        },
+    };
+    Some(Box::new(IntegerAttr::new(
+        target,
+        APInt::from_u64(bits, bw(domain.width() as usize)),
+    )))
+}
+
+fn fold_comparison(
+    ctx: &Context,
+    kind: CompareKind,
+    ty: TypeHandle,
+    operands: &[Option<AttrObj>],
+) -> Option<AttrObj> {
+    let [lhs, rhs] = operands else { return None };
+    let result = if let Some(ty) = crate::typed::<IntegerType>(ctx, ty) {
+        let ty = ty.deref(ctx);
+        use perry_abi::layout::numeric::Interval;
+        let bits = ty.width();
+        let unsigned = ty.is_unsigned() || bits == 1;
+        let integer =
+            |attr: &Option<AttrObj>| Some(attr.as_ref()?.downcast_ref::<IntegerAttr>()?.value());
+        if bits > 64 {
+            let (a, b) = (integer(lhs)?, integer(rhs)?);
+            let less = if unsigned { APInt::ult } else { APInt::slt };
+            kind.accepts(Some(if a == b {
+                Equal
+            } else if less(&a, &b) {
+                Less
+            } else {
+                Greater
+            }))
+        } else {
+            let bounds = |operand: &Option<AttrObj>| {
+                if operand.is_some() {
+                    let value = integer(operand)?;
+                    Some(Interval::point(if unsigned {
+                        value.to_u64() as i128
+                    } else {
+                        value.to_i128()
+                    }))
+                } else if unsigned {
+                    Some(Interval {
+                        lower: 0,
+                        upper: (1i128 << bits) - 1,
+                    })
+                } else {
+                    let sign = 1i128 << (bits - 1);
+                    Some(Interval {
+                        lower: -sign,
+                        upper: sign - 1,
+                    })
+                }
             };
-            kind.accepts(number(&operands[0])?.partial_cmp(&number(&operands[1])?))
+            let [less, equal, greater] = [Less, Equal, Greater].map(|o| kind.accepts(Some(o)));
+            bounds(lhs)?.compare(bounds(rhs)?, less, equal, greater)?
+        }
+    } else {
+        let number = |attr: &Option<AttrObj>| {
+            Some(f64::from(
+                attr.as_ref()?.downcast_ref::<FPDoubleAttr>()?.clone(),
+            ))
         };
-        Some(Box::new(integer_attr(ctx, 1, u64::from(result))))
-    }
+        kind.accepts(number(lhs)?.partial_cmp(&number(rhs)?))
+    };
+    Some(Box::new(integer_attr(ctx, 1, u64::from(result))))
 }
 
 /// Build a signless integer constant attribute of `bits` width.
@@ -215,7 +218,7 @@ impl BranchOpFoldInterface for BrOp {
 }
 
 fn constant_successor(operands: &[Option<AttrObj>]) -> Option<usize> {
-    let condition = operands[0].as_ref()?.downcast_ref::<IntegerAttr>()?;
+    let condition = operands.first()?.as_ref()?.downcast_ref::<IntegerAttr>()?;
     Some(usize::from(condition.value().is_zero()))
 }
 

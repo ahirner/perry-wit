@@ -145,12 +145,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let identity = match handle {
                 FunctionValue::Typed(identity) => identity,
                 FunctionValue::Boxed(arm) => {
-                    self.shapes
-                        .specialization
-                        .instances
-                        .boxed_arm(arm)?
-                        .1
-                        .identity
+                    let (_, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
+                    dispatch.identity
                 }
             };
             let record = self.shapes.environment(identity)?.record;
@@ -164,7 +160,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let handler = self.catch_handler(ctx);
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
-            executor.invoke(b, ctx, value, None, Values(&inputs))
+            b.invoke(ctx, executor, value, None, Values(&inputs))
         })?;
         let done = self.new_block(ctx, "executor_done");
         self.jump(ctx, done);
@@ -215,8 +211,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let func = FuncOp::new(ctx, name.clone(), fn_ty);
             set_async(ctx, &func);
             {
-                let mut b =
-                    FunctionBuilder::new(ctx, &func, None, true, self.signatures, self.shapes);
+                let mut b = FunctionBuilder::new(ctx, &func, None, self.signatures, self.shapes);
                 let arg = func.get_entry_block(ctx).deref(ctx).get_argument(0);
                 if action == Adoption::Resolve {
                     b.defer_observation(ctx)?;

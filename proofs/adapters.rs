@@ -10,16 +10,30 @@ macro_rules! ids {
             open spec fn at(self) -> usize { self.0 as usize }
             fn index(self) -> usize { self.0 as usize }
         }
+        impl sealed::MintIdx for $name {
+            #[verifier::external_body]
+            fn from_usize(n: usize) -> Self { $name(n as u32) }
+        }
     )* } };
 }
 ids!(ClassId InstanceId LocId TemplateId Ty ExprIdx NameId TypeName TypeListId PropertiesId CasesId ClassInstId FuncIdentity ObjectId BuiltinHome IteratorView);
 pub type LocalId = u32;
+
+macro_rules! trusted {
+    (impl<$($generic:ident $(: $bound:ident)?),*> $ty:ty; $(($($contract:tt)*))*) => {
+        verus! { impl<$($generic $(: $bound)?),*> $ty { $(#[verifier::external_body] $($contract)* { unimplemented!() })* } }
+    };
+}
 
 verus! {
 global size_of usize == 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, StructuralEq)]
 pub enum Collection { Native(BuiltinHome), Iterator(IteratorView), Iterable, Unknown(TypeName) }
+
+#[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+pub enum CaptureOwner { None, Instance(InstanceId), Template(TemplateId, Option<Ty>) }
+pub struct Instance { pub template: TemplateId, pub capture_owner: CaptureOwner }
 
 #[allow(non_upper_case_globals)]
 impl BuiltinHome { pub const Uint8ArrayPrototype: Self = Self(0); }
@@ -28,31 +42,6 @@ pub trait Idx: Copy {
     spec fn at(self) -> usize;
     #[verifier::when_used_as_spec(at)]
     fn index(self) -> (i: usize) returns self.at();
-}
-
-#[verifier::reject_recursive_types(I)]
-pub struct IdxVec<I, T> { pub data: Vec<T>, pub key: PhantomData<I> }
-impl<I, T> View for IdxVec<I, T> {
-    type V = Seq<T>;
-    open spec fn view(&self) -> Seq<T> { self.data@ }
-}
-impl<I, T> Default for IdxVec<I, T> {
-    fn default() -> Self { IdxVec { data: Vec::new(), key: PhantomData } }
-}
-impl<I, T> IdxVec<I, T> {
-    pub fn push(&mut self, x: T) ensures final(self)@ == old(self)@.push(x) { self.data.push(x); }
-}
-impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
-    open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }
-}
-impl<I: Idx, T> std::ops::Index<I> for IdxVec<I, T> {
-    type Output = T;
-    fn index(&self, i: I) -> (out: &T) ensures *out == self@[i.at() as int] { &self.data[i.index()] }
-}
-impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
-    fn index_mut(&mut self, i: I) -> (out: &mut T)
-        ensures *out == old(self)@[i.at() as int], final(self)@ == old(self)@.update(i.at() as int, *final(out)),
-    { &mut self.data[i.index()] }
 }
 
 pub struct FxBuildHasher;
@@ -67,15 +56,13 @@ impl<T, S> Default for HSet<T, S> {
     #[verifier::external_body]
     fn default() -> (s: Self) ensures s@ == Set::<T>::empty() { unimplemented!() }
 }
-impl<T, S> HSet<T, S> {
-    #[verifier::external_body]
-    pub fn contains(&self, x: T) -> bool returns self@.contains(x) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn insert(&mut self, x: T) -> (fresh: bool) ensures fresh == !old(self)@.contains(x), final(self)@ == old(self)@.insert(x) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn remove(&mut self, x: &T) -> (found: bool) ensures found == old(self)@.contains(*x), final(self)@ == old(self)@.remove(*x) { unimplemented!() }
 }
-
+trusted! { impl<T, S> HSet<T, S>;
+    (pub fn contains(&self, x: T) -> bool returns self@.contains(x))
+    (pub fn insert(&mut self, x: T) -> (fresh: bool) ensures fresh == !old(self)@.contains(x), final(self)@ == old(self)@.insert(x))
+    (pub fn remove(&mut self, x: &T) -> bool ensures final(self)@ == old(self)@.remove(*x))
+}
+verus! {
 pub uninterp spec fn before<T>(a: T, b: T) -> bool;
 pub open spec fn ordered<T>(s: Seq<T>) -> bool { forall |i: int, j: int| 0 <= i < j < s.len() ==> #[trigger] s[i] == #[trigger] s[j] || before(s[i], s[j]) }
 pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: Result<usize, usize>)
@@ -94,6 +81,8 @@ pub uninterp spec fn props(list: PropertiesId) -> Seq<ObjectProp>;
 pub uninterp spec fn root(object: ObjectId) -> nat;
 /// The kind with the types that its slots have once all merges are done.
 pub uninterp spec fn settled<K>(kind: K) -> K;
+/// Some object left this type for a dynamic slot during the compilation.
+pub uninterp spec fn outgrown(ty: Ty) -> bool;
 pub trait Kind: Sized {
     type Layout;
     spec fn held(layout: Option<Self::Layout>) -> Self;
@@ -113,68 +102,54 @@ pub broadcast proof fn unique<K: Kind>(a: Ty, b: Ty) requires #[trigger] form::<
 /// Merged objects have one type, and each type with a slot for one of them follows.
 #[verifier::external_body]
 pub broadcast proof fn follows<K: Kind>(t: &Table<K>, ty: Ty)
-    ensures #![trigger t.now(ty)] K::leads(ty, t.now(ty)), t.now(t.now(ty)) == t.now(ty), t.look(ty).sound(),
+    ensures #![trigger t.now(ty)] K::leads(ty, t.now(ty)), t.look(ty).sound(),
 {}
-pub struct Objects { pub outgrown: Vec<Ty> }
+pub struct Objects { pub outgrown: Outgrown }
+pub struct Outgrown;
 pub struct Table<K> { pub scratch: Vec<Ty>, pub objects: Objects, pub kinds: PhantomData<K> }
-impl<K> View for Table<K> { type V = Seq<Ty>; open spec fn view(&self) -> Seq<Ty> { self.objects.outgrown@ } }
 impl<K: Kind> Table<K> {
     pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;
     pub uninterp spec fn now(&self, ty: Ty) -> Ty;
     pub uninterp spec fn row(&self, object: ObjectId) -> Option<K::Layout>;
     pub open spec fn look(&self, ty: Ty) -> K { match form::<K>(self.now(ty)).object() { Some(o) => K::held(self.row(o)), None => form(self.now(ty)) } }
     pub open spec fn names(&self, ty: Ty) -> bool { form::<K>(self.now(ty)).object().is_some() }
-    pub open spec fn extends(&self, before: &Self) -> bool { before@.is_prefix_of(self@) }
-    #[verifier::external_body]
-    pub fn bytes(&self, name: NameId) -> (s: &[u8]) ensures s@ == self.spelling(name) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn canonical(&self, ty: Ty) -> Ty returns self.now(ty) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn form(&self, ty: Ty) -> K returns form::<K>(self.now(ty)) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn choices(&self, ty: Ty) -> (out: (&Ty, K)) ensures *out.0 == self.now(ty), out.1 == form::<K>(self.now(ty)) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn kind(&self, ty: Ty) -> K returns self.look(ty) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn callee(&self, ty: Ty) -> Option<K> { unimplemented!() }
-    #[verifier::external_body]
-    pub fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> (out: Option<Ty>)
-        requires count <= members@.len(),
-        ensures out matches Some(p) ==> self.names(ty) && self.names(p) && members@.take(count as int).contains(p),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn link(&mut self, left: Ty, right: Ty)
-        requires old(self).names(left), old(self).names(right),
-        ensures K::same(left, right), final(self).extends(old(self)),
-    { unimplemented!() }
-    #[verifier::external_body]
-    pub fn settle(&mut self) ensures final(self).extends(old(self)) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn enter_write(&self, writing: bool) -> bool { unimplemented!() }
-    #[verifier::external_body]
-    pub fn ty_slice(&self, list: TypeListId) -> (out: &[Ty]) ensures out@ == items(list) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn object_slice(&self, list: PropertiesId) -> (out: &[ObjectProp]) ensures out@ == props(list) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn type_list(&mut self, members: &[Ty]) -> (out: TypeListId) ensures items(out) == members@, final(self)@ == old(self)@ { unimplemented!() }
-    #[verifier::external_body]
-    pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@, final(self)@ == old(self)@ { unimplemented!() }
-    #[verifier::external_body]
-    pub fn intern_kind(&mut self, kind: K) -> (out: Ty)
-        requires kind.sound(),
-        ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty), final(self)@ == old(self)@,
-    { unimplemented!() }
 }
+}
+trusted! { impl<> Outgrown;
+    (pub fn push(&mut self, ty: Ty) ensures outgrown(ty))
+}
+trusted! { impl<K: Kind> Table<K>;
+    (pub fn bytes(&self, name: NameId) -> (s: &[u8]) ensures s@ == self.spelling(name))
+    (pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)))
+    (pub fn canonical(&self, ty: Ty) -> Ty returns self.now(ty))
+    (pub fn form(&self, ty: Ty) -> K returns form::<K>(self.now(ty)))
+    (pub fn choices(&self, ty: Ty) -> (out: (&Ty, K)) ensures *out.0 == self.now(ty), out.1 == form::<K>(self.now(ty)))
+    (pub fn kind(&self, ty: Ty) -> K returns self.look(ty))
+    (pub fn callee(&self, ty: Ty) -> Option<K>)
+    (pub fn peer(&self, members: &[Ty], count: usize, ty: Ty) -> (out: Option<Ty>)
+        requires count <= members@.len(),
+        ensures out matches Some(p) ==> self.names(ty) && self.names(p) && members@.take(count as int).contains(p))
+    (pub fn link(&mut self, left: Ty, right: Ty)
+        requires old(self).names(left), old(self).names(right),
+        ensures K::same(left, right))
+    (pub fn settle(&mut self))
+    (pub fn enter_write(&self, writing: bool) -> bool)
+    (pub fn ty_slice(&self, list: TypeListId) -> (out: &[Ty]) ensures out@ == items(list))
+    (pub fn object_slice(&self, list: PropertiesId) -> (out: &[ObjectProp]) ensures out@ == props(list))
+    (pub fn type_list(&mut self, members: &[Ty]) -> (out: TypeListId) ensures items(out) == members@)
+    (pub fn intern_properties(&mut self, fields: &[ObjectProp]) -> (out: PropertiesId) ensures props(out) == fields@)
+    (pub fn intern_kind(&mut self, kind: K) -> (out: Ty)
+        requires kind.sound(),
+        ensures exists |ty: Ty| #[trigger] form::<K>(ty) == kind && out == final(self).now(ty))
+}
+verus! {
 pub uninterp spec fn numeral(key: Seq<u8>) -> bool;
 #[verifier::external_body]
 pub broadcast proof fn interned<K: Kind>(t: &Table<K>, a: NameId, b: NameId)
     ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
 {}
 }
-pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
-pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
+verus! { pub mod sealed { pub trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } } }
 pub mod utils { pub mod table { pub use super::super::HSet; } }
 verus! {
 #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
@@ -188,37 +163,6 @@ pub struct TypedHandle<T>(pub T);
 }
 pub type TypePair = (TypeHandle, TypeHandle);
 pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }
-pub mod heap_reads {
-    use vstd::prelude::*;
-    pub(crate) use self as read;
-    verus! {
-    pub type Json = usize;
-    pub type Name = u32;
-    #[derive(Clone, Copy)]
-    pub struct Entry { pub slot: Json, pub attributes: u32 }
-    pub enum Access { Read(Name) }
-    pub uninterp spec fn live(v: Json) -> bool;
-    pub uninterp spec fn rank(v: Json) -> nat;
-    pub uninterp spec fn own(v: Json, n: Name) -> Option<Entry>;
-    pub uninterp spec fn parent(v: Json) -> Json;
-    pub uninterp spec fn view_element(v: Json, n: Name) -> bool;
-    pub uninterp spec fn readable(v: Json, n: Name) -> bool;
-    pub uninterp spec fn kind(v: Json) -> u32;
-    pub uninterp spec fn absent(kind: u32) -> bool;
-    #[verifier::external_body]
-    pub fn tag(v: Json) -> (t: u32) ensures t == kind(v), absent(t) == !live(v) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn nullish(t: u32) -> (name: Option<&'static str>) ensures name.is_some() == absent(t) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn checked(v: Json, access: Access) -> bool returns readable(v, access->Read_0) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn local(v: Json, n: Name) -> Option<Entry> returns own(v, n) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn names_view_element(v: Json, n: Name) -> bool returns view_element(v, n) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn prototype(v: Json) -> (p: Json) requires live(v) ensures p == parent(v), rank(p) < rank(v) { unimplemented!() }
-    }
-}
 verus! {
 pub uninterp spec fn float(bits: u64) -> f64;
 pub assume_specification[ f64::from_bits ](bits: u64) -> f64 returns float(bits);
@@ -227,7 +171,7 @@ pub uninterp spec fn whole(number: f64) -> Option<i128>;
 #[verifier::external_body]
 pub fn integer_literal(number: f64) -> Option<i128> returns whole(number) { unimplemented!() }
 pub assume_specification<T>[ std::slice::from_ref::<T> ](x: &T) -> (s: &[T]) ensures s@ == seq![*x];
-pub assume_specification<T: Default>[ std::mem::take::<T> ](x: &mut T) -> (out: T) ensures out == *old(x);
+pub assume_specification<T: Default>[ std::mem::take::<T> ](x: &mut T) -> T;
 #[verifier::reject_recursive_types(F)]
 pub struct Facts<L, F> { pub values: L, pub marked: Ghost<Set<F>> }
 impl<L, F> Facts<L, F> {

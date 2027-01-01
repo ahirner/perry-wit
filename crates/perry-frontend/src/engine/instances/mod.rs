@@ -114,7 +114,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             match view.kind {
                 TemplateKind::Settler { site, .. } => {
                     let body = self.solved.inst_sites[inst_id]
-                        .get(site)
+                        .get(&site)
                         .and_then(SiteEntry::settler)
                         .ok_or_else(|| Diagnostic::internal("missing settlement plan"))?;
                     self.promise_handle_function(inst, body)?;

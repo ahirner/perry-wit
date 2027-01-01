@@ -1,7 +1,7 @@
 use super::{Fact, Facts, LocId, Ty, TypeTable};
 
 impl Facts {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).has(loc), ensures final(self).grows(old(self), final(types).objects.outgrown@, loc, value), final(self).tells(old(self), final(types), loc)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).has(loc), ensures final(self).grows(old(self), loc, value), final(self).tells(old(self), final(types), loc)))]
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) -> bool {
         let changed = self.join(types, loc, value);
         if changed {
@@ -10,7 +10,7 @@ impl Facts {
         changed
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).has(loc), ensures final(self).grows(old(self), final(types).objects.outgrown@, loc, value), changed == (final(self).held(loc) != final(types).now(old(self).held(loc)))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(changed => requires old(self).has(loc), ensures final(self).grows(old(self), loc, value), changed == (final(self).held(loc) != final(types).now(old(self).held(loc)))))]
     pub(super) fn join(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) -> bool {
         let current = self.values[loc];
         let next = types.grow(current, value);

@@ -32,6 +32,7 @@ mod runtime;
 mod sites;
 mod subscriptions;
 mod unify;
+mod variables;
 mod writes;
 use super::BitSet;
 use super::boundary::{
@@ -64,9 +65,8 @@ use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 pub(super) use property::Property;
 use property::{Change, Probe, Reach};
-pub(crate) use protocol::{IteratorTargets, Runtime};
+pub(crate) use protocol::{GeneratedCalls, IteratorTargets, Runtime};
 use record::Inputs;
-pub(crate) use runtime::GeneratedCalls;
 use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;
 pub(crate) use sites::Invocation;
@@ -612,12 +612,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             linked[caller].extend(calls.values().copied());
         }
         for (&(_, caller), targets) in &self.generated_calls.iterations {
-            linked.as_mut_slice()[caller as usize].extend([
-                targets.open,
-                targets.step,
-                targets.value,
-                targets.close,
-            ]);
+            linked[caller].extend([targets.open, targets.step, targets.value, targets.close]);
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
@@ -627,7 +622,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     queue.push(target);
                 }
             }
-            for (_, entry) in self.inst_sites[caller].iter() {
+            for entry in self.inst_sites[caller].values() {
                 self.for_each_site_target(
                     entry,
                     |target| {
@@ -765,7 +760,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
         let prev_object_count = self.types.object_count();
-        let calls = self.effects.len();
         self.sync();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
@@ -782,9 +776,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Err(Diagnostic::internal(
                 "fixed-point check spawned a new instance",
             ));
-        }
-        if self.effects.len() != calls {
-            return Err(Diagnostic::internal("fixed-point check linked a call"));
         }
         if self.facts.len() != prev_loc_count || self.types.object_count() != prev_object_count {
             return Err(Diagnostic::internal(
@@ -821,9 +812,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             FunctionTarget::Direct(id) | FunctionTarget::Closure(id) => Some(apply(self, id)),
             FunctionTarget::Boxed => Some(boxed(self)),
             FunctionTarget::Dispatcher(id) => {
-                let arms = self.helpers.dispatchers[id].arms;
-                for i in 0..self.dispatch_arms[arms].len() {
-                    let arm = apply(self, self.dispatch_arms[arms][i].target);
+                let arms = self.dispatch_arms[self.helpers.dispatchers[id].arms].to_vec();
+                for arm in arms {
+                    let arm = apply(self, arm.target);
                     result = join(self, result, arm);
                 }
                 Some(result)

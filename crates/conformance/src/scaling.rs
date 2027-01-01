@@ -4,18 +4,17 @@
 //! base size. Values and traces must match Node, and the fuel ratio between the last two calls
 //! must stay within `max_growth`.
 use crate::{
-    execution::{Evidence, Outcome, number},
+    execution::{Evidence, Outcome},
     registry::{Case, Contract},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use proptest::prelude::*;
-use std::{fs, path::Path};
 
 const FACTOR: u32 = 4;
 /// Upper bound on fuel growth for a 4x input increase, accommodating `O(n log n)` work while rejecting quadratic growth (16x).
 const MAX_GROWTH: u32 = 6;
 
-fn inputs(base: u32, factor: u32) -> [f64; 3] {
+pub(crate) fn inputs(base: u32, factor: u32) -> [f64; 3] {
     [f64::from(base), f64::from(base), f64::from(base * factor)]
 }
 
@@ -181,27 +180,16 @@ fn check_scaling(case: &Case, evidence: &Evidence) -> Result<()> {
         bail!("execution did not complete within limits: {evidence:?}")
     };
     ensure!(expected == actual, "value or trace mismatch: {evidence:?}");
-    ensure!(
-        actual.len() == 3 && fuel_used.len() == 3,
-        "missing scaling observations"
-    );
-    let base = fuel_used[1].max(1);
-    let scaled = fuel_used[2];
+    ensure!(actual.len() == 3, "missing scaling observations");
+    let &[_warm_up, base, scaled] = fuel_used.as_slice() else {
+        bail!("missing scaling observations")
+    };
+    let base = base.max(1);
     // Compare scaled/base against max_growth with exact integer arithmetic.
     ensure!(
         u128::from(scaled) <= u128::from(base) * u128::from(*max_growth),
         "fuel grew {:.2}x for a {factor}x larger input (limit {max_growth}x): {fuel_used:?}",
         scaled as f64 / base as f64
     );
-    Ok(())
-}
-
-pub(crate) fn override_inputs(case: &Case, directory: &Path) -> Result<()> {
-    if let Case::Scaling { base, factor, .. } = case {
-        fs::write(
-            directory.join("inputs.json"),
-            serde_json::to_vec(&inputs(*base, *factor).map(number)).context("scaling inputs")?,
-        )?;
-    }
     Ok(())
 }

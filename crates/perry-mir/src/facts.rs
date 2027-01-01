@@ -4,7 +4,14 @@
 //! representation facts forward and required widths backward, including recursive calls.
 //! Rewriting runs after the analysis converges, fixing semantic wrap points before
 //! SCCP, inlining and other algebraic transformations.
-use crate::{attrs::BinaryKind, semantics::OperationKind, types::PromiseType};
+use crate::{
+    attrs::{BinaryKind, attribute, set_attribute},
+    calls::{FunctionId, Functions},
+    integers::MirInteger,
+    rows::Rows,
+    semantics::OperationKind,
+    types::PromiseType,
+};
 use pliron::{
     builtin::{
         attributes::{IdentifierAttr, TypeAttr},
@@ -33,7 +40,7 @@ use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
-    range::{Feedback, ObservedBits, Operand, Operator, Precision, Range},
+    range::{Feedback, ObservedBits, Operand, Operator, Precision, Range, Side},
 };
 pub(crate) mod guards;
 mod heap;
@@ -44,9 +51,8 @@ use ports::{ArgumentDomain, Contract, ResultDomain};
 mod requirements;
 use requirements::{Argument, Demand, Dependency, Job as Work, Port, Queue, Width, declared};
 mod binding;
-use binding::{Binding, Family, Key, Signature};
+use binding::{Binding, Declared, Family, Key};
 mod transfer;
-pub(crate) use domains::MirInteger;
 use domains::{arithmetic_range, comparison_domain, integral, precision};
 pub(crate) use domains::{literal, number_literal};
 pub(crate) use rewrite::specialize;
@@ -54,6 +60,8 @@ mod value;
 use value::{Outcomes, Presence, Representation, ValueFacts, ValueState};
 mod outcomes;
 pub(crate) use outcomes::project_fulfilled;
+
+crate::rows::row_ids!(ContextId);
 
 pliron::dict_key!(WIT_SIGNATURE, "perry_wit_signature");
 pliron::dict_key!(SPECIALIZATION, "perry_specialization");
@@ -66,50 +74,14 @@ pub fn constrain_signature(
     results: Vec<TypeHandle>,
 ) {
     let signature = FunctionType::get(ctx, args, results);
-    function
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(WIT_SIGNATURE.clone(), TypeAttr::new(signature.into()));
+    let signature = TypeAttr::new(signature.into());
+    set_attribute(ctx, function.get_operation(), &WIT_SIGNATURE, signature);
 }
 
 /// Return the attached WIT signature constraint, if any.
 pub fn wit_signature(ctx: &Context, function: &FuncOp) -> Option<TypeHandle> {
-    function
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<TypeAttr>(&WIT_SIGNATURE)
+    attribute::<TypeAttr>(ctx, function.get_operation(), &WIT_SIGNATURE)
         .map(|attr| attr.get_type(ctx))
-}
-
-type Declared = Signature<Option<Integer>, Option<Integer>>;
-
-impl Declared {
-    fn of(ctx: &Context, ty: TypedHandle<FunctionType>) -> Self {
-        let ty = ty.deref(ctx);
-        let domains = |types: Vec<TypeHandle>| {
-            types
-                .into_iter()
-                .map(|t| Integer::from_type(ctx, t))
-                .collect()
-        };
-        Self {
-            args: domains(ty.arg_types()),
-            results: domains(ty.res_types()),
-        }
-    }
-
-    fn bind(&self, external: bool) -> Signature {
-        Signature {
-            args: self.args.iter().map(|&a| a.into()).collect(),
-            results: self
-                .results
-                .iter()
-                .map(|&r| ResultDomain::declared(r, external))
-                .collect(),
-        }
-    }
 }
 
 /// Functions the host or the runtime enters: exports, the module initializer and `main`.
@@ -120,15 +92,13 @@ fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
         || name.as_ref() == "perry_main"
 }
 
+pub(crate) fn specialization(ctx: &Context, function: &FuncOp) -> Option<Identifier> {
+    attribute::<IdentifierAttr>(ctx, function.get_operation(), &SPECIALIZATION).map(Into::into)
+}
+
 /// Implementation selected for a constrained boundary, or the original function.
 pub fn specialized_implementation(ctx: &Context, function: &FuncOp) -> Identifier {
-    function
-        .get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<IdentifierAttr>(&SPECIALIZATION)
-        .map(|name| name.clone().into())
-        .unwrap_or_else(|| function.get_symbol_name(ctx))
+    specialization(ctx, function).unwrap_or_else(|| function.get_symbol_name(ctx))
 }
 
 #[derive(Clone, Copy)]
@@ -136,7 +106,7 @@ enum Constraint {
     Op {
         op: Ptr<Operation>,
         kind: OperationKind,
-        target: Option<usize>,
+        target: Option<FunctionId>,
         has_aggregate: bool,
         has_promise_operand: bool,
     },
@@ -231,6 +201,10 @@ impl Body {
             })
     }
 
+    fn constraint(&self, index: usize) -> Constraint {
+        self.constraints[index]
+    }
+
     fn declared_args(&self) -> &[Option<Integer>] {
         self.wit.as_ref().map_or(&[], |w| &w.args)
     }
@@ -251,7 +225,7 @@ impl Body {
         ctx: &Context,
         function: FuncOp,
         effects: crate::effects::Effects,
-        operations: Vec<(Ptr<Operation>, OperationKind, Option<usize>)>,
+        operations: Vec<(Ptr<Operation>, OperationKind, Option<FunctionId>)>,
         retained: &mut ISet<Value>,
         dominance: &mut DomInfo,
     ) -> Result<Self> {
@@ -279,16 +253,17 @@ impl Body {
             let call = target.is_some();
             let mut has_aggregate = false;
             let mut has_promise_operand = false;
+            if kind == OperationKind::Return {
+                let width = returns.len().max(operation.get_num_operands());
+                returns.resize_with(width, ISet::default);
+                for (site, value) in returns.iter_mut().zip(operation.operands()) {
+                    site.insert(value);
+                }
+            }
             for (i, value) in operation.operands().enumerate() {
                 let ty = value.get_type(ctx);
                 has_aggregate |= heap::aggregate(ctx, ty);
                 has_promise_operand |= ty.deref(ctx).is::<PromiseType>();
-                if kind == OperationKind::Return {
-                    if i == returns.len() {
-                        returns.push(ISet::default());
-                    }
-                    returns[i].insert(value);
-                }
                 let escapes = match kind {
                     OperationKind::Foreign(Phase::Start)
                     | OperationKind::Raise
@@ -407,10 +382,7 @@ pliron::dict_key!(FACT_LIMITS, "perry_fact_limits");
 
 impl FactLimits {
     pub fn set(self, ctx: &mut Context, module: Ptr<Operation>) {
-        module
-            .deref_mut(ctx)
-            .attributes
-            .set(FACT_LIMITS.clone(), self);
+        set_attribute(ctx, module, &FACT_LIMITS, self);
     }
 }
 
@@ -419,7 +391,7 @@ struct State {
     values: HMap<Value, ValueState>,
     calls: IMap<Ptr<Operation>, Binding>,
     results: Vec<ResultFact>,
-    callers: BTreeSet<(usize, usize)>,
+    callers: BTreeSet<(ContextId, usize)>,
     summary: crate::effects::Summary,
     heap_values: HMap<Value, heap::CellId>,
 }
@@ -432,8 +404,12 @@ struct ResultFact {
 }
 
 impl State {
-    fn child(&self, op: Ptr<Operation>) -> Option<usize> {
+    fn child(&self, op: Ptr<Operation>) -> Option<ContextId> {
         self.calls.get(&op).and_then(|link| link.child())
+    }
+
+    fn result(&mut self, position: usize) -> &mut ResultFact {
+        &mut self.results[position]
     }
 
     fn value(&self, value: Value) -> ValueFacts {
@@ -487,10 +463,12 @@ pub(crate) struct CallWork {
 /// semantics on top of pliron scheduling, cloning, verification, and invalidation infrastructure.
 #[derive(Default)]
 pub struct ProgramFacts {
-    bodies: IMap<Identifier, Body>,
-    keys: Vec<Key>,
-    states: Vec<State>,
-    generic: IMap<Ptr<Operation>, usize>,
+    names: HMap<Identifier, FunctionId>,
+    functions: HMap<Ptr<Operation>, FunctionId>,
+    bodies: Rows<FunctionId, Body>,
+    generic: Rows<FunctionId, ContextId>,
+    keys: Rows<ContextId, Key>,
+    states: Rows<ContextId, State>,
     pub(crate) constraint_visits: usize,
     #[cfg(test)]
     pub(crate) call_work: CallWork,
@@ -510,12 +488,30 @@ pub struct ProgramFacts {
 struct MissingEffects(Identifier);
 
 impl ProgramFacts {
-    fn body(&self, id: usize) -> &Body {
+    fn body(&self, id: ContextId) -> &Body {
         &self.bodies[self.keys[id].body]
     }
 
-    fn generic_context(&self, name: &Identifier) -> Option<usize> {
-        Some(self.generic[self.bodies.get_index_of(name)?])
+    fn generic_context(&self, name: &Identifier) -> Option<ContextId> {
+        self.names.get(name).map(|&id| self.generic[id])
+    }
+
+    fn context_of(&self, function: Ptr<Operation>) -> Option<ContextId> {
+        self.functions.get(&function).map(|&id| self.generic[id])
+    }
+
+    fn callees(&self, id: ContextId) -> impl Iterator<Item = ContextId> {
+        self.states[id].calls.values().filter_map(Binding::child)
+    }
+
+    fn specialized_callers(&self, id: ContextId) -> impl Iterator<Item = ContextId> {
+        let callers = self.states[id].callers.iter().map(|&(caller, _)| caller);
+        callers.filter(|&caller| self.keys[caller].specialize)
+    }
+
+    fn state_of(&self, function: &FuncOp) -> Option<&State> {
+        self.context_of(function.get_operation())
+            .map(|id| &self.states[id])
     }
 
     pub fn effects(&self, function: &Identifier) -> Option<&crate::effects::Summary> {
@@ -529,14 +525,14 @@ impl ProgramFacts {
         ctx: &Context,
         function: &FuncOp,
     ) -> Result<&crate::effects::Summary> {
-        self.generic.get(&function.get_operation()).map_or_else(
+        self.state_of(function).map_or_else(
             || {
                 pliron::input_err!(
                     function.loc(ctx).clone(),
                     MissingEffects(function.get_symbol_name(ctx))
                 )
             },
-            |&id| Ok(&self.states[id].summary),
+            |state| Ok(&state.summary),
         )
     }
 
@@ -581,12 +577,12 @@ impl ProgramFacts {
         self.context(ctx, value)
             .map(|id| self.states[id].value(value))
     }
-    fn context(&self, ctx: &Context, value: Value) -> Option<usize> {
+    fn context(&self, ctx: &Context, value: Value) -> Option<ContextId> {
         let mut parent = value
             .get_parent_block(ctx)
             .and_then(|block| block.deref(ctx).get_parent_op(ctx));
         while let Some(op) = parent {
-            if let Some(&context) = self.generic.get(&op) {
+            if let Some(context) = self.context_of(op) {
                 return Some(context);
             }
             parent = op.deref(ctx).get_parent_op(ctx);
@@ -597,11 +593,11 @@ impl ProgramFacts {
     /// Generic and specialized context counts of `function`, for testing the context budget.
     #[cfg(test)]
     pub(crate) fn context_counts(&self, function: &Identifier) -> (usize, usize) {
-        let Some(body) = self.bodies.get_index_of(function) else {
+        let Some(&body) = self.names.get(function) else {
             return (0, 0);
         };
         self.keys
-            .iter()
+            .values()
             .filter(|k| k.body == body)
             .fold((0, 0), |(generic, specialized), key| {
                 if key.specialize {
@@ -617,14 +613,13 @@ struct Solver {
     retained: ISet<Value>,
     limits: FactLimits,
     analysis: ProgramFacts,
-    families: Vec<Family>,
+    families: Rows<FunctionId, Family>,
     work: Queue,
     started: (usize, usize),
 }
 
 impl Solver {
-    fn allocate_context(&mut self, ctx: &Context, key: Key) -> Result<usize> {
-        let id = self.analysis.keys.len();
+    fn allocate_context(&mut self, ctx: &Context, key: Key) -> Result<ContextId> {
         let body = &self.analysis.bodies[key.body];
         let mut state = State {
             results: vec![ResultFact::default(); key.signature.results.len()],
@@ -655,15 +650,15 @@ impl Solver {
             state.values.insert(parameter, ValueState::new(facts));
         }
         self.analysis.keys.push(key);
-        self.analysis.states.push(state);
-        self.work.insert(Work::Body(id));
+        let id = self.analysis.states.push(state);
+        self.work.insert(Work::Body(id.0));
         self.seed_heap_parameters(ctx, id)?;
         // The signature is fixed for this context, even when requirements propagate
         // through the parameter: conversions belong at its uses, not at its entry.
         Ok(id)
     }
 
-    fn changed(&mut self, id: usize, value: Value, (before, after): (ValueState, ValueState)) {
+    fn changed(&mut self, id: ContextId, value: Value, (before, after): (ValueState, ValueState)) {
         let body = &self.analysis.bodies[self.analysis.keys[id].body];
         let dependents = body.dependents.get(&value);
         let parameter = body.parameters.get_index_of(&value);
@@ -671,7 +666,7 @@ impl Solver {
         for &edge in dependents {
             let Dependency { constraint, port } = edge;
             if self.work.revisit(
-                id,
+                id.0,
                 edge,
                 self.started,
                 &(before, after),
@@ -680,7 +675,7 @@ impl Solver {
                 op,
                 kind: OperationKind::Call { asynchronous },
                 ..
-            } = body.constraints[constraint]
+            } = body.constraint(constraint)
                 && let Some(link) = self.analysis.states[id].calls.get_mut(&op)
                 && let Some(child) = link.child()
             {
@@ -704,7 +699,7 @@ impl Solver {
             && declared(body.declared_args(), position).is_none()
         {
             for &(caller, index) in &self.analysis.states[id].callers {
-                self.work.insert(Work::Argument(caller, index, position));
+                self.work.insert(Work::Argument(caller.0, index, position));
             }
         }
         if let Some((child, position, demand)) = request {
@@ -712,9 +707,9 @@ impl Solver {
         }
     }
 
-    fn notify_callers(&mut self, id: usize) {
-        for &caller in &self.analysis.states[id].callers {
-            self.work.insert(Work::Operation(caller.0, caller.1));
+    fn notify_callers(&mut self, id: ContextId) {
+        for &(caller, index) in &self.analysis.states[id].callers {
+            self.work.insert(Work::Operation(caller.0, index));
         }
     }
 }
@@ -722,7 +717,7 @@ impl Solver {
 /// Only rewriting and its layout check consume specialized contexts.
 pub(crate) struct Specializations {
     pub(crate) facts: ProgramFacts,
-    roots: IMap<usize, FuncOp>,
+    roots: IMap<ContextId, FuncOp>,
 }
 
 impl Analysis for Specializations {
@@ -779,7 +774,7 @@ impl ProgramFacts {
             };
             let body = self.body(id);
             for edge in body.dependents.get(&v) {
-                if let Constraint::Edge { from, to, .. } = body.constraints[edge.constraint]
+                if let Constraint::Edge { from, to, .. } = body.constraint(edge.constraint)
                     && to == v
                 {
                     visit(from);
@@ -790,7 +785,7 @@ impl ProgramFacts {
                 for &(caller, index) in &self.states[id].callers {
                     let key = &self.keys[caller];
                     if !key.specialize
-                        && let Constraint::Op { op, .. } = self.bodies[key.body].constraints[index]
+                        && let Constraint::Op { op, .. } = self.bodies[key.body].constraint(index)
                     {
                         let arg = op.deref(ctx).get_operand(pos);
                         if is_reference(ctx, arg.get_type(ctx)) {
@@ -806,91 +801,70 @@ impl ProgramFacts {
         root: Ptr<Operation>,
         ctx: &Context,
         dominance: &mut DomInfo,
-        mut roots: Option<&mut IMap<usize, FuncOp>>,
+        mut roots: Option<&mut IMap<ContextId, FuncOp>>,
     ) -> Result<Self> {
-        let limits = root
-            .deref(ctx)
-            .attributes
-            .get::<FactLimits>(&FACT_LIMITS)
-            .copied()
-            .unwrap_or_default();
-        let functions = crate::aggregates::functions(root, ctx);
-        let mut operations = vec![Vec::new(); functions.len()];
+        let limits = attribute(ctx, root, &FACT_LIMITS).unwrap_or_default();
+        let functions: Functions = crate::functions(root, ctx).into_iter().collect();
+        let mut operations = functions.map(|_| Vec::new());
         let effects = crate::effects::prepare(ctx, &functions, |id, op, kind, target| {
             operations[id].push((op, kind, target))
         })?;
         let mut retained = ISet::default();
-        let mut solver = Solver {
-            limits,
-            analysis: Self {
-                bodies: functions
-                    .iter()
-                    .zip(effects.into_iter().zip(operations))
-                    .map(|(&function, (effects, operations))| {
-                        Ok((
-                            function.get_symbol_name(ctx),
-                            Body::new(
-                                ctx,
-                                function,
-                                effects,
-                                operations,
-                                &mut retained,
-                                dominance,
-                            )?,
-                        ))
-                    })
-                    .collect::<Result<_>>()?,
-                ..Self::default()
-            },
-            retained,
-            families: if roots.is_some() {
-                (0..functions.len()).map(|_| Family::default()).collect()
-            } else {
-                Vec::new()
-            },
-            work: Queue::default(),
-            started: (0, 0),
-        };
-        debug_assert_eq!(solver.analysis.bodies.len(), functions.len());
-        let bodies = &solver.analysis.bodies;
+        let mut analysis = Self::default();
+        for ((&function, effects), operations) in functions.values().zip(effects).zip(operations) {
+            let body = Body::new(ctx, function, effects, operations, &mut retained, dominance)?;
+            let id = analysis.bodies.push(body);
+            analysis.names.insert(function.get_symbol_name(ctx), id);
+            analysis.functions.insert(function.get_operation(), id);
+        }
+        debug_assert_eq!(analysis.names.len(), functions.len());
         let has_integer_constraints = roots.is_some() && {
-            let persistent = bodies
-                .keys()
-                .any(|name| name.as_ref() == crate::globals::INITIALIZER);
-            bodies
+            let persistent = functions
+                .values()
+                .any(|f| f.get_symbol_name(ctx).as_ref() == crate::globals::INITIALIZER);
+            analysis
+                .bodies
                 .values()
                 .any(|body| body.needs_integers(ctx, persistent))
         };
-        for (body_idx, function) in functions.into_iter().enumerate() {
-            let declared = Declared::of(ctx, solver.analysis.bodies[body_idx].signature);
+        let mut solver = Solver {
+            limits,
+            retained,
+            families: if roots.is_some() {
+                functions.map(|_| Family::default())
+            } else {
+                Rows::default()
+            },
+            analysis,
+            work: Queue::default(),
+            started: (0, 0),
+        };
+        for body in solver.analysis.bodies.ids() {
+            let Body {
+                function,
+                signature,
+                ..
+            } = solver.analysis.bodies[body];
+            let declared = Declared::of(ctx, signature);
             let key = Key {
-                body: body_idx,
-                signature: declared.bind(false),
+                body,
+                signature: declared.bind(ResultDomain::Inferred),
                 specialize: false,
             };
             let generic = solver.allocate_context(ctx, key)?;
-            solver
-                .analysis
-                .generic
-                .insert(function.get_operation(), generic);
+            solver.analysis.generic.push(generic);
             let Some(roots) = roots.as_deref_mut() else {
                 continue;
             };
-            if function
-                .get_operation()
-                .deref(ctx)
-                .attributes
-                .0
-                .contains_key(&SPECIALIZATION)
-            {
+            if specialization(ctx, &function).is_some() {
                 continue;
             }
-            let wit = solver.analysis.bodies[body_idx].wit.as_ref();
+            let wit = solver.analysis.bodies[body].wit.as_ref();
             if wit.is_none() && !(has_integer_constraints && is_entry(ctx, &function)) {
                 continue;
             }
-            let signature = wit.unwrap_or(&declared).bind(true);
-            let id = solver.admit(ctx, body_idx, signature)?;
+            let signature = wit.unwrap_or(&declared).bind(ResultDomain::Original);
+            let id = solver.admit(ctx, body, signature)?;
             roots.insert(id, function);
         }
         while let Some(item) = solver.work.pop() {
@@ -898,19 +872,21 @@ impl ProgramFacts {
                 // Initial jobs are consecutive in allocation order. Release each before
                 // processing it so a change during service can schedule another visit.
                 Work::Body(id) => {
-                    let count = solver.analysis.body(id).constraints.len();
+                    let count = solver.analysis.body(ContextId(id)).constraints.len();
                     solver.analysis.constraint_visits += count;
                     for i in 0..count {
                         solver.started = (id, i + 1);
-                        solver.process(ctx, id, i)?;
+                        solver.process(ctx, ContextId(id), i)?;
                     }
                     continue;
                 }
-                Work::Operation(id, index) => solver.process(ctx, id, index)?,
-                Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
-                Work::ResultDemand(id, position) => solver.deliver_demand(id, position),
+                Work::Operation(id, index) => solver.process(ctx, ContextId(id), index)?,
+                Work::Argument(id, index, position) => {
+                    solver.argument(ctx, ContextId(id), index, position)?
+                }
+                Work::ResultDemand(id, position) => solver.deliver_demand(ContextId(id), position),
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
-                Work::Unreached(id, index) => solver.bind_unreached(ctx, id, index)?,
+                Work::Unreached(id, index) => solver.bind_unreached(ctx, ContextId(id), index)?,
             }
             solver.analysis.constraint_visits += 1;
         }

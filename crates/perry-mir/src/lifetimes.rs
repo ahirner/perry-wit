@@ -1,7 +1,7 @@
 //! Bounded frame storage for closed scalar records with no escaping aliases.
 use crate::{
-    aggregates::{block_operations, functions},
     attrs::Tier,
+    block_operations, functions,
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
 };
 use pliron::{

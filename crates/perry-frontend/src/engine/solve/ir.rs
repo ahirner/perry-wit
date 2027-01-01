@@ -14,7 +14,7 @@ pub(crate) use super::super::types::Receiver;
 
 impl CaptureOwner {
     pub(in crate::engine) fn location(
-        mut self,
+        self,
         instances: &IdxVec<InstanceId, Instance>,
         local: LocalInfo<'_>,
         collapsed: Option<LocId>,
@@ -23,18 +23,10 @@ impl CaptureOwner {
             LocalStorage::Module(loc) => return Some(loc),
             LocalStorage::Activation(slot) => slot,
         };
-        loop {
-            match self {
-                Self::Instance(id) => {
-                    let inst = &instances[id];
-                    if inst.template == local.owner {
-                        return inst.activation.locations().nth(slot as usize);
-                    }
-                    self = inst.capture_owner;
-                }
-                Self::Template(..) => return collapsed,
-                Self::None => return None,
-            }
+        match self.home(local.owner, instances) {
+            Self::Instance(id) => instances[id].activation.locations().nth(slot as usize),
+            Self::Template(..) => collapsed,
+            Self::None => None,
         }
     }
 
@@ -46,15 +38,6 @@ impl CaptureOwner {
             Self::Instance(id) => instances[id].receiver,
             Self::Template(_, receiver) => receiver,
             Self::None => None,
-        }
-    }
-}
-
-impl Receiver {
-    pub(crate) fn class(self) -> Option<ClassInstId> {
-        match self {
-            Self::Class(id) => Some(id),
-            Self::Object(_) => None,
         }
     }
 }
@@ -454,7 +437,7 @@ impl SiteEntry {
         owner: CaptureOwner,
         site: ExprIdx,
     ) -> Result<Ty> {
-        let entry = owner.instance().and_then(|inst| sites[inst].get(site));
+        let entry = owner.instance().and_then(|inst| sites[inst].get(&site));
         entry.and_then(|entry| entry.object).ok_or_else(|| {
             Diagnostic::internal("missing promise constructor for settlement handle")
         })

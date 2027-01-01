@@ -57,11 +57,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         expr: &'s Expr,
         expected: Option<TypeHandle>,
-        required: bool,
+        demand: Demand,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
-        let read = |b: &mut Self, ctx: &mut Context, input, required| -> Result<Option<Value>> {
-            let value = b.instance_value(ctx, expr, input, site.resolution, required)?;
+        let read = |b: &mut Self, ctx: &mut Context, input| -> Result<Option<Value>> {
+            let value = b.instance_value(ctx, expr, input, site.resolution, demand)?;
             let (Some(value), Some(ty)) = (value, site.narrowed) else {
                 return Ok(value);
             };
@@ -81,14 +81,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         self.with_runtime_site(expr, |builder| {
             let Some(identity) = site.function else {
-                let value = read(builder, ctx, expected, required)?;
+                let value = read(builder, ctx, expected)?;
                 return match value.filter(|_| site.protocol) {
                     Some(value) => builder.box_json(ctx, value).map(Some),
                     None => Ok(value),
                 };
             };
             builder.discard_function_operand(ctx, expr)?;
-            (required.then(|| builder.function_value(ctx, identity, None, expected))).transpose()
+            match demand {
+                Demand::Value => (builder.function_value(ctx, identity, None, expected)).map(Some),
+                Demand::Effect => Ok(None),
+            }
         })
         .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
@@ -112,7 +115,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
         site: Option<SiteResolution>,
-        required: bool,
+        demand: Demand,
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         if let Some([source]) = hir_compat::clone_arguments(expr) {
@@ -169,7 +172,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => {}
             Some(site) => {
                 return self
-                    .solved_value(ctx, expr, expected, site, required)
+                    .solved_value(ctx, expr, expected, site, demand)
                     .map_err(|error| match expr.byte_offset() {
                         Some(offset) => self.shapes.annotate_call(error, offset),
                         None => error,
@@ -191,7 +194,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Expr::IndexGet { object, .. } = expr
             && let Some(pattern) = self.frame.pattern(object)
         {
-            if !required {
+            if demand == Demand::Effect {
                 return Ok(None);
             }
             return self.dynamic_value(ctx, pattern.input).map(Some);
@@ -222,7 +225,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.discard_function_operand(ctx, value)?;
                 self.boolean(ctx, false)
             }
-            _ => return self.source_operand(ctx, expr, expected, required),
+            _ => return self.source_operand(ctx, expr, expected, demand),
         };
         Ok(Some(value))
     }
@@ -272,7 +275,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
         site: SiteResolution,
-        required: bool,
+        demand: Demand,
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
@@ -344,7 +347,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
                 self.generator_object(ctx, obj, driver)?
             }
-            (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
+            (Literal(value), _) => return self.source_operand(ctx, value, expected, demand),
             (Regex(None), _) => {
                 let args = constructors::regexp(expr)
                     .ok_or_else(|| internal!("missing RegExp operands"))?;
@@ -520,7 +523,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     _ => self.shapes.resolved_binding(ty)?.carrier,
                 };
-                let value = self.source_operand(ctx, expr, Some(ty), required)?;
+                let value = self.source_operand(ctx, expr, Some(ty), demand)?;
                 return match value {
                     Some(array) if matches!(site, TypedArray(_)) => {
                         self.stored_array(ctx, array, ty).map(Some)
@@ -536,7 +539,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 for (i, (arg, spread)) in Arguments::expand(call.args).enumerate() {
                     if i == index {
-                        return self.instance_operand(ctx, arg, expected, required);
+                        return self.instance_operand(ctx, arg, expected, demand);
                     }
                     if spread {
                         self.call_spread_input(ctx, arg, None)?;
@@ -555,9 +558,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
             ) => {
                 let receiver = self.defined_operand(ctx, object)?;
-                return target.invoke(
-                    self,
+                return self.invoke(
                     ctx,
+                    target,
                     None,
                     Some(receiver),
                     crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
@@ -608,24 +611,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ),
                     CollectionStorage::Entries(ty) => {
                         let carrier = self.shapes.resolved_binding(ty)?.carrier;
-                        let layout = self
-                            .shapes
-                            .collection_box(ctx, carrier)
+                        let layout = collections::CollectionLayout::of(ctx, carrier)
                             .ok_or_else(|| internal!("expected a collection layout"))?;
                         let layout = expected
                             .filter(|_| matches!(init, CollectionInit::Contextual))
-                            .and_then(|ty| {
-                                self.shapes
-                                    .boxed_collection(ctx, ty, layout.fields.entry_kind())
-                            })
+                            .and_then(|ty| collections::CollectionLayout::of(ctx, ty))
+                            .filter(|known| known.fields.entry_kind() == layout.fields.entry_kind())
                             .unwrap_or(layout);
                         self.alloc_collection_box(ctx, layout)
                     }
                 };
                 if let CollectionInit::Populate(target) = init {
-                    CallTarget::Method(FunctionTarget::Direct(target)).invoke(
-                        self,
+                    self.invoke(
                         ctx,
+                        CallTarget::Method(FunctionTarget::Direct(target)),
                         None,
                         Some(out),
                         crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
@@ -640,7 +639,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
                 self.clear_timer_args(ctx, arg_ty.is_some_and(|t| t.absence().is_none()), args)?;
-                if !required {
+                if demand == Demand::Effect {
                     return Ok(None);
                 }
                 self.absent_literal(ctx, Absent::Undefined, expected)?
@@ -648,7 +647,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Static(method), Expr::Call { args, .. }) => {
                 self.static_call(ctx, method, args, expected)?
             }
-            (UsingCheck, _) if !required => return Ok(None),
+            (UsingCheck, _) if demand == Demand::Effect => return Ok(None),
             (Import(id, kind), _) => return self.import_call(ctx, id, kind, expr),
             (ClassNew(id), Expr::New { .. } | Expr::NewDynamic { .. }) => {
                 if let Expr::NewDynamic { callee, .. } = expr {
@@ -670,11 +669,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         "Cannot access a property of null or undefined",
                     )));
                 }
-                return if required {
-                    self.absent_literal(ctx, Absent::Undefined, expected)
-                        .map(Some)
-                } else {
-                    Ok(None)
+                return match demand {
+                    Demand::Value => {
+                        (self.absent_literal(ctx, Absent::Undefined, expected)).map(Some)
+                    }
+                    Demand::Effect => Ok(None),
                 };
             }
             (Selected(arm), _)
@@ -683,7 +682,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(effect) = effect {
                     self.effect(ctx, effect)?;
                 }
-                return self.instance_operand(ctx, operand, expected, required);
+                return self.instance_operand(ctx, operand, expected, demand);
             }
             (Local(id), _) => self.load_local(ctx, id)?,
             (

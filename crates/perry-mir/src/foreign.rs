@@ -73,7 +73,7 @@ impl OutputContract for ResourceAction {
     verifier = "succ"
 )]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FulfilledInputs(pub Vec<u32>);
+pub(crate) struct FulfilledInputs(pub Vec<u32>);
 
 op_schema! {
     pub ForeignOp(.._args) -> infallible;

@@ -19,13 +19,13 @@
 //! A proven `s.charAt(i)` rewrites to `string_char_at_index`.
 use crate::{
     ArrayKeys, Range,
-    aggregates::functions,
     calls::{AsyncCallOp, AwaitOp, CallOp},
     collections::{
         ArrayAtOp, ArrayGetOp, ArrayIsDenseOp, ArrayLenOp, ArrayPresentOp, ArraySetOp,
         ArrayStoreOp, StringLenOp,
     },
     facts::guards::{GuardedFacts, values_from_predecessors},
+    functions,
     intrinsics::{Intrinsic, IntrinsicOp, intrinsic_of as intrinsic},
     optional::WrapOp,
     scalar::NumericCastOp,

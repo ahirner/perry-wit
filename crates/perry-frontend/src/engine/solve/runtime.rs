@@ -17,80 +17,7 @@ impl Iteration {
     }
 }
 
-impl Runtime {
-    fn uses_primitive_conversion(self) -> bool {
-        matches!(
-            self,
-            Self::ToPrimitive
-                | Self::Join
-                | Self::DefineProperty
-                | Self::ReflectDefineProperty
-                | Self::DefineProperties
-                | Self::ErrorToString
-        )
-    }
-
-    pub(crate) const fn implementation(op: perry_mir::Intrinsic) -> Option<Self> {
-        use perry_mir::Intrinsic::*;
-        match op {
-            JsonHasProperty => Some(Self::HasProperty),
-            JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
-            JsonDefineProperty => Some(Self::DefineProperty),
-            JsonReflectDefineProperty => Some(Self::ReflectDefineProperty),
-            JsonDefineProperties => Some(Self::DefineProperties),
-            JsonCreateWith => Some(Self::Create),
-            JsonArrayJoin => Some(Self::Join),
-            JsonErrorToString => Some(Self::ErrorToString),
-            _ => None,
-        }
-    }
-
-    pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
-        use perry_mir::Intrinsic::*;
-        match op {
-            JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
-            _ => Self::implementation(op),
-        }
-    }
-}
-
-use super::protocol::{Sites, at};
-use crate::engine::types::{ChildPairs, ExprIdx};
-use std::collections::BTreeMap;
-
-#[derive(Default)]
-pub(crate) struct GeneratedCalls {
-    pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
-    pub(super) iterations: Sites<IteratorTargets>,
-    pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
-    pub(crate) gained: std::collections::BTreeSet<String>,
-}
-
-impl GeneratedCalls {
-    pub(super) fn register_body(&mut self) {
-        self.by_body.push(BTreeMap::new());
-    }
-
-    pub(crate) fn iteration(
-        &self,
-        caller: InstanceId,
-        site: Option<ExprIdx>,
-    ) -> Option<IteratorTargets> {
-        at(&self.iterations, site, caller.raw())
-    }
-
-    pub(crate) fn target(
-        &self,
-        caller: Option<InstanceId>,
-        site: Option<ExprIdx>,
-        function: Runtime,
-    ) -> Option<InstanceId> {
-        if let Some(&target) = self.shared.get(&function) {
-            return Some(target);
-        }
-        at(&self.by_body[caller?], site, function as u32)
-    }
-}
+use crate::engine::types::ChildPairs;
 
 impl<'h> Solver<'h, '_> {
     pub(super) fn plan_runtime_call(
@@ -101,8 +28,7 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<()> {
         let site = self.generated_site(caller);
         let target = self.resolve_runtime(caller, function, &Inputs::plain(operands))?;
-        self.generated_calls.by_body[caller]
-            .insert((super::protocol::position(site), function as u32), target);
+        self.generated_calls.by_body[caller].insert((site, function), target);
         Ok(())
     }
 
@@ -215,8 +141,8 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
+    pub(super) fn plan_copy(&mut self, caller: InstanceId) -> Result<()> {
+        if self.facts.has_source(caller, DynamicSource::BoxedCall) {
             self.plan_runtime_call(caller, Runtime::CopyProperties, &[])?;
         }
         Ok(())
@@ -358,8 +284,9 @@ impl<'h> Solver<'h, '_> {
 
     fn reads_iterators(&mut self, caller: InstanceId) -> bool {
         let mut reads = false;
-        let iterators = (Home::ALL.iter().copied())
-            .filter(|home| home.chain()[1..].contains(&Home::IteratorPrototype));
+        let iterators = (Home::ALL.iter().copied()).filter(|home| {
+            (home.chain().iter().skip(1)).any(|base| *base == Home::IteratorPrototype)
+        });
         for home in iterators {
             if self.facts.reaches(caller, Homes::of(&[home])) {
                 self.read_home(caller, home);

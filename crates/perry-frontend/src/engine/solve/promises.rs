@@ -212,7 +212,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .index
             .expressions
             .index(expr)
-            .and_then(|i| self.index.settlers.get(i))
+            .and_then(|i| self.index.settlers.get(&i))
             .ok_or_else(|| Diagnostic::internal("missing promise settlement site"))?;
         let promise = Layout::Promise(Ty::BOTTOM, Ty::BOTTOM);
         let promise = self.constructed(inst, expr, promise)?;
@@ -360,12 +360,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         input: Ty,
     ) -> Result<Ty> {
         let site = self.index.expressions.index(expr);
-        let key = (
-            super::protocol::position(site),
-            Runtime::AssimilateThenable as u32,
-        );
+        let key = (site, Runtime::AssimilateThenable);
         let primitive = matches!(
-            site.and_then(|index| self.inst_sites[reader].get(index)?.resolution),
+            site.and_then(|index| self.inst_sites[reader].get(&index)?.resolution),
             Some(SiteResolution::Primitive { .. })
         );
         let payload = self.runs_natively(reader)

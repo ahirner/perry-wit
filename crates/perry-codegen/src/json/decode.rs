@@ -1,4 +1,4 @@
-use crate::{function::FunctionLowering, runtime::Runtime};
+use crate::{FunctionLowering, runtime::Runtime};
 use perry_abi::layout::{array, descriptor};
 use perry_mir::{JsonCopyPlan, PlironResultExt};
 use perry_wit_diagnostics::{Result, internal};

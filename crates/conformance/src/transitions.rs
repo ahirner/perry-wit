@@ -123,7 +123,7 @@ pub(crate) fn check(case: &Case, evidence: &Evidence) -> Result<()> {
         let Outcome::Values { observations, .. } = outcome else {
             anyhow::bail!("missing lifecycle observations")
         };
-        for (observation, &input) in observations.iter().zip(case.inputs()) {
+        for (observation, input) in observations.iter().zip(case.inputs()) {
             ensure!(
                 observation.value == number(input) && observation.trace == expected,
                 "lifecycle model mismatch: {observation:?}"

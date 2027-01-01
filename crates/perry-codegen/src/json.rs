@@ -2,7 +2,7 @@
 use pliron::printable::Printable;
 mod decode;
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     module::StaticTable,
     repr::{is_traced, optional_inner, repr},
     runtime::Runtime,
@@ -18,19 +18,6 @@ use pliron::{
     operation::Operation,
     r#type::{TypeHandle, Typed, TypedHandle},
 };
-
-impl crate::module::Data {
-    pub(super) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
-        let mut fields: Vec<_> = names.enumerate().collect();
-        fields.sort_unstable_by(|(_, a), (_, b)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
-        let bytes = fields
-            .into_iter()
-            .flat_map(|(index, name)| [self.string(name), index as u32])
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        self.constant(4, bytes)
-    }
-}
 
 impl FunctionLowering<'_, '_> {
     /// Share the indexed name table between cursor decoding and retained record graphs.
@@ -140,7 +127,7 @@ impl FunctionLowering<'_, '_> {
                 words.extend([name, child, detail]);
             }
             if union {
-                self.write_data_words(address, words);
+                self.state.data.fill(address, words);
                 return Ok(address);
             }
             let shape = self.state.data.pointer_shape(&[
@@ -193,16 +180,8 @@ impl FunctionLowering<'_, '_> {
             };
             vec![kind, detail]
         };
-        self.write_data_words(address, words);
+        self.state.data.fill(address, words);
         Ok(address)
-    }
-
-    pub(super) fn write_data_words(&mut self, address: u32, words: Vec<u32>) {
-        let offset = (address - crate::DATA_BASE) as usize;
-        for (index, word) in words.into_iter().enumerate() {
-            self.state.data.bytes[offset + index * 4..offset + index * 4 + 4]
-                .copy_from_slice(&word.to_le_bytes());
-        }
     }
 
     pub(super) fn json_bits(

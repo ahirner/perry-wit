@@ -136,7 +136,10 @@ impl<'h> Solver<'h, '_> {
                 let params: Vec<_> = (signature.params.iter())
                     .map(|(name, ty, optional)| {
                         let ty = self.resolve(scope, ty, false);
-                        self.types.property(name, ty, *optional)
+                        ObjectProp {
+                            optional: *optional,
+                            ..self.types.property(name, ty)
+                        }
                     })
                     .collect();
                 let result = self.resolve(scope, &signature.return_type, false);
@@ -169,7 +172,8 @@ impl<'h> Solver<'h, '_> {
                         let ty = self.resolve(scope, &field.ty, false);
                         ObjectProp {
                             readonly: field.readonly,
-                            ..self.types.property(name, ty, field.optional)
+                            optional: field.optional,
+                            ..self.types.property(name, ty)
                         }
                     })
                     .collect();
@@ -326,15 +330,15 @@ impl<'h> Solver<'h, '_> {
         target: &'h HirType,
         placed: bool,
     ) -> Ty {
-        let active = &mut self.names.active;
-        if let Some(position) = (active.iter()).position(|a| a.application == application) {
-            active[position].names_itself = true;
-            for inner in &mut active[position + 1..] {
+        let mut active = self.names.active.iter_mut();
+        if let Some(outer) = active.find(|a| a.application == application) {
+            outer.names_itself = true;
+            for inner in active {
                 inner.provisional = true;
             }
             return if placed { Ty::NEVER } else { Ty::OPEN };
         }
-        active.push(Active {
+        self.names.active.push(Active {
             application,
             names_itself: false,
             provisional: false,
@@ -489,7 +493,10 @@ impl<'h> Solver<'h, '_> {
         }
         for field in &interface.properties {
             let ty = self.resolve(scope, &field.ty, false);
-            let field = self.types.property(&field.name, ty, field.optional);
+            let field = ObjectProp {
+                optional: field.optional,
+                ..self.types.property(&field.name, ty)
+            };
             fields.insert(field.name, field);
         }
         let fields: Vec<_> = fields.into_values().collect();
@@ -721,7 +728,7 @@ impl<'h> Solver<'h, '_> {
                     let TyKind::Literal(name) = self.types.kind(key) else {
                         return Some(self.types.object(&[], Some(value)));
                     };
-                    fields.push(self.types.property(name.get(self.ctx), value, false));
+                    fields.push(self.types.property(name.get(self.ctx), value));
                 }
                 Some(self.types.object(&fields, None))
             }

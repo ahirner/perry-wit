@@ -94,8 +94,9 @@ impl TypeTable {
                 if name == RESULT_TAG && ty == Ty::BOOLEAN {
                     tagged = true;
                 } else {
-                    let slot = RESULT_PAYLOADS.iter().position(|&field| field == name)?;
-                    if payloads[slot].replace(ty).is_some() {
+                    let mut slots = payloads.iter_mut().zip(RESULT_PAYLOADS);
+                    let (slot, _) = slots.find(|&(_, field)| field == name)?;
+                    if slot.replace(ty).is_some() {
                         return None;
                     }
                 }
@@ -125,10 +126,10 @@ impl TypeTable {
     }
 
     pub(crate) fn result_record(&mut self, payloads: [Option<Ty>; 2]) -> Ty {
-        let mut fields = vec![self.property(perry_mir::RESULT_TAG, Ty::BOOLEAN, false)];
+        let mut fields = vec![self.property(perry_mir::RESULT_TAG, Ty::BOOLEAN)];
         for (name, payload) in perry_mir::RESULT_PAYLOADS.into_iter().zip(payloads) {
             if let Some(ty) = payload {
-                fields.push(self.property(name, ty, true));
+                fields.push(self.optional_property(name, ty));
             }
         }
         self.object(&fields, None)
@@ -198,7 +199,7 @@ impl TypeTable {
             Contract::Record(fields) => {
                 let props = fields
                     .iter()
-                    .map(|(name, ty)| self.property(name, *ty, false))
+                    .map(|(name, ty)| self.property(name, *ty))
                     .collect::<Vec<_>>();
                 self.object(&props, None)
             }
@@ -207,11 +208,8 @@ impl TypeTable {
                     .flags
                     .iter()
                     .map(|flag| {
-                        self.property(
-                            &perry_contract::names::to_camel_case(&flag.name),
-                            Ty::BOOLEAN,
-                            true,
-                        )
+                        let name = perry_contract::names::to_camel_case(&flag.name);
+                        self.optional_property(&name, Ty::BOOLEAN)
                     })
                     .collect();
                 self.object(&fields, None)
@@ -291,8 +289,8 @@ impl TypeTable {
     }
 
     fn tagged_record(&mut self, [tag, value]: [&str; 2], case: Ty, payload: Option<Ty>) -> Ty {
-        let tag = self.property(tag, case, false);
-        let value = payload.map(|ty| self.property(value, ty, false));
+        let tag = self.property(tag, case);
+        let value = payload.map(|ty| self.property(value, ty));
         let fields: Vec<_> = std::iter::once(tag).chain(value).collect();
         self.object(&fields, None)
     }

@@ -19,8 +19,8 @@ use crate::{
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
     integers::BigIntConstOp,
     intrinsics::{
-        AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
-        JsonStringifyOp, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+        AsyncResultOp, BuiltinContract, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp,
+        JsonDecodeOp, JsonStringifyOp, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
         PromiseResolvedOp, PromiseSettleOp, PromiseValueOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
@@ -354,6 +354,22 @@ fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Optio
 }
 
 impl OperationKind {
+    pub(crate) fn promise_input(self) -> Option<(usize, bool)> {
+        match self {
+            Self::Await | Self::PromiseValue => Some((0, true)),
+            other => Some((other.promise_payload()?, false)),
+        }
+    }
+
+    pub(crate) fn reads_demand(self) -> bool {
+        use BuiltinContract::{Abs, IntegerIdentity, Max, Min};
+        self.promise_input().is_some()
+            || self.integer_arithmetic().is_some()
+            || matches!(self, Self::Call { .. })
+            || matches!(self, Self::Intrinsic(i)
+                if matches!(i.policy().numeric, Some(IntegerIdentity | Min | Max | Abs)))
+    }
+
     pub(crate) fn element_index(self) -> Option<usize> {
         match self {
             Self::Project(Projection::Element { .. }) | Self::PresenceTest { element: true } => {

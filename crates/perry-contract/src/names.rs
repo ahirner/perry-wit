@@ -4,16 +4,8 @@ use wit_parser::{LiveTypes, Resolve, Type, TypeDefKind, TypeId, TypeOwner, World
 
 /// Converts a kebab-case or snake_case string into camelCase.
 pub fn to_camel_case(s: &str) -> String {
-    convert_case(s, false)
-}
-
-/// Converts a kebab-case or snake_case string into PascalCase.
-pub fn to_pascal_case(s: &str) -> String {
-    convert_case(s, true)
-}
-
-fn convert_case(s: &str, mut capitalize_next: bool) -> String {
     let mut result = String::with_capacity(s.len());
+    let mut capitalize_next = false;
     for (i, c) in s.chars().enumerate() {
         if !c.is_ascii_alphanumeric() {
             capitalize_next = true;
@@ -27,6 +19,15 @@ fn convert_case(s: &str, mut capitalize_next: bool) -> String {
         }
     }
     result
+}
+
+/// Converts a kebab-case or snake_case string into PascalCase.
+pub fn to_pascal_case(s: &str) -> String {
+    let mut name = to_camel_case(s);
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    name
 }
 
 /// Resolve aliases while preserving renamed declarations in the generated SDK.

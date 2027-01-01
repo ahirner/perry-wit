@@ -1,17 +1,22 @@
 //! Scalar arithmetic and comparison.
 use crate::attrs::{BinaryKind, CompareKind};
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
+use crate::types::BigIntType;
 use pliron::{
     builtin::{
         attributes::UnitAttr,
-        op_interfaces::{SameOperandsAndResultType, SameOperandsType, SameResultsType},
+        op_interfaces::{
+            OneOpdInterface, OneResultInterface, SameOperandsAndResultType, SameOperandsType,
+            SameResultsType,
+        },
+        types::{FP64Type, IntegerType},
     },
     common_traits::Verify,
     context::Context,
     op::Op,
     operation::Operation,
     result::Result,
-    r#type::{TypeHandle, Typed},
+    r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
 use pliron_control::op_schema;
@@ -60,7 +65,7 @@ op_schema! {
     result(ctx, value: Value): impl OutputContract = {
         Accepts(move |ctx: &Context, target: TypeHandle| {
             let source = value.get_type(ctx);
-            let bigint = |ty: TypeHandle| ty.deref(ctx).is::<crate::types::BigIntType>();
+            let bigint = |ty: TypeHandle| ty.deref(ctx).is::<BigIntType>();
             if bigint(source) || bigint(target) {
                 return crate::integer_domain(ctx, if bigint(source) { target } else { source }).is_some();
             }
@@ -70,4 +75,15 @@ op_schema! {
             })
         })
     };
+}
+
+impl NumericCastOp {
+    pub(crate) fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
+        let input = self.get_operand(ctx);
+        let source = crate::typed::<IntegerType>(ctx, input.get_type(ctx))?;
+        let width = source.deref(ctx).width();
+        let result = self.result_type(ctx).deref(ctx);
+        (result.is::<FP64Type>() && width <= 32 || result.is::<BigIntType>() && width == 64)
+            .then_some((input, source))
+    }
 }

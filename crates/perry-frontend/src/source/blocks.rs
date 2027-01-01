@@ -101,10 +101,10 @@ impl Blocks {
     }
 
     pub(super) fn admits_var(&self, name: &Atom) -> bool {
-        scopes::admits_var(&self.named(name))
+        scopes::admits_var(&self.named(name), None)
     }
 
     pub(super) fn function_is_var(&self, name: &Atom, block: usize) -> bool {
-        scopes::function_is_var(&self.named(name), block)
+        scopes::admits_var(&self.named(name), Some(block))
     }
 }

@@ -1,4 +1,5 @@
 //! Source coordinates and diagnostic conversion for MIR operations and passes.
+use crate::attrs::set_attribute;
 use perry_wit_diagnostics::{Diagnostic, Note, Result as DiagResult};
 use pliron::{
     builtin::attributes::StringAttr,
@@ -11,22 +12,6 @@ use pliron::{
 use std::path::PathBuf;
 
 const SOURCE: Identifier = Identifier::new("perry_source_span");
-const CALLER_NOTES: Identifier = Identifier::new("perry_caller_notes");
-
-#[format("`(` $message opt($span) `)`")]
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct CallerNote {
-    message: StringAttr,
-    span: Option<StringAttr>,
-}
-
-#[pliron_attr(
-    name = "perry.caller_notes",
-    format = "`[` vec($0, CharSpace(`,`)) `]`",
-    verifier = "succ"
-)]
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct CallerNotes(Vec<CallerNote>);
 
 #[format]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -91,20 +76,17 @@ pub fn set_caller_frames(
 ) {
     if !frames.is_empty() {
         frames.sort_unstable_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-        module
-            .get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(FRAMES, CallerFrames(frames));
+        set_attribute(ctx, module.get_operation(), &FRAMES, CallerFrames(frames));
     }
 }
 
 pub fn set_caller_origin(ctx: &mut Context, function: &pliron::builtin::ops::FuncOp, name: &str) {
-    function
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(ORIGIN, StringAttr::from(name));
+    set_attribute(
+        ctx,
+        function.get_operation(),
+        &ORIGIN,
+        StringAttr::from(name),
+    );
 }
 
 pub use perry_wit_diagnostics::SourceSpan;
@@ -152,11 +134,8 @@ fn decode_span(raw: &str) -> Option<SourceSpan> {
 }
 
 pub fn set_source_span(ctx: &mut Context, operation: &dyn Op, span: &SourceSpan) {
-    operation
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(SOURCE, StringAttr::new(encode_span(span)));
+    let span = StringAttr::new(encode_span(span));
+    set_attribute(ctx, operation.get_operation(), &SOURCE, span);
 }
 
 pub fn source_span(ctx: &Context, operation: &dyn Op) -> Option<SourceSpan> {
@@ -165,22 +144,9 @@ pub fn source_span(ctx: &Context, operation: &dyn Op) -> Option<SourceSpan> {
     decode_span(value.as_str())
 }
 
-pub fn set_caller_notes(ctx: &mut Context, operation: &dyn Op, notes: &[Note]) {
-    if notes.is_empty() {
-        return;
-    }
-    let notes = notes
-        .iter()
-        .map(|note| CallerNote {
-            message: StringAttr::from(note.message()),
-            span: note.span().map(|span| StringAttr::new(encode_span(span))),
-        })
-        .collect();
-    operation
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(CALLER_NOTES, CallerNotes(notes));
+/// The error for a state that earlier steps rule out.
+pub(crate) fn internal(what: &'static str) -> pliron::result::Error {
+    pliron::input_error_noloc!(Diagnostic::internal(what))
 }
 
 pub fn attach_caller_notes(
@@ -189,19 +155,6 @@ pub fn attach_caller_notes(
     diagnostic: Diagnostic,
 ) -> Diagnostic {
     let operation = operation.get_operation().deref(ctx);
-    let diagnostic = match operation.attributes.get::<CallerNotes>(&CALLER_NOTES) {
-        Some(notes) => diagnostic.with_notes(notes.0.iter().map(|note| {
-            match note
-                .span
-                .as_ref()
-                .and_then(|span| decode_span(span.as_str()))
-            {
-                Some(span) => Note::spanned(span, note.message.as_str()),
-                None => Note::new(note.message.as_str()),
-            }
-        })),
-        None => diagnostic,
-    };
     if let Some(origin) = operation.attributes.get::<StringAttr>(&ORIGIN)
         && let Some(module) = operation.get_parent_op(ctx)
         && let Some(frames) = module.deref(ctx).attributes.get::<CallerFrames>(&FRAMES)

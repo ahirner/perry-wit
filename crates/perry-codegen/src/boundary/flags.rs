@@ -24,17 +24,7 @@ impl AbiKind {
     }
 }
 
-impl<'e> FunctionLowering<'_, 'e> {
-    fn flags_record(&self, ctx: &Context, mir_ty: TypeHandle) -> Result<&'e RecordLayout> {
-        let record = RecordType::data_record(ctx, mir_ty).ok_or_else(|| {
-            diag!(
-                codes::CONTRACT_MISMATCH,
-                "WIT flags need a TypeScript object type"
-            )
-        })?;
-        self.state.record_layouts.get(ctx, record)
-    }
-
+impl FunctionLowering<'_, '_> {
     /// Set each field of the `mir_ty` object to its flag's bit of the canonical word.
     pub(super) fn lift_flags(
         &mut self,
@@ -44,7 +34,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         mut source: Canonical<&mut &[Value]>,
     ) -> Result<Value> {
         let word = source.read(self, ctx, flags.word, 0)?;
-        let layout = self.flags_record(ctx, mir_ty)?;
+        let layout = self.boundary_record(ctx, mir_ty, "flags need")?;
         let mut values = Vec::with_capacity(flags.names.len());
         for (bit, name) in flags.names.iter().enumerate() {
             let field = layout.field(ctx, name)?;
@@ -66,7 +56,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         object: Value,
         mut target: Canonical<&mut Vec<Value>>,
     ) -> Result<()> {
-        let layout = self.flags_record(ctx, mir_ty)?;
+        let layout = self.boundary_record(ctx, mir_ty, "flags need")?;
         let mut word = self.i32_const(ctx, 0);
         for (bit, name) in flags.names.iter().enumerate() {
             // Flags are optional booleans, so a field the object type lacks leaves its bit unset.

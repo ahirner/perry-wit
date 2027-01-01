@@ -364,8 +364,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let casted = self.emit_value(NumericCastOp::new(ctx, value, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
-        let actual = self.shapes.describe_type(ctx, ty);
-        let expected = self.shapes.describe_type(ctx, target);
+        let actual = describe_type(ctx, ty);
+        let expected = describe_type(ctx, target);
         bail_diag!(
             codes::TYPE_MISMATCH,
             "value type {actual} differs from the expected type {expected}"
@@ -746,8 +746,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !dynamic {
             return Ok(None);
         }
-        let record = self.shapes.records.structural(ctx, kind, parts);
-        Ok(Some(record.to_diag(ctx)?.into()))
+        let record = self.shapes.mir_record(ctx, kind, parts)?;
+        Ok(Some(record.into()))
     }
 
     /// An expression that must be a string (`undefined` throws `TypeError`).
@@ -1023,9 +1023,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .needs_value()
                     .then(|| b.record_field(ctx, owner, "toString"))
                     .transpose()?;
-                let primitive = call.invoke(
-                    b,
+                let primitive = b.invoke(
                     ctx,
+                    call,
                     callee,
                     Some(owner),
                     super::calls::CallArguments::Values(&[]),
@@ -1089,25 +1089,21 @@ fn record_projection(
         .then_some(dst_rec)
 }
 
-impl Shapes<'_> {
-    fn describe_type(&self, ctx: &Context, ty: TypeHandle) -> String {
-        if let Some(layout) = self.collection_box(ctx, ty) {
-            match layout.fields {
-                perry_mir::iteration::Yield::Pair(k, v) => format!(
-                    "Map<{}, {}>",
-                    self.describe_type(ctx, k),
-                    self.describe_type(ctx, v)
-                ),
-                perry_mir::iteration::Yield::Item(_) => "Set".into(),
+fn describe_type(ctx: &Context, ty: TypeHandle) -> String {
+    if let Some(layout) = collections::CollectionLayout::of(ctx, ty) {
+        match layout.fields {
+            perry_mir::iteration::Yield::Pair(k, v) => {
+                format!("Map<{}, {}>", describe_type(ctx, k), describe_type(ctx, v))
             }
-        } else if let Some((k, v, _)) = super::collections::dict_entry_types(ctx, ty) {
-            format!(
-                "Record<{}, {}>",
-                self.describe_type(ctx, k),
-                self.describe_type(ctx, v)
-            )
-        } else {
-            ty.disp(ctx).to_string()
+            perry_mir::iteration::Yield::Item(_) => "Set".into(),
         }
+    } else if let Some((k, v, _)) = collections::dict_entry_types(ctx, ty) {
+        format!(
+            "Record<{}, {}>",
+            describe_type(ctx, k),
+            describe_type(ctx, v)
+        )
+    } else {
+        ty.disp(ctx).to_string()
     }
 }

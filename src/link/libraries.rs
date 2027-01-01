@@ -236,36 +236,42 @@ impl<'a> Library<'a> {
                     }
                     Op::GlobalSet { global_index } if *global_index == stack => {
                         if index == 4
-                            && let [
-                                Op::GlobalGet { global_index },
-                                Op::I32Const { value },
-                                Op::I32Sub,
-                                Op::LocalTee { local_index },
-                            ] = &ops[..index]
+                            && let Some(
+                                [
+                                    Op::GlobalGet { global_index },
+                                    Op::I32Const { value },
+                                    Op::I32Sub,
+                                    Op::LocalTee { local_index },
+                                ],
+                            ) = ops.get(..index)
                             && *global_index == stack
                             && *value > 0
                             && frame.is_none()
                         {
                             frame = Some((*local_index, *value));
-                        } else if index >= 3
-                            && let [
+                        } else if let Some(
+                            [
+                                ..,
                                 Op::LocalGet { local_index },
                                 Op::I32Const { value },
                                 Op::I32Add,
-                            ] = &ops[index - 3..index]
+                            ],
+                        ) = ops.get(..index)
                             && frame == Some((*local_index, *value))
                             && !restored
                         {
                             if depth == 0 {
                                 restored = true;
                             } else {
-                                let tail = &ops[index + 1..];
-                                let returned =
-                                    tail.iter().position(|op| !computes_return_value(op))?;
-                                if !matches!(tail[returned], Op::Return) {
+                                let (returned, Op::Return) = ops
+                                    .iter()
+                                    .enumerate()
+                                    .skip(index + 1)
+                                    .find(|(_, op)| !computes_return_value(op))?
+                                else {
                                     return None;
-                                }
-                                restored_returns.insert(index + 1 + returned);
+                                };
+                                restored_returns.insert(returned);
                             }
                         } else {
                             return None;
@@ -322,11 +328,12 @@ impl<'a> Library<'a> {
                     Op::I32Const { value },
                     Op::I32Sub,
                     Op::LocalSet { .. } | Op::LocalTee { .. },
-                ] = ops.get(..4)?
+                    body @ ..,
+                ] = ops.as_slice()
                 else {
                     return None;
                 };
-                if *global_index != stack || *value <= 0 || ops[4..].iter().any(|op| {
+                if *global_index != stack || *value <= 0 || body.iter().any(|op| {
                     matches!(op, Op::Call { .. })
                         || matches!(op, Op::GlobalGet { global_index } if *global_index == stack)
                 }) {
@@ -341,18 +348,26 @@ impl<'a> Library<'a> {
         }
         let mut depths = vec![0_u32; frames.len()];
         for component in pliron_control::graph::components(&graph).into_iter().rev() {
-            if component.is_cyclic && component.nodes.iter().any(|node| frames[*node] != 0) {
+            if component.is_cyclic
+                && component
+                    .nodes
+                    .iter()
+                    .any(|node| frames.get(*node) != Some(&0))
+            {
                 return None;
             }
             let mut depth = 0_u32;
             for node in &component.nodes {
-                let callee_depth = graph[*node].iter().try_fold(0_u32, |deepest, &callee| {
-                    Some(deepest.max(*depths.get(callee)?))
-                })?;
-                depth = depth.max(frames[*node].checked_add(callee_depth)?);
+                let callee_depth = graph
+                    .get(*node)?
+                    .iter()
+                    .try_fold(0_u32, |deepest, &callee| {
+                        Some(deepest.max(*depths.get(callee)?))
+                    })?;
+                depth = depth.max(frames.get(*node)?.checked_add(callee_depth)?);
             }
             for node in component.nodes {
-                depths[node] = depth;
+                *depths.get_mut(node)? = depth;
             }
         }
         let deepest = depths.into_iter().max().unwrap_or(0);
@@ -671,21 +686,13 @@ impl<'a> Library<'a> {
                         type_index,
                         table_index: 0,
                     } => {
-                        for &(_, target) in &self.elements {
-                            let ty = if let Some(&(_, _, ty)) =
-                                self.module.imports.get(target as usize)
-                            {
-                                ty
-                            } else {
-                                self.module.function_types
-                                    [target as usize - self.module.imports.len()]
-                            };
-                            if self.module.types[ty as usize]
-                                == self.module.types[type_index as usize]
-                            {
-                                pending.push(target);
-                            }
-                        }
+                        let called = self.module.types.get(type_index as usize);
+                        pending.extend(
+                            self.elements
+                                .iter()
+                                .map(|&(_, target)| target)
+                                .filter(|&target| self.module.function_type(target) == called),
+                        );
                     }
                     _ => (),
                 }
@@ -784,10 +791,7 @@ impl Control {
     fn step(controls: &mut Vec<Control>, op: &wasmparser::Operator<'_>, reachable: bool) -> bool {
         use wasmparser::Operator as Op;
         let branch = |controls: &mut Vec<Control>, depth: u32| {
-            let len = controls.len();
-            if let Some(target) = len
-                .checked_sub(1 + depth as usize)
-                .map(|at| &mut controls[at])
+            if let Some(target) = controls.iter_mut().rev().nth(depth as usize)
                 && !target.looping
             {
                 target.branched |= reachable;

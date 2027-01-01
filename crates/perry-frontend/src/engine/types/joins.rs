@@ -10,15 +10,15 @@ pub(super) fn boxed_reason(ty: Ty) -> Ty {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(a, b, out)))]
     pub(crate) fn join(&mut self, a: Ty, b: Ty) -> Ty {
-        match immediate(self, self.canonical(a), self.canonical(b)) {
+        match immediate(self, a, b) {
             Some(joined) => joined,
             None => self.union(&[a, b]),
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(reason, out), within(value, out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(reason, out), within(value, out)))]
     pub(crate) fn join_reasons(&mut self, reason: Ty, value: Ty) -> Ty {
         self.join(boxed_reason(reason), boxed_reason(value))
     }
@@ -31,7 +31,7 @@ impl TypeTable {
         self.intern_kind(TyKind::Layout(Layout::Promise(inner, boxed_reason(reason))))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(slot, value, out), stores(final(self)@, slot, out), stores(final(self)@, value, out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures joins(slot, value, out), stores(slot, out), stores(value, out)))]
     pub(in crate::engine) fn grow(&mut self, slot: Ty, value: Ty) -> Ty {
         let outer = self.enter_write(true);
         let next = self.join(slot, value);
@@ -43,14 +43,14 @@ impl TypeTable {
         next
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures boxed(final(self)@, ty), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures boxed(ty)))]
     fn outgrow(&mut self, ty: Ty) {
         if self.form(ty).refers() && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM) {
             self.objects.outgrown.push(ty);
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires of_one_object(left, right), ensures TyKind::Layout(out).sound(), widens(final(self)@, left, out), widens(final(self)@, right, out), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires of_one_object(left, right), ensures TyKind::Layout(out).sound(), widens(left, out), widens(right, out)))]
     pub(super) fn join_layouts(&mut self, left: Layout, right: Layout) -> Layout {
         match (left, right) {
             (Layout::Array(a), Layout::Array(b)) => Layout::Array(self.grow(a, b)),
@@ -90,20 +90,20 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores_all(final(self)@, crate::adapters::items(slots), out), stores(final(self)@, items, out), final(self).extends(old(self))))]
-    fn join_items(&mut self, slots: TypeListId, items: Ty) -> Ty {
-        let mut joined = items;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores_all(self@, crate::adapters::items(slots).take(i as int), joined), stores(self@, items, joined), self.extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores_all(items(slots), out), stores(element, out)))]
+    fn join_items(&mut self, slots: TypeListId, element: Ty) -> Ty {
+        let mut joined = element;
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores_all(items(slots).take(i as int), joined), stores(element, joined)))]
         for i in 0..self.ty_slice(slots).len() {
             joined = self.grow(joined, self.ty_slice(slots)[i]);
         }
         joined
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires items(left).len() == items(right).len(), ensures each(final(self)@, items(left), items(out)), each(final(self)@, items(right), items(out)), final(self).extends(old(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires items(left).len() == items(right).len(), ensures each(items(left), items(out)), each(items(right), items(out))))]
     fn join_each(&mut self, left: TypeListId, right: TypeListId) -> TypeListId {
         let mut slots = Vec::new();
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant each(self@, items(left).take(i as int), slots@), each(self@, items(right).take(i as int), slots@), self.extends(old(self))))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant each(items(left).take(i as int), slots@), each(items(right).take(i as int), slots@)))]
         for i in 0..self.ty_slice(left).len() {
             let (slot, other) = (self.ty_slice(left)[i], self.ty_slice(right)[i]);
             slots.push(self.grow(slot, other));

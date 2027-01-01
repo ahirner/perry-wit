@@ -1,11 +1,11 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
-use super::plans::ExprIdx;
+use super::plans::{ExprIdx, Expressions};
 use super::solve::{Property, PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
-    BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
-    LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
+    BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalAccess,
+    LocalIdx, LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
@@ -16,7 +16,7 @@ use perry_hir::{
 };
 use pliron::context::Context;
 use rustc_hash::FxHashMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod table;
 pub(crate) use table::*;
@@ -108,14 +108,14 @@ pub(crate) struct TemplateView<'h> {
     pub(super) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 4]>,
     /// Whether the body makes generator objects: a generator function.
-    pub(crate) generator: Option<super::builtins::GeneratorKind>,
+    pub(crate) generator: Option<super::types::GeneratorKind>,
     pub(crate) explicit_return: bool,
     embedded: bool,
 }
 
 impl<'h> TemplateView<'h> {
     pub(crate) fn function_prototype(&self) -> &'static str {
-        use super::builtins::GeneratorKind;
+        use super::types::GeneratorKind;
         match self.generator {
             Some(GeneratorKind::Sync) => "%GeneratorFunction%",
             Some(GeneratorKind::Async) => "%AsyncGeneratorFunction%",
@@ -131,7 +131,7 @@ impl<'h> TemplateView<'h> {
     /// Whether each evaluation of this generator function expression makes its own function
     /// properties, which its environment holds ([crate::engine::EnvironmentField]); another
     /// generator function has one set, in a global.
-    pub(crate) fn generator_environment(&self) -> Option<super::builtins::GeneratorKind> {
+    pub(crate) fn generator_environment(&self) -> Option<super::types::GeneratorKind> {
         self.generator
             .filter(|_| matches!(self.kind, TemplateKind::Closure(_)))
     }
@@ -154,6 +154,48 @@ impl<'h> TemplateView<'h> {
     pub(crate) fn source_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> {
         self.call_params()
             .filter(|param| param.arguments_object.is_none())
+    }
+
+    pub(super) fn variadic(&self) -> bool {
+        self.arguments.is_some() || self.source_params().any(|p| p.is_rest)
+    }
+
+    pub(super) fn accepted_inputs<'i, T>(&self, inputs: &'i [T]) -> &'i [T] {
+        if self.variadic() {
+            inputs
+        } else {
+            &inputs[..inputs.len().min(self.fixed_params())]
+        }
+    }
+
+    pub(super) fn fixed_params(&self) -> usize {
+        if matches!(self.kind, TemplateKind::Settler { .. }) {
+            return self.input_arity();
+        }
+        self.source_params()
+            .take_while(|param| !param.is_rest)
+            .count()
+    }
+
+    /// Array built-ins infer each argument independently. A bound on its type parameter
+    /// relates it to the receiver element, including the list alternative of `T | T[]`.
+    pub(super) fn argument_bound(&self, position: usize) -> Option<&HirType> {
+        let (_, param) = self
+            .source_params()
+            .enumerate()
+            .find(|(i, param)| param.is_rest || *i == position)?;
+        let ty = match &param.ty {
+            HirType::Array(item) if param.is_rest => item.as_ref(),
+            ty => ty,
+        };
+        let (HirType::TypeVar(name) | HirType::Named(name)) = ty else {
+            return None;
+        };
+        self.type_params
+            .iter()
+            .find(|var| var.name == *name)?
+            .constraint
+            .as_deref()
     }
 
     pub(crate) fn class_capture(&self, position: usize) -> Option<u32> {
@@ -223,7 +265,7 @@ impl<'h> TemplateView<'h> {
         }
     }
 
-    fn from_function(kind: TemplateKind, f: &'h Function, explicit_return: bool) -> Self {
+    fn from_function(kind: TemplateKind, f: &'h Function) -> Self {
         let signature = hir_compat::Signature::function(f);
         Self {
             js_name: "".into(),
@@ -236,7 +278,7 @@ impl<'h> TemplateView<'h> {
             is_async: f.is_async,
             is_generator: f.is_generator,
             constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,
-            explicit_return,
+            explicit_return: false,
             ..Self::synthetic(kind, &f.name)
         }
     }
@@ -290,7 +332,7 @@ struct TemplateLayout {
 
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
-    pub(super) expressions: super::plans::Expressions<'h>,
+    pub(super) expressions: Expressions<'h>,
     pub(super) global_keys: FxHashMap<ExprIdx, Vec<&'h str>>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     runtime_functions: HashMap<&'h str, TemplateId>,
@@ -555,10 +597,9 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         kind: TemplateKind,
         func: &'h Function,
-        explicit_return: bool,
     ) -> TemplateId {
         self.max_func_id = self.max_func_id.max(func.id);
-        let mut view = TemplateView::from_function(kind, func, explicit_return);
+        let mut view = TemplateView::from_function(kind, func);
         // Perry makes a method of an object literal that captures nothing a module function.
         view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         view.embedded = scan.locations.is_embedded(func.byte_offset);
@@ -611,22 +652,6 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
-enum Access {
-    Read(LocalFlags),
-    Assign,
-}
-
-impl LocalInfo<'_> {
-    fn record_access(&mut self, template: TemplateId, access: Access) {
-        match access {
-            Access::Read(flags) => self.flags.insert(flags),
-            Access::Assign if self.owner != template => self.rebinding = Rebinding::External,
-            Access::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
-            Access::Assign => {}
-        }
-    }
-}
-
 struct ScanCtx<'h, 'a> {
     globals: scan::GlobalReceivers<'h>,
     locations: &'a hir_compat::Locations<'a>,
@@ -644,5 +669,5 @@ struct ScanCtx<'h, 'a> {
     types: &'a mut TypeTable,
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
-    external_uses: Vec<(TemplateId, LocalId, Access, bool)>,
+    external_uses: Vec<(TemplateId, LocalId, LocalAccess, bool)>,
 }

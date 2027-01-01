@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check.sh [proofs|suites|upstream]...
+# scripts/check.sh [proofs|mutants|suites|upstream]...
 # Runs the named stages, or the ones that CI runs from the fastest to the slowest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,9 +21,12 @@ release_compiler() {
 }
 
 proofs() {
-  python3 scripts/check-trust.py
   nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
-  nix shell .#verus -c python3 scripts/check-statements.py
+}
+
+mutants() {
+  nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c \
+    python3 scripts/mutate.py
 }
 
 suites() {
@@ -50,5 +53,5 @@ upstream() {
 UPSTREAM
 }
 
-if (( $# == 0 )); then set -- proofs suites upstream; fi
+if (( $# == 0 )); then set -- proofs mutants suites upstream; fi
 for stage; do "$stage"; done

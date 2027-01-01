@@ -2,7 +2,8 @@
 use super::*;
 use crate::engine::Storage;
 use crate::engine::types::LocalFlags;
-use crate::lower::control_flow::{LoopCondition, LoopUpdate, LoopVariable};
+use crate::lower::control_flow::LoopCondition;
+use crate::lower::expressions::Demand;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn statements(&mut self, ctx: &mut Context, statements: &'s [Stmt]) -> Result<()> {
@@ -12,7 +13,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         let mut rest = statements;
-        let mut loop_variables = Vec::new();
         while let Some((first, tail)) = rest.split_first() {
             // Statements after a completed return or throw are dead, as the solver left them.
             if !self.reachable(ctx, self.block) {
@@ -88,7 +88,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     rest
                 }
                 None => {
-                    self.statement(ctx, first, None, &mut loop_variables)
+                    self.statement(ctx, first, None)
                         .map_err(|error| match first {
                             Stmt::Let { id, .. } => self.shapes.annotate_local(error, *id),
                             _ => error,
@@ -105,7 +105,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         statement: &'s Stmt,
         label: Option<&'s str>,
-        loop_variables: &mut Vec<LoopVariable>,
     ) -> Result<()> {
         let locals = &self.shapes.specialization.instances.locals;
         if let Some(body) = locals.normalized_statements(statement) {
@@ -149,8 +148,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(());
                 }
                 if self.shapes.bindings.get(*id).is_some() {
-                    if let Some(value) = init {
-                        self.local_set(ctx, *id, value, expressions::Store::Initialize)?;
+                    match init {
+                        Some(Expr::Undefined)
+                            if (self.shapes.specialization.instances.local(*id)?)
+                                .starts_undefined() =>
+                        {
+                            self.reset_local(ctx, *id, storage)?;
+                        }
+                        Some(value) => {
+                            self.local_set(ctx, *id, value, expressions::Store::Initialize)?;
+                        }
+                        None => {}
                     }
                 } else {
                     self.binding(ctx, *id, init, storage).map_err(|error| {
@@ -166,18 +174,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     && local.cell.is_some_and(|cell| cell.guard.is_some())
                 {
                     self.initialize_cell(ctx, local)?;
-                }
-                if let Some(boxed) = locals.boxes_loop_variable(*id, init)
-                    && let Some(bindings::Binding::Local(local)) = self.shapes.bindings.get(*id)
-                {
-                    self.frame.next_iteration.retain(|other| other != id);
-                    if boxed || local.cell.is_some() {
-                        loop_variables.push(LoopVariable {
-                            id: *id,
-                            local,
-                            boxed,
-                        });
-                    }
                 }
             }
             Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
@@ -325,7 +321,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ctx,
                 None,
                 LoopCondition::Before(Some(condition)),
-                LoopUpdate::default(),
+                None,
                 body,
                 label,
             )?,
@@ -333,7 +329,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ctx,
                 None,
                 LoopCondition::After(condition),
-                LoopUpdate::default(),
+                None,
                 body,
                 label,
             )?,
@@ -347,10 +343,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ctx,
                     init.as_deref(),
                     LoopCondition::Before(condition.as_ref()),
-                    LoopUpdate {
-                        expression: update.as_ref(),
-                        variables: std::mem::take(loop_variables),
-                    },
+                    update.as_ref(),
                     body,
                     label,
                 )?;
@@ -380,7 +373,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         | Stmt::DoWhile { .. }
                         | Stmt::Switch { .. }
                 ) {
-                    self.statement(ctx, body, Some(label), loop_variables)?;
+                    self.statement(ctx, body, Some(label))?;
                 } else {
                     let exit = self.new_block(ctx, "labeled_exit");
                     self.frame.controls.push(Control::Labeled {
@@ -622,13 +615,37 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    /// Only the storage of a variable admits `undefined` if a write precedes each read.
+    fn reset_local(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        storage: Option<Storage>,
+    ) -> Result<()> {
+        let local = self.local_binding(ctx, id)?;
+        let Some(Storage::Boxed { ty, local: boxed }) = storage else {
+            let held = self.slot_type(ctx, local.slot)?;
+            let undefined = self.absent_literal(ctx, Absent::Undefined, Some(held))?;
+            self.store(ctx, local.slot, undefined);
+            return Ok(());
+        };
+        let (layout, held) = self.shapes.box_layout(ctx, ty, boxed)?;
+        let undefined = self.absent_literal(ctx, Absent::Undefined, Some(held))?;
+        let cell = self.load(ctx, local.slot)?;
+        self.emit(FieldSetOp::private(ctx, cell, "v".into(), undefined), ctx);
+        if layout.guard.is_some() {
+            self.initialize_cell(ctx, local)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn optional_operand(
         &mut self,
         ctx: &mut Context,
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
-        let result = self.instance_operand(ctx, expr, expected, false)?;
+        let result = self.instance_operand(ctx, expr, expected, Demand::Effect)?;
         Ok(result.filter(|value| !value.get_type(ctx).deref(ctx).is::<NeverType>()))
     }
 
@@ -671,7 +688,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.effect(ctx, index).map(drop)
             }
             _ => {
-                self.instance_value(ctx, expr, None, resolution, false)?;
+                self.instance_value(ctx, expr, None, resolution, Demand::Effect)?;
                 Ok(())
             }
         }
@@ -679,7 +696,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// Only an abrupt completion survives discarding the value of an expression.
     pub(super) fn effect(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Option<Value>> {
-        let result = self.instance_operand(ctx, expr, None, false)?;
+        let result = self.instance_operand(ctx, expr, None, Demand::Effect)?;
         Ok(result.filter(|value| value.get_type(ctx).deref(ctx).is::<NeverType>()))
     }
 }

@@ -1,6 +1,9 @@
 //! The lowering of one function: its builder state, the mapping of MIR blocks and values,
 //! and the translation of its ops in reverse post-order.
-use crate::{async_split, module::ModuleState, repr::i32_type, root_frame::RootFrame, values};
+use crate::{
+    BoundaryRollback, FunctionLowering, module::ModuleState, repr::i32_type, root_frame::RootFrame,
+    values,
+};
 use perry_mir::{CaughtOp, PlironResultExt as _};
 use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
@@ -13,64 +16,10 @@ use pliron::{
     context::{Context, Ptr},
     linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
-    region::Region,
-    r#type::{TypeHandle, Typed},
+    r#type::Typed,
     value::Value,
 };
 use std::collections::HashMap;
-
-/// Rollback state for one canonical boundary lowering transaction (resources, root mark,
-/// and newly lowered outbound stream/future handles).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BoundaryRollback {
-    pub(crate) scope: Option<Value>,
-    pub(crate) moved_owner: Option<Value>,
-    pub(crate) roots: Option<Value>,
-    pub(crate) stream_mark: Option<Value>,
-    pub(crate) future_mark: Option<Value>,
-}
-
-/// Builds the Wasm body of one function (or of generated glue) into the module state.
-/// Lowering methods are organized across the topical modules, and instruction builders live in `builder`.
-pub(crate) struct FunctionLowering<'s, 'e> {
-    pub(crate) state: &'s mut ModuleState<'e>,
-    pub(crate) region: Ptr<Region>,
-    /// The entry block, where values that must dominate every use are computed.
-    pub(crate) entry: Ptr<BasicBlock>,
-    /// The block new ops are appended to.
-    pub(crate) block: Ptr<BasicBlock>,
-    /// Wasm value of each MIR value defined so far.
-    pub(crate) values: HashMap<Value, Value>,
-    /// Wasm block of each MIR block.
-    pub(crate) blocks: HashMap<Ptr<BasicBlock>, Ptr<BasicBlock>>,
-    /// Whether the function returns an exception status after its results.
-    pub(crate) throws: bool,
-    pub(crate) atomic_construction: bool,
-    /// Wasm result types, without the status.
-    pub(crate) results: Vec<TypeHandle>,
-    pub(crate) throw_block: Option<Ptr<BasicBlock>>,
-    /// Active landing block and result types while lowering an op followed by `perry.caught`.
-    /// The block takes the status followed by the op's results (zero on the exceptional edge),
-    /// so the results dominate the code after it.
-    pub(crate) landing: Option<(Ptr<BasicBlock>, Vec<TypeHandle>)>,
-    /// The frame, when lowering the step function of an async function.
-    pub(crate) frame: Option<&'s mut async_split::Frame>,
-    /// The runtime's table of one-character ASCII strings, once loaded.
-    pub(crate) ascii_strings: Option<Value>,
-    /// The activation's root frame, or the root stack top at entry; restored on every exit.
-    pub(crate) root_base: Option<Value>,
-    /// Root slots of references live at safe points.
-    pub(crate) root_frame: RootFrame,
-    /// The root stack descriptor, once loaded.
-    pub(crate) root_stack: Option<Value>,
-    /// Bounded activation storage of the frame-tier records, if any.
-    pub(crate) local_frame: Option<Value>,
-    pub(crate) record_slots: HashMap<Ptr<Operation>, crate::memory::RecordStorage>,
-    /// While lowering canonical arguments: allocations are roots until the call returns.
-    pub(crate) canonical_borrows: bool,
-    /// Rollback state for the active canonical lowering transaction.
-    pub(crate) boundary_tx: BoundaryRollback,
-}
 
 impl<'s, 'e> FunctionLowering<'s, 'e> {
     /// Start emitting a Wasm function at its entry block.
@@ -95,7 +44,6 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             root_stack: None,
             local_frame: None,
             record_slots: HashMap::new(),
-            canonical_borrows: false,
             boundary_tx: BoundaryRollback::default(),
         }
     }
@@ -141,8 +89,11 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         lowering.throws = throws;
         lowering.atomic_construction = effects.atomic_construction;
         lowering.results = results;
-        lowering.map_blocks(ctx, mir, Some(entry))?;
-        lowering.enter_roots(ctx, mir, effects.may_collect())?;
+        lowering.map_blocks(ctx, mir, entry)?;
+        lowering.enter_roots(ctx, mir)?;
+        if effects.may_collect() {
+            lowering.keep_root_mark(ctx);
+        }
         lowering.prepare_record_storage(ctx, mir)?;
         lowering
             .blocks
@@ -151,34 +102,34 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         Ok(function)
     }
 
-    /// Create a Wasm block for every block of `mir` (the MIR entry maps to `entry` if given)
-    /// and map block arguments. Returns the block of the MIR entry.
+    /// Map the MIR entry to `entry` and every other block of `mir` to a new Wasm block, with
+    /// their arguments.
     pub(crate) fn map_blocks(
         &mut self,
         ctx: &mut Context,
         mir: &FuncOp,
-        entry: Option<Ptr<BasicBlock>>,
-    ) -> Result<Ptr<BasicBlock>> {
+        entry: Ptr<BasicBlock>,
+    ) -> Result<()> {
+        let mir_entry = mir.get_entry_block(ctx);
         let mir_blocks: Vec<_> = mir.get_region(ctx).deref(ctx).iter(ctx).collect();
-        for (index, &mir_block) in mir_blocks.iter().enumerate() {
-            let block = match entry {
-                Some(entry) if index == 0 => entry,
-                _ => {
-                    let mir_types: Vec<_> = mir_block
-                        .deref(ctx)
-                        .arguments()
-                        .map(|arg| arg.get_type(ctx))
-                        .collect();
-                    let types = values::signature(ctx, mir_types)?;
-                    self.new_block(ctx, types)
-                }
+        for mir_block in mir_blocks {
+            let block = if mir_block == mir_entry {
+                entry
+            } else {
+                let mir_types: Vec<_> = mir_block
+                    .deref(ctx)
+                    .arguments()
+                    .map(|arg| arg.get_type(ctx))
+                    .collect();
+                let types = values::signature(ctx, mir_types)?;
+                self.new_block(ctx, types)
             };
             let logical: Vec<_> = mir_block.deref(ctx).arguments().collect();
             let physical: Vec<_> = block.deref(ctx).arguments().collect();
             self.bind_values(ctx, logical, physical)?;
             self.blocks.insert(mir_block, block);
         }
-        Ok(self.blocks[&mir_blocks[0]])
+        Ok(())
     }
 
     /// Translate the ops of every block of `mir` (after [Self::map_blocks]). In a step
@@ -190,7 +141,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                 .collect();
         let live = self.state.live;
         for mir_block in mir_blocks {
-            self.block = self.blocks[&mir_block];
+            self.block = self.lowered_block(mir_block)?;
             let args: Vec<_> = mir_block.deref(ctx).arguments().collect();
             self.root_frame.enter(ctx, live, mir_block);
             if let Some(frame) = &mut self.frame {
@@ -256,7 +207,9 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                     (Some(caught), Some((landing, _))) => {
                         let zero = self.i32_const(ctx, 0);
                         let mut args = vec![zero];
-                        args.extend(results.iter().map(|result| self.values[result]));
+                        for &result in &results {
+                            args.push(self.defined(result)?);
+                        }
                         self.br(ctx, landing, args);
                         self.block = landing;
                         let landing_args: Vec<_> = landing.deref(ctx).arguments().collect();

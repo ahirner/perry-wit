@@ -97,20 +97,8 @@ pub(super) enum Reach {
     Dynamic,
 }
 
-impl Reach {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns asked is Named || self is Dynamic))]
-    fn includes(self, asked: Self) -> bool {
-        matches!(asked, Self::Named) || matches!(self, Self::Dynamic)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Edits(Vec<Vec<(Reach, Edit)>>);
-
-#[cfg_attr(verus_keep_ghost, verus_spec(row => ensures row@ == Seq::<(Reach, Edit)>::empty()))]
-fn no_edits() -> Vec<(Reach, Edit)> {
-    Vec::new()
-}
 
 impl Edits {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).recorded(*final(self), reach, edit, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
@@ -123,13 +111,10 @@ impl Edits {
     ) {
         let edit = filed(edit);
         let target = Fact::Property(edit.1.bucket());
-        let row = materialize(&mut self.0, target.key().1, no_edits);
+        let row = materialize(&mut self.0, target.key().1, Vec::new);
         let entry = (reach, edit);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !row@.take(it.index@).contains(entry)))]
-        for &known in row.iter() {
-            if known == entry {
-                return;
-            }
+        if row.contains(&entry) {
+            return;
         }
         row.push(entry);
         subs.announce(jobs, target);
@@ -171,7 +156,8 @@ impl Edits {
 fn touches(row: &[(Reach, Edit)], types: &TypeTable, reach: Reach, probe: Probe) -> bool {
     #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int| 0 <= i < it.index@ ==> !hits(types, reach, probe, #[trigger] row@[i])))]
     for &(reached, edit) in row {
-        if reached.includes(reach) && probe.answered_by(edit, types) {
+        let reachable = matches!(reach, Reach::Named) || matches!(reached, Reach::Dynamic);
+        if reachable && probe.answered_by(edit, types) {
             return true;
         }
     }

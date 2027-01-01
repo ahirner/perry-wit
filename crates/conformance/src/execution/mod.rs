@@ -2,24 +2,41 @@
 //!
 //! [Executor] runs the Node oracle and executes the compiled Wasm component under wasmtime.
 use crate::{
-    program::{ENV_FIXTURE, FIXTURE, INPUTS, WIT},
+    program::{ENV_FIXTURE, FIXTURE, WIT},
     registry::Case,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
     fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
 mod oracle;
 mod worker;
-use oracle::{encoded_inputs, is_typechecked, link_handler_types, run_node_oracle, run_tsc_batch};
+use oracle::{is_typechecked, link_handler_types, run_node_oracle, run_tsc_batch};
+
+pub(crate) type Shared<T> = OnceLock<std::result::Result<T, String>>;
+
+/// Initialize `cell` on first use, and report a failed initialization to every user.
+pub(crate) fn shared<T>(
+    cell: &'static Shared<T>,
+    initialize: impl FnOnce() -> Result<T>,
+) -> Result<&'static T> {
+    cell.get_or_init(|| initialize().map_err(|error| format!("{error:#}")))
+        .as_ref()
+        .map_err(|message| anyhow!("{message}"))
+}
+
+/// Lock state whose every update is one operation, which a panic cannot leave half done.
+fn locked<T>(cache: &Mutex<T>) -> MutexGuard<'_, T> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
@@ -266,7 +283,7 @@ pub(crate) fn check_metamorphic(evidence: &[Evidence]) -> Result<()> {
     Ok(())
 }
 
-pub fn check_equivalence(case: &Case, evidence: &Evidence) -> Result<()> {
+pub(crate) fn check_equivalence(case: &Case, evidence: &Evidence) -> Result<()> {
     equivalence(case, &evidence.oracle, &evidence.component, evidence)
 }
 
@@ -380,21 +397,12 @@ impl Executor {
         }
     }
 
-    pub(crate) fn begin_typecheck_batch(&self) -> Result<()> {
-        *self
-            .batch_tsc
-            .lock()
-            .map_err(|_| anyhow::anyhow!("typecheck batch lock poisoned"))? = Some(Vec::new());
-        Ok(())
+    pub(crate) fn begin_typecheck_batch(&self) {
+        *locked(&self.batch_tsc) = Some(Vec::new());
     }
 
     pub(crate) fn flush_typecheck_batch(&self, directory: &Path) -> Result<()> {
-        let pending = self
-            .batch_tsc
-            .lock()
-            .map_err(|_| anyhow::anyhow!("typecheck batch lock poisoned"))?
-            .take()
-            .unwrap_or_default();
+        let pending = locked(&self.batch_tsc).take().unwrap_or_default();
         if pending.is_empty() {
             return Ok(());
         }
@@ -432,7 +440,7 @@ impl Executor {
                 .map(|handle| {
                     handle
                         .join()
-                        .map_err(|_| anyhow::anyhow!("variant thread panicked"))?
+                        .map_err(|_| anyhow!("variant thread panicked"))?
                 })
                 .collect()
         })
@@ -450,10 +458,10 @@ impl Executor {
             let comp_handle = spawn_worker(scope, || self.run_component(case, source, directory))?;
             let oracle = oracle_handle
                 .join()
-                .map_err(|_| anyhow::anyhow!("oracle thread panicked"))??;
+                .map_err(|_| anyhow!("oracle thread panicked"))??;
             let comp = comp_handle
                 .join()
-                .map_err(|_| anyhow::anyhow!("component thread panicked"))??;
+                .map_err(|_| anyhow!("component thread panicked"))??;
             Ok((oracle, comp))
         })?;
         let evidence = Evidence {
@@ -475,7 +483,6 @@ impl Executor {
         if matches!(case, Case::Handler(_)) {
             link_handler_types(directory)?;
         }
-        crate::scaling::override_inputs(case, directory)?;
         if !matches!(case, Case::Reject { .. }) {
             self.schedule_typecheck(case, &path, source, directory)?;
         }
@@ -494,10 +501,7 @@ impl Executor {
         }
         // Non-module Command scripts share global scope if batched, so check them individually.
         if !matches!(case, Case::Command { .. })
-            && let Some(batch) = &mut *self
-                .batch_tsc
-                .lock()
-                .map_err(|_| anyhow::anyhow!("typecheck batch lock poisoned"))?
+            && let Some(batch) = &mut *locked(&self.batch_tsc)
         {
             if !batch.iter().any(|(_, s)| s == source) {
                 if !matches!(case, Case::Handler(_)) {
@@ -529,18 +533,10 @@ impl Executor {
                 Duration::from_secs(self.limits.timeout_seconds),
             )?))
         } else {
-            let inputs_path = directory.join("inputs.json");
-            let custom_inputs: Option<Vec<String>> = if inputs_path.exists() {
-                Some(serde_json::from_slice(&fs::read(inputs_path)?)?)
-            } else {
-                None
-            };
-            let inputs = custom_inputs
-                .as_deref()
-                .unwrap_or_else(|| &encoded_inputs()[..case.inputs().len()]);
+            let inputs: Vec<_> = case.inputs().into_iter().map(number).collect();
             run_node_oracle(
                 &path,
-                inputs,
+                &inputs,
                 case,
                 Duration::from_secs(self.limits.timeout_seconds),
             )

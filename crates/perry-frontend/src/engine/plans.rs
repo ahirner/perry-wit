@@ -1,7 +1,10 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
-    solve::{SiteEntry, SiteResolution, Solved},
-    types::{DeclaredId, Idx, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
+    solve::{Instance, SiteEntry, SiteResolution},
+    types::{
+        CaptureOwner, DeclaredId, Idx, IdxVec, InstanceId, LocId, LocalIdx, LocalInfo, PlanSpan,
+        Pool,
+    },
 };
 use perry_hir::{
     ir::{ClassField, Expr, Stmt},
@@ -10,8 +13,7 @@ use perry_hir::{
 use rustc_hash::FxHashMap as HashMap;
 
 pub(crate) use super::types::ExprIdx;
-mod rows;
-pub(crate) use rows::SiteRows;
+pub(crate) type SiteRows<V> = std::collections::BTreeMap<ExprIdx, V>;
 
 #[derive(Clone, Copy)]
 enum SourcePlan {
@@ -57,10 +59,10 @@ impl<'h> Expressions<'h> {
         decls: &'a crate::shapes::Declarations<'h>,
         expr: &Expr,
     ) -> Option<&'a crate::shapes::Symbol<'h>> {
-        decls.symbol(*self.symbols.get(self.index(expr)?)?)
+        decls.symbol(*self.symbols.get(&self.index(expr)?)?)
     }
     pub(crate) fn static_field(&self, expr: &Expr) -> Option<(LocalIdx, Option<&'h ClassField>)> {
-        let &(local, field) = self.static_fields.get(self.index(expr)?)?;
+        let &(local, field) = self.static_fields.get(&self.index(expr)?)?;
         // A static definition and a later assignment have the same HIR opcode.
         let definition = matches!(expr, Expr::StaticFieldSet { byte_offset, .. } if *byte_offset == field.byte_offset);
         Some((local, definition.then_some(field)))
@@ -75,7 +77,7 @@ impl<'h> Expressions<'h> {
         crate::hir_compat::object_literal_pairs(expr, self.literal(expr))
     }
     pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [ClassField]> {
-        self.literals.get(self.index(expr)?).copied()
+        self.literals.get(&self.index(expr)?).copied()
     }
 
     pub(super) fn end(&self) -> ExprIdx {
@@ -85,7 +87,8 @@ impl<'h> Expressions<'h> {
     pub(super) fn control(&mut self, expr: &Expr) {
         let site = self.register(expr);
         self.controls
-            .entry(site, || self.source.push(SourcePlan::LowerHir));
+            .entry(site)
+            .or_insert_with(|| self.source.push(SourcePlan::LowerHir));
     }
     pub(super) fn register(&mut self, expr: &Expr) -> ExprIdx {
         *self
@@ -123,19 +126,8 @@ pub(crate) enum BodyOwner {
     Function(FuncId),
 }
 
-impl Solved {
-    pub(super) fn body_owner(&self, instance: InstanceId) -> BodyOwner {
-        if instance == self.init_inst {
-            BodyOwner::Initializer
-        } else {
-            BodyOwner::Function(self.instances[instance].emitted_func_id)
-        }
-    }
-}
-
 struct Body {
     sites: PlanSpan,
-    locals: LocalPlanSpan,
     instance: InstanceId,
 }
 
@@ -144,12 +136,26 @@ pub(super) struct Decisions<'h> {
     pub(super) expressions: Expressions<'h>,
     bodies: HashMap<BodyOwner, Body>,
     sites: Pool<PlanSpan, (ExprIdx, SiteEntry)>,
-    locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
 }
 
-pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
-    let pos = rows.binary_search_by(|r| r.0.cmp(&key)).ok()?;
-    rows.get(pos).map(|r| &r.1)
+/// The storage of each location, and what leads a body to the locations that it names.
+#[derive(Default)]
+pub(super) struct Variables {
+    pub(super) instances: IdxVec<InstanceId, Instance>,
+    pub(super) collapsed: IdxVec<LocalIdx, Option<LocId>>,
+    pub(super) storage: HashMap<LocId, super::Storage>,
+}
+
+impl Variables {
+    pub(super) fn storage(
+        &self,
+        body: Option<InstanceId>,
+        (index, local): (LocalIdx, LocalInfo<'_>),
+    ) -> Option<super::Storage> {
+        let body = body.map_or(CaptureOwner::None, CaptureOwner::Instance);
+        let location = body.location(&self.instances, local, self.collapsed[index])?;
+        self.storage.get(&location).copied()
+    }
 }
 
 impl Decisions<'_> {
@@ -157,12 +163,10 @@ impl Decisions<'_> {
         &mut self,
         owner: BodyOwner,
         sites: impl IntoIterator<Item = (ExprIdx, SiteEntry)>,
-        locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
         instance: InstanceId,
     ) {
         let body = Body {
             sites: self.sites.extend(sites),
-            locals: self.locals.extend(locals),
             instance,
         };
         self.bodies.insert(owner, body);
@@ -179,8 +183,10 @@ impl Decisions<'_> {
     pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> Option<SiteEntry> {
         let source = self.expressions.source_resolution(index);
         let body = self.bodies.get(&owner)?;
-        Some(match lookup(&self.sites[body.sites], index) {
-            Some(entry) => SiteEntry {
+        let sites = &self.sites[body.sites];
+        let planned = sites.binary_search_by_key(&index, |&(site, _)| site).ok();
+        Some(match planned.and_then(|position| sites.get(position)) {
+            Some((_, entry)) => SiteEntry {
                 resolution: entry.resolution.or(source),
                 ..*entry
             },
@@ -189,8 +195,5 @@ impl Decisions<'_> {
                 ..SiteEntry::default()
             },
         })
-    }
-    pub(super) fn storage(&self, owner: BodyOwner, id: LocalIdx) -> Option<super::Storage> {
-        lookup(&self.locals[self.bodies.get(&owner)?.locals], id).copied()
     }
 }

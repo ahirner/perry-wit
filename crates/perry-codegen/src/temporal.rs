@@ -1,5 +1,5 @@
 //! Temporal codec calls with opaque collectible payloads.
-use crate::{function::FunctionLowering, runtime::Runtime};
+use crate::{FunctionLowering, builder::exactly, runtime::Runtime};
 use perry_mir::Intrinsic;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
@@ -74,15 +74,15 @@ impl FunctionLowering<'_, '_> {
     /// A new 16-byte `Temporal` value from a codec (`signature` ends with the output).
     fn time_value(&mut self, ctx: &mut Context, function: Runtime, args: Vec<Value>) -> Value {
         let message = "Invalid time value for Temporal";
-        self.time_codec(ctx, function, args, TimeOutput::Value, message)
-            .0
+        let (value, _) = self.time_codec(ctx, function, args, TimeOutput::Value, message);
+        value
     }
 
     /// The ISO string of a `Temporal` value (at most 40 bytes: a six-digit signed year and
     /// nanoseconds).
-    fn time_string(&mut self, ctx: &mut Context, function: Runtime, value: Value) -> Value {
+    fn time_string(&mut self, ctx: &mut Context, function: Runtime, args: Vec<Value>) -> Value {
         let message = "Invalid time value for Temporal";
-        let (out, len) = self.time_codec(ctx, function, vec![value], TimeOutput::Text, message);
+        let (out, len) = self.time_codec(ctx, function, args, TimeOutput::Text, message);
         self.runtime(ctx, Runtime::StringAdopt, vec![out, len])
     }
 
@@ -133,73 +133,70 @@ impl FunctionLowering<'_, '_> {
                             Runtime::TimeNowPlainInZone
                         };
                         let message = "Invalid time zone identifier";
-                        self.time_codec(ctx, function, args, TimeOutput::Value, message)
-                            .0
+                        let (value, _) =
+                            self.time_codec(ctx, function, args, TimeOutput::Value, message);
+                        value
                     }
                 }
             }
             Intrinsic::InstantFromMs => self.time_value(ctx, Runtime::TimeInstantFromMs, args),
             Intrinsic::InstantFrom => {
-                let args = self.string_parts(ctx, args[0]);
+                let [text] = exactly(args)?;
+                let args = self.string_parts(ctx, text);
                 self.time_value(ctx, Runtime::TimeInstantParse, args)
             }
             Intrinsic::PlainDateFrom => {
-                let args = self.string_parts(ctx, args[0]);
+                let [text] = exactly(args)?;
+                let args = self.string_parts(ctx, text);
                 self.time_value(ctx, Runtime::TimePlainDateParse, args)
             }
             Intrinsic::PlainDateFromFields => {
-                let constrain = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[3]]);
-                self.time_value(
-                    ctx,
-                    Runtime::TimePlainDateFromFields,
-                    vec![args[0], args[1], args[2], constrain],
-                )
+                let [year, month, day, constrain] = exactly(args)?;
+                let constrain = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![constrain]);
+                let args = vec![year, month, day, constrain];
+                self.time_value(ctx, Runtime::TimePlainDateFromFields, args)
             }
             Intrinsic::PlainDateTimeFromFields => {
-                let mut args = args;
-                args[9] = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[9]]);
+                let [fields @ .., constrain] = exactly::<10>(args)?;
+                let constrain = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![constrain]);
+                let args = fields.into_iter().chain([constrain]).collect();
                 self.time_value(ctx, Runtime::TimePlainDateTimeFromFields, args)
             }
             Intrinsic::PlainDateTimeFrom => {
-                let args = self.string_parts(ctx, args[0]);
+                let [text] = exactly(args)?;
+                let args = self.string_parts(ctx, text);
                 self.time_value(ctx, Runtime::TimePlainParse, args)
             }
             Intrinsic::PlainDateAddDays | Intrinsic::PlainDateTimeAddDays => {
                 self.time_value(ctx, Runtime::TimePlainAddDays, args)
             }
             Intrinsic::PlainDateAddCalendar | Intrinsic::PlainDateTimeAddCalendar => {
-                let constrain = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[5]]);
-                self.time_value(
-                    ctx,
-                    Runtime::TimePlainAddCalendar,
-                    vec![args[0], args[1], args[2], args[3], args[4], constrain],
-                )
+                let [date, years, months, weeks, days, constrain] = exactly(args)?;
+                let constrain = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![constrain]);
+                let args = vec![date, years, months, weeks, days, constrain];
+                self.time_value(ctx, Runtime::TimePlainAddCalendar, args)
             }
             Intrinsic::PlainDateEpochDays => {
-                let day = self.load(ctx, MemKind::I32, args[0], 0);
+                let [date] = exactly(args)?;
+                let day = self.load(ctx, MemKind::I32, date, 0);
                 self.num(ctx, NumOpcode::F64ConvertI32S, vec![day])
             }
             Intrinsic::PlainDateUntilPart => {
-                let unit = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[2]]);
-                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[3]]);
-                self.time_scalar(
-                    ctx,
-                    Runtime::TimePlainUntilPart,
-                    vec![args[0], args[1], unit, part],
-                )
+                let [start, end, unit, part] = exactly(args)?;
+                let unit = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![unit]);
+                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![part]);
+                let args = vec![start, end, unit, part];
+                self.time_scalar(ctx, Runtime::TimePlainUntilPart, args)
             }
             Intrinsic::InstantMs => self.time_scalar(ctx, Runtime::TimeInstantMs, args),
             Intrinsic::PlainDatePart | Intrinsic::PlainDateTimePart => {
-                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
-                self.time_scalar(ctx, Runtime::TimePlainPart, vec![args[0], part])
+                let [date, part] = exactly(args)?;
+                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![part]);
+                self.time_scalar(ctx, Runtime::TimePlainPart, vec![date, part])
             }
-            Intrinsic::InstantString => self.time_string(ctx, Runtime::TimeInstantFormat, args[0]),
-            Intrinsic::PlainDateString => {
-                self.time_string(ctx, Runtime::TimePlainDateFormat, args[0])
-            }
-            Intrinsic::PlainDateTimeString => {
-                self.time_string(ctx, Runtime::TimePlainFormat, args[0])
-            }
+            Intrinsic::InstantString => self.time_string(ctx, Runtime::TimeInstantFormat, args),
+            Intrinsic::PlainDateString => self.time_string(ctx, Runtime::TimePlainDateFormat, args),
+            Intrinsic::PlainDateTimeString => self.time_string(ctx, Runtime::TimePlainFormat, args),
             _ => bail_internal!("not a Temporal intrinsic: {intrinsic:?}"),
         })
     }

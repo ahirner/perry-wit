@@ -1,13 +1,15 @@
 //! Attributes of the `perry` dialect.
-use perry_abi::layout::range::Operator;
+use perry_abi::layout::{numeric::Interval, range::Operator};
 use pliron::{
     attribute::Attribute,
     builtin::{
         attributes::{FPDoubleAttr, IntegerAttr},
         types::Signedness,
     },
-    context::Context,
+    context::{Context, Ptr},
     derive::pliron_attr,
+    identifier::Identifier,
+    operation::Operation,
 };
 
 /// Measurements of the numeric solver and convergent cleanup for one compilation.
@@ -84,7 +86,7 @@ impl CompareKind {
         self.accepted_relations() & perry_abi::number::Relation::order_mask(order) != 0
     }
 
-    pub fn accepted_relations(self) -> i32 {
+    pub(crate) fn accepted_relations(self) -> i32 {
         use perry_abi::number::Relation::*;
         match self {
             Self::Lt => Less as i32,
@@ -187,6 +189,11 @@ impl Integral {
         })
     }
 
+    pub(crate) fn interval(self) -> Interval {
+        let (Self::Literal(value) | Self::Bound(value)) = self;
+        Interval::point(value)
+    }
+
     pub(crate) fn literal(self) -> Option<i128> {
         match self {
             Self::Literal(value) => Some(value),
@@ -197,6 +204,23 @@ impl Integral {
 
 pub fn integer_literal(number: f64) -> Option<i128> {
     Integral::of_number(number)?.literal()
+}
+
+pub(crate) fn attribute<A: Attribute + Clone>(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &Identifier,
+) -> Option<A> {
+    op.deref(ctx).attributes.get::<A>(key).cloned()
+}
+
+pub(crate) fn set_attribute(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    key: &Identifier,
+    value: impl Attribute,
+) {
+    op.deref_mut(ctx).attributes.set(key.clone(), value);
 }
 
 /// Per-function metadata flags for exports, async splitting, entry specialization, and atomic construction.

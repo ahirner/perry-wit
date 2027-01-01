@@ -104,8 +104,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 ExportDeclaration::Destructor(_) => (),
                 ExportDeclaration::Function(..) => {
-                    let first = usize::from(receiver.is_some());
-                    for (i, &p) in inputs.iter().skip(first).enumerate() {
+                    let implicit = usize::from(receiver.is_some());
+                    let passed = params.iter_mut().zip(inputs).skip(implicit);
+                    for (i, (param, &p)) in passed.enumerate() {
                         let ty = if let Some(resource) =
                             p.resource.and_then(|id| self.resources.get(&id))
                         {
@@ -116,7 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             && flags.contains(LocalFlags::PARAM_ANNOTATED)
                         {
                             let declared = self.declared_local(None, local);
-                            params[first + i] = self.inbound(declared, p.ty);
+                            *param = self.inbound(declared, p.ty);
                             declared
                         } else {
                             p.ty

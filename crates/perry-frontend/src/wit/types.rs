@@ -105,9 +105,8 @@ pub(crate) fn supported(resolve: &Resolve, input: Input) -> bool {
     convert(
         resolve,
         input,
-        &mut (),
-        &|(), id| NamedType::get(resolve, id).map(|_| true),
-        &|(), contract| match contract {
+        &|id| NamedType::get(resolve, id).map(|_| true),
+        &|contract| match contract {
             Contract::Unsupported(_) | Contract::ErrorContext => false,
             Contract::Alias(ok) | Contract::List(ok) | Contract::Option(ok) => ok,
             Contract::Future(ok) => ok.unwrap_or(true),

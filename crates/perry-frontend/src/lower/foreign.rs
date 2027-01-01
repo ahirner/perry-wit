@@ -71,26 +71,6 @@ fn wrapper<'h>(
     Ok((name, returned))
 }
 
-impl Shapes<'_> {
-    fn wit_carrier(&self, value: crate::wit::WitValue<'_>, view: WitView) -> Result<TypeHandle> {
-        Ok(self
-            .resolved_binding(self.types.source.imported_type(value, view)?)?
-            .carrier)
-    }
-
-    fn resource_result_type(&self, ctx: &Context, result: WitResult<'_>) -> Result<TypeHandle> {
-        let mut payload = |wit| self.wit_carrier(wit, WitView::Boundary);
-        Ok(perry_mir::VariantType::get(
-            ctx,
-            vec![
-                ("ok".into(), result.ok.map(&mut payload).transpose()?),
-                ("err".into(), result.err.map(payload).transpose()?),
-            ],
-        )
-        .into())
-    }
-}
-
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn import_call(
         &mut self,

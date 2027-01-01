@@ -1,5 +1,5 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
-use crate::engine::{BodyOwner, Storage, types::LocalFlags};
+use crate::engine::types::LocalFlags;
 use crate::hir_compat::FieldKey;
 use perry_hir::{
     ir::{Class, Expr, Function, Import, Interface, Module, Stmt, TypeAlias},
@@ -666,17 +666,4 @@ pub(crate) struct InstanceBodies<'s> {
     pub(crate) functions: indexmap::IndexMap<FuncId, InstanceFunction<'s>>,
     pub(crate) classes:
         crate::engine::types::IdxVec<crate::engine::types::ClassInstId, InstanceClass<'s>>,
-}
-
-impl crate::engine::InstancePlans<'_> {
-    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
-        match *expr {
-            Expr::LocalGet(id) => match self.storage(owner, id) {
-                Some(Storage::ErasedFunction { passed, .. }) => passed,
-                _ => None,
-            },
-            Expr::FuncRef(id) => Some(id),
-            _ => None,
-        }
-    }
 }

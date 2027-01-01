@@ -18,7 +18,6 @@ pub(super) use records::Read;
 pub(super) use slots::placed;
 mod unions;
 pub(in crate::engine) use objects::Access;
-use perry_mir::join::Monotone;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
@@ -30,7 +29,6 @@ use pliron::context::Context;
 use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
 pub(in crate::engine) use unions::Item;
-use unions::insert_type;
 pub(crate) use wit::WitView;
 pub(super) use wit::host_input;
 
@@ -66,21 +64,6 @@ impl std::ops::Index<TypeItem> for TypeTable {
     type Output = Ty;
     fn index(&self, TypeItem(list, i): TypeItem) -> &Ty {
         &self.members[list][i]
-    }
-}
-
-impl Ty {
-    pub(crate) fn excluding(
-        excluded: Absence,
-        removed: &mut Option<Absence>,
-    ) -> impl FnMut(&Ty) -> bool {
-        move |member| match member.absence_in(excluded) {
-            Some(state) => {
-                removed.advance(Some(state));
-                false
-            }
-            _ => true,
-        }
     }
 }
 
@@ -248,9 +231,7 @@ impl TypeTable {
         position: usize,
         name: NameId,
     ) -> Option<(usize, &ObjectProp)> {
-        let fields = self.object_slice(props);
-        let at = records::field_index(fields, position, name)?;
-        Some((at, &fields[at]))
+        field(self.object_slice(props), position, name)
     }
 
     pub(crate) fn name_str(&self, id: NameId) -> &str {
@@ -338,12 +319,19 @@ impl TypeTable {
     pub(super) fn collection_of(&mut self, class: Collection, slots: TypeListId) -> Ty {
         self.describe(Layout::Collection { class, slots })
     }
-    pub(crate) fn property(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {
+    pub(crate) fn property(&mut self, name: &str, ty: Ty) -> ObjectProp {
         ObjectProp {
             name: self.intern_name(name),
             ty,
-            optional,
+            optional: false,
             readonly: false,
+        }
+    }
+
+    pub(crate) fn optional_property(&mut self, name: &str, ty: Ty) -> ObjectProp {
+        ObjectProp {
+            optional: true,
+            ..self.property(name, ty)
         }
     }
 
@@ -373,6 +361,11 @@ impl TypeTable {
     pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
         self.kind(ty).lists().then(|| self.element(ty))
     }
+}
+
+fn field(fields: &[ObjectProp], position: usize, name: NameId) -> Option<(usize, &ObjectProp)> {
+    let at = records::field_index(fields, position, name)?;
+    Some((at, &fields[at]))
 }
 
 pub(in crate::engine) fn numeric_name(name: &str) -> bool {
@@ -431,7 +424,7 @@ impl TypeTable {
         let mut flat = std::mem::take(&mut self.scratch);
         flat.clear();
         for &m in self.ty_slice(span) {
-            insert_type(&mut flat, self.normalize_atom(m));
+            unions::add(&mut flat, self.normalize_atom(m));
         }
         let res = unions::intern(self, &flat);
         self.scratch = flat;
@@ -439,7 +432,7 @@ impl TypeTable {
     }
 
     pub(in crate::engine) fn declares_undefined(&self, ty: Ty) -> bool {
-        ty != Ty::OPEN && self.may_be_undefined(ty)
+        ty != Ty::OPEN && self.may_be_absent(ty, Absence::Undefined)
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {

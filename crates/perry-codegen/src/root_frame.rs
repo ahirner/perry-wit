@@ -8,7 +8,6 @@
 //! a later definition takes it over first; so at a safe point every slot is zero or holds a
 //! reference defined on the path taken and still live. Two values live at one point never share
 //! a slot, so zeroing a stale slot never drops a live reference.
-use perry_mir::LiveValues;
 use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     basic_block::BasicBlock,
@@ -18,6 +17,7 @@ use pliron::{
     operation::Operation,
     value::Value,
 };
+use pliron_control::liveness::LiveValues;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]

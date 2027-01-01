@@ -11,7 +11,7 @@ pub(super) fn rewrite_implementation(
     implementation: &Implementation,
     plan: &ContextPlan,
 ) -> Result<()> {
-    let id = implementation.primary_context;
+    let id = implementation.context;
     let mapping = &implementation.mapping;
     let state = &analysis.states[id];
     let body = analysis.body(id);
@@ -19,7 +19,7 @@ pub(super) fn rewrite_implementation(
         if !body.parameters.contains(&value.value) {
             mapping
                 .lookup_value(value.value)
-                .expect("cloned value")
+                .ok_or_else(|| internal("a specialized copy lost a value"))?
                 .set_type(ctx, value.ty);
         }
     }
@@ -32,7 +32,9 @@ pub(super) fn rewrite_implementation(
         else {
             continue;
         };
-        let op = mapping.lookup_op(original).expect("cloned operation");
+        let op = mapping
+            .lookup_op(original)
+            .ok_or_else(|| internal("a specialized copy lost an operation"))?;
         rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(op));
         if replace_with_scalar(ctx, rewriter, state, (original, kind), op) {
             continue;
@@ -148,6 +150,12 @@ fn intrinsic_operand_types(
     }
 }
 
+fn operand(expected: &mut [TypeHandle], position: usize) -> Result<&mut TypeHandle> {
+    expected
+        .get_mut(position)
+        .ok_or_else(|| internal("an operation has fewer operands than its kind"))
+}
+
 /// Compute the operand types required by the retyped results, callees, and successors of `op`.
 /// Retypes call and await results.
 fn operand_types(
@@ -164,21 +172,11 @@ fn operand_types(
     match kind {
         OperationKind::Intrinsic(i) => intrinsic_operand_types(ctx, i, op, expected),
         OperationKind::Call { asynchronous } if let Some(child) = state.child(original) => {
-            let callee = implementations.of(child);
-            let name = IdentifierAttr::new(callee.function.get_symbol_name(ctx));
-            if asynchronous {
-                Operation::get_op::<AsyncCallOp>(op, ctx)
-                    .expect("async call")
-                    .set_attr_perry_async_callee(ctx, name);
-            } else {
-                Operation::get_op::<CallOp>(op, ctx)
-                    .expect("call")
-                    .set_attr_perry_callee(ctx, name);
-            }
+            let callee = implementations.of(child)?;
+            crate::calls::set_callee(ctx, op, callee.function.get_symbol_name(ctx));
             expected.clone_from(&callee.arguments);
-            let results = op.deref(ctx).get_num_results();
-            for (index, ty) in (0..results).zip(&callee.results) {
-                let value = op.deref(ctx).get_result(index);
+            let results: Vec<_> = op.deref(ctx).results().collect();
+            for (value, ty) in results.into_iter().zip(&callee.results) {
                 let ty = if asynchronous {
                     PromiseType::get(ctx, *ty).into()
                 } else {
@@ -194,21 +192,22 @@ fn operand_types(
                 .value();
             let result = op.deref(ctx).get_result(0);
             result.set_type(ctx, payload);
-            expected[0] = promise;
+            expected.fill(promise);
         }
         _ if let Some(position) = kind.element_index() => {
             let index = original.deref(ctx).get_operand(position);
             if state.range(index).fits(Integer::I32) {
-                expected[position] = Integer::I32.ty(ctx);
+                *operand(expected, position)? = Integer::I32.ty(ctx);
             }
         }
         _ if let Some(index) = kind.promise_payload() => {
-            expected[index] = TypedHandle::<PromiseType>::from_handle(result_ty(ctx), ctx)?
-                .deref(ctx)
-                .value();
+            *operand(expected, index)? =
+                TypedHandle::<PromiseType>::from_handle(result_ty(ctx), ctx)?
+                    .deref(ctx)
+                    .value();
         }
         OperationKind::NumericCast => {
-            expected[0] = operand_ty(ctx, 0);
+            expected.fill(operand_ty(ctx, 0));
         }
         OperationKind::Binary { .. } => expected.fill(result_ty(ctx)),
         OperationKind::Compare => {
@@ -223,7 +222,7 @@ fn operand_types(
         OperationKind::Return => expected.clone_from(&implementation.results),
         _ => {
             for (position, argument) in pliron_control::forwarded_arguments(ctx, op) {
-                expected[position] = argument.get_type(ctx);
+                *operand(expected, position)? = argument.get_type(ctx);
             }
         }
     }

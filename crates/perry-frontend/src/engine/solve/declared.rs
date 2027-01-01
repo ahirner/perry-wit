@@ -81,7 +81,7 @@ impl<'h> Solver<'h, '_> {
         site: crate::engine::types::ExprIdx,
         expr: &Expr,
     ) -> bool {
-        let resolution = (self.inst_sites[body].get(site)).and_then(|entry| entry.resolution);
+        let resolution = (self.inst_sites[body].get(&site)).and_then(|entry| entry.resolution);
         let library = match resolution {
             Some(SiteResolution::ResolvedIntrinsic(_)) => true,
             Some(SiteResolution::Call(target)) => matches!(target.callee(),

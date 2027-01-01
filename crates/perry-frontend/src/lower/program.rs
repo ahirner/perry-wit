@@ -438,9 +438,6 @@ pub(crate) fn build_module<'r>(
         for signature in &entries {
             let func = FunctionBuilder::lower_body(ctx, signature, &targets, &mut shapes)
                 .map_err(|err| err.with_internal_context("lowering top-level statements"))?;
-            if signature.is_async {
-                set_async(ctx, &func);
-            }
             if !exported || matches!(signature.body, Body::Command) {
                 command = Some(func);
             }
@@ -467,9 +464,6 @@ pub(crate) fn build_module<'r>(
         if exported_functions.contains(&id) {
             perry_mir::set_exported(ctx, &func);
             functions.insert(id, func);
-        }
-        if signature.is_async {
-            set_async(ctx, &func);
         }
         module.append_operation(ctx, func.get_operation(), 0);
     }

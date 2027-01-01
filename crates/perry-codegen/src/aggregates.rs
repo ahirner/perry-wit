@@ -1,6 +1,7 @@
 //! Records, arrays and variants: allocation, field and element access.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
+    builder::exactly,
     repr::{Repr, optional_inner, repr, slot_kind},
     runtime::Runtime,
 };
@@ -79,7 +80,7 @@ impl RecordLayouts {
         .to_diag(ctx)?;
         let roots = functions
             .iter()
-            .flat_map(|f| perry_mir::function_values::<Vec<_>>(ctx, f))
+            .flat_map(|f| perry_mir::function_values(ctx, f))
             .map(|value| value.get_type(ctx))
             .chain([completion_error.into()]);
         let mut native = HashMap::new();
@@ -188,13 +189,13 @@ impl FunctionLowering<'_, '_> {
         let operands = self.operands(ctx, op)?;
         let references = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
         let reuse = reuse.map_or_else(Vec::new, |concat| concat.candidates(ctx).0);
-        let value = if operands.len() == 2 {
+        let value = if let &[left, right] = operands.as_slice() {
             let mask = reuse.iter().fold(0, |mask, index| mask | (1 << index));
             let reuse = self.i32_const(ctx, mask);
             self.runtime(
                 ctx,
                 Runtime::ArrayConcat,
-                vec![operands[0], operands[1], references, reuse],
+                vec![left, right, references, reuse],
             )
         } else {
             // Collected sources are root slots, released after the call.
@@ -278,12 +279,10 @@ impl FunctionLowering<'_, '_> {
                 .map_err(|_| Diagnostic::internal("expected a record"))?;
             let layout = self.state.record_layouts.get(ctx, record)?;
             let object = self.allocate_record(ctx, op, layout)?;
-            let order = {
-                let order = allocation.get_attr_perry_field_order(ctx);
-                self.record_order(
-                    layout.fields.len(),
-                    order.as_ref().map(|order| order.0.as_slice()),
-                )
+            let count = layout.fields.len();
+            let order = match &allocation.get_attr_perry_field_order(ctx) {
+                Some(order) => self.record_order(count, order.0.iter().copied()),
+                None => self.record_order(count, 0..count as u32),
             };
             self.record_header(ctx, object, order);
             for field in layout.fields.values() {
@@ -367,7 +366,7 @@ impl FunctionLowering<'_, '_> {
             return Ok(true);
         }
         if Operation::get_op::<ArrayLenOp>(op, ctx).is_some() {
-            let array = self.operands(ctx, op)?[0];
+            let array = self.operand(ctx, op, 0)?;
             let len = self.load(ctx, MemKind::I32, array, layout::LEN);
             self.define(ctx, op, len);
             return Ok(true);
@@ -385,8 +384,8 @@ impl FunctionLowering<'_, '_> {
             return Ok(true);
         }
         if Operation::get_op::<ArrayTruncateOp>(op, ctx).is_some() {
-            let operands = self.operands(ctx, op)?;
-            self.store(ctx, MemKind::I32, operands[0], layout::LEN, operands[1]);
+            let [array, len] = exactly(self.operands(ctx, op)?)?;
+            self.store(ctx, MemKind::I32, array, layout::LEN, len);
             return Ok(true);
         }
         if Operation::is_op::<perry_mir::CallableEnvironmentOp>(op, ctx) {
@@ -431,32 +430,25 @@ impl FunctionLowering<'_, '_> {
         }
         if Operation::get_op::<ArrayExtendOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
-            let operands = self.operands(ctx, op)?;
+            let [array, items] = exactly(self.operands(ctx, op)?)?;
             let references = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
-            self.runtime_void(
-                ctx,
-                Runtime::ArrayExtend,
-                vec![operands[0], operands[1], references],
-            );
+            self.runtime_void(ctx, Runtime::ArrayExtend, vec![array, items, references]);
             return Ok(true);
         }
         if Operation::is_op::<ArrayHoleOp>(op, ctx) {
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
-            let operands = self.operands(ctx, op)?;
-            let index = if operands[1].get_type(ctx).deref(ctx).is::<FP64Type>() {
-                self.num(ctx, NumOpcode::I32TruncSatF64U, vec![operands[1]])
-            } else {
-                operands[1]
-            };
+            let [array, mut index] = exactly(self.operands(ctx, op)?)?;
+            if index.get_type(ctx).deref(ctx).is::<FP64Type>() {
+                index = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![index]);
+            }
             let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
-            self.runtime_void(ctx, Runtime::ArrayHole, vec![operands[0], index, kind]);
+            self.runtime_void(ctx, Runtime::ArrayHole, vec![array, index, kind]);
             return Ok(true);
         }
         if perry_mir::is_any::<(ArrayGetOp, ArrayPresentOp)>(ctx, op) {
             // Branch-free: read slot 0 when out of range (capacity is never 0), then select.
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
-            let operands = self.operands(ctx, op)?;
-            let (array, index) = (operands[0], operands[1]);
+            let [array, index] = exactly(self.operands(ctx, op)?)?;
             let len = self.load(ctx, MemKind::I32, array, layout::LEN);
             let (i, ok, integral) = self.element_index(ctx, index, len)?;
             let array_operand = op.deref(ctx).get_operand(0);
@@ -511,8 +503,8 @@ impl FunctionLowering<'_, '_> {
         }
         if Operation::get_op::<ArrayAtOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
-            let operands = self.operands(ctx, op)?;
-            let address = self.element_address(ctx, operands[0], operands[1]);
+            let [array, index] = exactly(self.operands(ctx, op)?)?;
+            let address = self.element_address(ctx, array, index);
             let value = self.load_slot_value(ctx, address, 0, element)?;
             self.define(ctx, op, value);
             return Ok(true);
@@ -772,15 +764,16 @@ impl FunctionLowering<'_, '_> {
     }
 
     /// Encode static insertion order before emitting operations into the context.
-    pub(crate) fn record_order(&mut self, count: usize, order: Option<&[u32]>) -> u32 {
-        let length = order.map_or(count, <[_]>::len);
-        let fields = (0..length).map(|index| order.map_or(index as u32, |order| order[index]));
+    pub(crate) fn record_order(
+        &mut self,
+        count: usize,
+        order: impl ExactSizeIterator<Item = u32>,
+    ) -> u32 {
         if count <= perry_abi::json::PACKED_FIELDS {
-            fields.fold(0, perry_abi::json::append_field)
+            order.fold(0, perry_abi::json::append_field)
         } else {
-            self.state
-                .data
-                .words(std::iter::once(length as u32).chain(fields))
+            let length = order.len() as u32;
+            self.state.data.words(std::iter::once(length).chain(order))
         }
     }
 

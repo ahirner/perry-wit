@@ -1,6 +1,6 @@
 //! Compact finite variants: tag string, traced payload owner, and one eight-byte value slot.
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     repr::{Repr, i32_type, repr, slot_kind, wasm_type},
     runtime::Runtime,
 };

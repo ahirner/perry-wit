@@ -47,7 +47,7 @@ impl Layout {
         match slot {
             Property(..) if matches!(self, Self::Dictionary(_)) => last,
             Property(i, name) if !matches!(self, Self::Function(_)) => {
-                Some(props[super::records::field_index(props, i, name)?].ty)
+                super::field(props, i, name).map(|(_, field)| field.ty)
             }
             Property(i, _) => Some(props.get(i)?.ty),
             Item(i) => items.get(i).copied(),
@@ -90,10 +90,9 @@ impl ChildPairs {
             if let Some(item) = items.get(i) {
                 return Some((*item, *others.get(i)?));
             }
-            if i >= n {
-                return if i == n { last.zip(tail) } else { None };
-            }
-            let p = props[i];
+            let Some(p) = props.get(i).filter(|_| i < n) else {
+                return last.zip(tail).filter(|_| i == n);
+            };
             if let Some(other) = self.right.at(types, Slot::Property(i, p.name)) {
                 return Some((p.ty, other));
             }
@@ -270,7 +269,7 @@ fn unmatched_parameters_never_consume_a_result() {
     let mut signature = |params: &[Ty], result| {
         let params = params
             .iter()
-            .map(|&ty| types.property("x", ty, false))
+            .map(|&ty| types.property("x", ty))
             .collect::<Vec<_>>();
         Layout::Function(Callee::Declared {
             params: types.intern_properties(&params),
@@ -293,8 +292,8 @@ fn unmatched_parameters_never_consume_a_result() {
 #[test]
 fn records_join_the_fields_of_one_name() {
     let mut types = TypeTable::new();
-    let id = types.property("id", Ty::NUMBER, false);
-    let label = types.property("label", Ty::STRING, true);
+    let id = types.property("id", Ty::NUMBER);
+    let label = types.optional_property("label", Ty::STRING);
     let left = types.object(&[id, label], None);
     let right = types.object(&[label, id], None);
     assert_eq!(types.join(left, right), types.union(&[left, right]));
@@ -305,8 +304,8 @@ fn records_join_the_fields_of_one_name() {
     let joined = types.join(one, other);
     assert_eq!(types.canonical(other), joined);
     assert_eq!(types.layout(joined), types.layout(left));
-    let missing_label = types.property("label", Ty::NULL, true);
-    let missing_id = types.property("id", Ty::NULL, false);
+    let missing_label = types.optional_property("label", Ty::NULL);
+    let missing_id = types.property("id", Ty::NULL);
     let a = types.object(&[id, missing_label], None);
     let b = types.object(&[label, missing_id], None);
     for (first, second) in [(a, b), (b, a)] {

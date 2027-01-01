@@ -9,6 +9,7 @@ use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 
 mod emit;
+pub(crate) mod inferred;
 
 /// Aggregate type topology generated for the test case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,7 +137,7 @@ pub enum WideInteger {
 }
 
 impl WideInteger {
-    pub fn text_and_radix(self) -> (&'static str, i64) {
+    pub(crate) fn text_and_radix(self) -> (&'static str, i64) {
         match self {
             Self::TwoPow53Plus1 => ("9007199254740993", 10),
             Self::TwoPow53Plus3 => ("9007199254740995", 10),
@@ -389,7 +390,7 @@ pub(crate) fn contract() -> Contract {
         (
             "persistent-record-map-aliases",
             Case::Function {
-                source: include_str!("../cases/persistent_aggregates.ts").to_owned(),
+                source: include_str!("../../cases/persistent_aggregates.ts").to_owned(),
                 asynchronous: false,
             },
         ),

@@ -1,6 +1,6 @@
 verus! {
 use crate::{adapters::items, array_position, numeral};
-broadcast use { crate::adapters::interned, crate::index::positions_are_unique, vstd::seq_lib::lemma_seq_contains_after_push };
+broadcast use { crate::adapters::interned, vstd::seq_lib::lemma_seq_contains_after_push };
 
 pub(crate) ghost enum Name { Text(Seq<u8>), Symbol(NameId), Entry(u32) }
 pub(crate) open spec fn item(k: Name, n: nat) -> bool { k matches Name::Text(s) && exists |i: u32| i < n && #[trigger] array_position(s, i) }
@@ -70,10 +70,9 @@ impl Needs {
 
 pub(super) ghost struct Subject { own: Set<Edit>, held: bool }
 impl Subject {
-    spec fn changed_by(self, x: (Reach, Edit)) -> bool { match x.0 { Reach::Named => self.own.contains(x.1), Reach::Dynamic => self.held } }
     spec fn asked(self, t: &TypeTable, reach: Reach, probe: Probe) -> bool { reach is Dynamic ==> forall |edit: Edit| self.own.contains(edit) ==> !#[trigger] decides(t, probe, edit) }
 }
-pub(super) closed spec fn hits(t: &TypeTable, reach: Reach, probe: Probe, x: (Reach, Edit)) -> bool { decides(t, probe, x.1) && exists |s: Subject| #[trigger] s.changed_by(x) && s.asked(t, reach, probe) }
+pub(super) closed spec fn hits(t: &TypeTable, reach: Reach, probe: Probe, x: (Reach, Edit)) -> bool { decides(t, probe, x.1) && exists |s: Subject| (match x.0 { Reach::Named => s.own.contains(x.1), Reach::Dynamic => s.held }) && #[trigger] s.asked(t, reach, probe) }
 impl Edits {
     spec fn row(self, name: Option<NameId>) -> Seq<(Reach, Edit)> {
         let n = Fact::Property(name).key().1;

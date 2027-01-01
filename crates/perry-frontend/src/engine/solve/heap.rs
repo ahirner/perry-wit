@@ -63,23 +63,29 @@ impl Heap<'_> {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn publish_writes(&mut self, added: Added) {
-        for function in added.grown {
-            self.facts.mark(Fact::Effects(function));
-        }
-        for (function, write) in added.writes {
-            let Write::Edit(place, edit, stored) = write else {
-                continue;
-            };
-            match place {
-                Place::Object(object) => self.edit_object(object, edit, stored),
-                Place::Fresh => self.facts.publish(Reach::Named, edit),
-                Place::Dynamic => self.edit_any(edit, stored),
-                Place::Parameter(_) | Place::Receiver if self.instances[function].detached => {
-                    self.edit_any(edit, stored);
-                }
-                _ => {}
+    pub(super) fn publish_effects(&mut self, added: Added) {
+        for &(function, (_, when)) in &added.kept {
+            if when == When::BeforeReturn {
+                self.facts.mark(Fact::Effects(function));
             }
+        }
+        for (function, (write, _)) in added.kept.into_iter().chain(added.summarized) {
+            self.publish_write(function, write);
+        }
+    }
+
+    fn publish_write(&mut self, function: InstanceId, write: Write) {
+        let Write::Edit(place, edit, stored) = write else {
+            return;
+        };
+        match place {
+            Place::Object(object) => self.edit_object(object, edit, stored),
+            Place::Fresh => self.facts.publish(Reach::Named, edit),
+            Place::Dynamic => self.edit_any(edit, stored),
+            Place::Parameter(_) | Place::Receiver if self.instances[function].detached => {
+                self.edit_any(edit, stored);
+            }
+            _ => {}
         }
     }
 
@@ -89,15 +95,9 @@ impl<'h> Solver<'h, '_> {
         {
             return;
         }
-        let writes = self
-            .effects
-            .all(function)
-            .map(|write| (function, write))
-            .collect();
-        self.publish_writes(Added {
-            writes,
-            ..Added::default()
-        });
+        for (write, _) in self.effects.all(function).to_vec() {
+            self.publish_write(function, write);
+        }
     }
 
     fn edit_any(&mut self, (change, key): Edit, stored: Stored) {

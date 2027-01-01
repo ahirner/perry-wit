@@ -29,12 +29,41 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         Some(Storage::local(ty, cell))
     }
 
-    pub(super) fn binding_storage(
+    pub(super) fn record_capture(&mut self, body: InstanceId, index: LocalIdx) {
+        let local = self.index.locals.rows[index];
+        let cell = local.cell().then_some(local.id);
+        if let Some((location, ty)) = self.local_value(CaptureOwner::Instance(body), index)
+            && !self.plans.variables.storage.contains_key(&location)
+            && let Some(storage) = self.value_storage(ty, cell, local.flags)
+        {
+            self.plans.variables.storage.insert(location, storage);
+        }
+    }
+
+    pub(super) fn record_binding(
+        &mut self,
+        body: InstanceId,
+        index: LocalIdx,
+        binding: Binding<'_>,
+    ) -> Result<()> {
+        let Some((location, ty)) = self.local_value(CaptureOwner::Instance(body), index) else {
+            perry_wit_diagnostics::bail_internal!(
+                "local {} has no location",
+                self.index.locals.rows[index].id
+            );
+        };
+        let storage = self.binding_storage(body, index, binding, (location, ty))?;
+        self.plans.variables.storage.insert(location, storage);
+        Ok(())
+    }
+
+    fn binding_storage(
         &self,
         inst_id: InstanceId,
         index: LocalIdx,
         binding: Binding<'_>,
-    ) -> Result<Option<Storage>> {
+        (location, resolved): (LocId, Ty),
+    ) -> Result<Storage> {
         let local = self.index.locals.rows[index];
         let id = local.id;
         let inst = &self.solved.instances[inst_id];
@@ -43,15 +72,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             && self.index.parameter_use(inst.template, param)
                 == crate::engine::boundary::ParameterUse::Unused
         {
-            return Ok(Some(Storage::UnusedArgument));
+            return Ok(Storage::UnusedArgument);
         }
-        let slot = self.local_value(CaptureOwner::Instance(inst_id), index);
-        let resolved = slot.map(|(_, ty)| ty);
         let cell = local.cell().then_some(id);
-        if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
-            return Ok(Some(storage));
+        if let Some(storage) = self.value_storage(resolved, cell, local.flags) {
+            return Ok(storage);
         }
-        let declared = slot.and_then(|(slot, _)| self.solved.declared.get(&slot));
+        let declared = self.solved.declared.get(&location);
         let declared = Storage::local(declared.copied().unwrap_or(Ty::OPEN), cell);
         let name = match binding {
             Binding::Parameter(param) => {
@@ -61,12 +88,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     .with_help("Add a concrete type annotation to this binding, parameter, or function return.");
                     return Err(self.attach_inst_chain(self.annotate_local(err, id), inst_id));
                 }
-                return Ok(Some(declared));
+                return Ok(declared);
             }
             Binding::Local(name) => name,
         };
-        match resolved {
-            Some(t) if matches!(self.types.layout(t), Some(Layout::Array(_))) => {
+        match self.types.layout(resolved) {
+            Some(Layout::Array(_)) => {
                 let err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,
                     "an empty array literal needs a declared element type"
@@ -77,7 +104,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let err = self.annotate_local(err, id);
                 Err(self.attach_inst_chain(err, inst_id))
             }
-            _ => Ok(Some(declared)),
+            _ => Ok(declared),
         }
     }
 }

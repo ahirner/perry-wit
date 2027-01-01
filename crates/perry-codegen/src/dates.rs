@@ -1,5 +1,5 @@
 //! Boxed UTC dates and their calendar helper calls.
-use crate::{function::FunctionLowering, runtime::Runtime};
+use crate::{FunctionLowering, builder::exactly, runtime::Runtime};
 use perry_mir::Intrinsic;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
@@ -17,7 +17,7 @@ impl FunctionLowering<'_, '_> {
         Ok(match intrinsic {
             Intrinsic::DateFromTime => {
                 // TimeClip: NaN beyond ±8.64e15 ms, else the integer part, without -0.
-                let t = args[0];
+                let [t] = exactly(args)?;
                 let magnitude = self.num(ctx, NumOpcode::F64Abs, vec![t]);
                 let limit = self.f64_const(ctx, 8.64e15);
                 let valid = self.num(ctx, NumOpcode::F64Le, vec![magnitude, limit]);
@@ -31,10 +31,14 @@ impl FunctionLowering<'_, '_> {
                 self.store(ctx, MemKind::F64, date, 0, time);
                 date
             }
-            Intrinsic::DateTime => self.load(ctx, MemKind::F64, args[0], 0),
+            Intrinsic::DateTime => {
+                let [date] = exactly(args)?;
+                self.load(ctx, MemKind::F64, date, 0)
+            }
             Intrinsic::DateParse => {
-                let data = self.load(ctx, MemKind::I32, args[0], perry_abi::layout::string::DATA);
-                let len = self.load(ctx, MemKind::I32, args[0], perry_abi::layout::string::LEN);
+                let [text] = exactly(args)?;
+                let data = self.load(ctx, MemKind::I32, text, perry_abi::layout::string::DATA);
+                let len = self.load(ctx, MemKind::I32, text, perry_abi::layout::string::LEN);
                 let out = self.numeric_result_slot(ctx);
                 let packed = self.runtime(ctx, Runtime::TimeDateParse, vec![data, len, out]);
                 self.check_time_status(
@@ -45,17 +49,17 @@ impl FunctionLowering<'_, '_> {
                 self.load(ctx, MemKind::F64, out, 0)
             }
             Intrinsic::DatePart => {
-                let time = self.load(ctx, MemKind::F64, args[0], 0);
-                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
+                let [date, part] = exactly(args)?;
+                let time = self.load(ctx, MemKind::F64, date, 0);
+                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![part]);
                 self.runtime(ctx, Runtime::TimeDatePart, vec![time, part])
             }
             Intrinsic::DateSet => {
-                let date = args[0];
+                let [date, part, count, a, b, c, d] = exactly(args)?;
                 let time = self.load(ctx, MemKind::F64, date, 0);
-                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[1]]);
-                let count = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![args[2]]);
-                let mut values = vec![time, part, count];
-                values.extend_from_slice(&args[3..]);
+                let part = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![part]);
+                let count = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![count]);
+                let values = vec![time, part, count, a, b, c, d];
                 let updated = self.runtime(ctx, Runtime::TimeDateSet, values);
                 self.store(ctx, MemKind::F64, date, 0, updated);
                 updated

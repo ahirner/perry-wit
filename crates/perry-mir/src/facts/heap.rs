@@ -14,41 +14,22 @@ mod queries;
 
 use crate::semantics::OperationKind;
 
-macro_rules! heap_index {
-    ($id:ident, $ty:ty, $table:ident) => {
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
-        pub(super) struct $id(usize);
-        impl std::ops::Index<$id> for HeapFacts {
-            type Output = $ty;
-            fn index(&self, id: $id) -> &$ty {
-                &self.$table[id.0]
-            }
-        }
-        impl std::ops::IndexMut<$id> for HeapFacts {
-            fn index_mut(&mut self, id: $id) -> &mut $ty {
-                &mut self.$table[id.0]
-            }
-        }
-    };
-}
-
-heap_index!(CellId, Cell, cells);
-heap_index!(ObjectId, Object, objects);
+crate::rows::row_ids!(CellId, ObjectId);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Slots {
     start: CellId,
-    end: usize,
+    end: CellId,
 }
 
 impl Slots {
     fn at(self, slot: crate::semantics::Slot) -> CellId {
-        let field = self.start.0 + slot.index();
+        let field = CellId(self.start.0 + slot.index());
         debug_assert!(field < self.end);
-        CellId(field)
+        field
     }
     fn iter(self) -> impl ExactSizeIterator<Item = CellId> {
-        (self.start.0..self.end).map(CellId)
+        (self.start.0..self.end.0).map(CellId)
     }
 }
 
@@ -90,7 +71,7 @@ impl Contents {
             Self::Fields(_, slots) => *slots,
             Self::Array { element, .. } => Slots {
                 start: *element,
-                end: element.0 + 1,
+                end: CellId(element.0 + 1),
             },
         }
     }
@@ -105,19 +86,19 @@ enum Shared {
 
 #[derive(Default)]
 pub(super) struct HeapFacts {
-    cells: Vec<Cell>,
-    objects: Vec<Object>,
+    cells: Rows<CellId, Cell>,
+    objects: Rows<ObjectId, Object>,
     summaries: HMap<TypeHandle, ObjectId>,
     shared: HMap<Shared, CellId>,
 }
 
 impl HeapFacts {
     fn length(&self, base: CellId) -> Range {
-        self[base]
+        self.cells[base]
             .objects
             .iter()
             .fold(Range::Bottom, |range, &object| {
-                let Contents::Array { length, .. } = &self[object].contents else {
+                let Contents::Array { length, .. } = &self.objects[object].contents else {
                     return range;
                 };
                 range.join(*length)
@@ -147,25 +128,24 @@ impl ProgramFacts {
         else {
             return false;
         };
-        let Some(&id) = self.generic.get(&parent) else {
+        let Some(id) = self.context_of(parent) else {
             return false;
         };
         let Some(&base) = self.states[id].heap_values.get(&array) else {
             return false;
         };
-        let cell = &self.heap[base];
+        let cell = &self.heap.cells[base];
         !cell.objects.is_empty()
             && cell.objects.iter().all(|&object| {
                 matches!(
-                    self.heap[object].contents,
+                    self.heap.objects[object].contents,
                     Contents::Array { holes: false, .. }
                 )
             })
     }
 
     pub(crate) fn array_length(&self, function: &FuncOp, array: Value) -> Option<(u32, u32)> {
-        let state = &self.states[self.generic[&function.get_operation()]];
-        let base = *state.heap_values.get(&array)?;
+        let base = *self.state_of(function)?.heap_values.get(&array)?;
         let Range::Bounds(length) = self.heap.length(base) else {
             return None;
         };
@@ -182,19 +162,18 @@ struct Aliases {
 
 impl Aliases {
     fn next(&mut self, heap: &HeapFacts) -> Option<ObjectId> {
-        let objects = heap[self.cell].objects.as_slice();
+        let objects = heap.cells[self.cell].objects.as_slice();
         if self.index == objects.len() && objects.last().is_none_or(|&last| last.0 < self.next_id) {
             return None;
         }
-        let idx = if objects
-            .get(self.index)
-            .is_some_and(|&o| o.0 >= self.next_id)
-            && (self.index == 0 || objects[self.index - 1].0 < self.next_id)
-        {
-            self.index
-        } else {
-            objects.partition_point(|&o| o.0 < self.next_id)
-        };
+        let served = |o: &ObjectId| o.0 < self.next_id;
+        let previous = self.index.checked_sub(1).and_then(|i| objects.get(i));
+        let idx =
+            if objects.get(self.index).is_some_and(|o| !served(o)) && previous.is_none_or(served) {
+                self.index
+            } else {
+                objects.partition_point(served)
+            };
         let &object = objects.get(idx)?;
         self.index = idx + 1;
         self.next_id = object.0 + 1;
@@ -212,18 +191,16 @@ fn global(ctx: &Context, slot: Value) -> Option<Identifier> {
 
 impl Solver {
     fn heap_cell(&mut self, ty: TypeHandle) -> CellId {
-        let id = CellId(self.analysis.heap.cells.len());
         self.analysis.heap.cells.push(Cell {
             ty,
             objects: smallvec::SmallVec::new(),
             exposure: Exposure::Local,
             facts: ValueFacts::default(),
             readers: Readers::new(),
-        });
-        id
+        })
     }
 
-    fn heap_value(&mut self, ctx: &Context, id: usize, value: Value) -> Option<CellId> {
+    fn heap_value(&mut self, ctx: &Context, id: ContextId, value: Value) -> Option<CellId> {
         let ty = value.get_type(ctx);
         if !aggregate(ctx, ty) {
             return None;
@@ -251,17 +228,17 @@ impl Solver {
         cell
     }
 
-    fn contents(&mut self, ctx: &Context, ty: TypeHandle, open: bool) -> Result<Contents> {
+    fn contents(&mut self, ctx: &Context, ty: TypeHandle) -> Result<Contents> {
         let view = ty.deref(ctx);
         if let Some(array) = view.downcast_ref::<ArrayType>() {
             return Ok(Contents::Array {
                 element: self.heap_cell(array.element()),
                 length: Range::Bottom,
-                holes: open,
+                holes: false,
                 readers: Readers::new(),
             });
         }
-        let start = CellId(self.analysis.heap.cells.len());
+        let start = self.analysis.heap.cells.next_id();
         if let Some(record) = view.downcast_ref::<RecordType>() {
             for &(_, field) in record.fields()? {
                 self.heap_cell(field);
@@ -273,37 +250,34 @@ impl Solver {
                 self.heap_cell(payload);
             }
         }
-        let end = self.analysis.heap.cells.len();
+        let end = self.analysis.heap.cells.next_id();
         Ok(Contents::Fields(ty, Slots { start, end }))
     }
 
-    fn heap_object(&mut self, ctx: &Context, ty: TypeHandle, open: bool) -> Result<ObjectId> {
-        let ty = present_type(ctx, ty);
-        let contents = self.contents(ctx, ty, open)?;
-        let id = ObjectId(self.analysis.heap.objects.len());
-        self.analysis.heap.objects.push(Object {
+    fn heap_object(&mut self, ctx: &Context, ty: TypeHandle) -> Result<ObjectId> {
+        let contents = self.contents(ctx, present_type(ctx, ty))?;
+        Ok(self.analysis.heap.objects.push(Object {
             contents,
             open: false,
-        });
-        if open {
-            self.analysis.heap.summaries.insert(ty, id);
-            self.mark_open(id);
-        }
-        Ok(id)
+        }))
     }
 
     fn heap_summary(&mut self, ctx: &Context, ty: TypeHandle) -> Result<ObjectId> {
         let ty = present_type(ctx, ty);
-        match self.analysis.heap.summaries.get(&ty) {
-            Some(&id) => Ok(id),
-            None => self.heap_object(ctx, ty, true),
+        if let Some(&id) = self.analysis.heap.summaries.get(&ty) {
+            return Ok(id);
         }
+        let id = self.heap_object(ctx, ty)?;
+        self.analysis.heap.summaries.insert(ty, id);
+        self.mark_array_holes(id);
+        self.mark_open(id);
+        Ok(id)
     }
 
     fn heap_allocation(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         value: Value,
     ) -> Result<Option<ObjectId>> {
         let Some(cell) = self.heap_value(ctx, id, value) else {
@@ -313,22 +287,22 @@ impl Solver {
     }
 
     fn allocated_object(&mut self, ctx: &Context, cell: CellId) -> Result<ObjectId> {
-        if let Some(&object) = self.analysis.heap[cell].objects.first() {
+        if let Some(&object) = self.analysis.heap.cells[cell].objects.first() {
             return Ok(object);
         }
-        let object = self.heap_object(ctx, self.analysis.heap[cell].ty, false)?;
+        let object = self.heap_object(ctx, self.analysis.heap.cells[cell].ty)?;
         self.add_object(ctx, cell, object)?;
         Ok(object)
     }
 
     fn heap_changed(&mut self, cell: CellId) {
-        for &reader in &self.analysis.heap[cell].readers {
+        for &reader in &self.analysis.heap.cells[cell].readers {
             self.work.insert(reader);
         }
     }
 
     fn aliases(&mut self, cell: CellId, reader: Work) -> Aliases {
-        self.analysis.heap[cell].readers.insert(reader);
+        self.analysis.heap.cells[cell].readers.insert(reader);
         Aliases {
             cell,
             index: 0,
@@ -337,24 +311,24 @@ impl Solver {
     }
 
     fn mark_open(&mut self, object: ObjectId) {
-        if !self.analysis.heap[object].open {
-            self.analysis.heap[object].open = true;
+        if !self.analysis.heap.objects[object].open {
+            self.analysis.heap.objects[object].open = true;
             self.work.insert(Work::OpenObject(object));
         }
     }
 
     fn open_aliases(&mut self, cell: CellId) {
-        if self.analysis.heap[cell].exposure != Exposure::Local {
+        if self.analysis.heap.cells[cell].exposure != Exposure::Local {
             return;
         }
-        self.analysis.heap[cell].exposure = Exposure::Exposed;
-        for i in 0..self.analysis.heap[cell].objects.len() {
-            self.mark_open(self.analysis.heap[cell].objects[i]);
+        self.analysis.heap.cells[cell].exposure = Exposure::Exposed;
+        for object in self.analysis.heap.cells[cell].objects.clone() {
+            self.mark_open(object);
         }
     }
 
     fn add_object(&mut self, ctx: &Context, cell: CellId, object: ObjectId) -> Result<()> {
-        let target = &self.analysis.heap[cell];
+        let target = &self.analysis.heap.cells[cell];
         let Err(position) = target.objects.binary_search(&object) else {
             return Ok(());
         };
@@ -365,13 +339,13 @@ impl Solver {
                 return Ok(());
             }
         }
-        let target = &mut self.analysis.heap[cell];
+        let target = &mut self.analysis.heap.cells[cell];
         target.objects.insert(position, object);
         if target.objects.len() > self.limits.max_origins {
             let ty = target.ty;
             let summary = self.heap_summary(ctx, ty)?;
             self.open_aliases(cell);
-            let target = &mut self.analysis.heap[cell];
+            let target = &mut self.analysis.heap.cells[cell];
             target.objects = smallvec::smallvec![summary];
             target.exposure = Exposure::Summarized;
             self.analysis.summarized_heap_sets += 1;
@@ -400,9 +374,9 @@ impl Solver {
     pub(super) fn heap_alias(
         &mut self,
         ctx: &Context,
-        from_id: usize,
+        from_id: ContextId,
         from: Value,
-        to_id: usize,
+        to_id: ContextId,
         to: Value,
         reader: Work,
     ) -> Result<()> {
@@ -415,13 +389,13 @@ impl Solver {
         Ok(())
     }
 
-    pub(super) fn seed_heap_parameters(&mut self, ctx: &Context, id: usize) -> Result<()> {
-        let body = self.analysis.body(id);
-        if !body.external {
+    pub(super) fn seed_heap_parameters(&mut self, ctx: &Context, id: ContextId) -> Result<()> {
+        if !self.analysis.body(id).external {
             return Ok(());
         }
-        for position in 0..body.parameters.len() {
-            let parameter = self.analysis.body(id).parameters[position];
+        let mut position = 0;
+        while let Some(&parameter) = self.analysis.body(id).parameters.get_index(position) {
+            position += 1;
             if let Some(cell) = self.heap_value(ctx, id, parameter) {
                 let object = self.heap_summary(ctx, parameter.get_type(ctx))?;
                 self.add_object(ctx, cell, object)?;
@@ -433,8 +407,8 @@ impl Solver {
     pub(super) fn open_object(&mut self, ctx: &Context, object: ObjectId) -> Result<()> {
         self.mark_array_holes(object);
         self.widen_length(object, Range::Bounds(crate::dense_lengths()));
-        for cell in self.analysis.heap[object].contents.slots().iter() {
-            let ty = self.analysis.heap[cell].ty;
+        for cell in self.analysis.heap.objects[object].contents.slots().iter() {
+            let ty = self.analysis.heap.cells[cell].ty;
             let integer = Integer::from_type(ctx, crate::types::fulfilled(ctx, ty));
             let mut facts = ValueFacts::numeric(
                 integer.map_or(Fact::Original, Fact::Integer),
@@ -454,7 +428,8 @@ impl Solver {
     }
 
     fn mark_array_holes(&mut self, object: ObjectId) {
-        if let Contents::Array { holes, readers, .. } = &mut self.analysis.heap[object].contents
+        if let Contents::Array { holes, readers, .. } =
+            &mut self.analysis.heap.objects[object].contents
             && !*holes
         {
             *holes = true;
@@ -467,7 +442,7 @@ impl Solver {
     fn widen_length(&mut self, object: ObjectId, range: Range) {
         let Contents::Array {
             length, readers, ..
-        } = &mut self.analysis.heap[object].contents
+        } = &mut self.analysis.heap.objects[object].contents
         else {
             return;
         };
@@ -481,7 +456,7 @@ impl Solver {
     fn grow_array(&mut self, object: ObjectId, index: Option<Range>, reader: Work) {
         let Contents::Array {
             length, readers, ..
-        } = &mut self.analysis.heap[object].contents
+        } = &mut self.analysis.heap.objects[object].contents
         else {
             return;
         };
@@ -519,8 +494,9 @@ impl Solver {
     }
 
     fn update_slot(&mut self, slot: CellId, incoming: ValueFacts) {
-        let cell = &mut self.analysis.heap[slot];
-        if cell.facts.join(incoming, Representation::Stored).0 {
+        let cell = &mut self.analysis.heap.cells[slot];
+        let (changed, _) = cell.facts.join(incoming, Representation::Stored);
+        if changed {
             self.heap_changed(slot);
         }
     }
@@ -528,7 +504,7 @@ impl Solver {
     fn write_slot(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         slot: CellId,
         value: Value,
         reader: Work,

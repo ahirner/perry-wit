@@ -34,8 +34,20 @@ use pliron::{
 };
 use std::collections::HashSet;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ReducibleError {
+    #[error("the function entry block cannot be a loop entry")]
+    EntryInLoop,
+    #[error("reachable component has no entry")]
+    Unentered,
+    #[error("component names a block outside its graph")]
+    UnknownBlock,
+    #[error("guard predecessor has no branch interface")]
+    UnknownBranch,
+}
+
 /// Make the CFG of `function` reducible. Returns the number of guard blocks inserted.
-pub fn make_reducible(ctx: &mut Context, function: &FuncOp) -> Result<usize, &'static str> {
+pub fn make_reducible(ctx: &mut Context, function: &FuncOp) -> Result<usize, ReducibleError> {
     let entry = function.get_entry_block(ctx);
     let region = function.get_region(ctx);
     let mut guards = 0;
@@ -67,8 +79,9 @@ pub fn make_reducible(ctx: &mut Context, function: &FuncOp) -> Result<usize, &'s
             let mut members: ISet<_> = component
                 .nodes
                 .into_iter()
-                .map(|index| nodes[index])
-                .collect();
+                .map(|index| nodes.get_index(index).copied())
+                .collect::<Option<_>>()
+                .ok_or(ReducibleError::UnknownBlock)?;
             let entries: Vec<_> = members
                 .iter()
                 .copied()
@@ -82,12 +95,12 @@ pub fn make_reducible(ctx: &mut Context, function: &FuncOp) -> Result<usize, &'s
                 .collect();
             let header = if entries.len() > 1 {
                 if entries.contains(&entry) {
-                    return Err("the function entry block cannot be a loop entry");
+                    return Err(ReducibleError::EntryInLoop);
                 }
                 guards += 1;
                 insert_guard(ctx, region, &entries)?
             } else {
-                *entries.first().ok_or("reachable component has no entry")?
+                *entries.first().ok_or(ReducibleError::Unentered)?
             };
             members.shift_remove(&header);
             if !members.is_empty() {
@@ -107,17 +120,17 @@ fn insert_guard(
     ctx: &mut Context,
     region: Ptr<Region>,
     entries: &[Ptr<BasicBlock>],
-) -> Result<Ptr<BasicBlock>, &'static str> {
-    let mut types = vec![IntegerType::get(ctx, 32, Signedness::Signless).into()];
-    let ranges: Vec<_> = entries
+) -> Result<Ptr<BasicBlock>, ReducibleError> {
+    let parameters: Vec<Vec<_>> = entries
         .iter()
         .map(|entry| {
-            let start = types.len();
-            types.extend(entry.deref(ctx).arguments().map(|arg| arg.get_type(ctx)));
-            start..types.len()
+            let entry = entry.deref(ctx);
+            entry.arguments().map(|arg| arg.get_type(ctx)).collect()
         })
         .collect();
-    let guard = BasicBlock::new(ctx, None, types.clone());
+    let mut types = vec![IntegerType::get(ctx, 32, Signedness::Signless).into()];
+    types.extend(parameters.iter().flatten());
+    let guard = BasicBlock::new(ctx, None, types);
     guard.insert_at_back(region, ctx);
 
     // Rewrite original edges before adding the dispatcher's own edges to the entries.
@@ -144,21 +157,26 @@ fn insert_guard(
                 (source, arm)
             };
             let dynamic = Operation::get_op_dyn(term, ctx);
-            let branch = op_cast::<dyn BranchOpInterface>(&*dynamic)
-                .ok_or("guard predecessor has no branch interface")?;
+            let branch =
+                op_cast::<dyn BranchOpInterface>(&*dynamic).ok_or(ReducibleError::UnknownBranch)?;
             let supplied = branch.successor_operands(ctx, arm);
-            for (slot, &ty) in types.iter().enumerate() {
-                let value = if ranges[tag].contains(&slot) {
-                    supplied[slot - ranges[tag].start]
-                } else {
-                    let constant = if slot == 0 {
-                        i32_constant(ctx, tag)
-                    } else {
-                        crate::zero_constant(ctx, ty)
-                    };
-                    constant.get_operation().insert_before(ctx, term);
-                    constant.get_result(ctx)
-                };
+            let place = |ctx: &mut Context, constant: ConstantOp| {
+                constant.get_operation().insert_before(ctx, term);
+                constant.get_result(ctx)
+            };
+            let tag_value = i32_constant(ctx, tag);
+            let mut values = vec![place(ctx, tag_value)];
+            for (index, types) in parameters.iter().enumerate() {
+                if index == tag {
+                    values.extend(&supplied);
+                    continue;
+                }
+                for &ty in types {
+                    let zero = crate::zero_constant(ctx, ty);
+                    values.push(place(ctx, zero));
+                }
+            }
+            for (slot, value) in values.into_iter().enumerate() {
                 if slot < supplied.len() {
                     branch.set_successor_operand(ctx, arm, slot, value);
                 } else {
@@ -169,11 +187,11 @@ fn insert_guard(
     }
 
     let label = guard.deref(ctx).get_argument(0);
+    let forwarded: Vec<_> = guard.deref(ctx).arguments().skip(1).collect();
+    let mut forwarded = forwarded.into_iter();
     let mut block = guard;
-    for (tag, (&entry, slots)) in entries.iter().zip(ranges).enumerate() {
-        let args = slots
-            .map(|slot| guard.deref(ctx).get_argument(slot))
-            .collect();
+    for (tag, (&entry, types)) in entries.iter().zip(parameters).enumerate() {
+        let args = forwarded.by_ref().take(types.len()).collect();
         if tag + 1 == entries.len() {
             BrOp::new(ctx, entry, args)
                 .get_operation()

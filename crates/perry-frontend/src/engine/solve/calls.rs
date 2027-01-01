@@ -20,29 +20,6 @@ impl CallOrigin<'_> {
     }
 }
 
-impl TemplateView<'_> {
-    /// Array built-ins infer each argument independently. A bound on its type parameter
-    /// relates it to the receiver element, including the list alternative of `T | T[]`.
-    fn argument_bound(&self, position: usize) -> Option<&HirType> {
-        let (_, param) = self
-            .source_params()
-            .enumerate()
-            .find(|(i, param)| param.is_rest || *i == position)?;
-        let ty = match &param.ty {
-            HirType::Array(item) if param.is_rest => item.as_ref(),
-            ty => ty,
-        };
-        let (HirType::TypeVar(name) | HirType::Named(name)) = ty else {
-            return None;
-        };
-        self.type_params
-            .iter()
-            .find(|var| var.name == *name)?
-            .constraint
-            .as_deref()
-    }
-}
-
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
         match self.types.kind(ty) {
@@ -76,9 +53,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) {
             return None;
         }
-        let collection = self.types.strip_nullish(*types.first()?).0;
+        let (&collection, stored) = types.split_first()?;
+        let collection = self.types.strip_nullish(collection).0;
         if op == NewCollectionEntry {
-            self.store_entry(collection, &types[1..]);
+            self.store_entry(collection, stored);
         }
         let receiver = self.settled(collection);
         let slot = hir_compat::collection_slot(op, args);
@@ -178,7 +156,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let ty = self.types.normalize_for_storage(ty);
             // A repeated key keeps its first position and takes the last value.
-            let property = self.types.property(name, ty, false);
+            let property = self.types.property(name, ty);
             match props.iter_mut().find(|p| p.name == property.name) {
                 Some(previous) => *previous = property,
                 None => props.push(property),
@@ -194,15 +172,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         member: crate::wit::MemberId,
         kind: crate::wit::ImportKind,
-    ) -> Ty {
+    ) -> Result<Ty> {
         use crate::wit::ImportResult;
-        let result = member.signature(self.decls.world).outcome(kind);
+        let (_, signature) = member.binding(self.decls.world)?;
         let mut reference = |value: Option<crate::wit::WitValue<'_>>| {
             value.map_or(Ty::VOID, |v| {
                 self.types.wit_type(self.ctx, v, WitView::Reference)
             })
         };
-        match result {
+        Ok(match signature.outcome(kind) {
             ImportResult::Value(value) | ImportResult::Resource(_, value) => reference(value),
             ImportResult::Throws(result) => reference(result.ok),
             ImportResult::Async(value) => {
@@ -213,7 +191,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.promise(ty)
                 }
             }
-        }
+        })
     }
 
     pub(super) fn import_arguments(
@@ -223,14 +201,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         kind: crate::wit::ImportKind,
         args: &'h [Expr],
     ) -> Result<Vec<Ty>> {
-        let params = (member
-            .signature(self.decls.world)
-            .abi_params
-            .iter()
-            .flatten())
-        .skip(usize::from(kind == crate::wit::ImportKind::Method))
-        .map(Some)
-        .chain(std::iter::repeat(None));
+        let (_, signature) = member.binding(self.decls.world)?;
+        let params = (signature.abi_params.iter().flatten())
+            .skip(usize::from(kind == crate::wit::ImportKind::Method))
+            .map(Some)
+            .chain(std::iter::repeat(None));
         let types = (args.iter().zip(params))
             .map(|(arg, param)| {
                 let declared =
@@ -274,7 +249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Err(self.annotate_expr_error(s, error, key.offset()));
         };
         self.import_arguments(s, member, crate::wit::ImportKind::Method, args)?;
-        Ok(self.import_method(s.inst, call.site, member))
+        self.import_method(s.inst, call.site, member)
     }
 
     pub(super) fn import_method(
@@ -282,7 +257,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inst: InstanceId,
         expr: &'h Expr,
         member: crate::wit::MemberId,
-    ) -> Ty {
+    ) -> Result<Ty> {
         let kind = crate::wit::ImportKind::Method;
         self.record_site(inst, expr, SiteResolution::Import(member, kind));
         self.import_result(member, kind)
@@ -413,7 +388,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let homes = self.constructor_homes(cid);
                         self.read_builtins_at(s.inst, homes, method);
                         self.coerce_arguments(s.inst, &arg_tys, Ty::DYNAMIC);
-                        let target = self.boxed_dispatcher().call(true);
+                        let target = CallTarget::Method(self.boxed_dispatcher());
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
@@ -675,7 +650,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
                         if op == Spread {
-                            self.plan_copy(s.inst, false)?;
+                            self.plan_copy(s.inst)?;
                         }
                         if op == Accessor {
                             self.boxed_dispatcher();
@@ -703,7 +678,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(
                             s.inst,
                             expr,
-                            SiteResolution::Call(FunctionTarget::Direct(target).call(false)),
+                            SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(
+                                target,
+                            ))),
                         );
                         return Ok(Ty::DYNAMIC);
                     }
@@ -1089,7 +1066,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.iteration_of(s.inst, present, expr)?.element()
                     }
                     .unwrap_or(Ty::OPEN);
-                    let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {
+                    let element = if target
+                        .is_none_or(|ty| self.types.may_be_absent(ty, Absence::Undefined))
+                    {
                         self.element_read(s.inst, present, element)
                     } else {
                         element

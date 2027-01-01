@@ -93,12 +93,8 @@ impl<'h> ModuleIndex<'h> {
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
         for f in &bodies.functions {
-            let tid = idx.register_member(
-                &mut scan,
-                TemplateKind::Function,
-                f,
-                locations.has_explicit_return(&f.name),
-            );
+            let tid = idx.register_member(&mut scan, TemplateKind::Function, f);
+            idx.views[tid].explicit_return = locations.has_explicit_return(&f.name);
             if let Some(name) = crate::modules::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
@@ -133,21 +129,6 @@ impl<'h> ModuleIndex<'h> {
             let Some(cid) = ClassId::of(class) else {
                 continue;
             };
-            idx.classes.insert(
-                cid,
-                ClassInfo {
-                    declaration: class,
-                    field_init: None,
-                    ctor: None,
-                    direct_constructor: hir_compat::direct_constructor(class),
-                    parent: None,
-                    hierarchy: crate::source::has_parent(class),
-                    members: Vec::new(),
-                    descriptors: Default::default(),
-                    static_fields: Default::default(),
-                    per_evaluation: false,
-                },
-            );
             let class_js_name: &'h str = match scan.declarations.class_name(cid.0) {
                 Some(name) => hir_compat::display_name(name),
                 None if class.name.starts_with("__anon_class_") => "",
@@ -158,24 +139,25 @@ impl<'h> ModuleIndex<'h> {
                 .iter()
                 .filter_map(|field| field.init.as_ref())
                 .peekable();
-            if class.constructor.is_none() || initializers.peek().is_some() {
+            let initialized = class.constructor.is_none() || initializers.peek().is_some();
+            let field_init = initialized.then(|| {
                 let owner = idx.add_template(TemplateView {
                     js_name: class_js_name.into(),
                     ..TemplateView::synthetic(TemplateKind::FieldInitializers(cid), &class.name)
                 });
-                idx.classes[&cid].field_init = Some(owner);
                 for init in initializers {
                     idx.scan_expr(&mut scan, init, owner);
                 }
-            }
-            idx.classes[&cid].ctor = class.constructor.as_ref().map(|c| {
-                let tid =
-                    idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false);
+                owner
+            });
+            let ctor = class.constructor.as_ref().map(|c| {
+                let tid = idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c);
                 idx.views[tid].js_name = class_js_name.into();
                 tid
             });
             use ClassHome::{Constructor, Prototype};
             use MemberKind::{Getter, Method, Setter};
+            let mut members = Vec::new();
             let mut register = |function, name: &'h str, kind, home| {
                 let (prefix, js_name) = match kind {
                     Method => ("", name.into()),
@@ -184,18 +166,14 @@ impl<'h> ModuleIndex<'h> {
                 };
                 let qualified = format!("{}::{prefix}{name}", class.name);
                 scan.static_home = hir_compat::is_static_block(name).then_some(&class.name);
-                let tid = idx.register_member(
-                    &mut scan,
-                    TemplateKind::ClassMember(cid, kind),
-                    function,
-                    locations.has_explicit_return(&qualified),
-                );
+                let member = NamedMember { name, kind, home };
+                let kind = TemplateKind::ClassMember(cid, kind);
+                let tid = idx.register_member(&mut scan, kind, function);
                 scan.static_home = None;
+                idx.views[tid].explicit_return = locations.has_explicit_return(&qualified);
                 idx.views[tid].name = qualified.into();
                 idx.views[tid].js_name = js_name;
-                idx.classes[&cid]
-                    .members
-                    .push((NamedMember { name, kind, home }, tid));
+                members.push((member, tid));
             };
             for (methods, home) in [
                 (&class.methods, Prototype),
@@ -216,16 +194,27 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
             for member in &class.computed_members {
-                idx.register_member(
-                    &mut scan,
-                    TemplateKind::ClassMember(cid, member.kind),
-                    &member.function,
-                    false,
-                );
+                let kind = TemplateKind::ClassMember(cid, member.kind);
+                idx.register_member(&mut scan, kind, &member.function);
             }
+            idx.classes.insert(
+                cid,
+                ClassInfo {
+                    declaration: class,
+                    field_init,
+                    ctor,
+                    direct_constructor: hir_compat::direct_constructor(class),
+                    parent: None,
+                    hierarchy: crate::source::has_parent(class),
+                    members,
+                    descriptors: Default::default(),
+                    static_fields: Default::default(),
+                    per_evaluation: false,
+                },
+            );
         }
 
-        idx.global_keys = scan.globals.keys(&idx);
+        idx.global_keys = scan.globals.keys(&idx.expressions);
         let mut references = idx.views.filled(BTreeSet::new());
         for (template, id, access, forward) in scan.external_uses {
             let Some(local) = idx.local_idx(id) else {
@@ -271,24 +260,21 @@ impl<'h> ModuleIndex<'h> {
                 aliases[local] = class_value(value, &aliases);
             }
         }
-        for decl in &bodies.classes {
-            if let Some(id) = ClassId::of(decl) {
-                let parent = decl
-                    .extends
-                    .map(ClassId)
-                    .or_else(|| {
-                        decl.extends_expr
-                            .as_deref()
-                            .and_then(|expr| class_value(expr, &aliases))
-                    })
-                    .or_else(|| decl.extends_name.as_deref().and_then(class_named));
-                if let Some(parent) = parent.filter(|p| idx.classes.contains_key(p)) {
-                    idx.classes[&id].parent = Some(parent);
-                    idx.classes[&parent].hierarchy = true;
-                    idx.has_class_inheritance = true;
-                }
-            }
+        let known: HashSet<_> = idx.classes.keys().copied().collect();
+        let mut parents = HashSet::new();
+        for class in idx.classes.values_mut() {
+            let declaration = class.declaration;
+            let expression = declaration.extends_expr.as_deref();
+            class.parent = (declaration.extends.map(ClassId))
+                .or_else(|| expression.and_then(|expr| class_value(expr, &aliases)))
+                .or_else(|| declaration.extends_name.as_deref().and_then(class_named))
+                .filter(|parent| known.contains(parent));
+            parents.extend(class.parent);
         }
+        for (class, info) in &mut idx.classes {
+            info.hierarchy |= parents.contains(class);
+        }
+        idx.has_class_inheritance = !parents.is_empty();
         for (&cid, class) in &mut idx.classes {
             for &(member, template) in &class.members {
                 if member.private() || member.kind == MemberKind::Method {
@@ -366,7 +352,7 @@ impl<'h> ModuleIndex<'h> {
         }
         for (site, class, field) in scan.static_uses {
             if let Some(&binding) = static_fields.get(&(class, field)) {
-                idx.expressions.static_fields.set(site, binding);
+                idx.expressions.static_fields.insert(site, binding);
             }
         }
         for (owner, bindings) in scan.bindings.iter_enumerated() {

@@ -107,37 +107,36 @@ impl<'s> FunctionBuilder<'s, '_> {
         if args.len() != op.arity() {
             bail_internal!("{op:?} takes {} operands", op.arity());
         }
-        if op == perry_mir::Intrinsic::NewCollectionEntry {
-            let collection = self.defined_operand(ctx, &args[0])?;
-            if let Some(layout) = self.shapes.collection_box(ctx, collection.get_type(ctx)) {
+        if let (perry_mir::Intrinsic::NewCollectionEntry, [collection, key, value, sequence]) =
+            (op, args)
+        {
+            let collection = self.defined_operand(ctx, collection)?;
+            if let Some(layout) = collections::CollectionLayout::of(ctx, collection.get_type(ctx)) {
                 let [key_ty, value_ty] = layout.fields.key_value();
-                let key = self.expression_with(ctx, &args[1], Some(key_ty))?;
-                let key = self.fit(ctx, key, key_ty)?;
-                let mut fields = vec![key];
+                let mut fields = vec![self.coerced_operand(ctx, key, key_ty)?];
                 if matches!(layout.fields, perry_mir::iteration::Yield::Pair(..)) {
-                    let value = self.expression_with(ctx, &args[2], Some(value_ty))?;
-                    fields.push(self.fit(ctx, value, value_ty)?);
+                    fields.push(self.coerced_operand(ctx, value, value_ty)?);
                 } else {
-                    self.expression(ctx, &args[2])?;
+                    self.expression(ctx, value)?;
                 }
                 fields.push(self.boolean(ctx, true));
-                fields.push(self.number_operand(ctx, &args[3])?);
+                fields.push(self.number_operand(ctx, sequence)?);
                 return Ok(Some(
                     self.emit_value(AllocOp::new(ctx, layout.entry, fields), ctx),
                 ));
             }
             let collection = self.box_json(ctx, collection)?;
-            let key = self.dynamic_operand(ctx, &args[1])?;
-            let value = self.dynamic_operand(ctx, &args[2])?;
-            let sequence = self.number_operand(ctx, &args[3])?;
+            let key = self.dynamic_operand(ctx, key)?;
+            let value = self.dynamic_operand(ctx, value)?;
+            let sequence = self.number_operand(ctx, sequence)?;
             return Ok(Some(self.intrinsic(
                 ctx,
                 Intrinsic::NewCollectionEntry,
                 vec![collection, key, value, sequence],
             )));
         }
-        if op == perry_mir::Intrinsic::RetireCollectionEntry {
-            let entry = self.defined_operand(ctx, &args[0])?;
+        if let (perry_mir::Intrinsic::RetireCollectionEntry, [entry]) = (op, args) {
+            let entry = self.defined_operand(ctx, entry)?;
             if let Some(record) = perry_mir::typed::<RecordType>(ctx, entry.get_type(ctx)) {
                 let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
                 for (name, ty) in fields.into_iter().rev().skip(1) {
@@ -150,32 +149,33 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(None);
         }
-        if let Some(slot) = hir_compat::collection_slot(op, args) {
-            let receiver = self.defined_operand(ctx, &args[0])?;
+        if let Some(slot) = hir_compat::collection_slot(op, args)
+            && let [receiver, _, written @ ..] = args
+        {
+            let receiver = self.defined_operand(ctx, receiver)?;
             if let Some(record) = perry_mir::typed::<RecordType>(ctx, receiver.get_type(ctx)) {
                 let name = format!("_{slot}");
-                if op == perry_mir::Intrinsic::CollectionSlot {
+                let [value] = written else {
                     return self.record_field(ctx, receiver, &name).map(Some);
-                }
+                };
                 let (_, ty) = record
                     .deref(ctx)
                     .field(&name)
                     .ok_or_else(|| internal!("missing collection slot {slot}"))?;
-                let value = self.expression_with(ctx, &args[2], Some(ty))?;
-                let value = self.fit(ctx, value, ty)?;
+                let value = self.coerced_operand(ctx, value, ty)?;
                 self.emit_unchecked(FieldSetOp::new(ctx, receiver, name, value), ctx);
                 return Ok(None);
             }
             let receiver = self.box_json(ctx, receiver)?;
             let index = self.number(ctx, slot as f64);
-            if op == perry_mir::Intrinsic::CollectionSlot {
+            let [value] = written else {
                 return Ok(Some(self.intrinsic(
                     ctx,
                     Intrinsic::CollectionSlot,
                     vec![receiver, index],
                 )));
-            }
-            let value = self.dynamic_operand(ctx, &args[2])?;
+            };
+            let value = self.dynamic_operand(ctx, value)?;
             self.intrinsic_void(
                 ctx,
                 VoidIntrinsic::SetCollectionSlot,

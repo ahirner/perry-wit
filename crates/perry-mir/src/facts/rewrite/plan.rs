@@ -1,13 +1,13 @@
-use super::*;
+use super::{super::FunctionId, *};
 
 /// The emitted body and the facts that affect operand conversion and scalar replacement.
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct BodyPlan {
-    body: usize,
+    body: FunctionId,
     pub(super) results: Vec<TypeHandle>,
     pub(super) values: Vec<ValuePlan>,
     compares: Vec<Option<Integer>>,
-    calls: Vec<usize>,
+    calls: Vec<ContextId>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -24,7 +24,7 @@ pub(super) struct ContextPlan {
 }
 
 impl ContextPlan {
-    pub(super) fn new(ctx: &Context, analysis: &ProgramFacts, id: usize) -> Self {
+    pub(super) fn new(ctx: &Context, analysis: &ProgramFacts, id: ContextId) -> Self {
         let key = &analysis.keys[id];
         let body = &analysis.bodies[key.body];
         let state = &analysis.states[id];

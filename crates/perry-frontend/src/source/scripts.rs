@@ -53,7 +53,7 @@ pub(super) fn desugar(module: &mut ast::Module, identity: &str) {
         };
         script.body(&mut body);
         for statement in &mut body {
-            script.inline_eval(statement, true);
+            script.inline_eval(statement, ast::Expr::unwrap_seqs_and_parens);
         }
         module.body = body.into_iter().map(ast::ModuleItem::Stmt).collect();
         module.visit_mut_with(&mut rename(&script.locals));
@@ -174,18 +174,18 @@ impl Script<'_> {
     }
 
     /// Indirect `eval` evaluates its text in the global scope.
-    fn inline_eval(&self, statement: &mut ast::Stmt, global: bool) -> Option<()> {
+    fn inline_eval(
+        &self,
+        statement: &mut ast::Stmt,
+        callee: fn(&ast::Expr) -> &ast::Expr,
+    ) -> Option<()> {
         let ast::Expr::Call(call) = &*statement.as_expr()?.expr else {
             return None;
         };
         let [ast::ExprOrSpread { spread: None, expr }] = &call.args[..] else {
             return None;
         };
-        let mut callee = call.callee.as_expr()?.unwrap_parens();
-        if global {
-            callee = callee.unwrap_seqs_and_parens();
-        }
-        let callee = callee.as_ident()?;
+        let callee = callee(call.callee.as_expr()?).as_ident()?;
         if callee.sym != "eval" || callee.ctxt != self.unresolved {
             return None;
         }
@@ -273,7 +273,7 @@ impl VisitMut for Script<'_> {
         let outer = self.blocks.block();
         statement.visit_mut_children_with(self);
         self.blocks.leave(outer);
-        self.inline_eval(statement, false);
+        self.inline_eval(statement, ast::Expr::unwrap_parens);
     }
 
     fn visit_mut_block_stmt(&mut self, block: &mut ast::BlockStmt) {

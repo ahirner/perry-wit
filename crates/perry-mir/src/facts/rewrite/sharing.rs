@@ -1,7 +1,7 @@
-use super::ArgumentDomain;
+use super::{ArgumentDomain, ImplementationId};
 
 pub(super) struct Group {
-    pub(super) implementation: usize,
+    pub(super) implementation: ImplementationId,
     pub(super) signature: Vec<ArgumentDomain>,
 }
 
@@ -43,7 +43,11 @@ fn combine(existing: &[ArgumentDomain], requested: &[ArgumentDomain]) -> Option<
 
 /// Choose the narrowest common signature. Ties prefer less widening of
 /// existing callers, then the earliest reachable context.
-pub(super) fn place(groups: &mut Vec<Group>, requested: &[ArgumentDomain], next: usize) -> usize {
+pub(super) fn place(
+    groups: &mut Vec<Group>,
+    requested: &[ArgumentDomain],
+    next: ImplementationId,
+) -> ImplementationId {
     let best = groups
         .iter_mut()
         .filter_map(|group| Some((combine(&group.signature, requested)?, group)))

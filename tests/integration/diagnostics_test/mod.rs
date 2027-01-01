@@ -2,10 +2,11 @@ mod inference;
 use crate::world::{program, wit as package};
 use anyhow::Context as _;
 use perry_wit::{
-    CompileOptions, ErrorKind, SdkOptions,
+    CompileOptions, SdkOptions,
     api::{self, Module, Options, Program, Source},
     codes, generate_sdk_files,
 };
+use perry_wit_diagnostics::ErrorKind;
 
 fn program_with(name: &str, source: &str, modules: &[(&str, &str)]) -> Program {
     Program {
@@ -717,10 +718,9 @@ fn every_kind_has_a_fixture() {
                 &Options::default(),
             )
             .unwrap_err(),
-            ErrorKind::Internal => perry_wit::CompileError::from(perry_wit::Diagnostic::new(
-                codes::INTERNAL,
-                "synthetic internal error",
-            )),
+            ErrorKind::Internal => perry_wit::CompileError::from(
+                perry_wit_diagnostics::Diagnostic::new(codes::INTERNAL, "synthetic internal error"),
+            ),
         };
         assert_eq!(error.primary().kind(), kind, "{error}");
     }

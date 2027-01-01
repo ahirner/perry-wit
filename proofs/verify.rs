@@ -22,7 +22,7 @@ use crate as solve;
 mod adapters;
 mod law;
 use adapters::*;
-mod types { pub(crate) use crate::{adapters::*, dense::materialize, form::{Layout, TyKind}, TypeTable}; }
+mod types { pub(crate) use crate::{adapters::*, dense::{IdxVec, materialize}, form::{Layout, TyKind}, TypeTable}; }
 mod shapes { pub(crate) use crate::adapters::TypeName; }
 mod source { pub(crate) use crate::adapters::ClassId; }
 
@@ -30,10 +30,10 @@ checked! {
     "../runtime/abi/src/" [] join ephemeron;
     "../runtime/abi/src/json/" [] index;
     "../runtime/abi/src/layout/" [] numeric range native;
+    "../crates/perry-frontend/src/hir_compat/" [] iterations;
     "../crates/perry-frontend/src/source/" [] scopes;
     "../crates/perry-frontend/src/engine/" [] function_ids;
-    "../crates/perry-frontend/src/engine/plans/" [] rows;
-    "../crates/perry-frontend/src/engine/solve/" [] subscriptions property effects locations;
+    "../crates/perry-frontend/src/engine/solve/" [] subscriptions property effects locations variables;
     "../crates/perry-frontend/src/engine/types/idx/" [] form;
     "../crates/perry-frontend/src/engine/types/" [] fields algebra arguments slots storage;
     "../crates/perry-frontend/src/engine/types/" [#[verifier::exec_allows_no_decreases_clause]] unions joins records;
@@ -48,7 +48,6 @@ checked! {
 checked!(@ [] events "../crates/perry-frontend/src/engine/solve/events.rs");
 checked!(@ [] json "../runtime/abi/src/json/tags.rs");
 checked!(@ [] catalog "../crates/perry-mir/src/types/kinds/catalog.rs");
-mod properties { use crate::adapters::heap_reads::*; checked!(@ [] holder "../runtime/std/src/json/properties/holder.rs", "holder.rs"); }
 #[verifier::loop_isolation(false)]
 mod dense {
     use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
@@ -56,6 +55,7 @@ mod dense {
     include!("dense.rs");
 }
 
+use dense::IdxVec;
 use absence::Absence;
 use catalog::ValueKind;
 use events::Fact;

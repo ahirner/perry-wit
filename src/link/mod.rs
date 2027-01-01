@@ -110,7 +110,7 @@ pub(crate) fn link_helpers_with(
         return Ok((core_wasm, 0));
     }
     let mut signatures = Signatures::default();
-    let mut core_type_indices = vec![None; core.types.len()];
+    let mut core_type_indices = BTreeMap::new();
     let mut types = TypeIndices {
         definitions: &core.types,
         mapped: &mut core_type_indices,
@@ -134,7 +134,7 @@ pub(crate) fn link_helpers_with(
         lib: Library<'static>,
         reachable: BTreeSet<u32>,
         helper_defined_indices: BTreeMap<u32, u32>,
-        type_indices: Vec<Option<u32>>,
+        type_indices: BTreeMap<u32, u32>,
         entries: BTreeSet<&'a str>,
         stubs: Vec<(u32, u32)>,
         helper_calls: Vec<(u32, (LibraryId, &'static str))>,
@@ -173,11 +173,10 @@ pub(crate) fn link_helpers_with(
                     || pending.contains(&schedule((LibraryId::Runtime, "perry_ephemeron")));
                 let mut lib = Library::parse(id.for_memory(collectible, weak))?;
                 lib.specialize_exports(&features)?;
-                let type_indices = vec![None; lib.module.types.len()];
                 slot.insert(PreparedLibrary {
                     id,
                     lib,
-                    type_indices,
+                    type_indices: BTreeMap::new(),
                     reachable: BTreeSet::new(),
                     helper_defined_indices: BTreeMap::new(),
                     entries: BTreeSet::new(),
@@ -192,8 +191,10 @@ pub(crate) fn link_helpers_with(
         let reachable = prep
             .lib
             .reachable([entry], &BTreeSet::new(), &prep.reachable)?;
-        for &orig in reachable.range(..prep.lib.module.imports.len() as u32) {
-            let (module, name, ty) = prep.lib.module.imports[orig as usize];
+        for (orig, &(module, name, ty)) in (0..).zip(&prep.lib.module.imports) {
+            if !reachable.contains(&orig) {
+                continue;
+            }
             let mut type_indices = TypeIndices {
                 definitions: &prep.lib.module.types,
                 mapped: &mut prep.type_indices,

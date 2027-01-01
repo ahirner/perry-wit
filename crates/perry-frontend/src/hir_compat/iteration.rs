@@ -24,7 +24,6 @@ enum LocalSlot {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
     ClassCell(crate::engine::types::NameId),
-    PerIteration { nesting: usize },
     Element,
     Step,
     Guard,
@@ -103,11 +102,9 @@ pub(crate) fn is_destructured_literal(expr: &Expr) -> bool {
     matches!(runtime(expr), Some(("arrayRecordLiteral", _)))
 }
 
-impl MemberKey<'_> {
-    /// Perry emits indexed reads for both [x] = iterator and iterator[0].
-    pub(crate) fn iterated(self) -> bool {
-        matches!(self, Self::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
-    }
+/// Perry emits indexed reads for both [x] = iterator and iterator[0].
+pub(crate) fn is_iterated(key: MemberKey<'_>) -> bool {
+    matches!(key, MemberKey::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
 }
 
 pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
@@ -233,16 +230,15 @@ impl<'h> Locals<'h> {
     pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
-        self.reserve_ids(id + 1);
-        self.ids[id] = LocalSlot::Bound(index);
+        self.reserve_ids(id);
+        match self.ids.get_mut(id) {
+            Some(slot) => *slot = LocalSlot::Bound(index),
+            None => self.ids.push(LocalSlot::Bound(index)),
+        }
         index
     }
 
-    pub(crate) fn index_definition(
-        &mut self,
-        stmt: &'h Stmt,
-        classes: &mut super::ClassCaptures<'h>,
-    ) {
+    pub(crate) fn index_definition(&mut self, stmt: &'h Stmt, classes: &mut ClassCaptures<'h>) {
         let Some((id, init)) = definition(stmt) else {
             return;
         };
@@ -276,21 +272,35 @@ impl<'h> Locals<'h> {
         self.rows[local].role = Some(binding);
     }
 
-    /// Whether the HIR keeps the loop variable `id` in an array of one item, which the classes
-    /// that capture it share.
-    pub(crate) fn boxes_loop_variable(&self, id: LocalId, init: Option<&Expr>) -> Option<bool> {
-        let Some(Binding::PerIteration { nesting }) = self.binding(id) else {
-            return None;
-        };
-        let values = std::iter::successors(init, |value| match value {
-            Expr::Array(items, _) if let [item] = &**items => Some(item),
-            _ => None,
-        });
-        Some(values.count() > nesting + usize::from(init.is_some()))
-    }
-
     pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
         self.row(id)?.role
+    }
+
+    pub(crate) fn checked_class_capture(
+        &self,
+        id: LocalId,
+    ) -> Option<crate::engine::types::NameId> {
+        if let Some(Binding::ClassCell(name)) = self.binding(id) {
+            return Some(name);
+        }
+        self.row(id)?.cell_guard()
+    }
+
+    /// HIR represents a mutable class capture with a synthetic one-element array.
+    /// Its generated store is PutValue on the binding, so the TDZ check follows the RHS.
+    pub(crate) fn checked_class_write<'a>(
+        &self,
+        reference: Reference<'a>,
+    ) -> Option<(LocalId, &'a Expr)> {
+        let Reference {
+            object: Expr::LocalGet(id),
+            key: MemberKey::Computed(Expr::Integer(0), 0),
+            access: Access::Assign(value),
+        } = reference
+        else {
+            return None;
+        };
+        self.checked_class_capture(*id).map(|_| (*id, value))
     }
 
     pub(crate) fn iterator_result<'a>(&self, stmts: &'a [Stmt]) -> Option<(&'a Expr, bool)> {
@@ -437,8 +447,7 @@ impl<'h> Locals<'h> {
         let Expr::LocalSet(id, value) = expr else {
             return false;
         };
-        let authored = matches!(self.binding(*id), None | Some(Binding::PerIteration { .. }));
-        !authored && matches!(**value, Expr::Undefined)
+        self.binding(*id).is_some() && matches!(**value, Expr::Undefined)
     }
 
     pub(crate) fn initializer<'a>(&self, id: LocalId, init: Option<&'a Expr>) -> Option<&'a Expr> {
@@ -478,7 +487,8 @@ impl<'h> Locals<'h> {
         let [previous, Stmt::If { condition, .. }, rest @ ..] = statements else {
             return None;
         };
-        let element = self.bound_element(definition(previous)?.0)?;
+        let (id, _) = definition(previous)?;
+        let element = self.bound_element(id)?;
         std::ptr::eq(condition, element.condition).then_some((*element, rest))
     }
 
@@ -506,7 +516,8 @@ impl<'h> Locals<'h> {
         }
         let indexed = pull
             .iter()
-            .find_map(|stmt| self.dense_branch(definition(stmt)?.1))?;
+            .filter_map(definition)
+            .find_map(|(_, value)| self.dense_branch(value))?;
         let (success, test) = match indexed {
             Expr::Conditional {
                 condition,
@@ -539,5 +550,68 @@ impl<'h> Locals<'h> {
             condition,
             available,
         })
+    }
+}
+
+/// HIR gives each class member a fresh parameter or prologue local for
+/// the same capture. Connect these by the environment slot, independent of
+/// whether the definition or its method bodies were indexed first.
+#[derive(Default)]
+pub(crate) struct ClassCaptures<'h> {
+    inputs: rustc_hash::FxHashMap<&'h str, &'h [Expr]>,
+    aliases: Vec<(LocalId, &'h str, u32)>,
+}
+
+impl<'h> ClassCaptures<'h> {
+    pub(crate) fn register(&mut self, expr: &'h Expr) {
+        if let Expr::RegisterClassCaptures {
+            class_name,
+            captures,
+        }
+        | Expr::ClassExprFresh {
+            template: class_name,
+            captured_args: captures,
+            ..
+        } = expr
+        {
+            self.inputs.insert(class_name, captures);
+        }
+    }
+
+    fn alias(&mut self, id: LocalId, value: &'h Expr) {
+        if let Expr::ClassEnvGet {
+            class_name, index, ..
+        }
+        | Expr::ClassCaptureValue {
+            class_name, index, ..
+        } = value
+        {
+            self.aliases.push((id, class_name, *index));
+        }
+    }
+
+    pub(crate) fn bind(mut self, locals: &mut Locals<'_>) {
+        loop {
+            let count = self.aliases.len();
+            self.aliases.retain(|&(alias, name, slot)| {
+                let Some(Expr::LocalGet(id)) = self
+                    .inputs
+                    .get(name)
+                    .and_then(|values| values.get(slot as usize))
+                else {
+                    return false;
+                };
+                let Some(name) = locals.checked_class_capture(*id) else {
+                    return true;
+                };
+                if let Some(local) = locals.index(alias) {
+                    locals.rows[local].role = Some(Binding::ClassCell(name));
+                }
+                false
+            });
+            if count == self.aliases.len() {
+                break;
+            }
+        }
     }
 }

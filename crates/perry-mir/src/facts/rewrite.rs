@@ -1,11 +1,13 @@
 //! Representation rewriting after ProgramFacts has converged.
 use super::{
-    ArgumentDomain, Constraint, Integer, MirInteger, ProgramFacts, SPECIALIZATION, Specializations,
-    WIT_SIGNATURE, comparison_domain, literal,
+    ArgumentDomain, Constraint, ContextId, Integer, MirInteger, ProgramFacts, SPECIALIZATION,
+    Specializations, WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
-    calls::{AsyncCallOp, CallOp},
+    attrs::set_attribute,
+    diagnostics::internal,
     optional::UnwrapOp,
+    rows::Rows,
     scalar::NumericCastOp,
     semantics::OperationKind,
     types::{OptionalType, PromiseType},
@@ -54,44 +56,48 @@ pub(crate) fn specialize(
         prune_unreachable_originals(root, ctx);
     }
     let previous = crate::pipeline::optimization_statistics(root, ctx);
-    root.deref_mut(ctx).attributes.set(
-        crate::pipeline::STATISTICS.clone(),
-        crate::attrs::OptimizationStatistics {
-            numeric_contexts: analysis.keys.len() as u64,
-            constraint_visits: analysis.constraint_visits as u64,
-            summarized_heap_sets: analysis.summarized_heap_sets as u64,
-            summarized_contexts: analysis.summarized_contexts as u64,
-            range_widenings: analysis.range_widenings as u64,
-            specializations: specializations as u64,
-            cleanup_rounds: 0,
-            parse_stringify_rewrites: previous.parse_stringify_rewrites,
-            parse_stringify_missed: previous.parse_stringify_missed,
-        },
-    );
+    let statistics = crate::attrs::OptimizationStatistics {
+        numeric_contexts: analysis.keys.len() as u64,
+        constraint_visits: analysis.constraint_visits as u64,
+        summarized_heap_sets: analysis.summarized_heap_sets as u64,
+        summarized_contexts: analysis.summarized_contexts as u64,
+        range_widenings: analysis.range_widenings as u64,
+        specializations: specializations as u64,
+        cleanup_rounds: 0,
+        ..previous
+    };
+    set_attribute(ctx, root, &crate::pipeline::STATISTICS, statistics);
     let mut result = PassResult::default();
     result.ir_changed = (changed || specializations != 0).into();
     Ok(result)
 }
 
 /// A function body shared by contexts with the same conversions and compatible parameters.
-struct Implementation {
+struct Implementation<'a> {
+    context: ContextId,
+    /// None for a context that keeps the types, and thus the body, of its function.
+    plan: Option<&'a ContextPlan>,
     function: FuncOp,
     mapping: IrMapping,
     arguments: Vec<TypeHandle>,
     results: Vec<TypeHandle>,
-    primary_context: usize,
 }
+
+crate::rows::row_ids!(ImplementationId);
 
 /// Unique implementations and the implementation chosen for each reachable context.
 #[derive(Default)]
-struct Implementations {
-    unique: Vec<Implementation>,
-    of: HMap<usize, usize>,
+struct Implementations<'a> {
+    unique: Rows<ImplementationId, Implementation<'a>>,
+    of: HMap<ContextId, ImplementationId>,
 }
 
-impl Implementations {
-    fn of(&self, id: usize) -> &Implementation {
-        &self.unique[self.of[&id]]
+impl Implementations<'_> {
+    fn of(&self, id: ContextId) -> Result<&Implementation<'_>> {
+        self.of
+            .get(&id)
+            .map(|&chosen| &self.unique[chosen])
+            .ok_or_else(|| internal("a reachable context has no implementation"))
     }
 }
 
@@ -103,7 +109,7 @@ fn takes_integer(
 ) -> bool {
     use crate::intrinsics::Intrinsic;
     let ty = value.get_type(ctx);
-    let stored = PromiseType::payload(ctx, ty).unwrap_or(ty);
+    let stored = crate::typed::<PromiseType>(ctx, ty).map_or(ty, |ty| ty.deref(ctx).value());
     if stored.deref(ctx).is::<OptionalType>() {
         return false;
     }
@@ -135,11 +141,7 @@ fn rewrite(
     let mut rewriter = IRRewriter::<DummyListener>::default();
     // Contexts called, transitively, from the specialized roots.
     let reachable = crate::reachable(roots.keys().copied().collect(), |id, visit| {
-        analysis.states[id]
-            .calls
-            .values()
-            .filter_map(|link| link.child())
-            .for_each(visit)
+        analysis.callees(id).for_each(visit)
     });
     let plans = reachable
         .iter()
@@ -148,16 +150,17 @@ fn rewrite(
     let changed = changed_contexts(analysis, &plans);
     let mut implementations = Implementations::default();
     let mut groups: IMap<&BodyPlan, Vec<sharing::Group>> = IMap::default();
-    for (id, key) in analysis
-        .keys
-        .iter()
-        .enumerate()
-        .filter(|(id, _)| reachable.contains(id))
-    {
+    for id in analysis.keys.ids() {
+        let Some(plan) = plans.get(&id) else {
+            continue;
+        };
+        let key = &analysis.keys[id];
         let body = &analysis.bodies[key.body];
-        let plan = &plans[&id];
-        let next = implementations.unique.len();
-        if changed.contains(&id) && !roots.contains_key(&id) {
+        let plan = changed.contains(&id).then_some(plan);
+        if let Some(plan) = plan
+            && !roots.contains_key(&id)
+        {
+            let next = implementations.unique.next_id();
             let peers = groups.entry(&plan.body).or_default();
             let chosen = sharing::place(peers, &key.signature.args, next);
             if chosen != next {
@@ -165,23 +168,21 @@ fn rewrite(
                 continue;
             }
         }
-        let implementation = Implementation {
+        let (arguments, results) = if let Some(plan) = plan {
+            (plan.arguments.clone(), plan.body.results.clone())
+        } else {
+            let signature = body.signature.deref(ctx);
+            (signature.arg_types(), signature.res_types())
+        };
+        let chosen = implementations.unique.push(Implementation {
+            context: id,
+            plan,
             function: body.function,
             mapping: IrMapping::new(),
-            arguments: if changed.contains(&id) {
-                plan.arguments.clone()
-            } else {
-                body.signature.deref(ctx).arg_types()
-            },
-            results: if changed.contains(&id) {
-                plan.body.results.clone()
-            } else {
-                body.signature.deref(ctx).res_types()
-            },
-            primary_context: id,
-        };
-        implementations.unique.push(implementation);
-        implementations.of.insert(id, next);
+            arguments,
+            results,
+        });
+        implementations.of.insert(id, chosen);
     }
     for group in groups.into_values().flatten() {
         let implementation = &mut implementations.unique[group.implementation];
@@ -191,37 +192,37 @@ fn rewrite(
             }
         }
     }
-    for implementation in &mut implementations.unique {
-        if changed.contains(&implementation.primary_context) {
-            clone_implementation(ctx, analysis, &mut rewriter, implementation);
+    for implementation in implementations.unique.values_mut() {
+        if implementation.plan.is_some() {
+            clone_implementation(ctx, analysis, &mut rewriter, implementation)?;
         }
     }
-    for implementation in &implementations.unique {
-        if changed.contains(&implementation.primary_context) {
+    for implementation in implementations.unique.values() {
+        if let Some(plan) = implementation.plan {
             operands::rewrite_implementation(
                 ctx,
                 analysis,
                 &mut rewriter,
                 &implementations,
                 implementation,
-                &plans[&implementation.primary_context],
+                plan,
             )?;
         }
     }
     // The plan still refers to the original status reads. Replace them only after
     // rewriting the copies and before an entry function can be erased.
-    for implementation in &implementations.unique {
-        let id = implementation.primary_context;
-        let original = analysis.body(id).function;
-        if changed.contains(&id)
+    for implementation in implementations.unique.values() {
+        let original = analysis.body(implementation.context).function;
+        if implementation.plan.is_some()
             && let Some(sites) = receivers.get(&original)
         {
             for op in sites {
                 let copy = implementation
                     .mapping
                     .lookup_op(op.get_operation())
-                    .expect("cloned receiver");
-                crate::receivers::apply(ctx, Operation::get_op::<UnwrapOp>(copy, ctx).unwrap());
+                    .and_then(|copy| Operation::get_op::<UnwrapOp>(copy, ctx))
+                    .ok_or_else(|| internal("a specialized copy lost a receiver"))?;
+                crate::receivers::apply(ctx, copy);
             }
         }
     }
@@ -232,18 +233,12 @@ fn rewrite(
         if !changed.contains(&id) {
             continue;
         }
-        let implementation = implementations.of(id);
-        if !original
-            .get_operation()
-            .deref(ctx)
-            .attributes
-            .0
-            .contains_key(&WIT_SIGNATURE)
+        let implementation = implementations.of(id)?;
+        if super::wit_signature(ctx, &original).is_none()
             && analysis.states[id].callers.is_empty()
             && analysis
-                .generic
-                .get(&original.get_operation())
-                .is_none_or(|gid| !reachable.contains(gid))
+                .context_of(original.get_operation())
+                .is_none_or(|generic| !reachable.contains(&generic))
         {
             let orig_name = original.get_symbol_name(ctx);
             Operation::erase(original.get_operation(), ctx);
@@ -252,11 +247,8 @@ fn rewrite(
         }
         crate::calls::set_specialized_entry(ctx, &implementation.function);
         let name = implementation.function.get_symbol_name(ctx);
-        original
-            .get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(SPECIALIZATION.clone(), IdentifierAttr::new(name));
+        let name = IdentifierAttr::new(name);
+        set_attribute(ctx, original.get_operation(), &SPECIALIZATION, name);
     }
     Ok(changed.len())
 }
@@ -266,7 +258,7 @@ fn rewrite(
 /// their symbol, signature, and `perry_specialization` attribute as minimal stubs so export
 /// finalization can still resolve them without pinning dead unspecialized callees.
 fn prune_unreachable_originals(root: Ptr<Operation>, ctx: &mut Context) {
-    let all = crate::aggregates::functions(root, ctx);
+    let all = crate::functions(root, ctx);
     let mut entry_roots = ISet::default();
     for &f in &all {
         let name = f.get_symbol_name(ctx);
@@ -332,16 +324,17 @@ fn stub_specialized_original(ctx: &mut Context, function: FuncOp) {
 
 /// Reachable specialized contexts whose types change, plus their specialized callers, which
 /// must call the rewritten clone.
-fn changed_contexts(analysis: &ProgramFacts, plans: &IMap<usize, ContextPlan>) -> ISet<usize> {
+fn changed_contexts(
+    analysis: &ProgramFacts,
+    plans: &IMap<ContextId, ContextPlan>,
+) -> ISet<ContextId> {
     let roots = plans
         .iter()
         .filter_map(|(&id, plan)| (analysis.keys[id].specialize && plan.changed).then_some(id));
     crate::reachable(roots.collect(), |id, visit| {
-        for &(caller, _) in &analysis.states[id].callers {
-            if analysis.keys[caller].specialize && plans.contains_key(&caller) {
-                visit(caller);
-            }
-        }
+        let callers = analysis.specialized_callers(id);
+        let reachable = callers.filter(|caller| plans.contains_key(caller));
+        reachable.for_each(visit)
     })
 }
 
@@ -351,8 +344,8 @@ fn clone_implementation(
     analysis: &ProgramFacts,
     rewriter: &mut IRRewriter<DummyListener>,
     implementation: &mut Implementation,
-) {
-    let id = implementation.primary_context;
+) -> Result<()> {
+    let id = implementation.context;
     let body = analysis.body(id);
     let cloned = clone_operation(
         body.function.get_operation(),
@@ -360,12 +353,13 @@ fn clone_implementation(
         rewriter,
         &mut implementation.mapping,
     );
-    let function = Operation::get_op::<FuncOp>(cloned, ctx).expect("cloned function");
+    let function = Operation::get_op::<FuncOp>(cloned, ctx)
+        .ok_or_else(|| internal("a specialized copy is no function"))?;
     // Legalising a prefix of identifier characters plus an existing identifier is
     // the identity, so names stay as before without a fallible conversion.
     let orig_name = body.function.get_symbol_name(ctx);
-    let mut name = Legaliser::default().legalise(&format!("__perry_integer_{id}_{orig_name}"));
-    while analysis.bodies.contains_key(&name) {
+    let mut name = Legaliser::default().legalise(&format!("__perry_integer_{}_{orig_name}", id.0));
+    while analysis.names.contains_key(&name) {
         name = Legaliser::default().legalise(&format!("_{name}"));
     }
     function.set_symbol_name(ctx, name);
@@ -373,6 +367,7 @@ fn clone_implementation(
     cloned.insert_after(ctx, body.function.get_operation());
     implementation.function = function;
     set_signature(ctx, implementation);
+    Ok(())
 }
 
 /// Writes the implementation's argument and result types onto its function and entry block.

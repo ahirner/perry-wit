@@ -1,7 +1,14 @@
 //! Per-function emission state: the CFG analyses the structuring needs (reverse postorder,
 //! dominator tree, loop headers, merge nodes), and assembling the finished body.
-use super::{EmitError, EmitResult, peephole::peephole};
-use crate::control::BrTableOp;
+mod locals;
+mod peephole;
+mod schedule;
+mod structure;
+mod values;
+
+use super::{EmitError, EmitResult};
+use crate::{control::BrTableOp, types::ValType};
+use peephole::peephole;
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -20,12 +27,12 @@ use pliron::{
     value::Value,
 };
 use std::collections::{HashMap, HashSet};
-use wasm_encoder::{Function, Instruction, NameMap, ValType};
+use wasm_encoder::{Function, Instruction, NameMap};
 
 /// Enclosing constructs of the code being emitted, ordered innermost last so a branch target's
 /// label index equals its distance from the end.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Frame {
+enum Frame {
     IfThenElse,
     LoopHeadedBy(Ptr<BasicBlock>),
     BlockFollowedBy(Ptr<BasicBlock>),
@@ -40,23 +47,22 @@ pub(super) struct Emitted {
 /// Emits one `builtin.func`. [FunctionEmitter::new] analyses the CFG, schedules values onto
 /// the stack, and allocates locals, and [FunctionEmitter::emit] structures and encodes the body.
 pub(super) struct FunctionEmitter<'a> {
-    pub(super) ctx: &'a Context,
-    pub(super) name: String,
-    pub(super) function_index: &'a HashMap<Identifier, u32>,
+    ctx: &'a Context,
+    name: String,
+    function_index: &'a HashMap<Identifier, u32>,
     results: Vec<ValType>,
-    pub(super) entry: Ptr<BasicBlock>,
-    /// Reverse-postorder position of every reachable block.
-    pub(super) order: HashMap<Ptr<BasicBlock>, usize>,
-    pub(super) dom: DomTree<Ptr<Region>, Context>,
-    pub(super) loop_headers: HashSet<Ptr<BasicBlock>>,
-    pub(super) merge_nodes: HashSet<Ptr<BasicBlock>>,
+    entry: Ptr<BasicBlock>,
+    dom: DomTree<Ptr<Region>, Context>,
+    loop_headers: HashSet<Ptr<BasicBlock>>,
+    /// Reverse-postorder position of every merge node.
+    merge_nodes: HashMap<Ptr<BasicBlock>, usize>,
     /// Single-use definitions evaluated in place at their user.
-    pub(super) folded: HashMap<Ptr<Operation>, Ptr<Operation>>,
-    pub(super) locals: HashMap<Value, u32>,
-    pub(super) local_types: Vec<ValType>,
+    folded: HashMap<Ptr<Operation>, Ptr<Operation>>,
+    locals: HashMap<Value, u32>,
+    local_types: Vec<ValType>,
     params: usize,
-    pub(super) frames: Vec<Frame>,
-    pub(super) code: Vec<Instruction<'static>>,
+    frames: Vec<Frame>,
+    code: Vec<Instruction<'static>>,
 }
 
 impl<'a> FunctionEmitter<'a> {
@@ -73,11 +79,6 @@ impl<'a> FunctionEmitter<'a> {
 
         let mut blocks: Vec<_> = DFSTraversal::new(ctx, &region).post_order().collect();
         blocks.reverse();
-        let order: HashMap<_, _> = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (*block, index))
-            .collect();
         let dom = compute_dominator_tree(ctx, &region);
 
         let mut loop_headers = HashSet::new();
@@ -85,13 +86,22 @@ impl<'a> FunctionEmitter<'a> {
         // A `br_table` reaches its targets by label, so its forward targets are merge nodes
         // even with a single predecessor.
         let mut table_targets = HashSet::new();
-        for &block in &blocks {
+        let mut merge_nodes = HashMap::new();
+        let mut visited = HashSet::new();
+        for (position, &block) in blocks.iter().enumerate() {
+            visited.insert(block);
+            // Every forward edge into `block` leaves a block visited before it.
+            if table_targets.contains(&block)
+                || forward_preds.get(&block).is_some_and(|&count| count > 1)
+            {
+                merge_nodes.insert(block, position);
+            }
             let is_table = block
                 .deref(ctx)
                 .get_terminator(ctx)
                 .is_some_and(|t| Operation::get_op::<BrTableOp>(t, ctx).is_some());
             for succ in block.deref(ctx).succs(ctx) {
-                if order[&succ] > order[&block] {
+                if !visited.contains(&succ) {
                     *forward_preds.entry(succ).or_default() += 1;
                     if is_table {
                         table_targets.insert(succ);
@@ -106,13 +116,6 @@ impl<'a> FunctionEmitter<'a> {
                 }
             }
         }
-        let mut merge_nodes = table_targets;
-        merge_nodes.extend(
-            forward_preds
-                .into_iter()
-                .filter(|(_, count)| *count > 1)
-                .map(|(block, _)| block),
-        );
 
         let mut emitter = FunctionEmitter {
             ctx,
@@ -120,7 +123,6 @@ impl<'a> FunctionEmitter<'a> {
             function_index,
             results,
             entry,
-            order,
             dom,
             loop_headers,
             merge_nodes,
@@ -143,10 +145,18 @@ impl<'a> FunctionEmitter<'a> {
         Ok(emitter)
     }
 
-    pub(super) fn malformed(&self, message: impl Into<String>) -> EmitError {
+    fn malformed(&self, message: impl Into<String>) -> EmitError {
         EmitError::Malformed {
             function: self.name.clone(),
             message: message.into(),
+        }
+    }
+
+    /// The error for an op outside the wasm dialect.
+    fn unsupported(&self, op: Ptr<Operation>) -> EmitError {
+        EmitError::UnsupportedOp {
+            function: self.name.clone(),
+            op: Operation::get_op_dyn(op, self.ctx).get_opid().to_string(),
         }
     }
 
@@ -170,14 +180,8 @@ impl<'a> FunctionEmitter<'a> {
         }
         self.code.push(Instruction::End);
 
-        let mut declared: Vec<(u32, ValType)> = Vec::new();
-        for ty in &self.local_types[self.params..] {
-            match declared.last_mut() {
-                Some((count, last)) if last == ty => *count += 1,
-                _ => declared.push((1, *ty)),
-            }
-        }
-        let mut body = Function::new(declared);
+        let declared = self.local_types.iter().skip(self.params);
+        let mut body = Function::new_with_locals_types(declared.map(|&ty| ty.into()));
         for instruction in &peephole(self.code) {
             body.instruction(instruction);
         }
@@ -193,10 +197,5 @@ impl<'a> FunctionEmitter<'a> {
             names.append(index, &name);
         }
         Ok(Emitted { body, names })
-    }
-
-    /// The reverse-postorder position of a reachable block.
-    pub(super) fn rpo(&self, block: Ptr<BasicBlock>) -> usize {
-        self.order[&block]
     }
 }

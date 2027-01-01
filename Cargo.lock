@@ -1474,6 +1474,7 @@ name = "perry-rt-build"
 version = "0.1.0"
 dependencies = [
  "perry-abi 0.1.0",
+ "serde",
  "serde_json",
  "wasmparser 0.264.0",
  "wat",

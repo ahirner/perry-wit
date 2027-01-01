@@ -5,8 +5,8 @@
 //! support explicit tags and checked completion-style returns and throws. Async exports use
 //! stackless P3 callbacks, and async imports retain a canonical transfer until the host settles it.
 use crate::{
-    aggregates::{RecordField, RecordLayout, RecordLayouts},
-    function::FunctionLowering,
+    FunctionLowering,
+    aggregates::{RecordField, RecordLayout},
     host::{EffectHost, Foreign, ValueHost},
     module::ModuleState,
     repr::{Repr, i32_type, is_traced, repr, wasm_type},
@@ -25,6 +25,7 @@ use pliron::{
         types::{FP32Type, FP64Type, FunctionType, IntegerType, Signedness},
     },
     context::Context,
+    ident,
     identifier::Identifier,
     op::Op,
     r#type::{TypeHandle, TypedHandle},
@@ -34,7 +35,11 @@ use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
     ops::{CallOp, set_export},
 };
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    rc::Rc,
+    sync::Arc,
+};
 use wit_parser::abi::{WasmSignature, WasmType};
 
 mod canonical;
@@ -46,20 +51,26 @@ mod integers;
 mod parameters;
 mod resources;
 mod scopes;
+mod sum_layout;
 mod sums;
 pub(crate) use sums::SumRead;
 
 use canonical::Canonical;
 pub(super) use exports::export;
 pub use flags::AbiFlags;
+pub(super) use futures::emit_futures;
 pub(crate) use futures::{FutureSource, FutureSpec};
-pub(super) use futures::{
-    READ_CLOSE, READ_EVENT, WRITE_CLOSE, WRITE_EVENT, WRITE_ROLLBACK, emit_futures,
-};
+use resources::Buffers;
 pub(super) use resources::emit_drain;
 pub(super) use scopes::Scope;
+pub use sum_layout::SumLayout;
 use sums::BoundaryValue;
-pub use sums::SumLayout;
+
+pub(crate) const READ_EVENT: Identifier = ident!("perry_future_read_event");
+pub(crate) const READ_CLOSE: Identifier = ident!("perry_future_read_close");
+pub(crate) const WRITE_EVENT: Identifier = ident!("perry_future_write_event");
+pub(crate) const WRITE_CLOSE: Identifier = ident!("perry_future_write_close");
+pub(crate) const WRITE_ROLLBACK: Identifier = ident!("perry_future_write_rollback");
 
 /// WIT function and position supplying a future or stream's canonical intrinsics.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -135,26 +146,9 @@ impl PartialEq for AbiRecord {
     }
 }
 
-impl RecordLayouts {
-    fn boundary_record(&self, ctx: &Context, mir_ty: TypeHandle) -> Result<&RecordLayout> {
-        let Some(record) = RecordType::data_record(ctx, mir_ty) else {
-            bail_diag!(
-                codes::CONTRACT_MISMATCH,
-                "WIT record needs a TypeScript object type"
-            )
-        };
-        self.get(ctx, record)
-    }
-}
-
+/// The fields of each native record in the order of a WIT record.
 #[derive(Default)]
-pub(crate) struct WitSlots {
-    records: std::collections::HashMap<
-        (TypedHandle<RecordType>, wit_parser::Type),
-        std::ops::Range<usize>,
-    >,
-    fields: Vec<RecordField>,
-}
+pub(crate) struct WitSlots(HashMap<(TypedHandle<RecordType>, wit_parser::Type), Rc<[RecordField]>>);
 
 impl WitSlots {
     fn bind(
@@ -162,24 +156,18 @@ impl WitSlots {
         ctx: &Context,
         layout: &RecordLayout,
         record: &AbiRecord,
-    ) -> Result<std::ops::Range<usize>> {
-        let span = match self.records.entry((layout.record, record.wit)) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let start = self.fields.len();
-                for (name, _) in &record.fields {
-                    match layout.field(ctx, name) {
-                        Ok(field) => self.fields.push(field),
-                        Err(error) => {
-                            self.fields.truncate(start);
-                            return Err(error);
-                        }
-                    }
-                }
-                entry.insert(start..self.fields.len())
-            }
+    ) -> Result<Rc<[RecordField]>> {
+        let fields = match self.0.entry((layout.record, record.wit)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                record
+                    .fields
+                    .iter()
+                    .map(|(name, _)| layout.field(ctx, name))
+                    .collect::<Result<_>>()?,
+            ),
         };
-        Ok(span.clone())
+        Ok(fields.clone())
     }
 }
 
@@ -354,16 +342,41 @@ impl AbiType {
     }
 }
 
-impl FunctionLowering<'_, '_> {
-    pub(super) fn close_web_handles(&mut self, ctx: &mut Context, cancel_outbound: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebHandles {
+    All,
+    /// Outbound handles belong to the host once the task has returned them.
+    Inbound,
+}
+
+impl<'e> FunctionLowering<'_, 'e> {
+    /// The object layout of `ty`, which a WIT `kind` ("record needs") converts from or to.
+    fn boundary_record(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        kind: &str,
+    ) -> Result<&'e RecordLayout> {
+        let Some(record) = RecordType::data_record(ctx, ty) else {
+            bail_diag!(
+                codes::CONTRACT_MISMATCH,
+                "WIT {kind} a TypeScript object type"
+            )
+        };
+        self.state.record_layouts.get(ctx, record)
+    }
+
+    fn close_web_handles(&mut self, ctx: &mut Context, handles: WebHandles) {
         if self.state.uses_future_readers {
             self.call_void(ctx, READ_CLOSE, vec![]);
         }
-        if cancel_outbound && self.state.uses_future_writers {
-            self.call_void(ctx, WRITE_CLOSE, vec![]);
-        }
-        if cancel_outbound && self.state.uses_outbound_streams {
-            self.runtime_void(ctx, Runtime::WebStreamWriteClose, vec![]);
+        if handles == WebHandles::All {
+            if self.state.uses_future_writers {
+                self.call_void(ctx, WRITE_CLOSE, vec![]);
+            }
+            if self.state.uses_outbound_streams {
+                self.runtime_void(ctx, Runtime::WebStreamWriteClose, vec![]);
+            }
         }
         for (used, function) in [
             (self.state.uses_fetch, Runtime::WebFetchClose),
@@ -375,14 +388,15 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    pub(super) fn trap_unless(&mut self, ctx: &mut Context, cond: Value, free_task: bool) {
-        let valid = self.new_block(ctx, vec![]);
-        let trap = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, cond, (valid, vec![]), (trap, vec![]));
-        self.block = trap;
-        if free_task {
-            self.task_free(ctx);
-        }
+    fn trap_unless(&mut self, ctx: &mut Context, condition: Value) {
+        let valid = self.enter_unless(ctx, condition);
+        self.trap(ctx);
+        self.block = valid;
+    }
+
+    fn free_task_and_trap_unless(&mut self, ctx: &mut Context, condition: Value) {
+        let valid = self.enter_unless(ctx, condition);
+        self.task_free(ctx);
         self.trap(ctx);
         self.block = valid;
     }
@@ -394,7 +408,7 @@ impl FunctionLowering<'_, '_> {
         if self.state.uses_fs {
             self.runtime(ctx, Runtime::FsClose, vec![]);
         }
-        self.close_web_handles(ctx, true);
+        self.close_web_handles(ctx, WebHandles::All);
         if self.state.uses_io || self.state.reports_rejection {
             self.runtime_void(ctx, Runtime::IoCancel, vec![]);
         }
@@ -483,11 +497,10 @@ impl FunctionLowering<'_, '_> {
                 self.lift_future(ctx, payload, anchor, mir_ty, handle)
             }
             AbiKind::Record(record) => {
-                let layout = self.state.record_layouts.boundary_record(ctx, mir_ty)?;
+                let layout = self.boundary_record(ctx, mir_ty, "record needs")?;
                 let slots = self.state.wit_slots.bind(ctx, layout, record)?;
                 let mut values = Vec::with_capacity(slots.len());
-                for ((_, abi), slot) in record.fields.iter().zip(slots) {
-                    let field = self.state.wit_slots.fields[slot];
+                for ((_, abi), &field) in record.fields.iter().zip(&*slots) {
                     let value = self.lift_abi(ctx, &abi.ty, field.ty, source.at(abi.offset))?;
                     values.push((field, value));
                 }
@@ -575,8 +588,7 @@ impl FunctionLowering<'_, '_> {
             layout.record.deref(ctx).name()
         );
         let object = self.record_storage(ctx, layout)?;
-        let order: Vec<_> = values.iter().map(|(field, _)| field.index).collect();
-        let order = self.record_order(field_count, Some(&order));
+        let order = self.record_order(field_count, values.iter().map(|(field, _)| field.index));
         self.record_header(ctx, object, order);
         for (field, value) in values {
             self.store_slot_value(ctx, object, field.offset, field.ty, value)?;
@@ -641,7 +653,7 @@ impl FunctionLowering<'_, '_> {
             let view = self.runtime(ctx, Runtime::StdBytesBoundary, vec![value]);
             let data = self.load(ctx, MemKind::I32, view, 4);
             let len = self.load(ctx, MemKind::I32, view, 0);
-            if self.canonical_borrows {
+            if self.boundary_tx.roots.is_some() {
                 self.publish_root(ctx, data);
             } else if self.state.collectible {
                 self.runtime(ctx, Runtime::GcPin, vec![data]);
@@ -670,7 +682,7 @@ impl FunctionLowering<'_, '_> {
                     b.block = existing;
                     done = Some(next);
                 } else {
-                    b.trap_unless(ctx, present, true);
+                    b.free_task_and_trap_unless(ctx, present);
                 }
             }
             b.lower_abi(
@@ -754,10 +766,9 @@ impl FunctionLowering<'_, '_> {
                 target.write(self, ctx, MemKind::I32, 4, len);
             }
             AbiKind::Record(record) => {
-                let layout = self.state.record_layouts.boundary_record(ctx, mir_ty)?;
+                let layout = self.boundary_record(ctx, mir_ty, "record needs")?;
                 let slots = self.state.wit_slots.bind(ctx, layout, record)?;
-                for ((_, field_ty), slot) in record.fields.iter().zip(slots) {
-                    let field = self.state.wit_slots.fields[slot];
+                for ((_, field_ty), field) in record.fields.iter().zip(&*slots) {
                     let value = self.load_slot_value(ctx, value, field.offset, field.ty)?;
                     self.lower_abi(
                         ctx,

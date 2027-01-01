@@ -1,9 +1,9 @@
 //! Shared final-use analysis for owned strings and mutable dense arrays.
 use crate::{
-    aggregates::functions,
     collections::{ConcatOp, StringConstOp},
     control::ReturnOp,
     effects::Mutation,
+    functions,
     intrinsics::Intrinsic,
     semantics::{OperationKind, Projection},
     types::{ArrayType, StringType},
@@ -11,6 +11,7 @@ use crate::{
 };
 
 use pliron::{
+    builtin::op_interfaces::SymbolOpInterface,
     context::{Context, Ptr},
     irbuild::{
         listener::DummyListener,
@@ -34,44 +35,42 @@ fn sequence(ctx: &Context, v: Value) -> bool {
     ty.is::<StringType>() || ty.is::<ArrayType>()
 }
 
-impl OperationKind {
-    fn copies_sequence(self) -> bool {
-        matches!(
-            self,
-            Self::Concat { depth: 1 }
-                | Self::Intrinsic(
-                    Intrinsic::StringCharAt
-                        | Intrinsic::StringCharAtIndex
-                        | Intrinsic::StringSlice
-                        | Intrinsic::StringSubstring
-                )
-        )
-    }
+fn copies_sequence(kind: OperationKind) -> bool {
+    matches!(
+        kind,
+        OperationKind::Concat { depth: 1 }
+            | OperationKind::Intrinsic(
+                Intrinsic::StringCharAt
+                    | Intrinsic::StringCharAtIndex
+                    | Intrinsic::StringSlice
+                    | Intrinsic::StringSubstring
+            )
+    )
+}
 
-    fn borrows_sequence(self, ctx: &Context, user: Ptr<Operation>, value: Value) -> bool {
-        match self {
-            Self::ArrayLength
-            | Self::Project(Projection::Element { .. })
-            | Self::Mutate(Mutation::Element { .. } | Mutation::InBoundsElement) => {
-                let op = user.deref(ctx);
-                op.get_operand(0) == value && !op.operands().skip(1).any(|v| v == value)
-            }
-            Self::Alias
-            | Self::Mutate(Mutation::Extend)
-            | Self::StringLength
-            | Self::Compare
-            | Self::Return
-            | Self::Intrinsic(
-                Intrinsic::StringCharCodeAt
-                | Intrinsic::StringIndex
-                | Intrinsic::StringCodePointAt
-                | Intrinsic::StringIndexOf
-                | Intrinsic::StringLastIndexOf
-                | Intrinsic::StringStartsWith
-                | Intrinsic::StringEndsWith,
-            ) => true,
-            _ => self.copies_sequence(),
+fn borrows_sequence(ctx: &Context, user: Ptr<Operation>, value: Value) -> bool {
+    match OperationKind::classify(ctx, user) {
+        OperationKind::ArrayLength
+        | OperationKind::Project(Projection::Element { .. })
+        | OperationKind::Mutate(Mutation::Element { .. } | Mutation::InBoundsElement) => {
+            let op = user.deref(ctx);
+            op.get_operand(0) == value && !op.operands().skip(1).any(|v| v == value)
         }
+        OperationKind::Alias
+        | OperationKind::Mutate(Mutation::Extend)
+        | OperationKind::StringLength
+        | OperationKind::Compare
+        | OperationKind::Return
+        | OperationKind::Intrinsic(
+            Intrinsic::StringCharCodeAt
+            | Intrinsic::StringIndex
+            | Intrinsic::StringCodePointAt
+            | Intrinsic::StringIndexOf
+            | Intrinsic::StringLastIndexOf
+            | Intrinsic::StringStartsWith
+            | Intrinsic::StringEndsWith,
+        ) => true,
+        kind => copies_sequence(kind),
     }
 }
 
@@ -79,10 +78,13 @@ impl OperationKind {
 fn reuse_candidates(
     root: Ptr<Operation>,
     ctx: &Context,
-    live: &crate::liveness::LiveValues,
+    live: &pliron_control::liveness::LiveValues,
 ) -> Vec<(Ptr<Operation>, crate::attrs::ReuseOperands)> {
     let functions = functions(root, ctx);
-    let mut graph = crate::calls::CallGraph::new(ctx, &functions);
+    let function_nodes: HMap<_, usize> = (functions.iter().enumerate())
+        .map(|(id, f)| (f.get_symbol_name(ctx), id))
+        .collect();
+    let mut inputs = vec![Vec::new(); functions.len()];
     let mut incoming = HMap::<Value, Vec<Value>>::default();
     let mut aliases = UnionFind::default();
     let mut sites = Vec::new();
@@ -112,7 +114,7 @@ fn reuse_candidates(
             } else if Operation::is_op::<ReturnOp>(op, ctx) {
                 let ret = op.deref(ctx);
                 if ret.get_num_operands() == 1 && sequence(ctx, ret.get_operand(0)) {
-                    graph.callees[id].push(node(&mut values, ret.get_operand(0)));
+                    inputs[id].push(node(&mut values, ret.get_operand(0)));
                 } else {
                     valid[id] = false;
                 }
@@ -121,26 +123,28 @@ fn reuse_candidates(
                 values.extend(op.deref(ctx).operands());
             }
         }
-        valid[id] &= !graph.callees[id].is_empty();
+        valid[id] &= !inputs[id].is_empty();
     }
     // A view shares the header. A branch transfers it only on a final, unique use.
     while let Some(&value) = values.get_index(valid.len() - functions.len()) {
         let id = valid.len();
-        graph.callees.push(Vec::new());
+        inputs.push(Vec::new());
         let aliases = aliases.set_members(value);
         let fresh = if let Some(op) = value.defining_op() {
             if let Some(call) = Operation::get_op::<crate::calls::CallOp>(op, ctx) {
                 op.deref(ctx).get_result(0) == value
-                    && graph.connect(id, &call.callee(ctx)).is_some()
+                    && (function_nodes.get(&call.callee(ctx)))
+                        .map(|&callee| inputs[id].push(callee))
+                        .is_some()
             } else {
                 match OperationKind::classify(ctx, op) {
                     OperationKind::Alias => sequence(ctx, value),
                     OperationKind::Allocate { array: true } | OperationKind::Concat { .. } => true,
-                    kind => kind.copies_sequence(),
+                    kind => copies_sequence(kind),
                 }
             }
         } else if let Some(deps) = incoming.get(&value) {
-            graph.callees[id].extend(deps.iter().map(|&v| node(&mut values, v)));
+            inputs[id].extend(deps.iter().map(|&v| node(&mut values, v)));
             true
         } else {
             false
@@ -151,19 +155,19 @@ fn reuse_candidates(
             } else {
                 &aliases[..1]
             };
-            graph.callees[id].extend(adjacent.iter().map(|&v| node(&mut values, v)));
+            inputs[id].extend(adjacent.iter().map(|&v| node(&mut values, v)));
         }
         let usable = fresh
             && value.uses(ctx).iter().all(|use_| {
                 let user = use_.user_op();
-                if OperationKind::classify(ctx, user).borrows_sequence(ctx, user, value) {
+                if borrows_sequence(ctx, user, value) {
                     return true;
                 }
                 let Some(edge) = pliron_control::forwarded_operand(ctx, user, use_.find_index(ctx))
                 else {
                     return !aliases.iter().any(|alias| live.after(user).contains(alias));
                 };
-                graph.callees[id].push(node(&mut values, edge.argument));
+                inputs[id].push(node(&mut values, edge.argument));
                 edge.arm_operands
                     .filter(|&i| aliases.contains(&user.deref(ctx).get_operand(i)))
                     .count()
@@ -176,11 +180,11 @@ fn reuse_candidates(
     }
     // A local loop can carry an owned header. A function cannot certify its own return.
     let mut owned = valid;
-    for group in graph.callees_first() {
+    for group in pliron_control::graph::components(&inputs).into_iter().rev() {
         let proven = group.nodes.iter().all(|&id| {
             (!group.is_cyclic || id >= functions.len())
                 && owned[id]
-                && graph.callees[id].iter().all(|&input| owned[input])
+                && inputs[id].iter().all(|&input| owned[input])
         });
         for id in group.nodes {
             owned[id] = proven;
@@ -304,7 +308,7 @@ pub(crate) fn reuse(
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    let live = analyses.get_analysis::<crate::liveness::LiveValues>(root, ctx)?;
+    let live = analyses.get_analysis::<pliron_control::liveness::LiveValues>(root, ctx)?;
     let candidates = reuse_candidates(root, ctx, &live);
     let mut result = PassResult::default();
     result.ir_changed = (!candidates.is_empty()).into();

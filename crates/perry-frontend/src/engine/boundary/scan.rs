@@ -38,7 +38,7 @@ impl<'h> GlobalReceivers<'h> {
         }
     }
 
-    pub(super) fn keys(self, index: &ModuleIndex<'h>) -> FxHashMap<ExprIdx, Vec<&'h str>> {
+    pub(super) fn keys(self, expressions: &Expressions<'h>) -> FxHashMap<ExprIdx, Vec<&'h str>> {
         let mut keys = FxHashMap::<_, BTreeSet<_>>::default();
         for &(local, _) in &self.bindings {
             if !self.escapes.contains(local as usize) {
@@ -54,10 +54,7 @@ impl<'h> GlobalReceivers<'h> {
             .into_iter()
             .filter_map(|(local, expr)| {
                 let names = keys.get(&local)?;
-                Some((
-                    index.expressions.index(expr)?,
-                    names.iter().copied().collect(),
-                ))
+                Some((expressions.index(expr)?, names.iter().copied().collect()))
             })
             .collect()
     }
@@ -131,7 +128,7 @@ impl<'h> ModuleIndex<'h> {
                     if existing.is_some() && !lexical {
                         // Only a repeated var initializer writes the existing binding.
                         if init.is_some() {
-                            self.record_local_use(scan, *id, owner, Access::Assign);
+                            self.record_local_use(scan, *id, owner, LocalAccess::Assign);
                         }
                     } else {
                         // A generator reserves the slot in its outer activation. The
@@ -156,7 +153,7 @@ impl<'h> ModuleIndex<'h> {
                                 scan,
                                 *id,
                                 owner,
-                                Access::Read(LocalFlags::default()),
+                                LocalAccess::Read(LocalFlags::default()),
                             );
                         }
                     }
@@ -268,7 +265,12 @@ impl<'h> ModuleIndex<'h> {
                 }
                 Stmt::ReleaseBoxes(ids) => {
                     for &id in ids {
-                        self.record_local_use(scan, id, owner, Access::Read(LocalFlags::default()));
+                        self.record_local_use(
+                            scan,
+                            id,
+                            owner,
+                            LocalAccess::Read(LocalFlags::default()),
+                        );
                     }
                 }
                 other => {
@@ -329,7 +331,7 @@ impl<'h> ModuleIndex<'h> {
         } = expr
         {
             view.generator
-                .get_or_insert(crate::engine::builtins::GeneratorKind::Sync);
+                .get_or_insert(crate::engine::types::GeneratorKind::Sync);
             view.constructible = false;
         }
         let super_member = hir_compat::super_member(expr);
@@ -354,8 +356,8 @@ impl<'h> ModuleIndex<'h> {
         }
         if let Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } = expr {
             let access = match expr {
-                Expr::LocalSet(..) | Expr::Update { .. } => Access::Assign,
-                _ => Access::Read(use_kind),
+                Expr::LocalSet(..) | Expr::Update { .. } => LocalAccess::Assign,
+                _ => LocalAccess::Read(use_kind),
             };
             self.record_local_use(scan, *id, owner, access);
         }
@@ -394,13 +396,13 @@ impl<'h> ModuleIndex<'h> {
         };
         if let Some(name) = name {
             let id = crate::shapes::TypeName::new(scan.ctx, name.into());
-            self.expressions.symbols.set(site, id);
+            self.expressions.symbols.insert(site, id);
         }
         match expr {
             Expr::New { class_name, .. }
                 if let Some(&fields) = scan.literals.get(class_name.as_str()) =>
             {
-                self.expressions.literals.set(site, fields)
+                self.expressions.literals.insert(site, fields);
             }
             Expr::PropertyGet {
                 object,
@@ -445,7 +447,7 @@ impl<'h> ModuleIndex<'h> {
                     }
                 }
                 if scan.locations.has_imports() {
-                    self.call_offsets.set(site, *byte_offset);
+                    self.call_offsets.insert(site, *byte_offset);
                 }
             }
             _ => {}
@@ -457,10 +459,10 @@ impl<'h> ModuleIndex<'h> {
             ..
         } = expr
             && class_name == "Promise"
-            && self.settlers.get(site).is_none()
+            && !self.settlers.contains_key(&site)
         {
             if let Some(ty) = type_args.first() {
-                self.expressions.settled.set(site, ty);
+                self.expressions.settled.insert(site, ty);
             }
             let offset = *byte_offset;
             use perry_mir::SettleKind;
@@ -474,7 +476,7 @@ impl<'h> ModuleIndex<'h> {
                     name,
                 ))
             });
-            self.settlers.set(site, pair);
+            self.settlers.insert(site, pair);
         }
         match expr {
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
@@ -503,7 +505,7 @@ impl<'h> ModuleIndex<'h> {
                     let controls = [state, done, sent, executing];
                     self.views[tid].generator_controls = Some(controls);
                     for id in controls {
-                        self.record_local_use(scan, id, tid, Access::Assign);
+                        self.record_local_use(scan, id, tid, LocalAccess::Assign);
                     }
                 }
                 return;
@@ -656,7 +658,7 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         id: LocalId,
         owner: TemplateId,
-        access: Access,
+        access: LocalAccess,
     ) {
         if let Some(local) = self.local_idx(id)
             && self.locals.rows[local].owner == owner

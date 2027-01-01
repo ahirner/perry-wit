@@ -46,11 +46,8 @@ impl Shapes<'_, Preparing<'_>> {
                 )
             })
             .collect();
-        let present = self
-            .records
-            .structural(ctx, RecordKind::Callable, fields)
-            .to_diag(ctx)?
-            .into();
+        let present = self.mir_record(ctx, RecordKind::Callable, fields)?;
+        let present = present.into();
         self.callables.insert(ty.index());
         Ok(Some(absent.map_or(present, |state| {
             perry_mir::OptionalType::get_with(ctx, present, state).into()

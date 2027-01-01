@@ -7,11 +7,47 @@ use pliron::{
         types::{FP32Type, FP64Type, IntegerType, Signedness},
     },
     context::Context,
-    r#type::TypeHandle,
+    r#type::{TypeHandle, Typed},
     utils::apint::APInt,
+    value::Value,
 };
+use pliron_control::schema::ResultType;
 use std::num::NonZeroUsize;
-use wasm_encoder::ValType;
+
+/// The value types the dialect computes with, in the order function bodies declare their locals.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ValType {
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl From<ValType> for wasm_encoder::ValType {
+    fn from(ty: ValType) -> Self {
+        match ty {
+            ValType::I32 => Self::I32,
+            ValType::I64 => Self::I64,
+            ValType::F32 => Self::F32,
+            ValType::F64 => Self::F64,
+        }
+    }
+}
+
+impl ResultType for ValType {
+    fn get(self, ctx: &Context) -> TypeHandle {
+        match self {
+            Self::I32 => IntegerType::get(ctx, 32, Signedness::Signless).into(),
+            Self::I64 => IntegerType::get(ctx, 64, Signedness::Signless).into(),
+            Self::F32 => FP32Type::get(ctx).into(),
+            Self::F64 => FP64Type::get(ctx).into(),
+        }
+    }
+
+    fn matches(self, ctx: &Context, ty: TypeHandle) -> bool {
+        val_type(ctx, ty) == Some(self)
+    }
+}
 
 /// The Wasm value type of a pliron type: signless `i32`/`i64`, `fp32`, `fp64`.
 pub(crate) fn val_type(ctx: &Context, ty: TypeHandle) -> Option<ValType> {
@@ -35,17 +71,8 @@ pub(crate) fn val_type(ctx: &Context, ty: TypeHandle) -> Option<ValType> {
     }
 }
 
-/// The pliron type for a numeric Wasm value type.
-pub(crate) fn pliron_type(ctx: &Context, ty: ValType) -> TypeHandle {
-    match ty {
-        ValType::I32 => IntegerType::get(ctx, 32, Signedness::Signless).into(),
-        ValType::I64 => IntegerType::get(ctx, 64, Signedness::Signless).into(),
-        ValType::F32 => FP32Type::get(ctx).into(),
-        ValType::F64 => FP64Type::get(ctx).into(),
-        other => unreachable!(
-            "NumOpcode and MemKind, the only sources of value types, name no {other:?} values"
-        ),
-    }
+pub(crate) fn is_i32(ctx: &Context, value: Value) -> bool {
+    val_type(ctx, value.get_type(ctx)) == Some(ValType::I32)
 }
 
 /// Bit width of `i32`.

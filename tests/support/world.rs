@@ -43,7 +43,7 @@ impl Compiler {
         let world = resolve.select_world(&[package], Some(world))?;
         Ok(match self {
             Self::Limited(limits) => perry_wit::compiler::compile_for_world_with_limits(
-                source, file, &resolve, world, true, limits,
+                source, file, &resolve, world, limits,
             )?,
             Self::Standard => perry_wit::compile_for_world(source, file, &resolve, world, true)?,
             Self::MemoryChecked => perry_wit::compiler::compile_for_world_with_memory_checks(

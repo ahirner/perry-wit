@@ -119,7 +119,7 @@ pub struct CollectionCase {
 
 impl CollectionCase {
     /// Emit a standalone TypeScript module exporting `run(x: number): Observation`.
-    pub fn source(&self) -> String {
+    pub(crate) fn source(&self) -> String {
         let mut e = Emitter::default();
         e.ordered(
             [

@@ -9,7 +9,7 @@ pub(super) struct Signature<A = ArgumentDomain, R = ResultDomain> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
-    pub(super) body: usize,
+    pub(super) body: FunctionId,
     pub(super) signature: Signature,
     pub(super) specialize: bool,
 }
@@ -28,10 +28,39 @@ impl Signature {
     }
 }
 
+pub(super) type Declared = Signature<Option<Integer>, Option<Integer>>;
+
+impl Declared {
+    pub(super) fn of(ctx: &Context, ty: TypedHandle<FunctionType>) -> Self {
+        let ty = ty.deref(ctx);
+        let domains = |types: Vec<TypeHandle>| {
+            types
+                .into_iter()
+                .map(|t| Integer::from_type(ctx, t))
+                .collect()
+        };
+        Self {
+            args: domains(ty.arg_types()),
+            results: domains(ty.res_types()),
+        }
+    }
+
+    pub(super) fn bind(&self, undeclared: ResultDomain) -> Signature {
+        Signature {
+            args: self.args.iter().map(|&a| a.into()).collect(),
+            results: self
+                .results
+                .iter()
+                .map(|&r| r.map_or(undeclared, ResultDomain::Integer))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Family {
-    precise: Vec<usize>,
-    summary: Option<usize>,
+    precise: Vec<ContextId>,
+    summary: Option<ContextId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,8 +69,8 @@ enum Status {
     Waiting(usize),
     /// The call gets a context although an argument never gets a value.
     Forced,
-    Current(usize),
-    Stale(usize),
+    Current(ContextId),
+    Stale(ContextId),
 }
 
 pub(super) struct Binding {
@@ -59,7 +88,7 @@ impl Default for Binding {
 }
 
 impl Binding {
-    pub(super) fn child(&self) -> Option<usize> {
+    pub(super) fn child(&self) -> Option<ContextId> {
         match self.status {
             Status::Current(child) | Status::Stale(child) => Some(child),
             Status::Waiting(_) | Status::Forced => None,
@@ -95,7 +124,7 @@ impl Binding {
     fn observe<T: Eq>(
         &mut self,
         family: &Family,
-        keys: &[Key],
+        keys: &Rows<ContextId, Key>,
         before: T,
         after: T,
         expected: impl Fn(&Signature) -> Option<&T>,
@@ -119,7 +148,7 @@ impl Binding {
         before: ValueState,
         after: ValueState,
         family: &Family,
-        keys: &[Key],
+        keys: &Rows<ContextId, Key>,
     ) -> Option<(usize, Demand)> {
         match port {
             Port::Operand | Port::JoinedPromise | Port::Demand => {}
@@ -141,7 +170,11 @@ impl Binding {
 
 impl Body {
     fn summary(&self, ctx: &Context, result_count: usize) -> Signature {
-        let is_async = crate::calls::is_async(ctx, &self.function);
+        let undeclared = if crate::calls::is_async(ctx, &self.function) {
+            ResultDomain::Original
+        } else {
+            ResultDomain::Inferred
+        };
         let args = self
             .parameters
             .iter()
@@ -156,9 +189,9 @@ impl Body {
         let res_types = self.signature.deref(ctx).res_types();
         let results = (0..result_count)
             .map(|idx| {
-                let integer = declared(self.declared_results(), idx)
-                    .or_else(|| Integer::from_type(ctx, *res_types.get(idx)?));
-                ResultDomain::declared(integer, is_async)
+                declared(self.declared_results(), idx)
+                    .or_else(|| Integer::from_type(ctx, *res_types.get(idx)?))
+                    .map_or(undeclared, ResultDomain::Integer)
             })
             .collect();
         Signature { args, results }
@@ -166,8 +199,13 @@ impl Body {
 }
 
 impl Solver {
-    pub(super) fn bind_unreached(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
-        let Constraint::Op { op, .. } = self.analysis.body(id).constraints[index] else {
+    pub(super) fn bind_unreached(
+        &mut self,
+        ctx: &Context,
+        id: ContextId,
+        index: usize,
+    ) -> Result<()> {
+        let Constraint::Op { op, .. } = self.analysis.body(id).constraint(index) else {
             return Ok(());
         };
         let link = self.analysis.states[id].calls.get_mut(&op);
@@ -180,11 +218,11 @@ impl Solver {
     pub(super) fn admit(
         &mut self,
         ctx: &Context,
-        callee: usize,
+        callee: FunctionId,
         proposed: Signature,
-    ) -> Result<usize> {
+    ) -> Result<ContextId> {
         let family = &mut self.families[callee];
-        let fresh = self.analysis.keys.len();
+        let fresh = self.analysis.keys.next_id();
         let signature = if family.precise.len() < self.limits.max_precise_contexts {
             family.precise.push(fresh);
             proposed
@@ -215,11 +253,11 @@ impl Solver {
     pub(super) fn select_call(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         op: Ptr<Operation>,
-        callee: usize,
+        callee: FunctionId,
         asynchronous: bool,
-    ) -> Result<Option<usize>> {
+    ) -> Result<Option<ContextId>> {
         let operation = op.deref(ctx);
         let state = &mut self.analysis.states[id];
         let link = state.calls.entry(op).or_default();
@@ -253,18 +291,16 @@ impl Solver {
             Signature { args, results }
         };
         let family = &self.families[callee];
-        let additions = &family.precise[link.distances.len()..];
-        let proposal = (!additions.is_empty()).then(|| {
+        let known = link.distances.len();
+        let proposal = (known < family.precise.len()).then(|| {
             let requested = signature();
-            link.distances.extend(
-                additions
-                    .iter()
-                    .map(|&id| requested.distance(&self.analysis.keys[id].signature)),
-            );
+            let additions = family.precise.iter().skip(known);
+            link.distances
+                .extend(additions.map(|&id| requested.distance(&self.analysis.keys[id].signature)));
             requested
         });
-        let next = if let Some(row) = link.distances.iter().position(|&n| n == 0) {
-            let chosen = family.precise[row];
+        let mut candidates = family.precise.iter().zip(&link.distances);
+        let next = if let Some((&chosen, _)) = candidates.find(|&(_, &distance)| distance == 0) {
             link.status = Status::Current(chosen);
             chosen
         } else if let Some(summary) = family.summary {

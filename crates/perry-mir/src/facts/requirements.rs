@@ -44,6 +44,7 @@ impl Demand {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Truncated ==> out is Some))]
     pub(super) fn register(self) -> Option<Integer> {
         match self.requirement()? {
             Width::Fixed(integer) => Some(integer.register()),

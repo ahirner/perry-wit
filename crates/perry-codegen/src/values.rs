@@ -1,5 +1,5 @@
 use crate::{
-    function::FunctionLowering,
+    FunctionLowering,
     repr::{i32_type, wasm_type},
 };
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal};

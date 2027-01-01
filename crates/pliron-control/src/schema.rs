@@ -38,7 +38,7 @@ fn types_match<T: TypePattern>(
     expected.len() == actual.len() && (expected.zip(actual)).all(|(e, a)| e.accepts_type(ctx, a))
 }
 
-pub fn operand_types<'a>(
+pub(crate) fn operand_types<'a>(
     ctx: &'a Context,
     op: &'a Operation,
 ) -> impl ExactSizeIterator<Item = TypeHandle> + 'a {

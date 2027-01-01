@@ -1,5 +1,5 @@
 use super::{Inputs, InstanceId, Result, Solver};
-use crate::engine::types::{ExprIdx, Idx};
+use crate::engine::types::{ExprIdx, IdxVec};
 use std::collections::BTreeMap;
 
 /// Declares [Runtime], each function by its name in `runtime.ts`.
@@ -85,6 +85,43 @@ runtime_functions! {
     SetSuper = "setSuper",
 }
 
+impl Runtime {
+    pub(super) fn uses_primitive_conversion(self) -> bool {
+        matches!(
+            self,
+            Self::ToPrimitive
+                | Self::Join
+                | Self::DefineProperty
+                | Self::ReflectDefineProperty
+                | Self::DefineProperties
+                | Self::ErrorToString
+        )
+    }
+
+    pub(crate) const fn implementation(op: perry_mir::Intrinsic) -> Option<Self> {
+        use perry_mir::Intrinsic::*;
+        match op {
+            JsonHasProperty => Some(Self::HasProperty),
+            JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
+            JsonDefineProperty => Some(Self::DefineProperty),
+            JsonReflectDefineProperty => Some(Self::ReflectDefineProperty),
+            JsonDefineProperties => Some(Self::DefineProperties),
+            JsonCreateWith => Some(Self::Create),
+            JsonArrayJoin => Some(Self::Join),
+            JsonErrorToString => Some(Self::ErrorToString),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
+        use perry_mir::Intrinsic::*;
+        match op {
+            JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
+            _ => Self::implementation(op),
+        }
+    }
+}
+
 /// A guest iterator always has all four methods.
 #[derive(Clone, Copy)]
 pub(crate) struct IteratorTargets {
@@ -94,16 +131,45 @@ pub(crate) struct IteratorTargets {
     pub(crate) close: InstanceId,
 }
 
-pub(super) type Sites<V> = BTreeMap<(Option<u32>, u32), V>;
+type Sites<K, V> = BTreeMap<(Option<ExprIdx>, K), V>;
 
-pub(super) fn position(expr: Option<ExprIdx>) -> Option<u32> {
-    expr.map(Idx::raw)
+fn at<K: Copy + Ord, V: Copy>(map: &Sites<K, V>, site: Option<ExprIdx>, key: K) -> Option<V> {
+    map.get(&(site, key))
+        .or_else(|| map.get(&(None, key)))
+        .copied()
 }
 
-pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Option<V> {
-    match map.get(&(position(site), key)) {
-        None if site.is_some() => map.get(&(None, key)).copied(),
-        target => target.copied(),
+#[derive(Default)]
+pub(crate) struct GeneratedCalls {
+    pub(super) by_body: IdxVec<InstanceId, Sites<Runtime, InstanceId>>,
+    pub(super) iterations: Sites<InstanceId, IteratorTargets>,
+    pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
+    pub(crate) gained: std::collections::BTreeSet<String>,
+}
+
+impl GeneratedCalls {
+    pub(super) fn register_body(&mut self) {
+        self.by_body.push(BTreeMap::new());
+    }
+
+    pub(crate) fn iteration(
+        &self,
+        caller: InstanceId,
+        site: Option<ExprIdx>,
+    ) -> Option<IteratorTargets> {
+        at(&self.iterations, site, caller)
+    }
+
+    pub(crate) fn target(
+        &self,
+        caller: Option<InstanceId>,
+        site: Option<ExprIdx>,
+        function: Runtime,
+    ) -> Option<InstanceId> {
+        if let Some(&target) = self.shared.get(&function) {
+            return Some(target);
+        }
+        at(&self.by_body[caller?], site, function)
     }
 }
 
@@ -139,7 +205,7 @@ impl Solver<'_, '_> {
             close: self.resolve_runtime(caller, Runtime::CloseIterator, &inputs)?,
         };
         let calls = &mut self.generated_calls.iterations;
-        calls.insert((position(site), caller.raw()), targets);
+        calls.insert((site, caller), targets);
         Ok(())
     }
 }

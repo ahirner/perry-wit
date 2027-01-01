@@ -8,6 +8,12 @@ mod instances;
 mod members;
 pub(super) use members::Member;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Demand {
+    Value,
+    Effect,
+}
+
 pub(super) enum Store {
     Initialize,
     Assign,
@@ -26,7 +32,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        match self.instance_operand(ctx, expr, expected, true)? {
+        match self.instance_operand(ctx, expr, expected, Demand::Value)? {
             Some(value) => Ok(value),
             None if expected.is_some_and(|ty| ty.deref(ctx).is::<NeverType>()) => {
                 Ok(self.never_value(ctx))
@@ -40,11 +46,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         expr: &'s Expr,
         expected: Option<TypeHandle>,
-        required: bool,
+        demand: Demand,
     ) -> Result<Option<Value>> {
         if let Some((local, name, value)) = hir_compat::checked_local(expr) {
             let result = match value {
-                Some(value) => self.instance_operand(ctx, value, expected, required)?,
+                Some(value) => self.instance_operand(ctx, value, expected, demand)?,
                 None => None,
             };
             let binding = self.local_binding(ctx, local)?;
@@ -67,7 +73,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if hir_compat::redundant_brand(expr) {
             return Ok(None);
         }
-        if !required && self.shapes.specialization.instances.locals.is_release(expr) {
+        if demand == Demand::Effect && self.shapes.specialization.instances.locals.is_release(expr)
+        {
             return Ok(None);
         }
         let locals = &self.shapes.specialization.instances.locals;
@@ -109,7 +116,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         None
                     } else {
                         let source = self.fit(ctx, value, json)?;
-                        Some(self.dynamic_input(ctx, source, false)?)
+                        Some(self.dynamic_input(ctx, source)?)
                     };
                     if let Some(input) = input {
                         let zero = self.number(ctx, 0.0);
@@ -309,9 +316,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Bool(value) => self.boolean(ctx, *value),
             Expr::String(text) => self.string(ctx, text),
             Expr::ScopedTemp { id, value, body } => {
-                return self.with_temp(ctx, *id, value, |this, ctx| {
-                    this.instance_operand(ctx, body, expected, required)
-                });
+                let value = self.expression(ctx, value)?;
+                let binding = self.initialized_local(ctx, value);
+                let scope = self.shapes.bindings.scope();
+                self.shapes.bindings.insert(*id, binding)?;
+                let result = self.instance_operand(ctx, body, expected, demand);
+                self.shapes.bindings.restore(scope);
+                return result;
             }
             Expr::Void(operand) => {
                 self.effect(ctx, operand)?;
@@ -326,9 +337,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         return Ok(Some(value));
                     }
                 }
-                return self.instance_operand(ctx, last, expected, required);
+                return self.instance_operand(ctx, last, expected, demand);
             }
-            Expr::Undefined | Expr::Closure { .. } if !required => return Ok(None),
+            Expr::Undefined | Expr::Closure { .. } if demand == Demand::Effect => return Ok(None),
             Expr::Call {
                 callee,
                 args,
@@ -592,22 +603,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => return Err(unsupported_expression(expr)),
         };
         Ok(Some(value))
-    }
-
-    pub(super) fn with_temp<T>(
-        &mut self,
-        ctx: &mut Context,
-        id: LocalId,
-        expr: &'s Expr,
-        body: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
-    ) -> Result<T> {
-        let value = self.expression(ctx, expr)?;
-        let binding = self.initialized_local(ctx, value);
-        let scope = self.shapes.bindings.scope();
-        self.shapes.bindings.insert(id, binding)?;
-        let result = body(self, ctx);
-        self.shapes.bindings.restore(scope);
-        result
     }
 
     /// Raises the integrity level of `value` to the one the node flag `level` records.

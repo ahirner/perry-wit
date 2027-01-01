@@ -75,7 +75,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let kinds = [lhs, rhs].map(|v| Kind::of(ctx, present_type(ctx, v.get_type(ctx))));
         let operation = Binary::from(*op);
-        if result == Ty::STRING {
+        let text = [lhs, rhs].map(|value| Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String));
+        if result == Ty::STRING && text.contains(&true) {
             let lhs = self.display_as(ctx, lhs, coerce::DisplayMode::Addition)?;
             let rhs = self.display_as(ctx, rhs, coerce::DisplayMode::Addition)?;
             return Ok(self.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
@@ -86,15 +87,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             Binary::Bitwise(_, Some((_, boxed))) if result != Ty::NUMBER => Some(boxed),
             Binary::Bitwise(..) => None,
         };
+        let native = match result {
+            Ty::NUMBER => !kinds.contains(&Some(Kind::ValueUnion)),
+            Ty::BIGINT => kinds == [Some(Kind::BigInt); 2],
+            _ => false,
+        };
         if let Some(intrinsic) = json
-            && (!matches!(result, Ty::BIGINT | Ty::NUMBER)
-                || kinds.contains(&Some(Kind::ValueUnion))
-                || kinds.contains(&Some(Kind::Json))
-                    && (result != Ty::NUMBER || operation.concatenates())
-                || operation.concatenates()
-                    && kinds
-                        .iter()
-                        .any(|k| matches!(k, Some(Kind::Record | Kind::Callable))))
+            && !native
         {
             let result = self.shapes.resolved_binding(result)?.carrier;
             let boxed = |b: &mut Self, ctx: &mut Context| {
@@ -269,7 +268,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => kind.class().is_none(),
         });
         let operands = [lhs, rhs];
-        let optional = operands.map(|v| optional_value(ctx, v.get_type(ctx)));
+        let optional @ [optional_left, optional_right] =
+            operands.map(|v| optional_value(ctx, v.get_type(ctx)));
         let common = if boxed {
             None
         } else {
@@ -279,19 +279,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let scalar = scalar_equality(left, right, loose);
             let aligned = common.filter(|_| !loose || optional.contains(&None));
             // An absence-only operand turns the comparison into a test of the other side.
-            let literal = optional
-                .iter()
-                .position(|ty| ty.is_some_and(|t| t.deref(ctx).is::<NeverType>()));
-            let split = optional
-                .iter()
-                .position(Option::is_some)
-                .filter(|_| aligned.is_none());
-            if let Some(i) = literal.or(split) {
-                let other = operands[1 - i];
+            let sides = [(lhs, optional_left, rhs), (rhs, optional_right, lhs)];
+            let literal = (sides.iter())
+                .find(|(_, ty, _)| ty.is_some_and(|t| t.deref(ctx).is::<NeverType>()));
+            let split = (sides.iter()).find(|(_, ty, _)| ty.is_some() && aligned.is_none());
+            if let Some(&(absent, _, other)) = literal.or(split) {
                 let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
                 return self.map_present(
                     ctx,
-                    operands[i],
+                    absent,
                     boolean,
                     |b, ctx, state| {
                         let states = Absence::matching(state, loose);
@@ -320,7 +316,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.equality_result(ctx, kind, equal));
             }
         }
-        if common.is_none() || left != Some(Kind::Number) && optional != [None, None] {
+        let native = match left {
+            Some(Kind::Number) => true,
+            Some(kind) => kind.scalar().is_some() && optional == [None, None],
+            None => false,
+        };
+        if common.is_none() || !native {
             let lhs = self.primitive_operand(ctx, lhs, "number")?;
             let rhs = self.primitive_operand(ctx, rhs, "number")?;
             let order = self.intrinsic(ctx, Intrinsic::JsonOrder, vec![lhs, rhs]);
@@ -333,10 +334,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.convert_number(ctx, rhs, Intrinsic::JsonToNumber)?,
             ]
         } else {
-            ensure_unsupported!(
-                matches!(left, Some(Kind::String | Kind::BigInt)),
-                "ordered comparison is only supported on numbers and strings"
-            );
             [lhs, rhs]
         };
         Ok(self.compare(ctx, kind, lhs, rhs))
@@ -487,24 +484,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         calculate: impl Fn(&mut Self, &mut Context, Value, bool) -> Result<[Value; N]>,
     ) -> Result<[Value; N]> {
         let ty = present_type(ctx, value.get_type(ctx));
-        let target = match Kind::of(ctx, ty) {
-            Some(Kind::BigInt) if !self.is_optional(ctx, value) => {
-                let value = self.bigint_view(ctx, value);
-                return calculate(self, ctx, value, true);
-            }
-            Some(Kind::ValueUnion)
-                if perry_mir::VariantType::of(ctx, ty)
-                    .to_diag(ctx)?
-                    .case(Kind::BigInt.label())
-                    .is_some() =>
-            {
-                ty
-            }
-            Some(Kind::Json | Kind::Exception | Kind::BigInt) => JsonType::get(ctx).into(),
-            _ => {
-                let value = self.convert_number(ctx, value, Intrinsic::JsonToNumber)?;
-                return calculate(self, ctx, value, false);
-            }
+        let kind = Kind::of(ctx, ty);
+        if kind == Some(Kind::BigInt) && !self.is_optional(ctx, value) {
+            let value = self.bigint_view(ctx, value);
+            return calculate(self, ctx, value, true);
+        }
+        let kinds = if kind == Some(Kind::ValueUnion) {
+            let union = perry_mir::VariantType::of(ctx, ty).to_diag(ctx)?;
+            (union.cases().iter())
+                .filter_map(|&(_, payload)| Kind::of(ctx, payload?))
+                .collect()
+        } else {
+            Vec::from_iter(kind)
+        };
+        if (kinds.iter()).all(|&kind| kind.converts_natively() && kind != Kind::BigInt) {
+            let value = self.convert_number(ctx, value, Intrinsic::JsonToNumber)?;
+            return calculate(self, ctx, value, false);
+        }
+        let target = if [Kind::BigInt, Kind::Number]
+            .iter()
+            .all(|kind| kinds.contains(kind))
+        {
+            ty
+        } else {
+            JsonType::get(ctx).into()
         };
         let value = self.primitive_operand(ctx, value, "number")?;
         let tag = self.type_of(ctx, value)?;

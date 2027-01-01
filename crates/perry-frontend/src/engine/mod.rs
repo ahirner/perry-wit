@@ -11,7 +11,10 @@ pub(crate) mod types;
 
 use crate::source::SourceModule;
 use boundary::ModuleIndex;
-use perry_hir::types::{FuncId, LocalId};
+use perry_hir::{
+    ir::Expr,
+    types::{FuncId, LocalId},
+};
 use perry_wit_diagnostics::Result;
 pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
@@ -89,7 +92,7 @@ pub(crate) struct NativeFunction {
 #[derive(Clone, Copy)]
 pub(crate) enum EnvironmentField {
     Capture {
-        local: perry_hir::types::LocalId,
+        local: LocalId,
         ty: types::Ty,
         cell: bool,
     },
@@ -98,7 +101,7 @@ pub(crate) enum EnvironmentField {
     Settler(types::Ty),
     /// The own properties of a generator function expression's evaluation, which its function
     /// object and its generator objects share.
-    GeneratorProperties(builtins::GeneratorKind),
+    GeneratorProperties(types::GeneratorKind),
     Unit,
 }
 
@@ -140,7 +143,10 @@ impl<T: Copy> CallTargets<T> {
     }
 
     pub(crate) fn instance(&self, id: types::InstanceId) -> Result<T> {
-        self.instances[id]
+        self.instances
+            .get(id)
+            .copied()
+            .flatten()
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing emitted instance {id:?}"))
     }
 
@@ -176,6 +182,7 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
     decisions: plans::Decisions<'s>,
+    variables: plans::Variables,
     pub(crate) targets: CallTargets<FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
@@ -297,18 +304,20 @@ pub(crate) fn lower_module<'r>(
         .map(|(id, &arm)| (id, arm))
         .collect();
     instances.dispatch_arms = solved.dispatch_arms;
-    let capture_free = index.capture_free_templates;
+    let freezes_objects = solved.instances.iter_enumerated().any(|(id, inst)| {
+        solved.live_instances.contains(id.index()) && index.view(inst.template).freezes_objects
+    });
+    instances.variables.instances = solved.instances;
+    instances.variables.collapsed = solved.collapsed_locals;
     let specialization = Specialization {
         exception_displays: solved.exception_displays,
         resources: solved.resources,
-        freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
-            solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
-        }),
+        freezes_objects,
         templates: index.views,
         bodies,
         flags: solved.flags,
         builtins: solved.builtins,
-        capture_free,
+        capture_free: index.capture_free_templates,
 
         instances,
     };
@@ -335,20 +344,26 @@ impl<'s> InstancePlans<'s> {
         &self.decisions.expressions
     }
 
-    pub(crate) fn storage(
-        &self,
-        owner: BodyOwner,
-        id: perry_hir::types::LocalId,
-    ) -> Option<Storage> {
+    pub(crate) fn storage(&self, owner: BodyOwner, id: LocalId) -> Option<Storage> {
         let local = self.locals.index(id)?;
-        let owner = match self.locals.rows[local].storage {
-            types::LocalStorage::Module(_) => BodyOwner::Initializer,
-            types::LocalStorage::Activation(_) => owner,
-        };
-        self.decisions.storage(owner, local)
+        self.variables.storage(
+            self.decisions.instance(owner),
+            (local, self.locals.rows[local]),
+        )
     }
 
-    pub(crate) fn static_fields(&self) -> impl Iterator<Item = perry_hir::types::LocalId> {
+    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
+        match *expr {
+            Expr::LocalGet(id) => match self.storage(owner, id) {
+                Some(Storage::ErasedFunction { passed, .. }) => passed,
+                _ => None,
+            },
+            Expr::FuncRef(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn static_fields(&self) -> impl Iterator<Item = LocalId> {
         self.locals
             .rows
             .iter()
@@ -356,15 +371,15 @@ impl<'s> InstancePlans<'s> {
             .map(|local| local.id)
     }
 
-    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'_>> {
+    pub(crate) fn local(&self, id: LocalId) -> Result<&types::LocalInfo<'_>> {
         self.locals
             .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
     }
 
-    pub(crate) fn selected(&self, owner: BodyOwner, expr: &perry_hir::ir::Expr) -> Option<usize> {
+    pub(crate) fn selected(&self, owner: BodyOwner, expr: &Expr) -> Option<usize> {
         let expressions = &self.decisions.expressions;
-        let control = expressions.controls.get(expressions.index(expr)?)?;
+        let control = expressions.controls.get(&expressions.index(expr)?)?;
         match self.decisions.site_at(owner, *control)?.resolution {
             Some(solve::SiteResolution::Selected(arm)) => Some(arm),
             _ => None,
@@ -390,11 +405,7 @@ impl<'s> InstancePlans<'s> {
         arm.or_else(|| self.decisions.instance(owner))
     }
 
-    pub(crate) fn site(
-        &self,
-        owner: BodyOwner,
-        expr: &perry_hir::ir::Expr,
-    ) -> Result<solve::SiteEntry> {
+    pub(crate) fn site(&self, owner: BodyOwner, expr: &Expr) -> Result<solve::SiteEntry> {
         self.decisions
             .site(owner, expr)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed HIR expression {expr:?}"))
@@ -426,7 +437,7 @@ mod tests {
         let ctx = Context::new();
         let tags = ["one", "two"].map(|tag| table.literal(&ctx, tag));
         let [one, two, wide] = [tags[0], tags[1], Ty::STRING].map(|tag| {
-            let field = table.property("kind", tag, false);
+            let field = table.property("kind", tag);
             let record = table.object(&[field], None);
             table.layout(record).expect("a record layout")
         });
@@ -498,8 +509,8 @@ mod tests {
         let optional = table.union(&[common, Ty::VOID]);
         assert_eq!(table.union(&[single, Ty::VOID, pattern]), optional);
 
-        let a = table.property("a", Ty::NUMBER, false);
-        let b = table.property("b", Ty::STRING, false);
+        let a = table.property("a", Ty::NUMBER);
+        let b = table.property("b", Ty::STRING);
         let o1 = table.object(&[b, a], None);
         let o2 = table.object(&[a, b], None);
         assert_ne!(o1, o2);

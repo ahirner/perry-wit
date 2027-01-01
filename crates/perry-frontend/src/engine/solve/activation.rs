@@ -244,7 +244,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.flags.reads_function_name |= name;
             self.facts.flags.reads_function_length |= length;
         }
-        self.facts.reads_constructor |= constructor;
+        self.facts.flags.reads_constructor |= constructor;
         // A computed key alone must not allocate the prototype registry. A wildcard
         // call that reaches a built-in installs its home with the method.
         self.facts.flags.reads_prototype |=
@@ -601,7 +601,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ActivationState {
             homes: self.facts.flags.homes,
             boxed_call: self.facts.flags.observes(DynamicSource::BoxedCall),
-            reads_constructor: self.facts.reads_constructor,
+            reads_constructor: self.facts.flags.reads_constructor,
             mutates_dynamic: self.facts.flags.mutates_dynamic,
             dynamic_epoch: self.facts.dynamic_epoch,
             observed_epoch: self.observed_epoch,
@@ -620,7 +620,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let prev = self.activation_state;
             self.activation_state = current;
-            if self.facts.reads_constructor
+            if self.facts.flags.reads_constructor
                 && self.facts.flags.mutates_dynamic
                 && (!prev.reads_constructor
                     || !prev.mutates_dynamic
@@ -689,7 +689,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let reachable = match home {
                     ClassHome::Constructor => {
                         self.facts.escaped_constructors.contains(cid.0 as usize)
-                            || self.facts.reads_constructor && dynamic
+                            || self.facts.flags.reads_constructor && dynamic
                     }
                     ClassHome::Prototype => dynamic,
                 };

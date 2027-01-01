@@ -1,6 +1,6 @@
 //! Campaign orchestration and structured conformance evidence.
 use crate::{
-    execution::{Executor, Limits, check_metamorphic},
+    execution::{Executor, Limits, Shared, check_metamorphic, shared},
     registry::{self, Case, Contract, ExpectedOutcome},
 };
 use anyhow::{Context, Result, ensure};
@@ -130,7 +130,13 @@ fn evidence_directory() -> Result<PathBuf> {
     };
     Ok(target.join("conformance"))
 }
-fn identity() -> Result<(String, String)> {
+#[derive(Serialize)]
+struct SourceIdentity {
+    sha256: String,
+    revision: String,
+}
+
+fn identity() -> Result<SourceIdentity> {
     let root = root()?;
     let output = Command::new("git")
         .current_dir(&root)
@@ -164,10 +170,10 @@ fn identity() -> Result<(String, String)> {
         .args(["rev-parse", "HEAD"])
         .output()?;
     ensure!(revision.status.success(), "cannot read source revision");
-    Ok((
-        format!("{:x}", digest.finalize()),
-        String::from_utf8(revision.stdout)?.trim().into(),
-    ))
+    Ok(SourceIdentity {
+        sha256: format!("{:x}", digest.finalize()),
+        revision: String::from_utf8(revision.stdout)?.trim().into(),
+    })
 }
 fn version(program: &str) -> Result<String> {
     let output = Command::new(program).arg("--version").output()?;
@@ -175,13 +181,11 @@ fn version(program: &str) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().into())
 }
 fn versions() -> Result<serde_json::Value> {
-    static VERSIONS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    if let Some(cached) = VERSIONS.get() {
-        return Ok(cached.clone());
-    }
-    let value = serde_json::json!({"node":version("node")?,"typescript":version("tsc")?,"wasmtime":version("wasmtime")?,"rust":version("rustc")?});
-    let _ = VERSIONS.set(value.clone());
-    Ok(value)
+    static VERSIONS: Shared<serde_json::Value> = Shared::new();
+    shared(&VERSIONS, || {
+        Ok(serde_json::json!({"node":version("node")?,"typescript":version("tsc")?,"wasmtime":version("wasmtime")?,"rust":version("rustc")?}))
+    })
+    .cloned()
 }
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let temporary = tempfile::NamedTempFile::new_in(path.parent().context("report directory")?)?;
@@ -226,7 +230,7 @@ fn save_case(path: &Path, contract: &str, case: Case, settings: &Settings) -> Re
             &variant.source,
         )?;
     }
-    let (source_sha256, revision) = identity()?;
+    let identity = identity()?;
     write_json(
         path,
         &SavedCase {
@@ -235,8 +239,8 @@ fn save_case(path: &Path, contract: &str, case: Case, settings: &Settings) -> Re
             metamorphic,
             case,
             settings: settings.clone(),
-            source_sha256,
-            revision,
+            source_sha256: identity.sha256,
+            revision: identity.revision,
             versions: versions()?,
         },
     )
@@ -271,12 +275,15 @@ fn check_contract(
     let artifacts = directory.join(contract.id);
     fs::create_dir_all(&artifacts)?;
     eprintln!("Checking {}", contract.id);
-    executor.begin_typecheck_batch()?;
+    executor.begin_typecheck_batch();
     for (witness, partition) in contract.witnesses.iter().zip(&mut result.partitions) {
         let directory = artifacts.join(witness.partition);
         result.executions += 1;
         if let Err(error) = evaluate(contract, &witness.case, &executor, &directory) {
-            let _ = executor.flush_typecheck_batch(&artifacts);
+            let error = match executor.flush_typecheck_batch(&artifacts) {
+                Ok(()) => error,
+                Err(untyped) => error.context(format!("{untyped:#}")),
+            };
             partition.status = Status::Failed;
             let saved = artifacts.join("failure.json");
             save_case(&saved, contract.id, witness.case.clone(), settings)?;
@@ -342,7 +349,11 @@ fn check_contracts(settings: &Settings, directory: &Path) -> Result<Vec<Contract
         let workers: Vec<_> = (0..count).map(|_| scope.spawn(worker)).collect();
         workers
             .into_iter()
-            .map(|worker| worker.join().expect("conformance worker panicked"))
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
             .collect::<Result<Vec<_>>>()
     })?;
     let mut results: Vec<_> = results.into_iter().flatten().collect();
@@ -359,14 +370,14 @@ pub fn campaign(settings: Settings) -> Result<PathBuf> {
         .tempdir_in(&output)?
         .keep();
     eprintln!("Conformance evidence: {}", directory.display());
-    let (source_sha256, revision) = identity()?;
+    let checked = identity()?;
     let contracts = check_contracts(&settings, &directory)?;
     ensure!(
         !contracts.is_empty(),
         "no contracts match {}",
         settings.select
     );
-    let source_unchanged = identity()?.0 == source_sha256;
+    let source_unchanged = identity()?.sha256 == checked.sha256;
     let failed: Vec<_> = contracts
         .iter()
         .filter_map(|contract| Some(format!("{}: {}", contract.id, contract.error.as_ref()?)))
@@ -374,8 +385,8 @@ pub fn campaign(settings: Settings) -> Result<PathBuf> {
     let report = Report {
         schema: 1,
         settings: &settings,
-        source_sha256,
-        revision,
+        source_sha256: checked.sha256,
+        revision: checked.revision,
         versions: versions()?,
         source_unchanged,
         contracts,

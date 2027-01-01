@@ -138,9 +138,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.string(ctx, method);
                 self.dynamic_property(ctx, constructor, key, None)?
             };
-            return target.invoke(self, ctx, Some(callable), Some(constructor), args);
+            return self.invoke(ctx, target, Some(callable), Some(constructor), args);
         }
-        target.invoke(self, ctx, None, None, args)
+        self.invoke(ctx, target, None, None, args)
     }
 
     pub(super) fn class_new(
@@ -155,7 +155,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.invoke_constructor(ctx, constructor, Arguments::Plain(args), None);
         }
         let signature = self.signature(class.factory()?)?;
-        let mut values = self.bind_arguments(
+        let bound = self.bind_arguments(
             ctx,
             signature,
             0,
@@ -163,9 +163,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Arguments::Plain(args),
             None,
         )?;
+        let mut bound = bound.into_iter();
+        let mut values = Vec::with_capacity(signature.params.len());
         // A direct call supplies live captures after the source arguments, before
         // the optional class environment. Dynamic dispatch reads them from the callee.
-        for (position, param) in signature.params.iter().enumerate() {
+        for param in &signature.params {
             if let program::Parameter::Capture(_, index) = param.origin {
                 let capture = captures
                     .get(index as usize)
@@ -174,7 +176,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(cell) => cell,
                     None => self.expression_with(ctx, capture, Some(param.binding.carrier))?,
                 };
-                values.insert(position, self.fit(ctx, value, param.binding.carrier)?);
+                values.push(self.fit(ctx, value, param.binding.carrier)?);
+            } else {
+                values.extend(bound.next());
             }
         }
         self.emit_signature_call(ctx, signature, values, None)?
@@ -208,8 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if !hir_compat::hidden_field(field) {
                     order.push(index as u32);
                 }
-                let value = self.expression_with(ctx, assigned, Some(ty))?;
-                self.fit(ctx, value, ty)?
+                self.coerced_operand(ctx, assigned, ty)?
             } else {
                 self.emit_value(OmittedOp::with_type(ctx, ty), ctx)
             };
@@ -307,9 +310,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .and_then(|s| s.class_id())
                     .ok_or_else(|| internal!("missing class for capture registration"))?;
                 let env = self.shared_class_environment(ctx, id.0)?;
-                self.refresh_class_captures(ctx, env, captures, |b, id| {
-                    b.frame.next_iteration.contains(&id)
-                })?;
+                self.refresh_class_captures(ctx, env, captures)?;
                 return Ok(None);
             }
             Expr::RefreshClassExprCaptures {
@@ -321,13 +322,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let present = self.truthy(ctx, class)?;
                 let done = self.enter_case(ctx, present);
                 let env = self.function_environment(ctx, class);
-                self.refresh_class_captures(ctx, env, captures, |b, id| {
-                    let locals = &b.shapes.specialization.instances.locals;
-                    matches!(
-                        locals.binding(id),
-                        Some(hir_compat::Binding::PerIteration { .. })
-                    )
-                })?;
+                self.refresh_class_captures(ctx, env, captures)?;
                 self.jump(ctx, done);
                 self.switch_to(done);
                 return Ok(None);
@@ -396,11 +391,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         env: Value,
         captures: &'s [Expr],
-        stale: impl Fn(&Self, LocalId) -> bool,
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
             if let Expr::LocalGet(id) = value
-                && (self.shapes.bindings.get(*id).is_none() || stale(self, *id))
+                && self.shapes.bindings.get(*id).is_none()
             {
                 continue;
             }
@@ -688,11 +682,5 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn is_proven_this_class(&self, ctx: &Context, class_name: &str) -> bool {
         matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name==class_name))
-    }
-}
-
-impl NamedMember<'_> {
-    fn environment_slot(self) -> String {
-        format!("{:?}{}", self.kind, self.name)
     }
 }

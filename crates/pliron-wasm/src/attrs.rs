@@ -1,8 +1,7 @@
 //! Attributes of the `wasm` dialect: numeric opcodes and memory access kinds.
+use crate::types::ValType::{self, F32, F64, I32, I64};
 use pliron::derive::pliron_attr;
-use wasm_encoder::{Instruction, MemArg, ValType};
-
-use ValType::{F32, F64, I32, I64};
+use wasm_encoder::{Instruction, MemArg};
 
 /// How an opcode may be moved by the emitter's stack scheduler.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -53,14 +53,15 @@ fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) 
             common.fill(None);
             continue;
         }
-        for (index, (source, abi)) in args
+        for (index, ((source, abi), common)) in args
             .iter()
             .zip(export.params.iter().map(|field| &field.ty))
             .chain(results.iter().zip(export.result.iter()))
+            .zip(&mut common)
             .enumerate()
         {
             let AbiKind::Scalar(perry_contract::types::Scalar::Integer(domain)) = abi.kind else {
-                common[index] = None;
+                *common = None;
                 continue;
             };
             let wide = domain.bits() == 64;
@@ -84,10 +85,10 @@ fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) 
                     || source.deref(ctx).is::<FP64Type>()
                     || source.deref(ctx).is::<IntegerType>()
                 {
-                    common[index] = Some(domain);
+                    *common = Some(domain);
                 }
-            } else if common[index] != Some(domain) {
-                common[index] = None;
+            } else if *common != Some(domain) {
+                *common = None;
             }
         }
     }

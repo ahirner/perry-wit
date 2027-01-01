@@ -4,7 +4,7 @@
 use crate::{
     ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, BinaryKind, BinaryOp, BrOp, CompareKind,
     CompareOp, CondBrOp, Integer, Intrinsic, IntrinsicOp, NumericCastOp, StringLenOp,
-    facts::MirInteger,
+    integers::MirInteger,
 };
 use perry_abi::{
     join::Monotone as _,

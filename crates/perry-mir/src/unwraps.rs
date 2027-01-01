@@ -1,5 +1,5 @@
 //! Reuse successful optional unwraps within their dominance scope.
-use crate::{aggregates::functions, exceptions::caught, optional::UnwrapOp};
+use crate::{exceptions::caught, functions, optional::UnwrapOp};
 use pliron::{
     builtin::op_interfaces::OneRegionInterface,
     context::Ptr,
@@ -27,7 +27,7 @@ pub(crate) fn reuse_unwraps(
     ctx: &mut crate::pipeline::Edits,
     analyses: &mut AnalysisManager,
 ) -> Result<()> {
-    ctx.result.set_preserved::<DomInfo>();
+    ctx.preserve_dominance();
     let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
     let mut rewriter = IRRewriter::<DummyListener>::default();
     let mut ops = Vec::new();

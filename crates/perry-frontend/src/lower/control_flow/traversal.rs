@@ -91,7 +91,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             "iterate",
             LoopCondition::Indices(index, bound),
-            LoopUpdate::default(),
+            None,
             |b, ctx, next, done| {
                 loop_done = Some(done);
                 let current = b.load(ctx, index)?;

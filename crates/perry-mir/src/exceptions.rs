@@ -17,18 +17,19 @@
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
 //! - [ErrorNewOp] creates an error. Its first dynamic view retains the error's
 //!   properties and identity for subsequent reads and prototype checks.
-use crate::attrs::{Absence, ErrorKind, ExceptionSite};
+use crate::attrs::{Absence, ErrorKind, ExceptionSite, attribute, set_attribute};
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        attributes::IntegerAttr,
+        attributes::{BoolAttr, IntegerAttr, UnitAttr},
         op_interfaces::{IsTerminatorInterface, OneResultInterface},
         ops::ConstantOp,
         types::{IntegerType, Signedness},
     },
     common_traits::Verify,
     context::{Context, Ptr},
+    identifier::Identifier,
     linked_list::LinkedList,
     op::Op,
     operation::Operation,
@@ -164,25 +165,18 @@ pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
     Operation::erase(caught.get_operation(), ctx);
 }
 
+const EXIT_ONLY: Identifier = Identifier::new("perry_exit_only");
+
 /// Mark the status-only bypass that sends process.exit around catch and finally.
 pub fn set_exit_only(ctx: &mut Context, op: &RethrowOp) {
-    op.get_operation().deref_mut(ctx).attributes.set(
-        pliron::identifier::Identifier::new("perry_exit_only"),
-        pliron::builtin::attributes::BoolAttr::from(true),
-    );
+    set_attribute(ctx, op.get_operation(), &EXIT_ONLY, BoolAttr::from(true));
 }
 
 /// Local handling suppresses an export error channel, while retaining the operation's status.
 pub(crate) fn is_handled(ctx: &Context, op: pliron::context::Ptr<Operation>) -> bool {
     caught(ctx, op).is_some()
         || Operation::get_op::<RethrowOp>(op, ctx).is_some()
-            && op
-                .deref(ctx)
-                .attributes
-                .get::<pliron::builtin::attributes::BoolAttr>(&pliron::identifier::Identifier::new(
-                    "perry_exit_only",
-                ))
-                .is_some_and(|flag| bool::from(flag.clone()))
+            && attribute::<BoolAttr>(ctx, op, &EXIT_ONLY).is_some_and(bool::from)
 }
 
 /// End `block` with a branch to `handler`, passing the status, when the operation before it
@@ -217,32 +211,10 @@ pliron::dict_key!(ERROR_VIEWS, "perry_error_views");
 /// properties dynamic code can change. Elsewhere an error's struct holds all its properties,
 /// which typed reads read ([crate::ValueIntrinsic::without_error_views]).
 pub fn mark_error_views(ctx: &mut Context, module: Ptr<Operation>) {
-    let marker = pliron::builtin::attributes::UnitAttr::new();
-    module
-        .deref_mut(ctx)
-        .attributes
-        .set(ERROR_VIEWS.clone(), marker);
+    set_attribute(ctx, module, &ERROR_VIEWS, UnitAttr::new());
 }
 
 /// Whether [mark_error_views] marked `module`.
 pub fn error_views(ctx: &Context, module: Ptr<Operation>) -> bool {
-    (module.deref(ctx).attributes)
-        .get::<pliron::builtin::attributes::UnitAttr>(&ERROR_VIEWS)
-        .is_some()
-}
-
-impl crate::ValueIntrinsic {
-    /// This read of an error's property in a program without error views ([error_views]): the
-    /// read of the error's struct, which cannot throw.
-    pub fn without_error_views(self) -> Self {
-        match self {
-            Self::ExceptionMessage => Self::ExceptionMessagePlain,
-            Self::ExceptionCause => Self::ExceptionCausePlain,
-            Self::ExceptionName => Self::ExceptionNamePlain,
-            Self::ExceptionDisplay => Self::ExceptionDisplayPlain,
-            Self::SuppressedError => Self::SuppressedErrorPlain,
-            Self::SuppressedPrior => Self::SuppressedPriorPlain,
-            other => other,
-        }
-    }
+    attribute::<UnitAttr>(ctx, module, &ERROR_VIEWS).is_some()
 }

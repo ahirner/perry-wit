@@ -1,7 +1,9 @@
 //! Function-local cleanup and module-wide analysis over Perry MIR.
+use crate::diagnostics::internal;
 use pliron::{
     builtin::ops::FuncOp,
     context::{Context, Ptr},
+    graph::dominance::DomInfo,
     irbuild::{IRStatus, match_rewrite::PassWrapper},
     op::Op,
     operation::{Operation, verify_operation},
@@ -37,7 +39,7 @@ impl Pending {
 pub(crate) struct Edits<'a> {
     ctx: &'a mut Context,
     pending: &'a mut Pending,
-    pub(crate) result: PassResult,
+    result: PassResult,
 }
 
 impl<'a> Edits<'a> {
@@ -55,6 +57,14 @@ impl<'a> Edits<'a> {
         read: impl FnOnce(&Context, &crate::JsonCopyPlan) -> R,
     ) -> Result<Option<R>> {
         crate::JsonCopyPlan::with(self.ctx, pair, read)
+    }
+
+    pub(crate) fn into_result(self) -> PassResult {
+        self.result
+    }
+
+    pub(crate) fn preserve_dominance(&mut self) {
+        self.result.set_preserved::<DomInfo>();
     }
 
     pub(crate) fn summary(&mut self, f: FuncOp) -> &crate::aggregates::InlineBody {
@@ -92,11 +102,7 @@ pub fn optimization_statistics(
     root: Ptr<Operation>,
     ctx: &Context,
 ) -> crate::attrs::OptimizationStatistics {
-    root.deref(ctx)
-        .attributes
-        .get::<crate::attrs::OptimizationStatistics>(&STATISTICS)
-        .copied()
-        .unwrap_or_default()
+    crate::attrs::attribute(ctx, root, &STATISTICS).unwrap_or_default()
 }
 
 /// Well-founded lexicographical ranking tuple proving termination of the `cleanup` fixed-point loop.
@@ -140,7 +146,7 @@ impl IrPotential {
             return Self::default();
         }
         let mut p = Self::default();
-        for f in crate::aggregates::functions(root, ctx) {
+        for f in crate::functions(root, ctx) {
             for b in f.get_region(ctx).deref(ctx).iter(ctx) {
                 p.blocks += 1;
                 p.block_args += b.deref(ctx).arguments().count();
@@ -215,23 +221,16 @@ fn prove_bounds(
     ctx: &mut Edits,
     analyses: &mut AnalysisManager,
 ) -> Result<()> {
-    ctx.result
-        .set_preserved::<pliron::graph::dominance::DomInfo>();
+    ctx.preserve_dominance();
     loop {
         analyses.compute_analysis::<crate::ProgramFacts>(root, ctx)?;
-        analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
+        analyses.compute_analysis::<DomInfo>(root, ctx)?;
         let bounds = {
             let Some(facts) = analyses.try_get_analysis::<crate::ProgramFacts>(root) else {
-                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                    "missing program facts"
-                ));
+                return Err(internal("missing program facts"));
             };
-            let Some(mut dom) =
-                analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
-            else {
-                return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
-                    "missing dominance info"
-                ));
+            let Some(mut dom) = analyses.try_get_analysis_mut::<DomInfo>(root) else {
+                return Err(internal("missing dominance info"));
             };
             crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
         };
@@ -340,16 +339,14 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         let mut result = PassResult::default();
         result.ir_changed = crate::lifetimes::assign(root, ctx, &effects);
         result.set_preserved::<crate::facts::ProgramFacts>();
-        result.set_preserved::<crate::liveness::LiveValues>();
+        result.set_preserved::<pliron_control::liveness::LiveValues>();
         result.set_preserved::<pliron::graph::dominance::DomInfo>();
         Ok(result)
     }));
     ownership.run(root, ctx, &mut analyses)?;
     let mut measured = optimization_statistics(root, ctx);
     measured.cleanup_rounds = rounds;
-    root.deref_mut(ctx)
-        .attributes
-        .set(STATISTICS.clone(), measured);
+    crate::attrs::set_attribute(ctx, root, &STATISTICS, measured);
     if cfg!(any(test, debug_assertions)) {
         verify_operation(root, ctx)?;
     }
@@ -398,7 +395,7 @@ fn editing(
     pass(name, move |root, ctx, analyses| {
         let mut edits = Edits::new(ctx, pending.borrow_mut());
         step(root, &mut edits, analyses)?;
-        Ok(edits.result)
+        Ok(edits.into_result())
     })
 }
 

@@ -47,16 +47,13 @@ impl NamedMember<'_> {
     pub(crate) fn private(self) -> bool {
         self.name.starts_with('#')
     }
+    pub(crate) fn environment_slot(self) -> String {
+        format!("{:?}{}", self.kind, self.name)
+    }
 }
 
 pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
     class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
-}
-
-impl ClassId {
-    pub(crate) fn of(class: &perry_hir::ir::Class) -> Option<Self> {
-        (!crate::hir_compat::is_object_literal(&class.name)).then_some(Self(class.id))
-    }
 }
 
 /// Lexical facts about one binding name or pattern, keyed by its start offset.
@@ -317,7 +314,7 @@ pub(crate) fn analyze(
         }
 
         fn record_pattern(&mut self, pat: &ast::Pat, kind: Declaration) {
-            walk_pattern(pat, false, &mut |site, annotated| {
+            walk_pattern(pat, None, &mut |site, annotated| {
                 let (span, name) = match site {
                     BindingSite::Name(name) => {
                         self.declare(name, kind);
@@ -619,7 +616,7 @@ pub(crate) fn pattern_bindings<'a>(
     pat: &'a ast::Pat,
     visit: &mut impl FnMut(&'a ast::Ident, bool),
 ) {
-    walk_pattern(pat, false, &mut |site, annotated| {
+    walk_pattern(pat, None, &mut |site, annotated| {
         if let BindingSite::Name(id) = site {
             visit(id, annotated);
         }
@@ -628,37 +625,37 @@ pub(crate) fn pattern_bindings<'a>(
 
 fn walk_pattern<'a>(
     pat: &'a ast::Pat,
-    inherited: bool,
+    inherited: Option<&'a ast::TsTypeAnn>,
     visit: &mut impl FnMut(BindingSite<'a>, bool),
 ) {
     match pat {
         ast::Pat::Ident(binding) => visit(
             BindingSite::Name(binding),
-            inherited || binding.type_ann.is_some(),
+            inherited.or(binding.type_ann.as_deref()).is_some(),
         ),
         ast::Pat::Array(array) => {
-            let annotated = inherited || array.type_ann.is_some();
-            visit(BindingSite::Pattern(array.span), annotated);
+            let annotated = inherited.or(array.type_ann.as_deref());
+            visit(BindingSite::Pattern(array.span), annotated.is_some());
             for element in array.elems.iter().flatten() {
                 walk_pattern(element, annotated, visit);
             }
         }
         ast::Pat::Object(object) => {
-            let annotated = inherited || object.type_ann.is_some();
-            visit(BindingSite::Pattern(object.span), annotated);
+            let annotated = inherited.or(object.type_ann.as_deref());
+            visit(BindingSite::Pattern(object.span), annotated.is_some());
             for prop in &object.props {
                 match prop {
                     ast::ObjectPatProp::KeyValue(kv) => walk_pattern(&kv.value, annotated, visit),
                     ast::ObjectPatProp::Assign(assign) => {
-                        visit(BindingSite::Name(&assign.key), annotated)
+                        visit(BindingSite::Name(&assign.key), annotated.is_some())
                     }
                     ast::ObjectPatProp::Rest(rest) => walk_pattern(&rest.arg, annotated, visit),
                 }
             }
         }
         ast::Pat::Rest(rest) => {
-            let annotated = inherited || rest.type_ann.is_some();
-            visit(BindingSite::Pattern(rest.span), annotated);
+            let annotated = inherited.or(rest.type_ann.as_deref());
+            visit(BindingSite::Pattern(rest.span), annotated.is_some());
             walk_pattern(&rest.arg, annotated, visit);
         }
         ast::Pat::Assign(assign) => walk_pattern(&assign.left, inherited, visit),

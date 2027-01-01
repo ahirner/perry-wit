@@ -1,5 +1,5 @@
 //! Intern only signatures referenced by retained Wasm sections and helper bodies.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use wasm_encoder::{FuncType, HeapType, TypeSection, ValType, reencode::Error};
 
 #[derive(Default)]
@@ -22,7 +22,7 @@ impl Signatures {
 
 pub(super) struct TypeIndices<'a> {
     pub(super) definitions: &'a [FuncType],
-    pub(super) mapped: &'a mut [Option<u32>],
+    pub(super) mapped: &'a mut BTreeMap<u32, u32>,
     pub(super) output: &'a mut Signatures,
 }
 
@@ -38,14 +38,13 @@ fn referenced(ty: &mut ValType) -> Option<&mut u32> {
 
 impl TypeIndices<'_> {
     pub(super) fn resolve(&mut self, index: u32) -> Result<u32, Error<String>> {
-        let slot = index as usize;
-        let ty = self
-            .definitions
-            .get(slot)
-            .ok_or_else(|| Error::UserError(format!("undefined Wasm type {index}")))?;
-        if let Some(mapped) = self.mapped[slot] {
+        if let Some(&mapped) = self.mapped.get(&index) {
             return Ok(mapped);
         }
+        let ty = self
+            .definitions
+            .get(index as usize)
+            .ok_or_else(|| Error::UserError(format!("undefined Wasm type {index}")))?;
         let values = ty.params().iter().chain(ty.results()).copied();
         let mapped = if values
             .clone()
@@ -70,8 +69,9 @@ impl TypeIndices<'_> {
                 };
             }
             let signature = |values: &[ValType]| {
-                let (params, results) = values.split_at(ty.params().len());
-                FuncType::new(params.iter().copied(), results.iter().copied())
+                let mut values = values.iter().copied();
+                let params: Vec<_> = values.by_ref().take(ty.params().len()).collect();
+                FuncType::new(params, values)
             };
             let key = signature(&values);
             if !recursive {
@@ -92,7 +92,7 @@ impl TypeIndices<'_> {
         } else {
             self.output.intern(ty)
         };
-        self.mapped[slot] = Some(mapped);
+        self.mapped.insert(index, mapped);
         Ok(mapped)
     }
 }

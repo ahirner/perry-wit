@@ -56,7 +56,7 @@ pub fn admits_undefined(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 /// Whether a field write can change property presence or insertion order.
-pub fn field_order_may_change(ctx: &Context, ty: TypeHandle) -> bool {
+pub(crate) fn field_order_may_change(ctx: &Context, ty: TypeHandle) -> bool {
     let carrier = Carrier::of(ctx, ty);
     carrier
         .absent

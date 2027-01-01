@@ -2,6 +2,7 @@
 use crate::{
     execution::{Evidence, Outcome, check_equivalence, number},
     registry::{Case, Contract},
+    streams::Reader,
 };
 use anyhow::{Result, ensure};
 use proptest::prelude::*;
@@ -14,7 +15,7 @@ pub struct FetchCase {
     pub(crate) limit: usize,
     pub(crate) truncated: bool,
     #[serde(default)]
-    pub(crate) byob: bool,
+    pub(crate) reader: Reader,
 }
 impl FetchCase {
     pub(crate) fn source(&self) -> String {
@@ -35,10 +36,9 @@ export async function run(url:string):Promise<{{value:number,trace:number[]}}> {
   }}catch{{return {{value:-1,trace}};}}
 }}
 "#,
-            reader = if self.byob {
-                include_str!("../../../tests/fixtures/bounded_byob_response.ts")
-            } else {
-                include_str!("../../../tests/fixtures/bounded_response.ts")
+            reader = match self.reader {
+                Reader::Byob => include_str!("../../../tests/fixtures/bounded_byob_response.ts"),
+                Reader::Default => include_str!("../../../tests/fixtures/bounded_response.ts"),
             },
             limit = self.limit
         )
@@ -66,14 +66,14 @@ fn check(case: &Case, evidence: &Evidence) -> Result<()> {
     );
     Ok(())
 }
-fn fetch_contract(id: &'static str, byob: bool) -> Contract {
+fn fetch_contract(id: &'static str, reader: Reader) -> Contract {
     let case = move |bytes, status, limit, truncated| {
         Case::Fetch(FetchCase {
             bytes,
             status,
             limit,
             truncated,
-            byob,
+            reader,
         })
     };
     Contract::checked(
@@ -111,9 +111,9 @@ fn fetch_contract(id: &'static str, byob: bool) -> Contract {
 }
 
 pub(crate) fn contract() -> Contract {
-    fetch_contract("web.fetch.bounded_body", false)
+    fetch_contract("web.fetch.bounded_body", Reader::Default)
 }
 
 pub(crate) fn byob_contract() -> Contract {
-    fetch_contract("web.fetch.bounded_byob_body", true)
+    fetch_contract("web.fetch.bounded_byob_body", Reader::Byob)
 }

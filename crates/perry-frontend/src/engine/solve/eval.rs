@@ -141,7 +141,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Settler::Resolve(crate::source::Settlement::Thenable(target)) = body {
                 self.link_call((inst_id, Some(site)), target, &Inputs::of(None));
             }
-            let entry = self.inst_sites[inst_id].entry(site, SiteEntry::default);
+            let entry = self.inst_sites[inst_id].entry(site).or_default();
             if entry.settler() != Some(body) {
                 entry.resolution = Some(SiteResolution::Settle(body));
                 self.facts.mark(Fact::Effects(inst_id));
@@ -344,7 +344,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .expressions
             .index(expr)
             .ok_or_else(|| Diagnostic::internal("operand missing from lexical site index"))?;
-        Ok(self.inst_sites[inst].entry(site, SiteEntry::default))
+        Ok(self.inst_sites[inst].entry(site).or_default())
     }
 
     fn select(&mut self, inst: InstanceId, expr: &Expr, selected: Option<usize>) {
@@ -352,11 +352,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             .index
             .expressions
             .index(expr)
-            .and_then(|i| self.index.expressions.controls.get(i));
+            .and_then(|i| self.index.expressions.controls.get(&i));
         if let Some(&index) = index {
-            self.inst_sites[inst]
-                .entry(index, SiteEntry::default)
-                .resolution = selected.map(SiteResolution::Selected);
+            self.inst_sites[inst].entry(index).or_default().resolution =
+                selected.map(SiteResolution::Selected);
         }
     }
 
@@ -374,7 +373,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let SiteResolution::ClassNew(mut id) = res {
             loop {
                 for target in self.class_insts[id].constructor_calls() {
-                    let reason = self.call_throws(inst, target.call(true));
+                    let reason = self.call_throws(inst, CallTarget::Method(target));
                     self.raise_type(reason);
                 }
                 let Some(parent) = self.class_insts[id].parent else {
@@ -392,9 +391,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(site) = self.index.expressions.index(expr) else {
             panic!("a resolved expression outside the lexical site index");
         };
-        self.inst_sites[inst]
-            .entry(site, SiteEntry::default)
-            .resolution = Some(res);
+        self.inst_sites[inst].entry(site).or_default().resolution = Some(res);
     }
 
     fn convert_rest(&mut self, reader: InstanceId, site: &Expr, callee: InstanceId) {
@@ -452,6 +449,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_local_value(s, lidx, declared)?;
         }
 
+        if local.starts_undefined() {
+            self.guards.reset(local.id);
+        }
         if let Some(init_expr) = init {
             self.note_initializer(lidx, init_expr);
             if needs_context
@@ -697,7 +697,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     s.deferred = true;
                     return Ok(0);
                 }
-                let known = self.types.truth(self.ctx, ty, false);
+                let known = self.types.truth(self.ctx, ty);
                 self.select(s.inst, condition, known.map(usize::from));
                 let otherwise = else_branch.as_deref().unwrap_or(&[]);
                 if let Some(truth) = known {
@@ -706,13 +706,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let branch = self.guards.branch();
                 self.guards.condition(condition, true);
                 let then_flow = self.eval_stmts(s, then_branch)?;
-                let then_arm = self.guards.other_arm(branch);
+                let then_arm = self.guards.other_arm(branch).reaching(then_flow);
                 self.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;
-                let [then_reaches, else_reaches] =
-                    [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
-                self.guards
-                    .join(branch, then_arm, then_reaches, else_reaches);
+                let else_arm = self.guards.other_arm(branch).reaching(else_flow);
+                self.guards.join(then_arm.into_iter().chain(else_arm));
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
@@ -772,7 +770,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let mut exits = self.eval_stmts(s, body)?;
                 let waits_first = self.waits_first(body);
                 if let Some(catch) = catch {
-                    let normal = self.guards.other_arm(branch);
+                    let normal = self.guards.other_arm(branch).reaching(exits);
                     self.guards.suspended |= waits_first;
                     self.invalidate_writes(s.inst, stmt);
                     let thrown = std::mem::replace(&mut self.raised, Ty::BOTTOM);
@@ -790,12 +788,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
-                    self.guards.join(
-                        branch,
-                        normal,
-                        exits & FALLTHROUGH != 0,
-                        caught & FALLTHROUGH != 0,
-                    );
+                    let handled = self.guards.other_arm(branch).reaching(caught);
+                    self.guards.join(normal.into_iter().chain(handled));
                     // Perry's using finalizer rethrows the completion saved by this catch.
                     if finally.is_none() || !self.hir.declarations.using_sites.contains(byte_offset)
                     {

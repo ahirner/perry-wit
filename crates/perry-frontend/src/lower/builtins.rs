@@ -2,7 +2,8 @@
 //! bytes, text coding and `console`.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
-use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
+use crate::engine::builtins::GeneratorRequest;
+use crate::engine::types::GeneratorKind;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// Construct an Error with a supported scalar or reference cause.

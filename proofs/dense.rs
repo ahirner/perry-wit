@@ -1,4 +1,6 @@
 verus! {
+impl<I, T> View for IdxVec<I, T> { type V = Seq<T>; closed spec fn view(&self) -> Seq<T> { self.data@ } }
+impl<I: Idx, T> vstd::std_specs::core::IndexSpecImpl<I> for IdxVec<I, T> { open(crate) spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() } }
 #[verifier::prophetic]
 pub(crate) open spec fn filled<T, F: Fn() -> T>(a: Seq<T>, i: int, x: T, init: F) -> bool {
     if i < a.len() { x == a[i] } else { init.ensures((), x) }

@@ -123,6 +123,12 @@ pub(crate) struct Arm<'s> {
     kills: Vec<usize>,
 }
 
+impl Arm<'_> {
+    pub(crate) fn reaching(self, completions: u8) -> Option<Self> {
+        (completions & crate::completion::FALLTHROUGH != 0).then_some(self)
+    }
+}
+
 /// Branches remember both the guards in scope and the invalidations before entry.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
@@ -382,6 +388,13 @@ impl<'s> Guards<'s> {
         }
     }
 
+    pub(crate) fn reset(&mut self, local: LocalId) {
+        self.invalidate(|guard| {
+            guard.path.root() == Some(local)
+                || matches!(guard.fact, Fact::Present(key, _) if key == local)
+        });
+    }
+
     pub(crate) fn was_assigned(&self, local: LocalId) -> bool {
         self.facts(&Path::local(local))
             .any(|fact| matches!(fact, Fact::Assigned))
@@ -462,42 +475,21 @@ impl<'s> Guards<'s> {
     }
 
     /// Only facts established by every arm that reaches the join survive.
-    pub(crate) fn join(
-        &mut self,
-        branch: Branch,
-        then: Arm<'s>,
-        then_reaches: bool,
-        else_reaches: bool,
-    ) {
-        let otherwise = self.other_arm(branch);
-        if then_reaches {
-            self.kills.extend(then.kills);
-        }
-        if else_reaches {
-            for index in otherwise.kills {
-                if !self.kills.contains(&index) {
-                    self.kills.push(index);
+    pub(crate) fn join(&mut self, reaching: impl IntoIterator<Item = Arm<'s>>) {
+        let joined = reaching.into_iter().reduce(|mut joined, arm| {
+            joined.suspended &= arm.suspended;
+            joined.facts.retain(|fact| arm.facts.contains(fact));
+            for index in arm.kills {
+                if !joined.kills.contains(&index) {
+                    joined.kills.push(index);
                 }
             }
-        }
-        match (then_reaches, else_reaches) {
-            (true, false) => {
-                self.suspended = then.suspended;
-                self.stack.extend(then.facts);
-            }
-            (false, true) => {
-                self.suspended = otherwise.suspended;
-                self.stack.extend(otherwise.facts);
-            }
-            (true, true) => {
-                self.suspended = then.suspended && otherwise.suspended;
-                self.stack.extend(
-                    then.facts
-                        .into_iter()
-                        .filter(|fact| otherwise.facts.contains(fact)),
-                );
-            }
-            (false, false) => {}
+            joined
+        });
+        if let Some(joined) = joined {
+            self.suspended = joined.suspended;
+            self.stack.extend(joined.facts);
+            self.kills.extend(joined.kills);
         }
     }
 }

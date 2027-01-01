@@ -33,20 +33,20 @@ pub(super) closed spec fn overlays(earlier: Option<ObjectProp>, copied: ObjectPr
 mod laws {
     use super::*;
     pub(crate) open spec fn integer_type(domain: crate::numeric::Integer) -> Ty { if domain.bits() == 64 { Ty::BIGINT } else { Ty::NUMBER } }
-    pub(crate) open spec fn covers(list: Seq<Ty>, x: ObjectProp, y: ObjectProp) -> bool { x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && stores(list, x.ty, y.ty) }
-    pub(crate) open spec fn placed(list: Seq<Ty>, x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && covers(list, x, #[trigger] y[k]) }
+    pub(crate) open spec fn covers(x: ObjectProp, y: ObjectProp) -> bool { x.name == y.name && (x.optional ==> y.optional) && (y.readonly ==> x.readonly) && stores(x.ty, y.ty) }
+    pub(crate) open spec fn placed(x: ObjectProp, y: Seq<ObjectProp>) -> bool { exists |k: int| 0 <= k < y.len() && covers(x, #[trigger] y[k]) }
     pub(crate) open spec fn names(f: Seq<ObjectProp>, n: int, name: NameId) -> bool { exists |k: int| 0 <= k < n && (#[trigger] f[k]).name == name }
-    pub(crate) open spec fn carries(list: Seq<Ty>, x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {
-        &&& forall |i: int| 0 <= i < x.len() ==> placed(list, #[trigger] x[i], y)
+    pub(crate) open spec fn carries(x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {
+        &&& forall |i: int| 0 <= i < x.len() ==> placed(#[trigger] x[i], y)
         &&& forall |k: int| 0 <= k < y.len() ==> (#[trigger] y[k]).optional || names(x, x.len() as int, y[k].name)
     }
-    pub(crate) open spec fn joined(list: Seq<Ty>, x: Seq<ObjectProp>, n: int, y: Seq<ObjectProp>, m: int, f: Seq<ObjectProp>) -> bool {
-        &&& distinct(f) && forall |i: int| 0 <= i < n ==> placed(list, #[trigger] x[i], f)
-        &&& forall |j: int| 0 <= j < y.len() && (j < m || names(x, n, y[j].name)) ==> placed(list, #[trigger] y[j], f)
+    pub(crate) open spec fn joined(x: Seq<ObjectProp>, n: int, y: Seq<ObjectProp>, m: int, f: Seq<ObjectProp>) -> bool {
+        &&& distinct(f) && forall |i: int| 0 <= i < n ==> placed(#[trigger] x[i], f)
+        &&& forall |j: int| 0 <= j < y.len() && (j < m || names(x, n, y[j].name)) ==> placed(#[trigger] y[j], f)
         &&& forall |k: int| 0 <= k < f.len() ==> (names(x, n, (#[trigger] f[k]).name) || f[k].optional && names(y, m, f[k].name)) && (f[k].optional || names(y, y.len() as int, f[k].name))
     }
-    pub(crate) broadcast proof fn pushed(list: Seq<Ty>, p: ObjectProp, f: Seq<ObjectProp>, q: ObjectProp)
-        ensures #[trigger] placed(list, p, f.push(q)) == (placed(list, p, f) || covers(list, p, q)),
+    pub(crate) broadcast proof fn pushed(p: ObjectProp, f: Seq<ObjectProp>, q: ObjectProp)
+        ensures #[trigger] placed(p, f.push(q)) == (placed(p, f) || covers(p, q)),
     {
         assert(f.push(q)[f.len() as int] == q);
         assert(forall |k: int| 0 <= k < f.len() ==> #[trigger] f[k] == f.push(q)[k]);

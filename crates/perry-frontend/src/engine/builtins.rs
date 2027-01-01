@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Callee, Collection, Layout, Read, Ty, TyKind, TypeTable};
+use super::types::{Callee, Collection, GeneratorKind, Layout, Read, Ty, TyKind, TypeTable};
 use crate::Absence;
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
@@ -9,27 +9,11 @@ use perry_mir::{
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GeneratorKind {
-    Sync,
-    Async,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub(crate) enum GeneratorRequest {
     Next = 0,
     Return = 1,
     Throw = 2,
-}
-
-impl GeneratorKind {
-    pub(crate) fn of_home(home: Home) -> Option<Self> {
-        match home {
-            Home::GeneratorPrototype => Some(Self::Sync),
-            Home::AsyncGeneratorPrototype => Some(Self::Async),
-            _ => None,
-        }
-    }
 }
 
 fn sequence_element(types: &mut TypeTable, ty: Ty, position: Option<usize>) -> Option<Ty> {
@@ -167,73 +151,23 @@ impl Binary {
     }
 
     pub(crate) fn result(self, ctx: &Context, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
-        if self.concatenates()
-            && operands
-                .iter()
-                .any(|&t| types.kind(t).scalar() == Some(Kind::String))
-        {
-            if let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty)) {
-                let (a, b) = (a.get(ctx), b.get(ctx));
-                // Bound derived text before allocating it. A chain of x + x can double at every binding.
-                const MAX_INFERRED_BYTES: usize = 4096;
-                if a.len() + b.len() <= MAX_INFERRED_BYTES {
-                    return types.literal(ctx, format!("{a}{b}"));
-                }
-            }
-            return Ty::STRING;
-        }
+        // Bound derived text before allocating it. A chain of x + x can double at every binding.
+        const MAX_INFERRED_BYTES: usize = 4096;
         if operands.contains(&Ty::BOTTOM) {
             return Ty::BOTTOM;
         }
         if let Self::Bitwise(_, None) = self {
             return Ty::NUMBER;
         }
-        if operands.contains(&Ty::DYNAMIC)
-            || self.concatenates()
-                && operands.iter().any(|&ty| {
-                    matches!(
-                        types.layout(ty),
-                        Some(Layout::Record(_) | Layout::Dictionary(_))
-                    )
-                })
+        if self.concatenates()
+            && let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty))
+            && let (a, b) = (a.get(ctx), b.get(ctx))
+            && a.len() + b.len() <= MAX_INFERRED_BYTES
         {
-            return if !self.concatenates()
-                && operands
-                    .iter()
-                    .any(|&ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
-            {
-                Ty::NUMBER
-            } else {
-                Ty::DYNAMIC
-            };
+            return types.literal(ctx, format!("{a}{b}"));
         }
-        let bigint = operands
-            .iter()
-            .all(|t| types.alternatives(*t).contains(&Ty::BIGINT));
-        let string = self.concatenates()
-            && operands.iter().any(|t| {
-                types.alternatives(*t).iter().any(|&item| {
-                    types.kind(item).scalar() == Some(Kind::String)
-                        || matches!(types.kind(*t), TyKind::Union(_))
-                            && types.kind(item).scalar().is_none()
-                            && item.absence().is_none()
-                            && !matches!(item, Ty::OPEN | Ty::BOTTOM)
-                })
-            });
-        if bigint {
-            // With two optional operands both may be absent, in which case the result is a number.
-            if string {
-                types.union(&[Ty::NUMBER, Ty::STRING, Ty::BIGINT])
-            } else if operands.contains(&Ty::BIGINT) {
-                Ty::BIGINT
-            } else {
-                types.union(&[Ty::NUMBER, Ty::BIGINT])
-            }
-        } else if string {
-            types.union(&[Ty::NUMBER, Ty::STRING])
-        } else {
-            Ty::NUMBER
-        }
+        let [left, right] = operands;
+        types.operator_result(self.concatenates(), left, right)
     }
 }
 

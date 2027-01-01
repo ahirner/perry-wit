@@ -1,6 +1,7 @@
 //! Metadata-driven builds of the runtime modules embedded in the compiler.
 
 use perry_abi::layout;
+use serde::Deserialize;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -8,6 +9,36 @@ use std::{
 };
 
 type Result<T> = core::result::Result<T, Box<dyn core::error::Error>>;
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    manifest_path: PathBuf,
+    metadata: Option<PackageMetadata>,
+}
+
+#[derive(Deserialize)]
+struct PackageMetadata {
+    perry: Option<Artifacts>,
+}
+
+#[derive(Deserialize)]
+struct Artifacts {
+    artifacts: Vec<Artifact>,
+}
+
+#[derive(Deserialize)]
+struct Artifact {
+    name: String,
+    profile: String,
+    #[serde(default)]
+    features: Vec<String>,
+}
 
 /// Build or copy the declared runtime artifacts into `output`.
 pub fn build(runtime: &Path, output: &Path) -> Result<()> {
@@ -50,18 +81,11 @@ pub fn build(runtime: &Path, output: &Path) -> Result<()> {
         )
         .into());
     }
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout)?;
-    let packages = metadata["packages"]
-        .as_array()
-        .ok_or("runtime packages missing")?;
-    for package in packages {
-        let manifest = Path::new(
-            package["manifest_path"]
-                .as_str()
-                .ok_or("runtime package manifest missing")?,
-        );
-        println!("cargo:rerun-if-changed={}", manifest.display());
-        let directory = manifest
+    let metadata: Metadata = serde_json::from_slice(&metadata.stdout)?;
+    for package in metadata.packages {
+        println!("cargo:rerun-if-changed={}", package.manifest_path.display());
+        let directory = package
+            .manifest_path
             .parent()
             .ok_or("runtime package directory missing")?;
         for input in ["src", "build.rs"] {
@@ -70,14 +94,9 @@ pub fn build(runtime: &Path, output: &Path) -> Result<()> {
                 println!("cargo:rerun-if-changed={}", input.display());
             }
         }
-        let Some(artifacts) = package["metadata"]["perry"]["artifacts"].as_array() else {
-            continue;
-        };
-        let package = package["name"]
-            .as_str()
-            .ok_or("runtime package name missing")?;
-        for artifact in artifacts {
-            compile_artifact(runtime, output, package, artifact)?;
+        let declared = package.metadata.and_then(|metadata| metadata.perry);
+        for artifact in declared.into_iter().flat_map(|perry| perry.artifacts) {
+            compile_artifact(runtime, output, &package.name, &artifact)?;
         }
     }
     Ok(())
@@ -118,28 +137,18 @@ fn compile_artifact(
     runtime: &Path,
     output: &Path,
     package: &str,
-    artifact: &serde_json::Value,
+    Artifact {
+        name,
+        profile,
+        features,
+    }: &Artifact,
 ) -> Result<()> {
-    let name = artifact["name"].as_str().ok_or("artifact name missing")?;
-    let profile = artifact["profile"]
-        .as_str()
-        .ok_or("artifact profile missing")?;
     let mut target = env::var_os("PERRY_RUNTIME_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| output.parent().unwrap_or(output).join("runtime-build"));
     if target.is_relative() {
         target = runtime.join(target);
     }
-    let features = artifact["features"]
-        .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .map(|value| value.as_str().ok_or("invalid artifact feature"))
-                .collect::<core::result::Result<Vec<_>, _>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
     if !features.is_empty() {
         target.push(features.join("-"));
     }

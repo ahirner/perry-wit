@@ -1,12 +1,12 @@
 //! Versioned WASI and custom WIT package resolution.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use perry_wit_diagnostics::{Diagnostic, Result, internal};
+use perry_wit_diagnostics::{Code, Diagnostic, Result, internal};
 use wit_parser::{PackageId, Resolve, SourceMap, UnresolvedPackageGroup};
 
-fn wit_diagnostic(code: crate::Code, source: &(dyn std::error::Error + 'static)) -> Diagnostic {
+fn wit_diagnostic(code: Code, source: &(dyn std::error::Error + 'static)) -> Diagnostic {
     let mut diagnostic = Diagnostic::new(code, source.to_string());
     if let Some(cause) = source.source() {
         diagnostic = diagnostic.with_source_notes(cause);
@@ -97,7 +97,8 @@ pub(crate) fn resolve_contents(input: &crate::api::Wit) -> Result<(Resolve, Pack
             }
         }
     }
-    let package = resolve_with(main, &mut resolve, groups, false)?;
+    enable_timezone(&main, &mut resolve);
+    let package = resolve_with(main, &mut resolve, groups, Vec::new())?;
     Ok((resolve, application.unwrap_or(package)))
 }
 
@@ -200,7 +201,7 @@ pub fn resolve_wit(wit_dir: &Path) -> Result<(Resolve, PackageId), crate::Compil
         )
     })?;
     let deps = read_dependencies(&wit_dir.join("deps"), &mut resolve)?;
-    let package = resolve_with(main, &mut resolve, deps, true).map_err(|err| {
+    let package = resolve_with_ambient(main, &mut resolve, deps).map_err(|err| {
         wrap_wit(
             err,
             format!("resolving WIT dependencies for {}", wit_dir.display()),
@@ -240,36 +241,46 @@ pub fn resolve_source(
 ) -> Result<(Resolve, PackageId), crate::CompileError> {
     let mut resolve = Resolve::new();
     let main = UnresolvedPackageGroup::parse(name, source).map_err(wit_parse_error)?;
-    let package = resolve_with(main, &mut resolve, Vec::new(), true)
+    let package = resolve_with_ambient(main, &mut resolve, Vec::new())
         .map_err(|err| wrap_wit(err, format!("resolving WIT dependencies for {name}")))?;
     Ok((resolve, package))
 }
 
-/// Whether the application's own WIT names `wasi:clocks/timezone`. Only then does the
-/// resolver enable the unstable `clocks-timezone` feature, so shared WASI worlds such as
-/// `wasi:cli/command` never pull the interface into a component by inclusion.
-fn names_timezone(main: &UnresolvedPackageGroup) -> bool {
-    std::iter::once(&main.main)
+/// Enable the unstable `clocks-timezone` feature if the application's own WIT names
+/// `wasi:clocks/timezone`, so shared WASI worlds such as `wasi:cli/command` never pull the
+/// interface into a component by inclusion.
+fn enable_timezone(main: &UnresolvedPackageGroup, resolve: &mut Resolve) {
+    let named = std::iter::once(&main.main)
         .chain(&main.nested)
         .flat_map(|package| &package.foreign_deps)
         .any(|(name, items)| {
             name.namespace == "wasi" && name.name == "clocks" && items.contains_key("timezone")
-        })
+        });
+    if named {
+        resolve.features.insert("clocks-timezone".into());
+    }
+}
+
+/// Resolve `main` against `deps`, the packages in `WASI_WIT_PATH` and the embedded packages.
+fn resolve_with_ambient(
+    main: UnresolvedPackageGroup,
+    resolve: &mut Resolve,
+    deps: Vec<UnresolvedPackageGroup>,
+) -> Result<PackageId> {
+    enable_timezone(&main, resolve);
+    let ambient = match std::env::var_os("WASI_WIT_PATH") {
+        Some(path) => read_dependencies(Path::new(&path), resolve)?,
+        None => Vec::new(),
+    };
+    resolve_with(main, resolve, deps, ambient)
 }
 
 fn resolve_with(
     main: UnresolvedPackageGroup,
     resolve: &mut Resolve,
     mut deps: Vec<UnresolvedPackageGroup>,
-    ambient: bool,
+    mut candidates: Vec<UnresolvedPackageGroup>,
 ) -> Result<PackageId> {
-    if names_timezone(&main) {
-        resolve.features.insert("clocks-timezone".into());
-    }
-    let ambient_groups = match ambient.then(|| std::env::var_os("WASI_WIT_PATH")).flatten() {
-        Some(path) => read_dependencies(&PathBuf::from(path), resolve)?,
-        None => Vec::new(),
-    };
     let mut available: HashSet<_> = resolve.package_names.keys().cloned().collect();
     let mut required = Vec::new();
     for group in std::iter::once(&main).chain(deps.iter()) {
@@ -278,7 +289,6 @@ fn resolve_with(
             required.extend(package.foreign_deps.keys().cloned());
         }
     }
-    let mut candidates = ambient_groups;
     for files in embedded::PACKAGES {
         let mut map = SourceMap::new();
         for (name, source) in *files {

@@ -1,4 +1,4 @@
-use crate::function::FunctionLowering;
+use crate::FunctionLowering;
 use perry_mir::{CompareKind, Intrinsic};
 use perry_wit_diagnostics::Result;
 use pliron::{

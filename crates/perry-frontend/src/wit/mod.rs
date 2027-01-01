@@ -384,10 +384,6 @@ impl<'r> ImportSignature<'r> {
 }
 
 impl MemberId {
-    pub(crate) fn signature<'a, 'r>(self, world: &'a WorldTypes<'r>) -> &'a ImportSignature<'r> {
-        &world.imports[self.0]
-    }
-
     pub(crate) fn binding<'a, 'r>(
         self,
         world: &'a WorldTypes<'r>,

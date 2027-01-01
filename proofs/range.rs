@@ -1,16 +1,10 @@
-use crate::{numeric::is_end, law::{Cases, Order, between, covers}};
+use crate::{numeric::{doubles, is_end}, law::{Cases, Order, between, covers, least}};
 pub use model::*;
 verus! {
 broadcast use { vstd::bits::lemma_u128_shl_is_mul, Integer::wraps, laws::products, laws::quotients, laws::powers, laws::reduced, laws::boxes, laws::fills, laws::bits, laws::parts, laws::registers_hold, laws::congruent, laws::masks_hide };
-impl Order for Range {
-    open spec fn le(self, b: Self) -> bool {
-        match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
-    }
-    proof fn ordered(self, b: Self, c: Self) {}
-}
 pub mod model {
     use super::*;
-    pub use vstd::{arithmetic::{div_mod::{rust_div, rust_rem}, power2::pow2}, math::{max, min}};
+    pub use vstd::{arithmetic::{div_mod::{rust_div, rust_rem}, power2::pow2}, math::{abs, max, min}};
     pub open spec fn floor() -> int { i128::MIN as int }
     pub open spec fn ceiling() -> int { i128::MAX as int }
     pub open spec fn modeled(v: int) -> bool { -ceiling() < v < ceiling() }
@@ -19,10 +13,16 @@ pub mod model {
     pub open spec fn single(out: Option<i128>) -> Option<Interval> { match out { Some(v) => Some(point(v as int)), None => None } }
     pub open spec fn all_ones(m: i128) -> bool { m >= 0 && m as u128 & add(m as u128, 1) == 0 }
     pub open spec fn rounds_to(v: int, double: int) -> bool {
-        let end = Interval::CONSECUTIVE_DOUBLES.upper;
+        let end = doubles().upper;
         if v < -end { double <= -end } else if v > end { end <= double } else { double == v }
     }
     pub open spec fn agree(bits: Option<Integer>, x: int, y: int) -> bool { match bits { Some(r) => r.wrapped(x) == r.wrapped(y), None => x == y } }
+    impl Order for Range {
+        open spec fn le(self, b: Self) -> bool {
+            match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
+        }
+        proof fn ordered(self, b: Self, c: Self) {}
+    }
     impl Precision {
         pub open spec fn converted(self, r: Integer, v: int) -> int {
             if self is Exact || r.bits() < 64 { r.wrapped(v) } else { max(r.limits().lower as int, min(v, r.limits().upper as int)) }
@@ -31,10 +31,17 @@ pub mod model {
     }
     impl Interval {
         pub open spec fn values(self) -> Cases<int> { |v: int| (self.lower == floor() || self.lower <= v) && (self.upper == ceiling() || v <= self.upper) }
+        pub open spec fn is_finite(self) -> bool { modeled(self.lower as int) && modeled(self.upper as int) && self.lower <= self.upper }
         pub open spec fn opens(self) -> bool { self.lower < ceiling() && floor() < self.upper && self.lower != -ceiling() && self.upper != -ceiling() }
         pub open spec fn ends_at(self, v: int) -> bool { far(2 * ceiling(), self.lower, v) || far(2 * ceiling(), self.upper, v) }
     }
     impl Range {
+        pub open spec fn within(self, limits: Interval) -> Self { if self.le(Self::Bounds(limits)) { self } else { Self::Bounds(limits) } }
+        pub open spec fn masks(self, d: Interval) -> bool { self matches Self::Bounds(i) && 0 <= i.lower && i.le(d) }
+        pub open spec fn negative(self) -> bool { self is Unknown || (self matches Self::Bounds(i) && i.lower < 0) }
+        pub open spec fn reaches(self, side: Side, v: int, strict: bool) -> bool {
+            self is Unknown || (self matches Self::Bounds(i) && if side is Below { i.upper == ceiling() || v + strict as int <= i.upper } else { i.lower == floor() || i.lower <= v - strict as int })
+        }
         pub open spec fn values(self) -> Cases<int> {
             match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
         }
@@ -43,6 +50,7 @@ pub mod model {
         pub open spec fn is_bitwise(self) -> bool { self is And || self is Or || self is Xor }
         pub open spec fn shifts(self) -> bool { self is Shl || self is Shr }
         pub open spec fn reads_high_bits(self) -> bool { self is Div || self is Rem || self is Shr }
+        pub open spec fn keeps_low_bits(self, operand: Operand) -> bool { !self.reads_high_bits() && !(self is Shl && operand is Right) }
         pub open spec fn accepts_second(self, y: int) -> bool { (self is Div || self is Rem ==> 1 <= y) && (self.shifts() ==> 0 <= y) }
         pub open spec fn within(self, x: int, y: int) -> bool {
             self.accepts_second(y) && match self {
@@ -67,16 +75,26 @@ pub mod model {
             forall |x: int, y: int| a(x) && b(y) && self.applies(x, y) ==> out(#[trigger] self.exact(x, y))
         }
         pub open spec fn accepts(self, a: Cases<int>, b: Cases<int>) -> bool { forall |x: int, y: int| a(x) && b(y) ==> #[trigger] self.within(x, y) }
+        /// The results at the ends of finite operands lie in `d`, or those of all bits that operands in `d` have.
+        pub open spec fn stays(self, a: Range, b: Range, d: Interval) -> bool {
+            if self.is_bitwise() { all_ones(d.upper) && (d.lower == 0 || d.lower == -1 - d.upper) && (a.le(Range::Bounds(d)) && b.le(Range::Bounds(d)) || self is And && (a.masks(d) || b.masks(d))) } else {
+                a matches Range::Bounds(a) && b matches Range::Bounds(b) && a.is_finite() && b.is_finite() && d.is_finite()
+                    && self.gives(a.lower as int, b.lower as int, d) && self.gives(a.lower as int, b.upper as int, d) && self.gives(a.upper as int, b.lower as int, d) && self.gives(a.upper as int, b.upper as int, d)
+            }
+        }
+        /// The remainder with the largest magnitude.
+        pub open spec fn furthest(x: int, y: int) -> int { max(1 - y, min(x, y - 1)) }
         pub open spec fn gives(self, x: int, y: int, i: Interval) -> bool {
-            self.within(x, y) && if self is Rem { forall |r: int| #[trigger] between(0, r, x) && -y < r < y ==> i.values()(r) } else { i.values()(self.exact(x, y)) }
+            self.within(x, y) && if self is Rem { i.values()(0) && i.values()(Self::furthest(x, y)) } else { i.values()(self.exact(x, y)) }
         }
         pub open spec fn meets(self, margin: int, x: i128, y: i128, out: Option<Interval>) -> bool {
             out matches Some(i) ==> forall |u: int, v: int| #![trigger far(margin, x, u), far(margin, y, v)] #![trigger self.exact(u, v)] far(margin, x, u) && far(margin, y, v) ==> self.gives(u, v, i)
         }
         pub open spec fn gives_corners(self, a: Interval, b: Interval, i: Interval) -> bool { forall |x: int, y: int| a.ends_at(x) && b.ends_at(y) ==> #[trigger] self.gives(x, y, i) }
+        pub open spec fn makes_negative_zero(self, a: Range, b: Range) -> bool { self is Mul && (a.negative() && b.values()(0) || b.negative() && a.values()(0)) || self is Rem && a.negative() && !(b is Bottom) }
         pub open spec fn negative_zero(self, x: int, y: int) -> bool { self is Mul && x * y == 0 && (x < 0 || y < 0) || self is Rem && x < 0 }
         pub open spec fn returned_by(self, r: Integer, precision: Precision, observed: ObservedBits, x: int, y: int) -> bool {
-            let (result, exact) = (self.exact(x, y), Interval::CONSECUTIVE_DOUBLES.values());
+            let (result, exact) = (self.exact(x, y), doubles().values());
             &&& self.within(x, y) && (self.shifts() ==> y < r.bits())
             &&& precision is Double ==> (if self is Div || self is Rem { exact(x) && exact(y) } else { exact(result) }) && !(observed is All && self.negative_zero(x, y))
             &&& r.wrapped(self.exact(precision.converted(r, x), precision.converted(r, y))) == r.wrapped(result)
@@ -93,7 +111,7 @@ pub mod model {
 }
 mod laws {
     use super::*;
-    use vstd::{arithmetic::{div_mod::*, power2::*}, bits::*, math::abs, std_specs::bits::*};
+    use vstd::{arithmetic::{div_mod::*, power2::*}, bits::*, std_specs::bits::*};
     pub(super) broadcast proof fn products(x: int, y: int) by (nonlinear_arith)
         ensures if x == 0 || y == 0 { #[trigger] (x * y) == 0 } else if (x < 0) == (y < 0) { abs(x) <= x * y && abs(y) <= x * y } else { x * y <= -abs(x) && x * y <= -abs(y) },
     {}
@@ -137,18 +155,17 @@ mod laws {
     }
     pub(super) broadcast proof fn fills(v: u128)
         requires v <= i128::MAX,
-        ensures ({ let m = i128::MAX >> (u128_leading_zeros(v) - 1) as u32; 1 <= #[trigger] u128_leading_zeros(v) && v <= m && all_ones(m) }),
+        ensures ({ let m = i128::MAX >> (u128_leading_zeros(v) - 1) as u32; 1 <= #[trigger] u128_leading_zeros(v) && v <= m && all_ones(m) && forall |k: i128| v <= k && #[trigger] all_ones(k) ==> m <= k }),
     {
         let (z, top) = (u128_leading_zeros(v), i128::MAX);
         let m = top >> sub(z, 1);
-        assert(1 <= z && v <= m && m as u128 & add(m as u128, 1) == 0) by (bit_vector)
+        assert(1 <= z && v <= m && m as u128 & add(m as u128, 1) == 0 && forall |k: i128| 0 <= k && v <= k as u128 && #[trigger] (k as u128 & add(k as u128, 1)) == 0 ==> m <= k) by (bit_vector)
             requires top == 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, m == top >> sub(z, 1), v <= top, z <= 128, z < 128 ==> (v >> sub(127, z as u128)) & 1 != 0, v >> sub(128, z as u128) == 0;
     }
     #[verifier::inline]
     pub open spec fn bits_stay(x: i128, y: i128, m: i128) -> bool {
-        &&& if x < 0 && y < 0 { !m <= x & y && x & y <= x && x & y <= y } else { 0 <= x & y && (x >= 0 ==> x & y <= x) && (y >= 0 ==> x & y <= y) }
-        &&& if x < 0 || y < 0 { x | y < 0 && (x < 0 ==> x <= x | y) && (y < 0 ==> y <= x | y) } else { x <= x | y && y <= x | y && x | y <= m }
-        &&& if (x < 0) == (y < 0) { 0 <= x ^ y && x ^ y <= m } else { !m <= x ^ y && x ^ y < 0 }
+        &&& !m <= x & y && x & y <= m && !m <= x | y && x | y <= m && !m <= x ^ y && x ^ y <= m
+        &&& (x >= 0 ==> 0 <= x & y && x & y <= x) && (y >= 0 ==> 0 <= x & y && x & y <= y) && (x >= 0 && y >= 0 ==> 0 <= x | y && 0 <= x ^ y)
         &&& !m == -1 - m
     }
     pub(super) broadcast proof fn bits(op: Operator, x: int, y: int, m: i128)
@@ -159,15 +176,9 @@ mod laws {
         assert(bits_stay(x, y, m)) by (bit_vector) requires m >= 0, m as u128 & add(m as u128, 1) == 0, -1 - m <= x <= m, -1 - m <= y <= m;
     }
     pub(super) broadcast proof fn registers_hold(op: Operator, r: Integer, x: int, y: int)
-        requires
-            op.reads_high_bits() || op.is_bitwise(), op.applies(x, y),
-            r.limits().values()(x) && r.limits().values()(y) || op is And && (0 <= x && r.limits().values()(x) || 0 <= y && r.limits().values()(y)),
+        requires op.reads_high_bits(), op.applies(x, y), r.limits().values()(x), r.limits().values()(y),
         ensures #[trigger] r.wrapped(op.exact(x, y)) == op.exact(x, y),
-    {
-        ends_are_filled(r);
-        r.wraps(op.exact(x, y));
-        if op.is_bitwise() { bits(op, x, y, if r.limits().values()(x) && r.limits().values()(y) { r.limits().upper } else { i128::MAX }); } else { parts(op, x, y); }
-    }
+    { r.wraps(op.exact(x, y)); parts(op, x, y); }
     proof fn ends_are_filled(r: Integer) ensures all_ones(i128::MAX), all_ones(r.limits().upper) {
         assert(forall |m: u128| m == 0x7f || m == 0xff || m == 0x7fff || m == 0xffff || m == 0x7fff_ffff || m == 0xffff_ffff || m == 0x7fff_ffff_ffff_ffff || m == 0xffff_ffff_ffff_ffff || m == 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff ==> #[trigger] (m & add(m, 1)) == 0) by (bit_vector);
     }
@@ -175,7 +186,9 @@ mod laws {
         requires !op.reads_high_bits(), op is Shl ==> y == v, op.is_bitwise() ==> modeled(x) && modeled(y) && modeled(u) && modeled(v), r.wrapped(x) == r.wrapped(u), r.wrapped(y) == r.wrapped(v),
         ensures #[trigger] r.wrapped(op.exact(x, y)) == #[trigger] r.wrapped(op.exact(u, v)),
     {
-        broadcast use { lemma_add_mod_noop, lemma_sub_mod_noop, lemma_mul_mod_noop, low_bits };
+        broadcast use low_bits;
+        let (m, p, q) = if op is Shl { (r.patterns(), pow2(y as nat) as int, pow2(v as nat) as int) } else { (r.patterns(), y, v) };
+        lemma_add_mod_noop(x, y, m); lemma_sub_mod_noop(x, y, m); lemma_mul_mod_noop(x, p, m); lemma_add_mod_noop(u, v, m); lemma_sub_mod_noop(u, v, m); lemma_mul_mod_noop(u, q, m);
         r.same_bits(x, u); r.same_bits(y, v); r.same_bits(op.exact(x, y), op.exact(u, v));
         if op.is_bitwise() {
             let (x, y, u, v, k) = (x as i128, y as i128, u as i128, v as i128, low_bits_mask(r.bits() as nat) as u128);
@@ -196,7 +209,7 @@ mod laws {
         let op = Operator::And;
         if modeled(x) && modeled(u) && modeled(y) && r.wrapped(x) == r.wrapped(u) {
             assert(forall |a: i128, b: i128| #[trigger] (a & b) == b & a) by (bit_vector);
-            congruent(op, r, x, y, u, y); registers_hold(op, r, x, y); registers_hold(op, r, u, y);
+            congruent(op, r, x, y, u, y); parts(op, y, x); parts(op, y, u); r.wraps(op.exact(x, y)); r.wraps(op.exact(u, y));
         }
     }
 }

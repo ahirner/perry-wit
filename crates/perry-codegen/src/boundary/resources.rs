@@ -1,5 +1,6 @@
 //! Opaque resource lowering and acknowledgement-scoped canonical ownership changes.
 use super::*;
+use perry_contract::ResourceDefinition;
 use pliron::{context::Ptr, operation::Operation, r#type::Typed};
 
 bitflags::bitflags! {
@@ -9,6 +10,21 @@ bitflags::bitflags! {
         const STREAM = 2;
         const FUTURE = 4;
     }
+}
+
+/// What discarding a value does with the canonical buffers of its strings and lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Buffers {
+    Keep,
+    Release,
+}
+
+/// How the runtime treats a handle that it wraps (`perry_resource_new`).
+#[derive(Clone, Copy)]
+enum HandleMode {
+    Owned = 0,
+    Borrowed = 1,
+    BorrowedRepresentation = 2,
 }
 
 /// Future payloads are prepared in a separate transaction when their promise settles.
@@ -81,22 +97,36 @@ impl AbiType {
         }
     }
 
-    pub(super) fn needs_discard(&self, release_buffers: bool) -> bool {
+    pub(super) fn needs_discard(&self, buffers: Buffers) -> bool {
         match &self.kind {
-            AbiKind::String => release_buffers,
-            AbiKind::List(element) => release_buffers || element.needs_discard(release_buffers),
+            AbiKind::String => buffers == Buffers::Release,
+            AbiKind::List(element) => buffers == Buffers::Release || element.needs_discard(buffers),
             AbiKind::Resource { owned: true, .. }
             | AbiKind::ByteStream
             | AbiKind::Future { .. } => true,
             AbiKind::Record(record) => record
                 .fields
                 .iter()
-                .any(|(_, field)| field.ty.needs_discard(release_buffers)),
+                .any(|(_, field)| field.ty.needs_discard(buffers)),
             AbiKind::Sum(sum) => sum
                 .cases()
-                .any(|(_, field)| field.is_some_and(|f| f.ty.needs_discard(release_buffers))),
+                .any(|(_, field)| field.is_some_and(|f| f.ty.needs_discard(buffers))),
             _ => false,
         }
+    }
+}
+
+/// The canonical `[resource-<operation>]` built-in of `resource`, taking one handle.
+fn resource_builtin(resource: &ResourceDefinition, operation: &str) -> Foreign {
+    let module = if resource.exported {
+        format!("[export]{}", resource.module)
+    } else {
+        resource.module.clone()
+    };
+    Foreign {
+        module,
+        name: format!("[resource-{operation}]{}", resource.name),
+        params: vec![WasmType::I32],
     }
 }
 
@@ -112,8 +142,9 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
     let shift = b.i64_const(ctx, 32);
     let kind = b.num(ctx, NumOpcode::I64ShrU, vec![drop, shift]);
     let kind = b.num(ctx, NumOpcode::I32WrapI64, vec![kind]);
-    for &resource in b.state.resources.keys() {
-        let key = b.i32_const(ctx, resource as i32 + 1);
+    let resources = b.state.resources;
+    for (&key, resource) in resources {
+        let key = b.i32_const(ctx, key as i32 + 1);
         let matches = b.num(ctx, NumOpcode::I32Eq, vec![kind, key]);
         let other = b.enter_if(ctx, matches);
         b.resource_drop(ctx, resource, handle);
@@ -131,7 +162,7 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
     }
 }
 
-impl FunctionLowering<'_, '_> {
+impl<'e> FunctionLowering<'_, 'e> {
     /// Expire incoming call borrows at `task.return` without asserting that post-return async
     /// import transfer scopes have finished.
     pub(super) fn expire_call_borrows(&mut self, ctx: &mut Context) {
@@ -158,6 +189,14 @@ impl FunctionLowering<'_, '_> {
         self.call_void(ctx, pliron::ident!("perry_resources_drain"), vec![]);
     }
 
+    pub(super) fn resource(&self, key: u32) -> Result<&'e ResourceDefinition> {
+        self.state
+            .resources
+            .get(&key)
+            .copied()
+            .ok_or_else(|| internal!("no reachable value has resource type {key}"))
+    }
+
     /// Call `[resource-new]` or `[resource-rep]` of resource `key`.
     fn resource_value(
         &mut self,
@@ -165,30 +204,21 @@ impl FunctionLowering<'_, '_> {
         key: u32,
         operation: &str,
         argument: Value,
-    ) -> Value {
-        let host = ValueHost::Foreign(self.resource_builtin(key, operation), WasmType::I32);
-        self.preserving_task(ctx, |b, ctx| b.host(ctx, host, vec![argument]))
+    ) -> Result<Value> {
+        let builtin = resource_builtin(self.resource(key)?, operation);
+        let host = ValueHost::Foreign(builtin, WasmType::I32);
+        Ok(self.preserving_task(ctx, |b, ctx| b.host(ctx, host, vec![argument])))
     }
 
-    /// Call `[resource-drop]` of resource `key`.
-    fn resource_drop(&mut self, ctx: &mut Context, key: u32, handle: Value) {
-        let host = EffectHost::Foreign(self.resource_builtin(key, "drop"));
+    /// Call `[resource-drop]` of `resource`.
+    pub(super) fn resource_drop(
+        &mut self,
+        ctx: &mut Context,
+        resource: &ResourceDefinition,
+        handle: Value,
+    ) {
+        let host = EffectHost::Foreign(resource_builtin(resource, "drop"));
         self.preserving_task(ctx, |b, ctx| b.host_void(ctx, host, vec![handle]));
-    }
-
-    /// The canonical `[resource-<operation>]` built-in of resource `key`, taking one handle.
-    fn resource_builtin(&self, key: u32, operation: &str) -> Foreign {
-        let resource = &self.state.resources[&key];
-        let module = if resource.exported {
-            format!("[export]{}", resource.module)
-        } else {
-            resource.module.clone()
-        };
-        Foreign {
-            module,
-            name: format!("[resource-{operation}]{}", resource.name),
-            params: vec![WasmType::I32],
-        }
     }
 
     /// Open a non-nesting canonical lowering transaction recording rollback state for resources,
@@ -205,7 +235,7 @@ impl FunctionLowering<'_, '_> {
                 && self.boundary_tx.future_mark.is_none(),
             "boundary transactions are not nested; the previous one must end first"
         );
-        self.boundary_tx = crate::function::BoundaryRollback {
+        self.boundary_tx = crate::BoundaryRollback {
             scope: tracked
                 .contains(Handles::RESOURCE)
                 .then(|| self.runtime(ctx, Runtime::ResourceScopeNew, vec![])),
@@ -235,7 +265,7 @@ impl FunctionLowering<'_, '_> {
             self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
             self.drain_resources(ctx);
         }
-        self.boundary_tx = crate::function::BoundaryRollback::default();
+        self.boundary_tx = crate::BoundaryRollback::default();
     }
     pub(super) fn rollback_boundary(&mut self, ctx: &mut Context) {
         if let Some(owner) = self.boundary_tx.moved_owner {
@@ -290,20 +320,28 @@ impl FunctionLowering<'_, '_> {
         handle: Value,
     ) -> Result<Value> {
         self.check_resource_type(ctx, ty, key)?;
-        let representation = self.state.resources[&key].exported;
-        let mode = self.i32_const(
-            ctx,
-            if owned {
-                0
-            } else if representation {
-                2
-            } else {
-                1
-            },
-        );
-        let key = self.i32_const(ctx, key as i32);
-        Ok(self.runtime(ctx, Runtime::ResourceNew, vec![key, handle, mode]))
+        let mode = if owned {
+            HandleMode::Owned
+        } else if self.resource(key)?.exported {
+            HandleMode::BorrowedRepresentation
+        } else {
+            HandleMode::Borrowed
+        };
+        Ok(self.wrap_resource(ctx, key, mode, handle))
     }
+
+    fn wrap_resource(
+        &mut self,
+        ctx: &mut Context,
+        key: u32,
+        mode: HandleMode,
+        handle: Value,
+    ) -> Value {
+        let mode = self.i32_const(ctx, mode as i32);
+        let key = self.i32_const(ctx, key as i32);
+        self.runtime(ctx, Runtime::ResourceNew, vec![key, handle, mode])
+    }
+
     pub(super) fn lower_resource(
         &mut self,
         ctx: &mut Context,
@@ -341,9 +379,10 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     self.num(ctx, NumOpcode::I32TruncSatF64U, vec![value])
                 };
-                let handle = self.resource_value(ctx, key, "new", rep);
+                let handle = self.resource_value(ctx, key, "new", rep)?;
                 let ty = op.deref(ctx).get_result(0).get_type(ctx);
-                self.lift_resource(ctx, key, true, ty, handle)?
+                self.check_resource_type(ctx, ty, key)?;
+                self.wrap_resource(ctx, key, HandleMode::Owned, handle)
             }
             ResourceAction::Drop => {
                 self.runtime_void(ctx, Runtime::ResourceDrop, vec![value]);
@@ -352,7 +391,7 @@ impl FunctionLowering<'_, '_> {
                 return Ok(());
             }
             ResourceAction::Representation(key) => {
-                let rep = self.resource_representation(ctx, key, value);
+                let rep = self.resource_representation(ctx, key, value)?;
                 self.num(ctx, NumOpcode::F64ConvertI32U, vec![rep])
             }
             ResourceAction::Lookup(key) | ResourceAction::Release(key) => {
@@ -360,7 +399,7 @@ impl FunctionLowering<'_, '_> {
                 let rep = if release {
                     self.num(ctx, NumOpcode::I32TruncSatF64U, vec![value])
                 } else {
-                    self.resource_representation(ctx, key, value)
+                    self.resource_representation(ctx, key, value)?
                 };
                 let owner = self.resource_owner(ctx, key);
                 let release = self.i32_const(ctx, i32::from(release));
@@ -380,18 +419,20 @@ impl FunctionLowering<'_, '_> {
         self.i32_const(ctx, marker as i32)
     }
 
-    fn resource_representation(&mut self, ctx: &mut Context, key: u32, value: Value) -> Value {
+    fn resource_representation(
+        &mut self,
+        ctx: &mut Context,
+        key: u32,
+        value: Value,
+    ) -> Result<Value> {
         let handle = self.runtime(ctx, Runtime::ResourceHandle, vec![value]);
         self.resource_status(ctx);
         let rep = self.runtime(ctx, Runtime::ResourceIsRep, vec![value]);
         let i32 = i32_type(ctx);
         let done = self.new_block(ctx, vec![i32]);
         self.br_if(ctx, rep, (done, vec![handle]));
-        let representation = self.resource_value(ctx, key, "rep", handle);
-        self.join_value(ctx, done, representation)
-    }
-    pub(super) fn discard_resource(&mut self, ctx: &mut Context, key: u32, raw: Value) {
-        self.resource_drop(ctx, key, raw);
+        let representation = self.resource_value(ctx, key, "rep", handle)?;
+        Ok(self.join_value(ctx, done, representation))
     }
 }
 
@@ -416,7 +457,9 @@ mod tests {
         let signature = FunctionType::get(ctx, vec![union], vec![]);
         let function = FuncOp::new(ctx, pliron::ident!("receive"), signature);
         assert_eq!(
-            RecordLayouts::prepare(ctx, &[function]).unwrap().resources,
+            crate::aggregates::RecordLayouts::prepare(ctx, &[function])
+                .unwrap()
+                .resources,
             std::collections::HashSet::from([7])
         );
     }

@@ -206,7 +206,7 @@ fn runtime_effects_cache_tracks_mir_mutations() -> Result<()> {
         Failure::Rejects { escapes: true }
     );
     let fresh = facts(ctx, module)?;
-    for function in crate::aggregates::functions(module, ctx) {
+    for function in crate::functions(module, ctx) {
         let name = function.get_symbol_name(ctx);
         assert_eq!(effects.effects(&name), fresh.effects(&name));
     }
@@ -242,7 +242,7 @@ builtin.module @atomic {
 "#,
     );
     verify_operation(module, ctx)?;
-    for function in crate::aggregates::functions(module, ctx) {
+    for function in crate::functions(module, ctx) {
         if function.get_symbol_name(ctx).as_ref() != "run" {
             set_atomic_construction(ctx, &function);
         }

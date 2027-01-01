@@ -1,9 +1,8 @@
 //! Allocate locals in definition order using the last read at each emitted statement.
-use super::{EmitResult, function::FunctionEmitter, schedule::is_constant};
+use super::{EmitResult, FunctionEmitter, schedule::is_constant};
 use crate::types::val_type;
 use pliron::{basic_block::BasicBlock, context::Ptr, r#type::Typed, value::Value};
 use std::collections::HashMap;
-use wasm_encoder::ValType;
 
 impl FunctionEmitter<'_> {
     pub(super) fn assign_locals(&mut self, blocks: &[Ptr<BasicBlock>]) -> EmitResult<()> {
@@ -22,7 +21,6 @@ impl FunctionEmitter<'_> {
             }
         }
 
-        let params = self.local_types.len();
         let live = pliron_control::liveness::LiveValues::scheduled(ctx, blocks, |op| {
             self.folded.get(&op).copied()
         });
@@ -36,27 +34,19 @@ impl FunctionEmitter<'_> {
         )
         .ok_or_else(|| self.malformed("a value has a non-Wasm type"))?;
         // Group declarations by type while preserving parameter indices.
-        let mut order: Vec<_> = self
-            .local_types
-            .split_off(params)
+        let types = self.local_types.iter().copied();
+        let mut declared: Vec<_> = types.zip(0..).skip(self.params).collect();
+        declared.sort();
+        self.local_types.truncate(self.params);
+        self.local_types.extend(declared.iter().map(|&(ty, _)| ty));
+        let renumbered: HashMap<u32, u32> = declared
             .into_iter()
-            .enumerate()
+            .map(|(_, old)| old)
+            .zip(self.params as u32..)
             .collect();
-        order.sort_by_key(|(_, ty)| match ty {
-            ValType::I32 => 0,
-            ValType::I64 => 1,
-            ValType::F32 => 2,
-            ValType::F64 => 3,
-            _ => 4,
-        });
-        let mut renumber = vec![0; order.len()];
-        for (old, ty) in order {
-            renumber[old] = self.local_types.len() as u32;
-            self.local_types.push(ty);
-        }
         for local in self.locals.values_mut() {
-            if let Some(index) = (*local as usize).checked_sub(params) {
-                *local = renumber[index];
+            if let Some(&index) = renumbered.get(local) {
+                *local = index;
             }
         }
         Ok(())

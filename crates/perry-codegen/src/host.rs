@@ -123,9 +123,6 @@ impl Foreign {
 
 /// The symbol `prefix` followed by `name`, with every character of `name` outside ASCII
 /// alphanumerics replaced by `_`. Distinct names may share a symbol.
-///
-/// Legalising after a valid identifier only replaces characters, so every name has a symbol.
 pub(crate) fn symbol(prefix: Identifier, name: &str) -> Identifier {
-    Identifier::try_new(format!("{prefix}{name}"))
-        .unwrap_or_else(|_| Legaliser::default().legalise(&format!("{prefix}{name}")))
+    Legaliser::default().legalise(&format!("{prefix}{name}"))
 }

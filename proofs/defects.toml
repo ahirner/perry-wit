@@ -1,0 +1,99 @@
+["a function in a block replaces a parameter of its name"]
+file = "crates/perry-frontend/src/source/scopes.rs"
+correct = 'Declarer::Parameter => replaced.is_none(),'
+defective = 'Declarer::Parameter => true,'
+
+["a callee's delayed write counts as immediate (b9d4779f7)"]
+file = "crates/perry-frontend/src/engine/solve/effects.rs"
+correct = 'When::InLaterJob => When::InLaterJob,'
+defective = 'When::InLaterJob => effect.1,'
+
+["callers miss a grown callee (0a3e496c5)"]
+file = "crates/perry-frontend/src/engine/solve/effects.rs"
+correct = 'added.kept.push((function, effect));'
+defective = ''
+
+["unknown code writes to fresh objects only"]
+file = "crates/perry-frontend/src/engine/solve/effects.rs"
+correct = 'place: Place::Dynamic,'
+defective = 'place: Place::Fresh,'
+
+["a new edit wakes no reader of its key"]
+file = "crates/perry-frontend/src/engine/solve/property.rs"
+correct = 'subs.announce(jobs, target);'
+defective = ''
+
+["an undeclared member answers no read (e9d5bf862)"]
+file = "crates/perry-frontend/src/engine/solve/property.rs"
+correct = '| (Self::Member(_), Change::Undeclared) => true,'
+defective = '=> true,'
+
+["an announcement unsubscribes the reader in evaluation"]
+file = "crates/perry-frontend/src/engine/solve/subscriptions.rs"
+correct = 'row.readers.push(reader);'
+defective = ''
+
+["a slot of objects takes a dynamic value unboxed"]
+file = "crates/perry-frontend/src/engine/types/slots.rs"
+correct = ' && !types.may_reference(slot);'
+defective = ';'
+
+["a truncated literal keeps only its register's range (2eefbaaeb)"]
+file = "crates/perry-mir/src/facts/carriers.rs"
+correct = 'range.or_truncated(register))'
+defective = 'Range::of(Some(register)))'
+
+["two integers share a register that misses their range (21d689cca)"]
+file = "crates/perry-mir/src/facts/carriers.rs"
+correct = 'Some(common) if held.fits(common) =>'
+defective = 'Some(common) =>'
+
+["a product beyond 2^53 wraps (90cf1c868)"]
+file = "runtime/abi/src/layout/range.rs"
+correct = '!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)'
+defective = 'false'
+
+["the longest dense length counts as an index"]
+file = "runtime/abi/src/layout/native.rs"
+correct = 'dense_lengths().upper - 1'
+defective = 'dense_lengths().upper'
+
+["a rounded result keeps exact bounds (c748ed436)"]
+file = "runtime/abi/src/layout/range.rs"
+correct = 'exact.rounded_to_double()'
+defective = 'exact'
+
+["a cast trusts a range that says nothing about NaN"]
+file = "crates/perry-mir/src/facts/carriers.rs"
+correct = 'Self::Original => Range::Bounds(domain.limits()),'
+defective = ''
+
+["a comparison is decided by one end of the ranges"]
+file = "runtime/abi/src/layout/numeric.rs"
+correct = 'first == equal && equal == last'
+defective = 'first == equal || equal == last'
+
+["a mask that fits the register loses it"]
+file = "runtime/abi/src/layout/range.rs"
+correct = '(Self::And, false, true) => Interval::up_to(a.upper),'
+defective = ''
+
+["a yield leaves all iterations of a loop one location"]
+file = "crates/perry-frontend/src/hir_compat/iterations.rs"
+correct = '&[Copy, Update, Test, Body, Keep]'
+defective = '&[Update, Test, Body]'
+
+["a function lacks the variables of the functions around it"]
+file = "crates/perry-frontend/src/engine/solve/variables.rs"
+correct = 'instances[id].capture_owner.home(owner, instances)'
+defective = 'Self::None'
+
+["a read before the first write finds the declared type only"]
+file = "crates/perry-frontend/src/engine/types/fields.rs"
+correct = 'with_absences(self, held, Some(Absence::Undefined))'
+defective = 'held'
+
+["an object as an operand never becomes a bigint"]
+file = "crates/perry-frontend/src/engine/types/algebra.rs"
+correct = '_ if self.refers() => true,'
+defective = ''

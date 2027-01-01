@@ -163,6 +163,29 @@ export {};
 }
 
 {
+  function* steps(): Generator<() => string> {
+    const label = (n: number) => `n${n}`;
+    outer: for (let i = 0, first = () => i; i < 5; i++) {
+      for (const skipped of [1, 3]) if (i === skipped) continue outer;
+      yield () => `${label(i)}:${first()}`;
+      if (i === 2) i++;
+    }
+    yield () => label(9);
+  }
+  console.log("loop-suspended", [...steps()].map((read) => read()).join());
+}
+
+{
+  let late: (n: number) => number;
+  let count: number;
+  const read = () => [typeof late, late?.(1), count === undefined, typeof count].join();
+  const before = read();
+  late = (n) => n + 1;
+  count = 2;
+  console.log("unwritten", before, read());
+}
+
+{
   const reads: (() => unknown)[] = [];
   for (let turn = 0; turn < 2; turn++) {
     try {

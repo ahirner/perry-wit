@@ -1,5 +1,8 @@
 //! Compiles cases and executes components under Wasmtime.
-use super::{FactLimits, Fault, Limits, Observation, Outcome, async_wit, command, number};
+use super::{
+    FactLimits, Fault, Limits, Observation, Outcome, Shared, async_wit, command, locked, number,
+    shared,
+};
 use crate::{
     fetch::FetchCase,
     handler::HandlerCase,
@@ -11,12 +14,13 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use http_body_util::{BodyExt, Full};
 use perry_wit::{CompileOptions, compile_typescript};
 use std::{
+    cell::Cell,
     collections::HashMap,
     env, fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     process::Command,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 use wasmtime::component::{Component, Instance, Linker, ResourceTable, StreamReader, Val};
@@ -106,7 +110,7 @@ fn execute_inner(
                 }
                 None => source,
             };
-            execute_function(effective_source, directory, path, case, limits, fault)
+            execute_function(effective_source, path, case, limits, fault)
         }
     }
 }
@@ -114,9 +118,9 @@ fn execute_inner(
 type CommandCacheResult = std::result::Result<Arc<Vec<u8>>, String>;
 
 fn compile_command_cached(source: &str, path: &str) -> CommandCacheResult {
-    static CACHE: OnceLock<Mutex<HashMap<String, CommandCacheResult>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(cached) = cache.lock().expect("command cache lock").get(source) {
+    static CACHE: LazyLock<Mutex<HashMap<String, CommandCacheResult>>> =
+        LazyLock::new(Mutex::default);
+    if let Some(cached) = locked(&CACHE).get(source) {
         return cached.clone();
     }
     let result = compile_typescript(
@@ -134,32 +138,24 @@ fn compile_command_cached(source: &str, path: &str) -> CommandCacheResult {
         ))
     })
     .map_err(|error| format!("{error:#}"));
-    cache
-        .lock()
-        .expect("command cache lock")
-        .insert(source.to_owned(), result.clone());
+    locked(&CACHE).insert(source.to_owned(), result.clone());
     result
 }
 
 const EPOCH_TICK_MS: u64 = 100;
 
 fn shared_engine() -> Result<&'static Engine> {
-    static ENGINE: OnceLock<Engine> = OnceLock::new();
-    if let Some(engine) = ENGINE.get() {
-        return Ok(engine);
-    }
-    let mut config = Config::new();
-    config
-        .consume_fuel(true)
-        .epoch_interruption(true)
-        .wasm_component_model_async(true)
-        .wasm_component_model_async_stackful(false)
-        .wasm_component_model_more_async_builtins(false)
-        .wasm_component_model_threading(false);
-    let engine = Engine::new(&config)?;
-    if ENGINE.set(engine).is_ok()
-        && let Some(engine) = ENGINE.get()
-    {
+    static ENGINE: Shared<Engine> = Shared::new();
+    shared(&ENGINE, || {
+        let mut config = Config::new();
+        config
+            .consume_fuel(true)
+            .epoch_interruption(true)
+            .wasm_component_model_async(true)
+            .wasm_component_model_async_stackful(false)
+            .wasm_component_model_more_async_builtins(false)
+            .wasm_component_model_threading(false);
+        let engine = Engine::new(&config)?;
         let ticker = engine.weak();
         std::thread::spawn(move || {
             while let Some(engine) = ticker.upgrade() {
@@ -167,37 +163,29 @@ fn shared_engine() -> Result<&'static Engine> {
                 engine.increment_epoch();
             }
         });
-    }
-    Ok(ENGINE.get().expect("engine initialized"))
+        Ok(engine)
+    })
 }
 
-fn wasi_wit_dependencies() -> Result<&'static [wit_parser::UnresolvedPackageGroup]> {
-    static DEPS: OnceLock<std::result::Result<Vec<wit_parser::UnresolvedPackageGroup>, String>> =
-        OnceLock::new();
-    let cached = DEPS.get_or_init(|| {
-        (|| -> Result<Vec<wit_parser::UnresolvedPackageGroup>> {
-            let mut paths = fs::read_dir(env::var("WASI_WIT_PATH")?)?
-                .map(|entry| Ok(entry?.path()))
-                .collect::<Result<Vec<_>>>()?;
-            paths.sort();
-            paths
-                .into_iter()
-                .map(wit_parser::UnresolvedPackageGroup::parse_dir)
-                .collect::<Result<Vec<_>>>()
-        })()
-        .map_err(|error| format!("{error:#}"))
-    });
-    match cached {
-        Ok(deps) => Ok(deps.as_slice()),
-        Err(message) => bail!("{message}"),
-    }
+fn wasi_wit_dependencies() -> Result<&'static Vec<wit_parser::UnresolvedPackageGroup>> {
+    static DEPS: Shared<Vec<wit_parser::UnresolvedPackageGroup>> = Shared::new();
+    shared(&DEPS, || {
+        let mut paths = fs::read_dir(env::var("WASI_WIT_PATH")?)?
+            .map(|entry| Ok(entry?.path()))
+            .collect::<Result<Vec<_>>>()?;
+        paths.sort();
+        paths
+            .into_iter()
+            .map(wit_parser::UnresolvedPackageGroup::parse_dir)
+            .collect()
+    })
 }
 
 fn resolve_world_cached(asynchronous: bool, wit: &str) -> Result<ResolvedWorld> {
-    static WORLDS: OnceLock<Mutex<HashMap<(bool, String), ResolvedWorld>>> = OnceLock::new();
-    let cache = WORLDS.get_or_init(|| Mutex::new(HashMap::new()));
+    static WORLDS: LazyLock<Mutex<HashMap<(bool, String), ResolvedWorld>>> =
+        LazyLock::new(Mutex::default);
     let key = (asynchronous, wit.to_owned());
-    if let Some(resolved) = cache.lock().expect("world cache lock").get(&key) {
+    if let Some(resolved) = locked(&WORLDS).get(&key) {
         return Ok(resolved.clone());
     }
     let mut resolve = wit_parser::Resolve::default();
@@ -211,31 +199,19 @@ fn resolve_world_cached(asynchronous: bool, wit: &str) -> Result<ResolvedWorld> 
     };
     let world = resolve.select_world(&[package], Some("generated"))?;
     let resolved = Arc::new((resolve, world));
-    cache
-        .lock()
-        .expect("world cache lock")
-        .insert(key, resolved.clone());
+    locked(&WORLDS).insert(key, resolved.clone());
     Ok(resolved)
 }
 
 fn resolve_handler_world() -> Result<&'static (wit_parser::Resolve, wit_parser::WorldId)> {
-    static HANDLER: OnceLock<
-        std::result::Result<(wit_parser::Resolve, wit_parser::WorldId), String>,
-    > = OnceLock::new();
-    let cached = HANDLER.get_or_init(|| {
-        (|| -> Result<_> {
-            let (resolve, package) = perry_wit::component::wit::resolve_wit(
-                &Path::new(env!("CARGO_MANIFEST_DIR")).join("wit/handler"),
-            )?;
-            let world = resolve.select_world(&[package], Some("handler"))?;
-            Ok((resolve, world))
-        })()
-        .map_err(|error| format!("{error:#}"))
-    });
-    match cached {
-        Ok(resolved) => Ok(resolved),
-        Err(message) => bail!("{message}"),
-    }
+    static HANDLER: Shared<(wit_parser::Resolve, wit_parser::WorldId)> = Shared::new();
+    shared(&HANDLER, || {
+        let (resolve, package) = perry_wit::component::wit::resolve_wit(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("wit/handler"),
+        )?;
+        let world = resolve.select_world(&[package], Some("handler"))?;
+        Ok((resolve, world))
+    })
 }
 
 fn compile_component_cached(
@@ -244,8 +220,8 @@ fn compile_component_cached(
     case: &Case,
     engine: &Engine,
 ) -> ComponentCacheValue {
-    static CACHE: OnceLock<Mutex<HashMap<ComponentCacheKey, ComponentCacheValue>>> =
-        OnceLock::new();
+    static CACHE: LazyLock<Mutex<HashMap<ComponentCacheKey, ComponentCacheValue>>> =
+        LazyLock::new(Mutex::default);
     let fact_limits = match case {
         Case::Aggregate(agg) => agg.fact_limits,
         Case::Collection(coll) => coll.fact_limits,
@@ -268,8 +244,7 @@ fn compile_component_cached(
         _ => WIT.to_owned(),
     };
     let key = (wit_source.clone(), fact_limits, source.to_owned());
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(cached) = cache.lock().expect("component cache lock").get(&key) {
+    if let Some(cached) = locked(&CACHE).get(&key) {
         return cached.clone();
     }
     let built = (|| -> ComponentCacheValue {
@@ -289,7 +264,6 @@ fn compile_component_cached(
             &path.to_string_lossy(),
             resolve,
             *world,
-            true,
             fact_limits.into(),
         )
         .map_err(|e| Outcome::Compile(format!("{e:#}")))?;
@@ -302,10 +276,7 @@ fn compile_component_cached(
             Component::new(engine, bytes).map_err(|e| Outcome::Validate(format!("{e:#}")))?;
         Ok((component, component_bytes))
     })();
-    cache
-        .lock()
-        .expect("component cache lock")
-        .insert(key, built.clone());
+    locked(&CACHE).insert(key, built.clone());
     built
 }
 
@@ -313,7 +284,6 @@ fn compile_component_cached(
 /// host setup failures as errors.
 fn execute_function(
     source: &str,
-    directory: &Path,
     path: &Path,
     case: &Case,
     limits: &Limits,
@@ -324,14 +294,16 @@ fn execute_function(
         Ok(pair) => pair,
         Err(outcome) => return Ok(outcome),
     };
+    let preopened = tempfile::tempdir()?;
+    fs::write(preopened.path().join("fixture.txt"), FIXTURE)?;
     let timeout = Duration::from_secs(limits.timeout_seconds);
     let run = match block_on_local(
         timeout,
-        observations(engine, &component, directory, limits, fault, case),
+        observations(engine, &component, preopened.path(), limits, fault, case),
     )? {
-        Err(_elapsed) => return Ok(Outcome::Timeout),
-        Ok(Ok(run)) => run,
-        Ok(Err(error)) => match error.downcast_ref::<wasmtime::Trap>() {
+        None => return Ok(Outcome::Timeout),
+        Some(Ok(run)) => run,
+        Some(Err(error)) => match error.downcast_ref::<wasmtime::Trap>() {
             Some(&wasmtime::Trap::OutOfFuel) => return Ok(Outcome::Fuel(format!("{error:#}"))),
             Some(&wasmtime::Trap::Interrupt) => return Ok(Outcome::Timeout),
             _ => return Ok(Outcome::Execute(format!("{error:#}"))),
@@ -353,31 +325,29 @@ fn execute_function(
     })
 }
 
+/// The output of `future`, or `None` once `timeout` has passed.
 fn block_on_local<F: std::future::Future>(
     timeout: Duration,
     future: F,
-) -> Result<std::result::Result<F::Output, tokio::time::error::Elapsed>> {
+) -> Result<Option<F::Output>> {
     std::thread_local! {
-        static RUNTIME: std::cell::RefCell<Option<tokio::runtime::Runtime>> = const { std::cell::RefCell::new(None) };
+        static RUNTIME: Cell<Option<tokio::runtime::Runtime>> = const { Cell::new(None) };
     }
-    RUNTIME.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let runtime = match &mut *borrow {
-            Some(rt) => rt,
-            None => borrow.insert(
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?,
-            ),
-        };
-        let result = runtime.block_on(async move { tokio::time::timeout(timeout, future).await });
-        if result.is_err()
-            && let Some(rt) = borrow.take()
-        {
-            rt.shutdown_background();
-        }
-        Ok(result)
-    })
+    let runtime = match RUNTIME.take() {
+        Some(runtime) => runtime,
+        None => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?,
+    };
+    let output = runtime
+        .block_on(async move { tokio::time::timeout(timeout, future).await })
+        .ok();
+    if output.is_some() {
+        RUNTIME.set(Some(runtime));
+    } else {
+        runtime.shutdown_background();
+    }
+    Ok(output)
 }
 
 #[derive(wasmtime::component::ComponentType, wasmtime::component::Lift)]
@@ -435,20 +405,18 @@ type Calls = (Vec<Observation>, Vec<u64>);
 async fn observations(
     engine: &Engine,
     component: &Component,
-    artifacts: &Path,
+    preopened: &Path,
     limits: &Limits,
     fault: Option<Fault>,
     case: &Case,
 ) -> Result<Run> {
     let fuel = limits.fuel;
-    let directory = tempfile::tempdir()?;
-    fs::write(directory.path().join("fixture.txt"), FIXTURE)?;
     let stdout = output_capture::MemoryOutput::new(OUTPUT_LIMIT);
     let stderr = output_capture::MemoryOutput::new(OUTPUT_LIMIT);
     let context = WasiCtxBuilder::new()
         .stdout(stdout.clone())
         .stderr(stderr.clone())
-        .preopened_dir(directory.path(), "/", FsPerms::ReadWrite)?
+        .preopened_dir(preopened, "/", FsPerms::ReadWrite)?
         .build();
     let mut store = Store::new(
         engine,
@@ -505,7 +473,7 @@ async fn observations(
         match case {
             Case::Stream(case) => stream_calls(&mut store, &instance, case, fuel).await?,
             Case::Fetch(case) => fetch_calls(&mut store, &instance, case, fuel).await?,
-            _ => number_calls(&mut store, &instance, artifacts, fault, case, fuel).await?,
+            _ => number_calls(&mut store, &instance, fault, case, fuel).await?,
         }
     };
     Ok(Run {
@@ -546,10 +514,7 @@ async fn handler_calls(
         );
         let observation = store
             .run_concurrent(async |accessor| -> Result<Observation> {
-                let response = service
-                    .handle(accessor, request)
-                    .await?
-                    .map_err(|error| anyhow!("{error:?}"))?;
+                let response = service.handle(accessor, request).await??;
                 let response =
                     accessor.with(|mut store| response.into_http(&mut store, async { Ok(()) }))?;
                 ensure!(
@@ -617,13 +582,12 @@ async fn fetch_calls(
     fuel: u64,
 ) -> Result<Calls> {
     let reply = case.clone();
-    let server = http_fixture::HttpFixture::new(move |_| {
-        if reply.truncated {
-            http_fixture::Reply::TruncatedBody(reply.bytes.clone(), reply.bytes.len() + 1)
-        } else {
-            http_fixture::Reply::Bytes(reply.status, reply.bytes.clone())
-        }
-    });
+    let server = http_fixture::HttpFixture::new(move |_| http_fixture::Reply {
+        status: reply.status,
+        body: reply.bytes.clone(),
+        undelivered: usize::from(reply.truncated),
+        ..Default::default()
+    })?;
     let url = format!("http://{}/contract", server.address);
     let run =
         instance.get_typed_func::<(&str,), (Result<GuestObservation, ()>,)>(&mut *store, "run")?;
@@ -638,10 +602,7 @@ async fn fetch_calls(
                 .into(),
         );
     }
-    let requests = server
-        .requests
-        .lock()
-        .map_err(|_| anyhow!("Fetch fixture request log poisoned"))?;
+    let requests = server.requests();
     ensure!(
         requests.len() == 3
             && requests.iter().all(|r| r.method == "GET"
@@ -659,7 +620,6 @@ async fn fetch_calls(
 async fn number_calls(
     store: &mut Store<Host>,
     instance: &Instance,
-    artifacts: &Path,
     fault: Option<Fault>,
     case: &Case,
     fuel: u64,
@@ -667,14 +627,8 @@ async fn number_calls(
     let run = instance
         .get_func(&mut *store, "run")
         .context("component does not export run")?;
-    let inputs_path = artifacts.join("inputs.json");
-    let custom_inputs: Option<Vec<String>> = if inputs_path.exists() {
-        Some(serde_json::from_slice(&fs::read(inputs_path)?)?)
-    } else {
-        None
-    };
     let mut calls = Calls::default();
-    let run_one = async |input: f64, store: &mut Store<Host>, calls: &mut Calls| -> Result<()> {
+    for input in case.inputs() {
         store.set_fuel(fuel)?;
         let mut result = [Val::Bool(false)];
         run.call_async(&mut *store, &[Val::Float64(input)], &mut result)
@@ -687,16 +641,6 @@ async fn number_calls(
         calls.1.push(settle(store, fuel, "run")?);
         let [result] = result;
         calls.0.push(lifted_observation(result)?);
-        Ok(())
-    };
-    if let Some(encoded_inputs) = custom_inputs {
-        for encoded in encoded_inputs {
-            run_one(decode_input(&encoded)?, store, &mut calls).await?;
-        }
-    } else {
-        for &input in case.inputs() {
-            run_one(input, store, &mut calls).await?;
-        }
     }
     Ok(calls)
 }
@@ -742,14 +686,6 @@ fn float(value: Val) -> Result<f64> {
     match value {
         Val::Float64(value) => Ok(value),
         other => bail!("expected an f64 observation, got {other:?}"),
-    }
-}
-
-fn decode_input(encoded: &str) -> Result<f64> {
-    if encoded == "NaN" {
-        Ok(f64::NAN)
-    } else {
-        Ok(f64::from_bits(u64::from_str_radix(encoded, 16)?))
     }
 }
 

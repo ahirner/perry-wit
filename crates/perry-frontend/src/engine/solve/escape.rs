@@ -82,8 +82,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn escape_thrown(&mut self, thrown: Ty) {
-        for i in 0..self.types.alternatives(thrown).len() {
-            let alternative = self.types.alternatives(thrown)[i];
+        for alternative in self.types.alternatives(thrown).to_vec() {
             self.facts.flags.throws_symbol |= matches!(
                 self.types.kind(alternative),
                 TyKind::Symbol | TyKind::Dynamic | TyKind::Open
@@ -91,13 +90,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.native_error(alternative) {
                 self.make_dynamic(alternative);
             }
-        }
-    }
-
-    /// Give each evaluation of the closure `template` an environment that identifies it.
-    pub(super) fn identify(&mut self, template: TemplateId) {
-        if self.facts.identified.insert(template.index()) {
-            self.facts.mark(Fact::Flag(Flag::Identity(template)));
         }
     }
 
@@ -320,7 +312,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(parent) = parent {
                             pending.push(self.class_insts[parent].ty);
                         }
-                        if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
+                        if self.facts.flags.reads_constructor && self.facts.flags.mutates_dynamic {
                             self.facts.escape_constructor(self.index, class);
                         }
                         self.index.class(class).identity_template()
@@ -462,7 +454,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn clear_site(&mut self, inst: InstanceId, expr: &Expr) {
         if let Some(site) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst].get_mut(site)
+            && let Some(entry) = self.inst_sites[inst].get_mut(&site)
         {
             entry.resolution = None;
         }
@@ -581,17 +573,5 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types.keep_records(ty);
             self.make_dynamic(ty);
         }
-    }
-}
-
-impl Facts {
-    fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
-        let template = identity.template;
-        if identity.zero_sized(&index.capture_free_templates)
-            || !self.escaping.insert(template.index())
-        {
-            return;
-        }
-        self.mark(Fact::Flag(Flag::Escape(template)));
     }
 }

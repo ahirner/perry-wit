@@ -106,10 +106,10 @@ impl<'h> Solver<'h, '_> {
         let Some(site) = self.index.expressions.index(expr) else {
             return ty;
         };
-        let current = (self.inst_sites[inst].get(site)).and_then(|entry| entry.object);
+        let current = (self.inst_sites[inst].get(&site)).and_then(|entry| entry.object);
         let object = self.realize(current.unwrap_or(Ty::BOTTOM), ty);
         if object != ty {
-            self.inst_sites[inst].entry(site, SiteEntry::default).object = Some(object);
+            self.inst_sites[inst].entry(site).or_default().object = Some(object);
         }
         object
     }
@@ -118,7 +118,7 @@ impl<'h> Solver<'h, '_> {
         let Some(site) = self.index.expressions.index(expr) else {
             return;
         };
-        let entry = self.inst_sites[inst].entry(site, SiteEntry::default);
+        let entry = self.inst_sites[inst].entry(site).or_default();
         if let Some(previous) = entry.object.replace(object) {
             self.types.connect(previous, object);
         }
@@ -258,8 +258,8 @@ impl<'h> Solver<'h, '_> {
         let mut pending = Vec::new();
         for union in self.types.unions() {
             let arms = self.record_arms(union);
-            for pair in arms.windows(2) {
-                groups.union(pair[0], pair[1]);
+            for &[one, next] in arms.array_windows() {
+                groups.union(one, next);
             }
             pending.extend(arms);
         }
@@ -272,10 +272,9 @@ impl<'h> Solver<'h, '_> {
             let records: Vec<_> = (arms.iter())
                 .filter_map(|&arm| self.types.closed_record(arm))
                 .collect();
-            let mut slots = records[0];
-            for &record in &records[1..] {
-                slots = self.types.join_fields(slots, record);
-            }
+            let joined =
+                (records.into_iter()).reduce(|slots, record| self.types.join_fields(slots, record));
+            let Some(slots) = joined else { continue };
             let mut fields = self.types.object_slice(slots).to_vec();
             for field in &mut fields {
                 if arms.iter().any(|&arm| self.grows_field(arm, field.name)) {
@@ -341,11 +340,9 @@ impl<'h> Solver<'h, '_> {
         let annotation = self.types.annotation(object);
         let declared = match (self.types.layout(annotation), layout) {
             _ if annotation == Ty::OPEN => Ty::OPEN,
-            (Some(Layout::Collection { slots, .. }), Layout::Collection { .. }) => {
-                self.types.ty_slice(slots)[position]
-            }
-            (Some(Layout::Instance { fields, .. }), _) => {
-                self.types.object_slice(fields)[position].ty
+            (Some(declared @ Layout::Collection { .. }), Layout::Collection { .. })
+            | (Some(declared @ Layout::Instance { .. }), _) => {
+                self.types.children(declared).nth(position)?
             }
             _ => slot,
         };
@@ -544,7 +541,7 @@ impl<'h> Solver<'h, '_> {
         let written = self.types.object(&props, None);
         let placed = (self.index.expressions.index(expr))
             .filter(|_| props.is_empty())
-            .and_then(|site| self.inst_sites[reader].get(site)?.object);
+            .and_then(|site| self.inst_sites[reader].get(&site)?.object);
         let destination = (self.destination(expr, &props, expected))
             .or_else(|| placed.map(|object| (object, object)));
         let dictionary = destination.is_some_and(|(_, object)| {

@@ -1,11 +1,12 @@
+use super::effects::Call;
 use super::*;
 use crate::engine::types::ExprIdx;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct SiteWrites {
     own: Vec<Write>,
-    pub(super) calls: Vec<usize>,
+    pub(super) calls: Vec<Rc<Call>>,
 }
 
 pub(super) type At = (InstanceId, Option<ExprIdx>);
@@ -23,10 +24,9 @@ impl<'h> Solver<'h, '_> {
         {
             return;
         }
-        let mut added = effects::Added::default();
-        self.effects
-            .include(inst, (write, self.job_of(site)), &mut added);
-        self.publish_writes(added);
+        let effect = (inst, (write, self.job_of(site)));
+        let added = self.effects.include(vec![effect]);
+        self.publish_effects(added);
     }
 
     pub(super) fn job_of(&self, site: Option<ExprIdx>) -> When {
@@ -44,11 +44,12 @@ impl<'h> Solver<'h, '_> {
         let mut writes = Vec::new();
         for (_, row) in self.writes.range(sites) {
             writes.extend(row.own.iter().copied());
-            for &id in &row.calls {
-                let call = self.effects.call(id);
+            for call in &row.calls {
                 (self.facts.subscriptions).read(inst, Fact::Effects(call.callee));
-                let callee = self.effects.before_return(call.callee).iter();
-                writes.extend(callee.filter_map(|&write| call.import(write)));
+                let effects = self.effects.all(call.callee).iter();
+                let before_return = effects.filter(|(_, when)| *when == When::BeforeReturn);
+                let imported = before_return.filter_map(|&effect| call.import(effect));
+                writes.extend(imported.map(|(write, _)| write));
             }
         }
         writes.dedup();
@@ -143,7 +144,7 @@ impl<'h> Solver<'h, '_> {
                 .index
                 .locals
                 .row(*id)
-                .is_some_and(|info| info.infers_assignments())
+                .is_some_and(|info| info.starts_undefined())
             {
                 self.guards.mark_assigned(*id);
             }

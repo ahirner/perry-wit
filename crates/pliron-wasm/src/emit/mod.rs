@@ -13,19 +13,14 @@
 //! at each edge by pushing all incoming values before setting any parameter, supporting cyclic
 //! parallel moves (`^loop(b, a)`).
 //!
-//! Submodules: `function` holds the per-function analyses, `schedule` the tree folding,
-//! `locals` local allocation, `structure` the control-flow structuring, `values` instruction
-//! selection and `peephole` the final rewrites.
+//! `function` holds the per-function analyses. Its submodules are `schedule` for the tree
+//! folding, `locals` for local allocation, `structure` for the control-flow structuring,
+//! `values` for instruction selection and `peephole` for the final rewrites.
 mod function;
-mod locals;
-mod peephole;
-mod schedule;
-mod structure;
-mod values;
 
 use crate::{
     ops::{ImportFuncOp, export_names},
-    types::val_type,
+    types::{ValType, val_type},
 };
 use function::FunctionEmitter;
 use pliron::{
@@ -45,7 +40,7 @@ use std::collections::HashMap;
 use wasm_encoder::{
     CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection, FunctionSection,
     ImportSection, IndirectNameMap, MemorySection, MemoryType, Module, NameMap, NameSection,
-    TypeSection, ValType,
+    TypeSection,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -146,9 +141,10 @@ pub fn emit_module(ctx: &Context, module: &ModuleOp, options: &EmitOptions) -> E
             return index;
         }
         let index = type_index.len() as u32;
-        types
-            .ty()
-            .function(sig.0.iter().copied(), sig.1.iter().copied());
+        types.ty().function(
+            sig.0.iter().map(|&ty| ty.into()),
+            sig.1.iter().map(|&ty| ty.into()),
+        );
         type_index.insert(sig.clone(), index);
         index
     };
@@ -204,7 +200,7 @@ pub fn emit_module(ctx: &Context, module: &ModuleOp, options: &EmitOptions) -> E
     for (offset, (function, (params, results))) in functions.iter().zip(signatures).enumerate() {
         let index = (imports.len() + offset) as u32;
         for name in export_names(ctx, function) {
-            exports.export(&name, ExportKind::Func, index);
+            exports.export(name.as_ref(), ExportKind::Func, index);
         }
         let emitted =
             FunctionEmitter::new(ctx, function, &function_index, params, results)?.emit()?;

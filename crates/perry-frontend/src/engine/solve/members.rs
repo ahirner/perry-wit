@@ -79,7 +79,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn calls_accessor(&self, inst: InstanceId, access: &Expr) -> bool {
         let resolution = (self.index.expressions.index(access))
-            .and_then(|site| self.inst_sites[inst].get(site)?.resolution);
+            .and_then(|site| self.inst_sites[inst].get(&site)?.resolution);
         matches!(resolution, Some(SiteResolution::Accessor(_)))
             || hir_compat::Reference::of(access)
                 .is_some_and(|reference| self.calls_accessor(inst, reference.object))
@@ -139,17 +139,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.declared_local(s.inst, lidx));
         };
         if local.starts_undefined() && !self.guards.was_assigned(id) {
-            if ty == Ty::BOTTOM {
-                return Ok(Ty::VOID);
-            }
-            let declared = self.declared_local(s.inst, lidx);
-            if local.infers_assignments()
-                || local.declared_dynamic()
-                || self.types.declares_undefined(declared)
-            {
+            if ty != Ty::BOTTOM {
                 self.write_local_value(s, lidx, Ty::VOID)?;
-                ty = self.types.with_absences(ty, Absence::Undefined);
             }
+            ty = self.types.unwritten(ty);
         }
         if !self.guards.is_empty() {
             let stored = ty;
@@ -224,9 +217,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         };
         let declared = declared.unwrap_or_else(|| {
-            let slots = [Ty::DYNAMIC; 2];
-            self.types
-                .collection(class, &slots[..if kind == Map { 2 } else { 1 }])
+            let slots: &[Ty] = match kind {
+                Map => &[Ty::DYNAMIC; 2],
+                Set => &[Ty::DYNAMIC],
+            };
+            self.types.collection(class, slots)
         });
         let ty = if weak {
             self.created(s.inst, expr, declared)
@@ -547,7 +542,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = match key {
             Named(name, offset) => self.read_property(s, site, object, receiver, name, offset)?,
             Computed(index, offset) => {
-                let element = if key.iterated() {
+                let element = if hir_compat::is_iterated(key) {
                     let resolved = self.settled(receiver);
                     self.iteration_of(s.inst, resolved, object)?.element()
                 } else {
@@ -760,7 +755,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut added = false;
         for arm in self.types.alternatives(record).to_vec() {
             let probe = match self.types.read_field(arm, name, false) {
-                Read::Field(ty) if self.types.may_be_undefined(ty) => Probe::Prototype,
+                Read::Field(ty) if self.types.may_be_absent(ty, Absence::Undefined) => {
+                    Probe::Prototype
+                }
                 Read::Absent => Probe::Member(Property::Field(name)),
                 Read::Field(_) => continue,
                 read => return read,
@@ -1092,7 +1089,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_coercion(s.inst, val_ty, Ty::DYNAMIC);
                 self.share_slot(val_ty);
                 let norm = self.types.normalize_for_storage(val_ty);
-                let field = self.types.property(key, norm, false);
+                let field = self.types.property(key, norm);
                 if let Some(ex) = props.iter_mut().find(|p| p.name == field.name) {
                     ex.ty = norm;
                 } else {

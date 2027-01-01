@@ -1,5 +1,5 @@
 //! Stack scheduling: single-use values evaluated in place at their user (tree folding).
-use super::function::FunctionEmitter;
+use super::FunctionEmitter;
 use crate::{
     attrs::Effect,
     control::{BrOp, CondBrOp},

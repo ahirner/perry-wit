@@ -1,7 +1,6 @@
 //! Canonical ABI lifting and lowering for WASI P3 `future<T>` handles (`Promise<T>`).
 use super::*;
 use perry_abi::layout::{future_read, future_write, promise as promises};
-use pliron::{ident, identifier::Identifier};
 
 const BLOCKED: i32 = -1;
 const COPY_COMPLETED: i32 = 0;
@@ -78,12 +77,6 @@ impl<S: PartialEq> FutureSpec<S> {
         id
     }
 }
-
-pub(crate) const READ_EVENT: Identifier = ident!("perry_future_read_event");
-pub(crate) const READ_CLOSE: Identifier = ident!("perry_future_read_close");
-pub(crate) const WRITE_EVENT: Identifier = ident!("perry_future_write_event");
-pub(crate) const WRITE_CLOSE: Identifier = ident!("perry_future_write_close");
-pub(crate) const WRITE_ROLLBACK: Identifier = ident!("perry_future_write_rollback");
 
 fn lift_name(id: usize) -> Identifier {
     identifier(&format!("perry_future_lift_{id}"))
@@ -403,13 +396,13 @@ fn emit_write_done(
     let status = b.num(ctx, NumOpcode::I32And, vec![code, mask]);
     if let Some(abi) = &spec.payload
         && spec.source != FutureSource::Canonical
-        && abi.needs_discard(false)
+        && abi.needs_discard(Buffers::Keep)
     {
         let completed = b.i32_const(ctx, COPY_COMPLETED);
         let not_completed = b.num(ctx, NumOpcode::I32Ne, vec![status, completed]);
         let after = b.enter_if(ctx, not_completed);
         // Guest-region buffers remain rooted in this frame until release.
-        b.discard_canonical(ctx, abi, Canonical::Memory(area, 0), false)?;
+        b.discard_canonical(ctx, abi, Canonical::Memory(area, 0), Buffers::Keep)?;
         b.br(ctx, after, vec![]);
         b.block = after;
     }
@@ -470,7 +463,6 @@ fn emit_write_start(
             .map(AbiType::lowering_effects)
             .unwrap_or_default();
         b.begin_boundary(ctx, effects.tracked, Some(mark))?;
-        b.canonical_borrows = true;
         let area = if let Some(abi) = &spec.payload {
             let value = if let Some(promise) = promise {
                 b.load_promise_value(ctx, promise, mir_payload)?
@@ -504,7 +496,6 @@ fn emit_write_start(
         b.store(ctx, MemKind::I32, frame, future_write::OWNERS, owners);
         b.commit_resources(ctx);
         b.finish_resources(ctx);
-        b.canonical_borrows = false;
         (area, Some(mark))
     } else {
         (entry.deref(ctx).get_argument(1), None)
@@ -543,7 +534,7 @@ fn emit_lower(
     let ty = FunctionType::get(ctx, params, vec![i32]);
     let function = FuncOp::new(ctx, lower_name(id), ty);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let args = b.parameters(ctx);
+    let input = b.entry.deref(ctx).get_argument(0);
     let new = ValueHost::Foreign(spec.anchor.future(FutureBuiltin::New), WasmType::I64);
     let ends = b.preserving_task(ctx, |b, ctx| b.host(ctx, new, vec![]));
     let readable = b.num(ctx, NumOpcode::I32WrapI64, vec![ends]);
@@ -552,8 +543,8 @@ fn emit_lower(
     let writable = b.num(ctx, NumOpcode::I32WrapI64, vec![high]);
     let writer_id = b.i32_const(ctx, id as i32);
     let owner = match spec.source {
-        FutureSource::Promise(_) => args[0],
-        FutureSource::Fulfilled(mir) if is_traced(ctx, mir)? => b.traced_reference(ctx, args[0]),
+        FutureSource::Promise(_) => input,
+        FutureSource::Fulfilled(mir) if is_traced(ctx, mir)? => b.traced_reference(ctx, input),
         _ => b.i32_const(ctx, 0),
     };
     let frame = b.runtime(
@@ -571,7 +562,7 @@ fn emit_lower(
     }
     let mut start = vec![frame];
     if !spec.source.observes_promise() {
-        start.extend(args);
+        start.push(input);
     }
     b.call_void(ctx, write_start_name(id), start);
     b.finish(ctx, vec![readable]);

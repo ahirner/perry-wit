@@ -50,9 +50,9 @@ impl Objects {
         }
     }
 
-    pub(super) fn change(&self, ty: Ty) {
-        self.epoch.set(self.epoch.get() + 1);
-        self.accesses.borrow_mut().push(Access::Changed(ty));
+    pub(super) fn change(&mut self, ty: Ty) {
+        *self.epoch.get_mut() += 1;
+        self.accesses.get_mut().push(Access::Changed(ty));
     }
 }
 
@@ -94,7 +94,7 @@ impl TypeTable {
 
     pub(in crate::engine) fn instance(&mut self, class: ClassInstId, names: &[&str]) -> Ty {
         let fields: Vec<_> = (names.iter())
-            .map(|name| self.property(name, Ty::BOTTOM, false))
+            .map(|name| self.property(name, Ty::BOTTOM))
             .collect();
         let layout = self.instance_fields(class, &fields);
         let instance = self.allocate(layout, Ty::OPEN);
@@ -525,13 +525,13 @@ fn descriptions_of_one_object_stay_one_type() {
     let describe = |types: &mut TypeTable, list| {
         let rows = types.array(list);
         let choice = types.union(&[list, Ty::NULL]);
-        let field = types.property("choice", choice, false);
+        let field = types.property("choice", choice);
         (rows, types.object(&[field], None))
     };
     let (rows, record) = describe(&mut types, left);
     let (others, other) = describe(&mut types, right);
     let [first, second] = [Ty::BOOLEAN, Ty::NUMBER].map(|slot| {
-        let field = types.property("only", slot, false);
+        let field = types.property("only", slot);
         let layout = types.object(&[field], None);
         types.allocate(types.layout(layout), layout)
     });

@@ -1,6 +1,6 @@
 //! Optional values: the `undefined` and `null` sentinels of each representation, absence
 //! tests and the optional ops.
-use crate::{function::FunctionLowering, repr::repr};
+use crate::{FunctionLowering, repr::repr};
 use perry_abi::layout::descriptor::{Absent, Sentinel};
 use perry_mir::{
     Absence, AggregateViewOp, ErrorKind, IsAbsentOp, OptionalCastOp, ToNumberOp, ToStringOp,
@@ -110,19 +110,16 @@ impl FunctionLowering<'_, '_> {
         ty: TypeHandle,
         states: Absence,
     ) -> Result<Value> {
-        let Some(test) = absence(ctx, ty).and_then(|a| a.refine(states, true)) else {
-            return Ok(self.i32_const(ctx, 0));
-        };
-        let (&first, rest) = test
-            .sentinels()
-            .split_first()
-            .expect("nonempty absence states");
-        let mut matched = self.is_sentinel(ctx, value, ty, first)?;
-        for &marker in rest {
+        let tested = absence(ctx, ty).and_then(|a| a.refine(states, true));
+        let mut matched = None;
+        for &marker in tested.map_or(&[][..], Absence::sentinels) {
             let other = self.is_sentinel(ctx, value, ty, marker)?;
-            matched = self.num(ctx, NumOpcode::I32Or, vec![matched, other]);
+            matched = Some(match matched {
+                Some(matched) => self.num(ctx, NumOpcode::I32Or, vec![matched, other]),
+                None => other,
+            });
         }
-        Ok(matched)
+        Ok(matched.unwrap_or_else(|| self.i32_const(ctx, 0)))
     }
 
     /// Throw a `TypeError` when `value` holds an absence `source` admits but `target` does

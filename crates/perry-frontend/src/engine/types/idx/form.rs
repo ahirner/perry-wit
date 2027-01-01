@@ -2,7 +2,7 @@ use super::{
     CasesId, ClassInstId, Collection, FuncIdentity, ObjectId, PropertiesId, Ty, TypeListId,
 };
 use crate::{shapes::TypeName, source::ClassId};
-use perry_mir::{Absent, BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
+use perry_mir::{BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScalarEquality {
@@ -143,22 +143,22 @@ impl TyKind {
         )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.known_class()))]
     pub(crate) fn known_class(self) -> Option<ValueClass> {
-        use ValueKind as K;
         match self {
-            Self::Void => Some(Absent::Undefined.class()),
-            Self::Null => Some(Absent::Null.class()),
+            Self::Void => Some(ValueClass::Undefined),
+            Self::Null => Some(ValueClass::Null),
             Self::Symbol => Some(ValueClass::Symbol),
-            Self::Layout(Layout::Function(Callee::Constructor(_))) => K::Callable.class(),
-            Self::Layout(
-                Layout::Record(_)
-                | Layout::Dictionary(_)
-                | Layout::Tuple(_)
-                | Layout::Instance { .. },
-            ) => K::Record.class(),
-            Self::Regex(_) => K::Regex.class(),
-            form if form.is_array() => K::Array.class(),
-            _ => self.direct()?.class(),
+            Self::Layout(Layout::Function(_)) => Some(ValueClass::Function),
+            Self::Layout(Layout::Collection {
+                class: Collection::Iterable | Collection::Unknown(_),
+                ..
+            }) => None,
+            Self::Layout(_) | Self::Regex(_) => Some(ValueClass::Object),
+            _ => match self.direct() {
+                Some(kind) => kind.class(),
+                None => None,
+            },
         }
     }
 
@@ -175,7 +175,7 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.widened(ty)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self == kind_of(ty), ensures ty.le(out), !(kind_of(out) matches (Self::Literal(_) | Self::NumberLiteral(_) | Self::BooleanLiteral(_)))))]
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,

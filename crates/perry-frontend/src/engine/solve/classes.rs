@@ -192,18 +192,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn override_builtin(&mut self, class: ClassId) {
-        let classes: Vec<_> = std::iter::once(class)
-            .chain(self.index.ancestry(class))
-            .collect();
-        let root = self
-            .index
-            .class(*classes.last().expect("a class is its own"));
-        let Some(home) = (root.declaration.extends_name.as_deref()).and_then(Home::class) else {
+        let index = self.index;
+        let root = index.ancestry(class).last();
+        let base = root.and_then(|root| index.class(root).declaration.extends_name.as_deref());
+        let Some(home) = base.and_then(Home::class) else {
             return;
         };
         let object = self.types.native(home);
-        for class in classes {
-            let class = self.index.class(class);
+        for class in index.ancestry(class) {
+            let class = index.class(class);
             let mut edits = Vec::new();
             for field in &class.declaration.fields {
                 let key = match field.key_expr {
@@ -259,7 +256,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
         let args = match call {
-            Construction::Super(_, spread) => self.call_parameters(view, (args.to_vec(), spread)).0,
+            Construction::Super(_, spread) => {
+                parameters(self.types, args.to_vec(), spread, view.fixed_params())
+            }
             _ => args.to_vec(),
         };
         for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {

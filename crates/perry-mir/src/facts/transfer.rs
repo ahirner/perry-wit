@@ -1,11 +1,13 @@
 use super::{
-    Argument, ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, MirInteger,
+    Argument, ArgumentDomain, Constraint, ContextId, Demand, Fact, Integer, Interval, MirInteger,
     ObservedBits, Operand, Operator, Outcomes, Precision, Presence, Range, Representation, Solver,
     ValueFacts, Width, Work, arithmetic_range, comparison_domain, declared, integral, precision,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
     control::CondBrOp,
+    diagnostics::internal,
+    effects::Failure,
     intrinsics::{BuiltinContract, Intrinsic},
     join::Monotone,
     semantics::{OperationKind, Projection},
@@ -21,10 +23,10 @@ use pliron::{
 };
 
 impl Solver {
-    fn fail(&mut self, ctx: &Context, id: usize, op: Ptr<Operation>, escapes: bool) {
+    fn fail(&mut self, ctx: &Context, id: ContextId, op: Ptr<Operation>, thrown: Failure) {
         let current = self.analysis.states[id].summary.effects.failure;
         let body = self.analysis.body(id);
-        let failure = current.raised(ctx, &body.function, op, escapes);
+        let failure = current.raised(ctx, &body.function, op, thrown);
         if failure != current {
             self.analysis.states[id].summary.effects.failure = failure;
             self.notify_callers(id);
@@ -34,7 +36,7 @@ impl Solver {
     pub(super) fn argument(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         index: usize,
         position: usize,
     ) -> Result<()> {
@@ -44,7 +46,7 @@ impl Solver {
             target: Some(target),
             has_aggregate,
             has_promise_operand,
-        } = self.analysis.body(id).constraints[index]
+        } = self.analysis.body(id).constraint(index)
         else {
             return Ok(());
         };
@@ -68,11 +70,14 @@ impl Solver {
             generic
         };
         let body = self.analysis.body(child);
-        let parameter = body.parameters[position];
+        let domains = &self.analysis.keys[child].signature.args;
+        let parameter = body.parameters.get_index(position);
+        let Some((&parameter, &domain)) = parameter.zip(domains.get(position)) else {
+            return Err(internal("a call passes more arguments than its callee has"));
+        };
         let fixed = declared(body.declared_args(), position);
         let mut supplied = self.analysis.states[id].value(input);
-        if let ArgumentDomain::Integer(integer) = self.analysis.keys[child].signature.args[position]
-        {
+        if let ArgumentDomain::Integer(integer) = domain {
             supplied.range = supplied.domain.cast_range(supplied.range, integer);
         }
         self.update(child, parameter, supplied.parameter());
@@ -83,7 +88,7 @@ impl Solver {
                 input,
                 child,
                 parameter,
-                Work::Argument(id, index, position),
+                Work::Argument(id.0, index, position),
             )?;
         }
         if specialized {
@@ -96,7 +101,7 @@ impl Solver {
         Ok(())
     }
 
-    pub(super) fn update(&mut self, id: usize, value: Value, incoming: ValueFacts) {
+    pub(super) fn update(&mut self, id: ContextId, value: Value, incoming: ValueFacts) {
         let entry = self.analysis.states[id].values.entry(value).or_default();
         let before = *entry;
         let representation = if value.defining_op().is_some() {
@@ -115,13 +120,13 @@ impl Solver {
     fn call_results(
         &mut self,
         ctx: &Context,
-        id: usize,
-        child: usize,
+        id: ContextId,
+        child: ContextId,
         op: Ptr<Operation>,
         asynchronous: bool,
     ) {
         for (position, result) in op.deref(ctx).results().enumerate() {
-            let mut facts = self.analysis.states[child].results[position].facts;
+            let mut facts = self.analysis.states[child].result(position).facts;
             let outcome = if asynchronous {
                 if self.analysis.states[child]
                     .summary
@@ -141,13 +146,13 @@ impl Solver {
         }
     }
 
-    pub(super) fn require_result(&mut self, child: usize, position: usize, incoming: Demand) {
+    pub(super) fn require_result(&mut self, child: ContextId, position: usize, incoming: Demand) {
         let body = &self.analysis.bodies[self.analysis.keys[child].body];
         self.work.request(
-            child,
+            child.0,
             position,
             body.declared_results(),
-            &mut self.analysis.states[child].results[position].demand,
+            &mut self.analysis.states[child].result(position).demand,
             incoming,
         );
     }
@@ -157,7 +162,7 @@ impl Solver {
     fn arithmetic_result(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         kind: BinaryKind,
         inputs: &[Value],
         ranges: [Range; 2],
@@ -200,7 +205,7 @@ impl Solver {
     fn contract_result(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         op: Ptr<Operation>,
         contract: BuiltinContract,
     ) -> Option<(Fact, Range)> {
@@ -264,7 +269,13 @@ impl Solver {
         })
     }
 
-    fn require_bits(&mut self, id: usize, operator: Operator, inputs: [Value; 2], usage: Demand) {
+    fn require_bits(
+        &mut self,
+        id: ContextId,
+        operator: Operator,
+        inputs: [Value; 2],
+        usage: Demand,
+    ) {
         let observed = match usage {
             Demand::None => return,
             Demand::Truncated(_) => usage.register(),
@@ -297,7 +308,7 @@ impl Solver {
 
     fn word_result(
         &mut self,
-        id: usize,
+        id: ContextId,
         inputs: impl Iterator<Item = Value>,
         operator: Operator,
         word: Integer,
@@ -314,13 +325,13 @@ impl Solver {
         ValueFacts::numeric(Fact::Integer(word), lhs.combine_words(operator, rhs, word))
     }
 
-    fn flow(&mut self, id: usize, result: Value, input: Value) {
+    fn flow(&mut self, id: ContextId, result: Value, input: Value) {
         self.require(id, input, self.analysis.states[id].usage(result));
     }
 
-    pub(super) fn process(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
+    pub(super) fn process(&mut self, ctx: &Context, id: ContextId, index: usize) -> Result<()> {
         let body = self.analysis.body(id);
-        let (op, kind, target, has_aggregate, has_promise_operand) = match body.constraints[index] {
+        let (op, kind, target, has_aggregate, has_promise_operand) = match body.constraint(index) {
             Constraint::Edge {
                 from,
                 to,
@@ -328,7 +339,7 @@ impl Solver {
                 aggregate,
             } => {
                 if aggregate {
-                    self.heap_alias(ctx, id, from, id, to, Work::Operation(id, index))?;
+                    self.heap_alias(ctx, id, from, id, to, Work::Operation(id.0, index))?;
                 }
                 // Promises cannot cast their payload. The target's demand flows back to each input.
                 if promise {
@@ -356,11 +367,9 @@ impl Solver {
         if let (OperationKind::Call { asynchronous }, Some(target)) = (kind, target) {
             let generic = self.analysis.generic[target];
             let first = self.analysis.states[generic].callers.insert((id, index));
-            if !asynchronous
-                && let crate::effects::Failure::Throws { escapes } =
-                    self.analysis.states[generic].summary.effects.failure
-            {
-                self.fail(ctx, id, op, escapes);
+            let failure = self.analysis.states[generic].summary.effects.failure;
+            if !asynchronous && matches!(failure, Failure::Throws { .. }) {
+                self.fail(ctx, id, op, failure);
             }
             let operation = op.deref(ctx);
             let mut revisit = first;
@@ -385,11 +394,11 @@ impl Solver {
             };
             if revisit {
                 for position in 0..operation.get_num_operands() {
-                    self.work.insert(Work::Argument(id, index, position));
+                    self.work.insert(Work::Argument(id.0, index, position));
                 }
             }
             if first && has_aggregate && next.is_none() {
-                self.work.wait(id, index);
+                self.work.wait(id.0, index);
             }
             if let Some(child) = next {
                 if has_aggregate {
@@ -405,7 +414,7 @@ impl Solver {
                 .outcome(operation.get_operand(0))
                 .may_reject()
         {
-            self.fail(ctx, id, op, true);
+            self.fail(ctx, id, op, Failure::Throws { escapes: true });
         }
         if has_promise_operand
             && !matches!(kind, OperationKind::Await | OperationKind::PromiseValue)
@@ -453,7 +462,9 @@ impl Solver {
                 let key = &self.analysis.keys[id];
                 let body = &self.analysis.bodies[key.body];
                 let declared = declared(body.declared_results(), position);
-                let required = key.signature.results[position];
+                let Some(required) = key.signature.results.get(position) else {
+                    return Err(internal("a function returns an undeclared result"));
+                };
                 let (incoming, demand) = required.return_value(
                     self.analysis.states[id].value(value),
                     declared,
@@ -461,7 +472,7 @@ impl Solver {
                     body.external,
                 );
                 self.require(id, value, demand);
-                let result = &mut self.analysis.states[id].results[position];
+                let result = self.analysis.states[id].result(position);
                 let (updated, widened) =
                     result
                         .facts
@@ -507,7 +518,7 @@ impl Solver {
             };
             facts.presence = match kind {
                 OperationKind::Absent(marker) => {
-                    Presence::test(crate::Absence::matching(marker, false), true)
+                    Presence::absent(crate::Absence::matching(marker, false))
                 }
                 OperationKind::Project(Projection::Wrap) => Presence::PRESENT,
                 OperationKind::Project(Projection::Cast) => input(0).presence.intersect(declared()),
@@ -524,7 +535,7 @@ impl Solver {
     fn result_facts(
         &mut self,
         ctx: &Context,
-        id: usize,
+        id: ContextId,
         op: Ptr<Operation>,
         result: Value,
         kind: OperationKind,
@@ -667,10 +678,10 @@ impl Solver {
 }
 
 impl Solver {
-    pub(super) fn deliver_demand(&mut self, id: usize, position: usize) {
+    pub(super) fn deliver_demand(&mut self, id: ContextId, position: usize) {
         let returns = self.analysis.body(id).returns.clone();
         if let Some(sites) = returns.get(position) {
-            let demand = self.analysis.states[id].results[position].demand;
+            let demand = self.analysis.states[id].result(position).demand;
             for &value in sites.iter() {
                 #[cfg(test)]
                 {
@@ -681,7 +692,7 @@ impl Solver {
         }
     }
 
-    fn require(&mut self, id: usize, value: Value, demand: Demand) {
+    fn require(&mut self, id: ContextId, value: Value, demand: Demand) {
         if demand == Demand::None {
             return;
         }
@@ -691,23 +702,5 @@ impl Solver {
             let after = *entry;
             self.changed(id, value, (before, after));
         }
-    }
-}
-
-impl OperationKind {
-    fn promise_input(self) -> Option<(usize, bool)> {
-        match self {
-            Self::Await | Self::PromiseValue => Some((0, true)),
-            other => Some((other.promise_payload()?, false)),
-        }
-    }
-
-    pub(super) fn reads_demand(self) -> bool {
-        use BuiltinContract::{Abs, IntegerIdentity, Max, Min};
-        self.promise_input().is_some()
-            || self.integer_arithmetic().is_some()
-            || matches!(self, Self::Call { .. })
-            || matches!(self, Self::Intrinsic(i)
-                if matches!(i.policy().numeric, Some(IntegerIdentity | Min | Max | Abs)))
     }
 }

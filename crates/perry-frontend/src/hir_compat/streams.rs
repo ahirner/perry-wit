@@ -339,7 +339,7 @@ pub(super) fn suspend(
     .into()
 }
 
-fn when(test: impl ExprFactory, body: impl Into<ast::Stmt>) -> ast::Stmt {
+pub(super) fn when(test: impl ExprFactory, body: impl Into<ast::Stmt>) -> ast::Stmt {
     ast::IfStmt {
         span: DUMMY_SP,
         test: test.into(),
@@ -349,7 +349,7 @@ fn when(test: impl ExprFactory, body: impl Into<ast::Stmt>) -> ast::Stmt {
     .into()
 }
 
-fn block(stmts: Vec<ast::Stmt>) -> ast::BlockStmt {
+pub(super) fn block(stmts: Vec<ast::Stmt>) -> ast::BlockStmt {
     ast::BlockStmt {
         stmts,
         ..Default::default()

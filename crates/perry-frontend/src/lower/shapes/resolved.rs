@@ -15,10 +15,13 @@ impl Shapes<'_, Preparing<'_>> {
         }
         let binding = self.project_type(ctx, ty, &mut Vec::new())?;
         let column = &mut self.types.resolved;
-        if column.len() <= ty.index() {
-            column.resize(ty.index() + 1, None);
+        if column.len() < ty.index() {
+            column.resize(ty.index(), None);
         }
-        column[ty.index()] = Some(binding);
+        match column.get_mut(ty.index()) {
+            Some(slot) => *slot = Some(binding),
+            None => column.push(Some(binding)),
+        }
         Ok(binding)
     }
 }

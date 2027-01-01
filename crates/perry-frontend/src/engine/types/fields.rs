@@ -28,7 +28,7 @@ pub(super) fn with_absences(t: &mut TypeTable, ty: Ty, states: Option<Absence>) 
 }
 
 impl Ty {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == match self.absence() { Some(s) if s.le(states) => Some(s), _ => None }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.absence() { Some(s) if s.le(states) => Some(s), _ => None }))]
     pub(super) fn absence_in(self, states: Absence) -> Option<Absence> {
         match self.absence() {
             Some(state) if state.is_subset_of(states) => Some(state),
@@ -38,17 +38,22 @@ impl Ty {
 }
 
 impl TypeTable {
+    /// What a read finds in a variable that no path has written before.
+    #[cfg_attr(verus_keep_ghost, verus_spec(found => ensures within(held, found), admits(found, Content::Undefined)))]
+    pub(in crate::engine) fn unwritten(&mut self, held: Ty) -> Ty {
+        if held == Ty::BOTTOM {
+            Ty::VOID
+        } else {
+            with_absences(self, held, Some(Absence::Undefined))
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures splits(seq![ty], Absence::Both, seq![out.0], out.1)))]
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> ty != Ty::BOTTOM && !admits(self.now(ty), Content::Undefined)))]
-    pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
-        self.may_be_absent(ty, Absence::Undefined)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> ty != Ty::BOTTOM && forall |v: Content| lacking(Some(states), v) ==> !#[trigger] admits(self.now(ty), v)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures !out ==> ty != Ty::BOTTOM && forall |v: Content| lacking(Some(states), v) ==> !#[trigger] admits(ty, v)))]
     pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
         #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && lacking(Some(states), v) ==> !#[trigger] fits(alternatives(self.now(ty))[i], v), it.index@ > 0 ==> ty != Ty::BOTTOM))]
         for &member in self.alternatives(ty) {

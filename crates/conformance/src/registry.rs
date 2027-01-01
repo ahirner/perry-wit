@@ -34,7 +34,7 @@ pub enum Case {
     Aggregate(crate::aggregates::AggregateCase),
     Collection(crate::collections::CollectionCase),
     #[serde(alias = "inferred_array")]
-    InferredAggregate(crate::inferred_aggregates::AggregateCase),
+    InferredAggregate(crate::aggregates::inferred::AggregateCase),
     Stream(crate::streams::StreamCase),
     Fetch(crate::fetch::FetchCase),
     Handler(crate::handler::HandlerCase),
@@ -153,18 +153,21 @@ impl Case {
     }
     /// Arbitrary function sources receive the full boundary corpus. Structured cases can
     /// prove the input irrelevant and use three calls to exercise instance reuse instead.
-    pub(crate) fn inputs(&self) -> &'static [f64] {
+    pub(crate) fn inputs(&self) -> Vec<f64> {
+        if let Self::Scaling { base, factor, .. } = self {
+            return crate::scaling::inputs(*base, *factor).to_vec();
+        }
         let uses_all = match self {
             Self::Lifecycle(_)
             | Self::Stream(_)
             | Self::Fetch(_)
             | Self::Handler(_)
-            | Self::Scaling { .. }
             | Self::InferredAggregate(_) => false,
             Self::Program(program) | Self::Fault { program, .. } => program.expression.uses_input(),
             _ => true,
         };
-        if uses_all { &INPUTS } else { &INPUTS[..3] }
+        let count = if uses_all { INPUTS.len() } else { 3 };
+        INPUTS.into_iter().take(count).collect()
     }
     pub fn source(&self) -> String {
         match self {

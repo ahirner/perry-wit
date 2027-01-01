@@ -59,7 +59,9 @@ impl<'s> Bindings<'s> {
     }
 
     pub(super) fn restore(&mut self, scope: Scope) {
-        for (local, previous) in self.saved.drain(scope.0..).rev() {
+        while self.saved.len() > scope.0
+            && let Some((local, previous)) = self.saved.pop()
+        {
             self.values[local] = previous;
         }
     }

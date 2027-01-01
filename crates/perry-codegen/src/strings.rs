@@ -1,5 +1,5 @@
 //! Inline string comparisons, character reads and owned single-byte appends.
-use crate::{function::FunctionLowering, repr::i32_type, runtime::Runtime};
+use crate::{FunctionLowering, repr::i32_type, runtime::Runtime};
 use perry_abi::layout::string::{BUFFER, CURSOR_BYTE, CURSOR_SCALAR, DATA, LEN, SCALARS, SIZE};
 use perry_mir::{CompareKind, StringConstOp};
 use pliron::{
@@ -88,90 +88,101 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        operands: &[Value],
+        [a, b]: [Value; 2],
         kind: CompareKind,
     ) -> Option<Value> {
-        for constant in [1, 0] {
+        for (constant, string) in [(1, a), (0, b)] {
             let Some(definition) = op.deref(ctx).get_operand(constant).defining_op() else {
                 continue;
             };
             let Some(literal) = Operation::get_op::<StringConstOp>(definition, ctx) else {
                 continue;
             };
-            let (bytes, length) = {
-                let text = literal.get_attr_perry_string_value(ctx)?;
-                let text: &str = text.as_ref();
-                if text.contains(char::REPLACEMENT_CHARACTER)
-                    || !(kind.is_equality() && text.len() <= 8
-                        || text.len() == 1 && text.is_ascii())
-                {
+            let text = String::from(literal.get_attr_perry_string_value(ctx)?.as_ref());
+            if text.contains(char::REPLACEMENT_CHARACTER) {
+                continue;
+            }
+            if kind.is_equality() {
+                if text.len() > 8 {
                     continue;
                 }
-                let mut bytes = [0; 8];
-                bytes[..text.len()].copy_from_slice(text.as_bytes());
-                (bytes, text.len())
-            };
-            let string = operands[1 - constant];
-            let size = self.load(ctx, MemKind::I32, string, LEN);
-            let expected = self.i32_const(ctx, length as i32);
-            if kind.is_equality() {
-                let same_length = self.num(ctx, NumOpcode::I32Eq, vec![size, expected]);
-                let equal = if length == 0 {
-                    same_length
-                } else {
-                    let ty = i32_type(ctx);
-                    let join = self.new_block(ctx, vec![ty]);
-                    let no = self.i32_const(ctx, 0);
-                    self.br_unless(ctx, same_length, (join, vec![no]));
-                    let data = self.load(ctx, MemKind::I32, string, DATA);
-                    let mut offset = 0;
-                    let mut equal = self.i32_const(ctx, 1);
-                    for (width, memory) in [
-                        (8, MemKind::I64),
-                        (4, MemKind::I32),
-                        (2, MemKind::I32U16),
-                        (1, MemKind::I32U8),
-                    ] {
-                        if length - offset < width {
-                            continue;
-                        }
-                        let loaded = self.load(ctx, memory, data, offset as u32);
-                        let mut word = [0; 8];
-                        word[..width].copy_from_slice(&bytes[offset..offset + width]);
-                        let value = u64::from_le_bytes(word);
-                        let (expected, opcode) = if width == 8 {
-                            (self.i64_const(ctx, value), NumOpcode::I64Eq)
-                        } else {
-                            (self.i32_const(ctx, value as i32), NumOpcode::I32Eq)
-                        };
-                        let same = self.num(ctx, opcode, vec![loaded, expected]);
-                        equal = self.num(ctx, NumOpcode::I32And, vec![equal, same]);
-                        offset += width;
-                    }
-                    self.join_value(ctx, join, equal)
-                };
+                let equal = self.equals_literal(ctx, string, text.as_bytes());
                 return Some(if kind == CompareKind::Ne {
                     self.num(ctx, NumOpcode::I32Eqz, vec![equal])
                 } else {
                     equal
                 });
             }
-            // For a one-byte ASCII literal, UTF-8 byte ordering decides the first scalar.
-            // A matching first byte is equal only when the variable also ends there.
-            let ty = i32_type(ctx);
-            let join = self.new_block(ctx, vec![ty]);
-            let less = self.i32_const(ctx, -1);
-            self.br_unless(ctx, size, (join, vec![less]));
-            let data = self.load(ctx, MemKind::I32, string, DATA);
-            let first = self.load(ctx, MemKind::I32U8, data, 0);
-            let byte = self.i32_const(ctx, i32::from(bytes[0]));
-            let difference = self.num(ctx, NumOpcode::I32Sub, vec![first, byte]);
-            let tail = self.num(ctx, NumOpcode::I32Ne, vec![size, expected]);
-            let order = self.select(ctx, difference, difference, tail);
-            let order = self.join_value(ctx, join, order);
-            return Some(self.compare_order(ctx, kind, order, constant == 0));
+            if let &[byte] = text.as_bytes() {
+                let order = self.order_against_byte(ctx, string, byte);
+                let zero = self.i32_const(ctx, 0);
+                let orders = if constant == 0 {
+                    [zero, order]
+                } else {
+                    [order, zero]
+                };
+                return Some(self.compare_orders(ctx, kind, orders));
+            }
         }
         None
+    }
+
+    fn equals_literal(&mut self, ctx: &mut Context, string: Value, mut literal: &[u8]) -> Value {
+        let size = self.load(ctx, MemKind::I32, string, LEN);
+        let expected = self.i32_const(ctx, literal.len() as i32);
+        let same_length = self.num(ctx, NumOpcode::I32Eq, vec![size, expected]);
+        if literal.is_empty() {
+            return same_length;
+        }
+        let ty = i32_type(ctx);
+        let join = self.new_block(ctx, vec![ty]);
+        let no = self.i32_const(ctx, 0);
+        self.br_unless(ctx, same_length, (join, vec![no]));
+        let data = self.load(ctx, MemKind::I32, string, DATA);
+        let mut offset = 0;
+        let mut equal = self.i32_const(ctx, 1);
+        for (width, memory) in [
+            (8, MemKind::I64),
+            (4, MemKind::I32),
+            (2, MemKind::I32U16),
+            (1, MemKind::I32U8),
+        ] {
+            let Some((chunk, rest)) = literal.split_at_checked(width) else {
+                continue;
+            };
+            literal = rest;
+            let loaded = self.load(ctx, memory, data, offset);
+            offset += width as u32;
+            let value = chunk
+                .iter()
+                .rfold(0, |word, &byte| word << 8 | u64::from(byte));
+            let (expected, opcode) = if width == 8 {
+                (self.i64_const(ctx, value), NumOpcode::I64Eq)
+            } else {
+                (self.i32_const(ctx, value as i32), NumOpcode::I32Eq)
+            };
+            let same = self.num(ctx, opcode, vec![loaded, expected]);
+            equal = self.num(ctx, NumOpcode::I32And, vec![equal, same]);
+        }
+        self.join_value(ctx, join, equal)
+    }
+
+    /// UTF-8 byte ordering decides the first scalar. A matching first byte is equal only when
+    /// the string also ends there.
+    fn order_against_byte(&mut self, ctx: &mut Context, string: Value, byte: u8) -> Value {
+        let size = self.load(ctx, MemKind::I32, string, LEN);
+        let expected = self.i32_const(ctx, 1);
+        let ty = i32_type(ctx);
+        let join = self.new_block(ctx, vec![ty]);
+        let less = self.i32_const(ctx, -1);
+        self.br_unless(ctx, size, (join, vec![less]));
+        let data = self.load(ctx, MemKind::I32, string, DATA);
+        let first = self.load(ctx, MemKind::I32U8, data, 0);
+        let byte = self.i32_const(ctx, i32::from(byte));
+        let difference = self.num(ctx, NumOpcode::I32Sub, vec![first, byte]);
+        let tail = self.num(ctx, NumOpcode::I32Ne, vec![size, expected]);
+        let order = self.select(ctx, difference, difference, tail);
+        self.join_value(ctx, join, order)
     }
     /// `string.charAt(position)`: an integral in-range position of ASCII text selects a static
     /// one-character string inline, as does an ASCII scalar of mixed text read in order (at or

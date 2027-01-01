@@ -1,24 +1,25 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
+use crate::engine::BodyOwner;
 use crate::engine::solve::{CallTarget, FunctionTarget, FunctionValue, SiteResolution};
 use crate::source::CallerKind;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     pub(super) fn finalize_bodies(&mut self) -> Result<()> {
         let mut rows = Vec::new();
-        let mut locals = Vec::new();
         for instance in self.solved.instances.ids() {
             if !self.solved.live_instances.contains(instance.index()) {
                 continue;
             }
             let template = self.solved.instances[instance].template;
             for &(local, binding) in self.index.bindings(template) {
-                if let Some(storage) = self.binding_storage(instance, local, binding)? {
-                    locals.push((local, storage));
-                }
+                self.record_binding(instance, local, binding)?;
             }
-            for (index, &site) in self.solved.inst_sites[instance].iter() {
-                let mut site = site;
+            for &local in self.index.template_captures(template) {
+                self.record_capture(instance, local);
+            }
+            for (&index, site) in &self.solved.inst_sites[instance] {
+                let mut site = *site;
                 match site.resolution {
                     Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {
                         if let CallTarget::Builtin { original, .. } = target {
@@ -27,7 +28,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         if let Some(
                             FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee),
                         ) = target.callee()
-                            && let Some(&offset) = self.index.call_offsets.get(index)
+                            && let Some(&offset) = self.index.call_offsets.get(&index)
                         {
                             let caller = &self.solved.instances[instance];
                             let callee = &self.solved.instances[callee];
@@ -94,12 +95,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     rows.push((index, site));
                 }
             }
-            self.plans.decisions.record_body(
-                self.solved.body_owner(instance),
-                rows.drain(..),
-                locals.drain(..),
-                instance,
-            );
+            let owner = if instance == self.solved.init_inst {
+                BodyOwner::Initializer
+            } else {
+                BodyOwner::Function(self.solved.instances[instance].emitted_func_id)
+            };
+            self.plans
+                .decisions
+                .record_body(owner, rows.drain(..), instance);
         }
         Ok(())
     }

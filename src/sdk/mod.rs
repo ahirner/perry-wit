@@ -160,7 +160,7 @@ fn relative_path(from: &Path, to: &Path) -> Result<String> {
     fn normalized(path: &Path) -> Result<PathBuf> {
         let mut result = PathBuf::new();
         let absolute = std::path::absolute(path).map_err(|err| {
-            crate::Diagnostic::io(format!("Failed to resolve path {}", path.display()), &err)
+            Diagnostic::io(format!("Failed to resolve path {}", path.display()), &err)
         })?;
         for component in absolute.components() {
             if component == std::path::Component::ParentDir {

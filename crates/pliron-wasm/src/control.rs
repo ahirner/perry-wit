@@ -7,19 +7,14 @@ use pliron::{
 };
 use pliron_control::op_schema;
 
-fn is_i32(ctx: &Context, value: pliron::value::Value) -> bool {
-    use pliron::r#type::Typed;
-    crate::types::val_type(ctx, value.get_type(ctx)) == Some(wasm_encoder::ValType::I32)
-}
-
 mod branches {
     pliron_control::control_flow_ops!(
         "wasm.br",
         "wasm.cond_br",
         "wasm.return",
         "wasm.br_table",
-        super::is_i32,
-        super::is_i32,
+        crate::types::is_i32,
+        crate::types::is_i32,
         "a signless i32"
     );
 }
