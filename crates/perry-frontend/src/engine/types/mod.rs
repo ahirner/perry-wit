@@ -361,11 +361,6 @@ impl TypeTable {
         };
         self.describe(layout)
     }
-
-    /// The element type of an array, or the union of the elements of a tuple.
-    pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
-        self.kind(ty).lists().then(|| self.element(ty))
-    }
 }
 
 fn field(fields: &[ObjectProp], position: usize, name: NameId) -> Option<(usize, &ObjectProp)> {

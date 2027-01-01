@@ -563,10 +563,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn json_alternatives(&self, arms: &[Ty]) -> bool {
-        if arms.iter().any(|&a| {
-            self.types.kind(a).lists()
-                || matches!(self.types.layout(a), Some(Layout::Dictionary(_)))
-        }) {
+        if arms
+            .iter()
+            .any(|&a| self.types.kind(a).list_or_dictionary())
+        {
             return true;
         }
         arms.iter()

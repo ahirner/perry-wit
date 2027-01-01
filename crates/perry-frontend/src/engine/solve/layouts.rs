@@ -66,26 +66,8 @@ impl<'h> Solver<'h, '_> {
                 return self.types.literal(self.ctx, name.get(self.ctx).as_str());
             }
             TyKind::JsonChoice(span) => {
-                if !self
-                    .types
-                    .ty_slice(span)
-                    .iter()
-                    .all(|&arm| self.types.kind(arm).lists())
-                {
-                    return Ty::DYNAMIC;
-                }
-                let mut slots = self.types.ty_slice(span).to_vec();
-                for ty in &mut slots {
-                    *ty = self.types.element(*ty);
-                }
-                let item = self.types.union(&slots);
-                let item = if self.types.scalar_or_absent(item) {
-                    item
-                } else {
-                    Ty::DYNAMIC
-                };
-                let layout = self.types.array(item);
-                return self.realize_within(current, layout, within, parsed);
+                let storage = self.types.json_storage(span);
+                return self.realize_within(current, storage, within, parsed);
             }
             TyKind::At(_) if parsed && let Some(layout) = self.types.layout(ty) => layout,
             TyKind::Layout(Layout::Function(_)) => return Ty::BOTTOM,

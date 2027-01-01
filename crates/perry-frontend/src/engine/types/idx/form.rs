@@ -74,6 +74,7 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Array || self is Tuple || self is Sequence))]
     pub(in crate::engine) fn lists(self) -> bool {
         matches!(self, Self::Array(_) | Self::Tuple(_) | Self::Sequence(..))
     }
@@ -114,15 +115,19 @@ pub(crate) enum TyKind {
 }
 
 impl TyKind {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns *self matches TyKind::Layout(Layout::Array(_))))]
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_)))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.positional()))]
     pub(in crate::engine) fn lists(self) -> bool {
-        matches!(
-            self,
-            Self::Layout(Layout::Array(_) | Layout::Tuple(_) | Layout::Sequence(..))
-        )
+        matches!(self, Self::Layout(layout) if layout.lists())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.positional() || self matches TyKind::Layout(Layout::Dictionary(_))))]
+    pub(in crate::engine) fn list_or_dictionary(self) -> bool {
+        self.lists() || matches!(self, Self::Layout(Layout::Dictionary(_)))
     }
 
     pub(crate) fn function(self) -> Option<FuncIdentity> {

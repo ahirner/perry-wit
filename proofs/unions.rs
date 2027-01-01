@@ -5,6 +5,17 @@ pub(super) open spec fn merges(s: Seq<Ty>, from: Seq<Ty>, z: Seq<Ty>) -> bool { 
 pub(super) open spec fn reads(kind: TyKind, slot: Option<Ty>, item: Item) -> bool {
     match slot { Some(ty) => item == Item::Slot(ty), None => !(item is Slot) && (kind is Union ==> item is Boxed) && (item is Unknown ==> kind matches (TyKind::Bottom | TyKind::Never | TyKind::Open)) }
 }
+pub(super) open spec fn listed(t: &TypeTable, ty: Ty, result: Option<Ty>) -> bool {
+    match t.look(ty) {
+        TyKind::Layout(Layout::Array(slot)) => result == Some(slot),
+        TyKind::Layout(Layout::Tuple(span) | Layout::Sequence(span, _)) => {
+            let slots = items(span);
+            result matches Some(out) && out != Ty::BOTTOM && keeps(slots, seq![out]) &&
+                (slots.len() == 1 && slots[0] != Ty::BOTTOM ==> out == t.now(slots[0]))
+        },
+        _ => result is None,
+    }
+}
 impl Merged {
     spec fn valid(&self) -> bool { self.number.le(Ty::NUMBER) && self.boolean.le(Ty::BOOLEAN) && self.string.le(Ty::STRING) && !self.holds(Content::Undefined) }
     spec fn holds(&self, v: Content) -> bool {

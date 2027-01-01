@@ -132,9 +132,14 @@ fn descriptor_for(
         arms.push((ty, Storage::Into(member)));
     }
     let source = perry_mir::typed::<RecordType>(ctx, ty);
-    let array_item = target
-        .and_then(|s| perry_mir::typed::<ArrayType>(ctx, s))
-        .map(|a| a.deref(ctx).element());
+    let dictionary = matches!(schema, Some(JsonSchema::Dictionary { .. }));
+    let array_item = match storage {
+        Storage::Boxed if !dictionary => Some(JsonType::get(ctx).into()),
+        Storage::Into(dest) => {
+            perry_mir::typed::<ArrayType>(ctx, dest).map(|a| a.deref(ctx).element())
+        }
+        _ => None,
+    };
     let sequence = source
         .filter(|r| {
             matches!(
@@ -142,10 +147,7 @@ fn descriptor_for(
                 perry_mir::RecordKind::Tuple | perry_mir::RecordKind::Sequence(_)
             )
         })
-        .and_then(|_| match storage {
-            Storage::Boxed => Some(JsonType::get(ctx).into()),
-            _ => array_item,
-        });
+        .and(array_item);
     let layout = target
         .and_then(|s| perry_mir::typed::<RecordType>(ctx, s))
         .or(source)
@@ -264,8 +266,8 @@ fn descriptor_for(
         let element = array.deref(ctx).element();
         let dest = array_item.unwrap_or(element);
         let kind = repr(ctx, dest)?.elements() as u32;
-        let element = descriptor_for(state, ctx, element, storage.child(|_| dest))?;
-        let dictionary = matches!(schema, Some(JsonSchema::Dictionary { .. }));
+        let slot = array_item.map_or(storage, Storage::Into);
+        let element = descriptor_for(state, ctx, element, slot)?;
         let mut words = vec![
             if dictionary { JSON_DICTIONARY } else { ARRAY },
             element,

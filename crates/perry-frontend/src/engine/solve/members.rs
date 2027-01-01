@@ -92,6 +92,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(path) = crate::narrowing::path(site)
         {
             let narrowed = self.guarded_read(&path, ty);
+            let narrowed = self.narrowed_storage(ty, narrowed);
             if narrowed != ty && !matches!(narrowed, Ty::BOTTOM | Ty::VOID | Ty::NULL) {
                 self.narrow_read(inst, site, narrowed)?;
                 return Ok(narrowed);
@@ -105,6 +106,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             ty = self.types.exclude_absences(ty, excluded);
         }
         self.narrow_typeof(ty, path)
+    }
+
+    fn narrowed_storage(&self, stored: Ty, narrowed: Ty) -> Ty {
+        // A class check cannot establish the slot layout behind a boxed reference.
+        if stored != narrowed
+            && self.types.kind(narrowed).list_or_dictionary()
+            && self.is_boxed(stored)
+        {
+            Ty::DYNAMIC
+        } else {
+            narrowed
+        }
     }
 
     fn narrow_read(&mut self, inst: InstanceId, expr: &Expr, narrowed: Ty) -> Result<()> {
@@ -167,6 +180,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(truth) = self.guards.array(&path) {
                 ty = self.narrow_array(ty, truth);
             }
+            ty = self.narrowed_storage(stored, ty);
             if let Some(expr) = read
                 && stored != ty
             {

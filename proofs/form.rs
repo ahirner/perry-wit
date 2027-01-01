@@ -11,6 +11,11 @@ pub(crate) open spec fn kind_of(ty: Ty) -> TyKind { form(ty) }
 pub(crate) open spec fn distinct(f: Seq<ObjectProp>) -> bool { forall |i: int, j: int| 0 <= i < j < f.len() ==> #[trigger] f[i].name != #[trigger] f[j].name }
 pub(crate) open spec fn single(ty: Ty) -> bool { !(kind_of(ty) is Union) && ty != Ty::BOTTOM && ty != Ty::NEVER }
 pub(crate) open spec fn canonical(s: Seq<Ty>) -> bool { ordered(s) && forall |i: int| 0 <= i < s.len() ==> single(#[trigger] s[i]) }
+impl TyKind {
+    pub(crate) open spec fn positional(self) -> bool {
+        self matches TyKind::Layout(Layout::Array(_) | Layout::Tuple(_) | Layout::Sequence(..))
+    }
+}
 impl Kind for TyKind {
     type Layout = Layout;
     open(crate) spec fn held(layout: Option<Layout>) -> Self { match layout { Some(l) => TyKind::Layout(l), None => TyKind::Bottom } }

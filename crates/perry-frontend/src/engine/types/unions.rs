@@ -18,7 +18,16 @@ impl TypeTable {
         self.finish_union(flat)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, TyKind::Layout(Layout::Array(slot)) => out == slot, TyKind::Layout(Layout::Tuple(slots) | Layout::Sequence(slots, _)) => out != Ty::BOTTOM && keeps(items(slots), seq![out]) && (items(slots).len() == 1 && items(slots)[0] != Ty::BOTTOM ==> out == old(self).now(items(slots)[0])), _ => out == Ty::DYNAMIC }))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures listed(old(self), ty, out)))]
+    pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
+        if self.kind(ty).lists() {
+            Some(self.element(ty))
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, k if k.positional() => listed(old(self), ty, Some(out)), _ => out == Ty::DYNAMIC }))]
     pub(in crate::engine) fn element(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
             TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
