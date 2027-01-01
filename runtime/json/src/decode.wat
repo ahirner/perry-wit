@@ -16,7 +16,12 @@
   (import "__perry_helper" "perry_string_compare" (func $string-compare (param i32 i32) (result i32)))
   @input.PARSED@
   (import "__perry_helper" "perry_boxed_word" (func $member (param i32 i64) (result i64)))
-  (import "__perry_helper" "json_member" (func $candidate (param i32 i32 i32 i32) (result i32)))
+  @input.GRAPH@
+  (import "__perry_helper" "std_json_member" (func $candidate (param i32 i32 i32) (result i32)))
+  @input.END_GRAPH@
+  @input.CURSOR@
+  (import "__perry_helper" "json_cursor_member" (func $candidate (param i32 i32 i32) (result i32)))
+  @input.END_CURSOR@
   (import "__perry_helper" "perry_exception_implicit" (func $implicit (param i32) (result i32)))
   (import "__perry_helper" "perry_json_known" (func $known (param i32 i32 i32) (result i32)))
   (import "__perry_helper" "perry_json_checked" (func $checked (param i32 i32 i32 i32)))
@@ -479,7 +484,7 @@
     (result i64 i32)
     (local $source i32) (local $kind i32) (local $flags i32) (local $null i32) (local $failed i32) (local $absent i32)
     (local $result i32) (local $first i32) (local $array i32) (local $open i32) (local $origin i32)
-    (local $count i32) (local $index i32) (local $entry i32) (local $child i32) (local $observed i32) (local $choice i32) (local $payload i64)
+    (local $count i32) (local $index i32) (local $entry i32) (local $child i32) (local $choice i32) (local $payload i64)
     (local.set $source (i32.wrap_i64 (local.get $bits)))
     @input.GRAPH@
     (local.set $source (call $graph-data (local.get $source)))
@@ -575,20 +580,14 @@
     (if (i32.or (local.get $choice) (i32.eq (local.get $kind) (i32.const @descriptor.JSON_VALUE_UNION@)))
       (then
         (local.set $count (i32.load offset=4 (local.get $schema)))
-        @input.GRAPH@
-        (if (local.get $source) (then (local.set $observed (i32.load (local.get $source)))))
-        @input.END_GRAPH@
         @input.TRIALS@
         (if (local.get $choice)
           (then
             (local.set $entry (call $known (local.get $mode) (local.get $schema) (local.get $source)))
             (if (i32.ne (local.get $entry) (i32.const -1)) (then (return (i64.extend_i32_u (local.get $entry)) (i32.eqz (local.get $entry)))))))
         @input.END_TRIALS@
-        @input.CURSOR@
-        (local.set $observed (call $cursor-byte (local.get $source)))
-        @input.END_CURSOR@
         (block $union-end (loop $union-cases
-          (local.set $index (call $candidate (local.get $schema) (local.get $observed) (i32.eq (local.get $mode) (i32.const 1)) (local.get $index)))
+          (local.set $index (call $candidate (local.get $schema) (local.get $source) (local.get $index)))
           (br_if $union-end (i32.ge_u (local.get $index) (local.get $count)))
           (local.set $entry (i32.add (local.get $schema) (i32.shl (local.get $index) (i32.const 3))))
           (call $decode (i32.load offset=12 (local.get $entry)) (local.get $bits) (local.get $mode) (local.get $position))

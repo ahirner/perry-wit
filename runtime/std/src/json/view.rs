@@ -162,6 +162,15 @@ unsafe fn native_tuple(schema: *mut u8) -> *mut u8 {
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_member(
+    schema: *const u32,
+    value: Json,
+    from: usize,
+) -> usize {
+    d::UnionKey::Graph(tag(value)).next_member(unsafe { d::union_members(schema) }, from)
+}
+
 pub(super) fn union_schema(schema: *mut u8, head: u32) -> Option<*mut u8> {
     let members = unsafe { d::union_members(schema.cast()) };
     let &[_head, child] = members.get(d::UnionKey::Native(head).next_member(members, 0))?;

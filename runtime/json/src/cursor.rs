@@ -13,21 +13,6 @@ use perry_rt_sys::json::{
 };
 use perry_rt_sys::{self as runtime, layout::descriptor as d};
 
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_member(
-    schema: *const u32,
-    observed: u32,
-    cursor: bool,
-    from: usize,
-) -> usize {
-    let key = if cursor {
-        d::UnionKey::Token(observed as u8)
-    } else {
-        d::UnionKey::Graph(observed)
-    };
-    key.next_member(unsafe { d::union_members(schema) }, from)
-}
-
 struct Container {
     delimiter: u8,
     order: u32,
@@ -166,6 +151,17 @@ pub(crate) unsafe extern "C" fn json_cursor_begin(input: *mut u8) -> u32 {
     };
     result as usize as u32
 }
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn json_cursor_member(
+    schema: *const u32,
+    value: u32,
+    from: usize,
+) -> usize {
+    let byte = unsafe { json_cursor_byte(value) };
+    d::UnionKey::Token(byte as u8).next_member(unsafe { d::union_members(schema) }, from)
+}
+
+#[inline(never)]
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_byte(value: u32) -> u32 {
     let c = unsafe { cursor(value) };
