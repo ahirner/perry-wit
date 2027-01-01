@@ -1,44 +1,51 @@
 ---
 name: develop-verus-proofs
-description: Facts about the Verus proofs of Perry-WIT, such as their harness,
-  commands, topics and references. Use it together with a general method for
-  Verus proofs when you develop, simplify or review proofs of this compiler.
+description: Plan, develop, simplify or review Perry-WIT proofs with rust-verify-with-verus. Choose the model or production proof root, trace a compiler decision and check its witnesses and coverage.
 ---
 
-# Develop Verus proofs
+# Develop Perry-WIT proofs
 
-The [proof README](../../../proofs/README.md) lists the guarantees with their
-levels and limits, what lies outside the proofs, the assumptions, and the
-commands. Update it with each law.
+Start with the behavior a caller can distinguish and the last decision
+the proof must cover. For new work use `spec-planning` and the law patterns
+in `rust-verify-with-verus`.
 
-## Harness
+## Choose the endpoint
 
-- [`proofs/verify.rs`](../../../proofs/verify.rs) includes the production source
-  of each checked module next to its laws in `proofs/`. A new module needs a line
-  there.
-- Production carries contracts only as attributes under
-  `cfg_attr(verus_keep_ghost, …)`. Lemmas reach it through the module-level
-  `broadcast use` of its proof file.
-- Trusted contracts belong in `proofs/adapters.rs`. Verus rejects one elsewhere.
-- Proof code is the content of `proofs/` and these attributes.
+- **Module semantics (R1).** Start at the [acceptance criteria](../../../proofs/model/README.md#acceptance-criteria)
+  and work back from [`optimal::module`](../../../proofs/model/optimal.rs).
+  The [model root](../../../proofs/model/verify.rs) has no production adapters.
+  Check the [syntax map](../../../proofs/model/COVERAGE.md) for a direct rule,
+  a derivation or a gap.
+- **Executable operation (R2) or producer and consumer (R3).** Find the
+  [guarantee](../../../proofs/README.md) and its [remaining obligation](../../../proofs/model/LAWS.md).
+  Read [the architecture](../../../ARCHITECTURE.md) and trace the HIR or WIT
+  fact to the operation that uses it. Keep work and space bounds separate.
 
-## Topics
+Register new modules in the corresponding root. The [production root](../../../proofs/verify.rs)
+pairs source with laws in `proofs/`. Keep contracts under `cfg_attr(verus_keep_ghost, …)`,
+lemmas in proof modules with `broadcast use`, and trusted contracts in
+[`proofs/adapters.rs`](../../../proofs/adapters.rs).
 
-| Topic | Production files |
-| --- | --- |
-| Numbers | `runtime/abi/src/layout/{range,numeric,native}.rs`, `crates/perry-mir/src/{facts/carriers,ranges/slack,attrs/keys}.rs` |
-| Compile time | `crates/perry-frontend/src/engine/solve/{subscriptions,property,effects,events,locations}.rs`, `crates/perry-mir/src/facts/requirements.rs`, `runtime/abi/src/join.rs` |
-| Variables | `crates/perry-frontend/src/engine/solve/variables.rs`, `crates/perry-input/src/hir_compat/iterations.rs` |
-| Types | `crates/perry-frontend/src/engine/types/{fields,algebra,arguments,slots,storage,unions,joins,records}.rs`, `crates/perry-frontend/src/engine/types/idx/{form,dense}.rs` |
+## Challenge the claim
 
-## References
+Use a reachable history with an independent expected result. For example,
+[overlapping captures](../../../proofs/model/examples/make_counter.rs) must
+expose a shared write and leave private bindings alone. A source and target
+that share the same faulty action can agree on the wrong answer.
 
-- Node is the reference for observable behavior.
-- After a solver or lowering change, run `scripts/check.sh upstream`.
-- Test262 is held out. Run its workflow on the branch for regressed and gained cases.
-  Take defects from the laws, the language specification and our own programs,
-  not from its cases or its inventory. Before a push, state for each
-  commit how many cases it will gain. Look up a case only after it regressed.
-- Let the Verus job report a failing law before pushing the repair. A new push
-  cancels the run.
-- Report compile time and component size besides the general measures.
+- Run `scripts/check.sh proofs` for both roots. For the [model alone](../../../proofs/model/README.md#verification)
+  change one transition in a scratch copy and keep its oracle fixed.
+- Use `scripts/check.sh mutants` for production. A named defect must break
+  the promised postcondition. Let CI report a failing law before pushing a
+  repair because another push cancels the run.
+- Update the affected guarantee, witness and coverage rows. Retire a weaker
+  law only when its replacement excludes the same defects.
+
+## Compiler changes
+
+Node is the behavioral reference. After solver or lowering changes run
+`scripts/check.sh upstream`. Report compile time and component size.
+
+Keep Test262 held out. Derive defects from laws, specifications and local
+programs. Before pushing, predict the gain per commit. Run the branch workflow
+for gains and regressions. Inspect a case only after a regression.
