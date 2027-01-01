@@ -2,13 +2,7 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use perry_rt_sys::{
     bytes,
-    json::{
-        field_index, integer_token, key_cmp,
-        kind::*,
-        node, object,
-        sequence::{Bounds, Event},
-        word,
-    },
+    json::{field_index, integer_token, key_cmp, kind::*, node, object, sequence::Event, word},
     layout::descriptor as d,
 };
 
@@ -149,27 +143,6 @@ impl Selector {
         self.nested.insert((schema, value), result);
     }
 
-    fn select(&mut self, schema: u32, value: Node) -> Option<Match<'_>> {
-        self.changes.clear();
-        self.nested.clear();
-        let edits = self.choose(schema, value)?;
-        let table = schema as *const u32;
-        // The layout belongs to the whole union. Its element descriptor follows the member table.
-        let output = match unsafe { table.add(2 + 2 * d::union_members(table).len()).read() } {
-            0 => Output::Graph,
-            item => Output::Array {
-                repr: unsafe { d::header(item) }.1,
-                null_marker: item & d::NULL_ALLOWED != 0,
-            },
-        };
-        Some(Match {
-            selector: self,
-            value,
-            edits,
-            output,
-        })
-    }
-
     #[inline(always)]
     fn choose(&mut self, schema: u32, value: Node) -> Option<Edits> {
         if value.is_null() {
@@ -242,14 +215,7 @@ impl Selector {
                 }
                 (d::ARRAY, ARRAY) => {
                     let length = object::length(value) as usize;
-                    let types = core::slice::from_raw_parts(
-                        desc.add(24).cast::<u32>(),
-                        word(desc, 12) as usize,
-                    );
-                    let bounds = Bounds {
-                        required: word(desc, 16),
-                        rest: word(desc, 20),
-                    };
+                    let (bounds, types) = d::sequence_fields(desc.cast());
                     if bounds.next(types, length, length, Event::End) == 0 {
                         return None;
                     }
@@ -346,56 +312,48 @@ impl Selector {
         }
         value
     }
-}
 
-type State = Option<Box<Selector>>;
-
-enum Output {
-    Graph,
-    Array { repr: d::Repr, null_marker: bool },
-}
-
-struct Match<'a> {
-    selector: &'a Selector,
-    value: Node,
-    edits: Edits,
-    output: Output,
-}
-
-impl Match<'_> {
-    fn materialize(self) -> Node {
-        let Self {
-            selector,
-            value,
-            mut edits,
-            output,
-        } = self;
-        let Output::Array { repr, null_marker } = output else {
-            return selector.apply(value, edits);
-        };
-        // Array edits run from the last changed element back to the first.
+    fn decode(&mut self, schema: u32, value: Node) -> Option<Node> {
+        self.changes.clear();
+        self.nested.clear();
+        let mut edits = self.choose(schema, value)?;
+        let table = schema as *const u32;
+        // The array layout follows the members and belongs to the whole union.
         unsafe {
-            perry_rt_sys::dense_array(repr.elements(), object::length(value), |i| {
-                let mut child = object::element(value, i);
-                if let Some(edge) = selector.head(edits)
-                    && edge.index == i
-                {
-                    edits = edge.previous;
-                    if let d::Repr::Integer(_) = repr
-                        && let Some(Change::Integer { bits, .. }) = selector.change(edge.edits)
+            let item = table.add(2 + 2 * d::union_members(table).len()).read();
+            if item == 0 {
+                return Some(self.apply(value, edits));
+            }
+            let repr = d::header(item).1;
+            let null_marker = item & d::NULL_ALLOWED != 0;
+            // Both the edits and the array builder visit the last element first.
+            Some(perry_rt_sys::dense_array(
+                repr.elements(),
+                object::length(value),
+                |i| {
+                    let mut child = object::element(value, i);
+                    if let Some(edge) = self.head(edits)
+                        && edge.index == i
                     {
-                        return bits;
+                        edits = edge.previous;
+                        if let d::Repr::Integer(_) = repr
+                            && let Some(Change::Integer { bits, .. }) = self.change(edge.edits)
+                        {
+                            return bits;
+                        }
+                        child = self.apply(child, edge.edits);
                     }
-                    child = selector.apply(child, edge.edits);
-                }
-                // All parsed headers carry at least 16 bytes. Only numbers, booleans and
-                // bigints use the payload at byte 8. String headers can be word-aligned.
-                let data = child.add(8).cast::<u64>().read_unaligned();
-                repr.json_element(word(child, 0), null_marker, child as u32, data)
-            })
+                    // All parsed headers carry at least 16 bytes. Only numbers, booleans and
+                    // bigints use the payload at byte 8. String headers can be word-aligned.
+                    let data = child.add(8).cast::<u64>().read_unaligned();
+                    repr.json_element(word(child, 0), null_marker, child as u32, data)
+                },
+            ))
         }
     }
 }
+
+type State = Option<Box<Selector>>;
 
 /// # Safety
 /// The schema and input tree stay live through selection. The parsed tree is
@@ -404,8 +362,8 @@ impl Match<'_> {
 unsafe extern "C" fn perry_json_select(state: &mut State, schema: u32, value: Node) -> Node {
     state
         .get_or_insert_default()
-        .select(schema, value)
-        .map_or(core::ptr::null_mut(), Match::materialize)
+        .decode(schema, value)
+        .unwrap_or(core::ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]

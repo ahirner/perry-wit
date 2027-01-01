@@ -375,6 +375,22 @@ pub mod descriptor {
         unsafe { core::slice::from_raw_parts(schema.add(2).cast(), *schema.add(1) as usize) }
     }
 
+    /// # Safety
+    /// `schema` points to a projected array header of six aligned words.
+    /// The next `schema[3]` words stay readable and immutable for `'a`.
+    pub unsafe fn sequence_fields<'a>(
+        schema: *const u32,
+    ) -> (crate::json::sequence::Bounds, &'a [u32]) {
+        unsafe {
+            let fields = core::slice::from_raw_parts(schema.add(6), *schema.add(3) as usize);
+            let bounds = crate::json::sequence::Bounds {
+                required: *schema.add(4),
+                rest: *schema.add(5),
+            };
+            (bounds, fields)
+        }
+    }
+
     #[derive(Copy, Clone)]
     pub enum Codec {
         Number,

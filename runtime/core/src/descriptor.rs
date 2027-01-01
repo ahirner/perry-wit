@@ -13,21 +13,14 @@ pub(crate) unsafe extern "C" fn perry_json_position(
     length: usize,
     event: u32,
 ) -> u32 {
-    use perry_abi::json::sequence::{Bounds, Event};
+    use perry_abi::json::sequence::Event;
     let event = match event {
         0 => Event::Item,
         1 => Event::Hole,
         _ => Event::End,
     };
-    // Only the extended descriptor has the prefix count and position table.
-    unsafe {
-        let fields = core::slice::from_raw_parts(desc.add(6), *desc.add(3) as usize);
-        Bounds {
-            required: *desc.add(4),
-            rest: *desc.add(5),
-        }
-        .next(fields, i, length, event)
-    }
+    let (bounds, fields) = unsafe { d::sequence_fields(desc) };
+    bounds.next(fields, i, length, event)
 }
 
 #[unsafe(no_mangle)]
