@@ -1,90 +1,105 @@
-# Verification boundary
+# Compiler guarantees
 
-The compiler describes a value by three independent facts: its type, the object that it is and the machine format that holds it. Verus proves the decisions that create, join and use these facts, in the Rust that Cargo builds. Each row names the strongest claim for one group of decisions and where it stops.
+Each guarantee names the decision Verus checks and the facts its caller must supply. The level applies to that claim alone.
 
-R0 is a specification. R1 verifies a model. R2 verifies production Rust. R3 connects the producer of a fact to its consumer. R4 would cover the entire observable execution. No row claims R4.
-
-The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and the runtime. [Outside the proofs](#outside-the-proofs) lists what that leaves open.
-
-## Types
-
-| Decisions | Level | What is established | Where it stops |
-| --- | --- | --- | --- |
-| [Contents](form.rs) | R1 | The kind of a type determines the values that it admits. A union admits what its members admit. The type of an object admits that object alone. | Descriptions, named types, variants, timers and WIT carriers admit values that no other type admits. |
-| [Queries](form.rs) | R2 | The answer about a type holds for each value that it admits. A query for the class of a value declines only if the type hides it, as `Iterable` does. | The queries for absence and for conversion to text may answer too cautiously. |
-| [Joins](joins.rs) and [unions](unions.rs) | R2 | The result admits every value of both sides without converting it. It adds none, except further numbers, regexes and thrown values, unless it is dynamic. Two primitive types get their [least common type](algebra.rs) if one exists. A slot that becomes dynamic boxes each object that it held. | Reducing a union makes it dynamic only if it has too many members. No law limits when a join does. Termination is not proved. |
-| [Absence](fields.rs) and its [tests](absence.rs) | R2 | Adding `null`, `undefined` or omission keeps every value. Removing them reports exactly the states that were possible. A branch keeps the states that agree with its test. | MIR supplies the states and the outcome of the branch. |
-| [Members](records.rs) and [items](unions.rs) | R2 | A read gives what each record holds under the name, and `undefined` for a record that lacks it. A write changes every slot that such a read uses. | The solver finds the prototypes and writes that can add a member. |
-| [Arguments](arguments.rs), [slots](slots.rs) and [locations](locations.rs) | R2 | A parameter admits every argument that can reach it, also after a spread. A write keeps what the slot admits, adds the new value and wakes the readers of the slot. | Generated code performs the check that admits a dynamic value. |
-
-## Identity
-
-| Decisions | Level | What is established | Where it stops |
-| --- | --- | --- | --- |
-| [Objects](form.rs) | R2 | Two types of one object are the same type. Two objects become one by [joining their slots](joins.rs). | The object table decides which objects become one. |
-| [Named receivers and thrown objects](algebra.rs) | R2 | A type names every object that a value is or carries. A throw keeps an object unless a dynamic reader can receive it. | A value that can be an object without a name has none. The solver supplies the readers. |
-| [Function ids](function_ids.rs) | R2 | Each function id is given out once. | The passes request the ids. |
-| [Property edits](property.rs) | R3 | An edit wakes each reader whose answer it can change. A layout is replaced exactly if it cannot describe the object after the edit. | The solver classifies the writes of the program and the objects that they reach. |
-| [Operators](algebra.rs) | R2 | The result type admits what each pair of operands can yield after both become primitives. An object can become any primitive. The result is text only if the operator adds, and a bigint only if both operands can be one. | Lowering selects the operation that computes the value. |
-| [Variables](variables.rs) | R3 | All functions inside an activation find one location for a variable. Its type admits every value that any of them writes there. A read that no write precedes can [find `undefined`](fields.rs). | The solver states which writes precede a read. Each function is assumed to start inside an existing activation. |
-| [Loop variables](iterations.rs) | R2 | Each iteration of a `for` loop sees the values that ECMAScript prescribes. An iteration gives them a new location only where a function can tell the difference. | The source stage finds the captures and writes each step as statements. |
-| [Functions in blocks](scopes.rs) | R2 | A function in a block is also a `var` exactly if a `var` could replace it and no parameter has its name. | The source stage lists the declarations between the block and its function. |
-
-## Representation
-
-| Decisions | Level | What is established | Where it stops |
-| --- | --- | --- | --- |
-| [Number ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. One [law](law.rs) covers all operators: monotone operations take their extremes at the ends of the operands. Joins widen to the ends of integer types, and rounding opens ends beyond 2^53. A comparison is decided exactly if every pair of values decides it alike. | MIR states which values depend on themselves and which comparisons dominate an operation. |
-| [Integer registers](range.rs) | R2 | An operation uses an integer register only if it returns the exact result there, or its low bits where only those are read. For a `number`, rounding and a negative zero rule this out. | MIR supplies the ranges, the preferred register and the bits that are read. |
-| [Register choice](numeric.rs) for [held values](carriers.rs) | R2 | A register holds the whole range of its value. A cast yields the low bits of every value, and any integer if its operand can be `NaN`. Two integer types get their least common type if one exists. | MIR supplies ranges and demand. |
-| [Lengths](slack.rs), [keys](keys.rs) and [array indices](index.rs) | R2 | An index stays below a length before an operation whenever the claim holds after it. A write stays within the elements exactly if dense storage can hold every index in its range. A key is an array index exactly if it is the decimal spelling of one. | MIR supplies the paths to a length. The runtime converts other keys to numbers. |
-| [Dense storage](native.rs) | R2 | Capacity covers a request and at least doubles where possible. Every index of a dense array has a slot, and a string stays within its longest length. | The allocator supplies the memory. The property store handles sparse writes. |
-| [Value words](native.rs) and [unions](storage.rs) | R2 | Members that share a word are equal, whatever bits a number arrives with. A number in JSON keeps its bits, except that a negative zero becomes zero and an infinity or `NaN` has none. A union that is not boxed has one format for all its objects. | Generated code quiets NaNs from the host. |
-| [Optional values](carrier.rs) | R2 | A carrier has room for each absence that can occur. Selected cases agree on the present type. | The caller supplies the cases. |
-| JSON [fields](record.rs) and [absence](../crates/perry-mir/src/attrs/absence.rs) | R2, R3 | A plan maps each source field to one target. Null survives. Undefined is left out of objects and becomes null in arrays. | The codec that runs the plan is not checked. |
-| [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) and [helpers](implementations.rs) | R2 | An operation converts an operand itself only if the program cannot define how. All calls to a specialized helper link one function. | MIR supplies the kinds, the linker the calls. |
-
-## Propagation
-
-| Decisions | Level | What is established | Where it stops |
-| --- | --- | --- | --- |
-| [Call effects](effects.rs) | R3 | A caller does everything that its callees do, in whatever order calls and writes arrive. A write to a parameter becomes one to the argument. Writes to objects that the callee created stay there. After 64 writes, a function records only unknown code and what its callers supply. | The solver supplies the calls and the writes of each body. Termination is not proved. |
-| [Subscriptions](subscriptions.rs) | R3 | After any history of reads and changes, each reader that is not pending has seen every fact as it is. A fact lists each reader once. | The solver announces each change and forgets what a reader saw before it runs again. |
-| [MIR facts](requirements.rs) | R3 | A changed fact queues the operations that depend on it. Each job waits once in the queue. Demand grows by [least joins](../runtime/abi/src/join.rs). | MIR builds the dependencies. |
-| [Weak tables](ephemeron.rs) | R2 | A full table gets room for twice its live entries. | The collector clears dead entries. |
-
-## Outside the proofs
-
-- **Composition.** The rows hold one by one. No theorem connects the solver to MIR, MIR to WebAssembly or WebAssembly to the host.
-- **Drivers.** The solver, the lowering and the code generator call the checked decisions. Verus does not see whether they call each one, or whether they use its answer.
-- **Compile time.** Queues and subscriptions hold no duplicates. The number of visits and the size of generated code have no bound.
-- **Accepted defects.** The proofs accept about one in seven of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
-- **Assumptions.** The proofs assume the contracts below and a 64-bit host.
-
-## Assumptions
-
-[One file](adapters.rs) holds every assumed contract. Verus rejects one anywhere else.
-
-| Subject | Assumption |
+| Level | Scope |
 | --- | --- |
-| Type table | Entries never change, equal kinds share one type and equal spellings share one name. Interned unions are sorted and flat, and their property names are distinct. |
-| Merged objects | After all merges, an object has one type and a merged type admits the same values as before. |
-| Outgrown objects | The table boxes every type on its list of types that a dynamic slot took over. |
-| Libraries | Sets, binary search, slices and float literals behave as documented. |
+| R0 | A specification states the expected behavior. |
+| R1 | A proof establishes it for a model. |
+| R2 | A proof checks the executable Rust operation. |
+| R3 | A proof connects a producer's result to the operation that consumes it. |
+| R4 | A proof covers the observable execution from source to host. |
 
-## Checks
+The [harness](verify.rs) checks selected Rust bodies. The proofs stop at the stated boundaries. Compiler orchestration, emitted WebAssembly and host execution remain open.
+
+## Correctness
+
+### Trusted contracts
+
+The proofs assume a 64-bit host and the [adapter contracts](adapters.rs).
+
+- The type table keeps interned entries stable. Equal kinds share a type and equal spellings share a name. Unions are flat and sorted. Record fields have distinct names.
+- Merged objects have one canonical type. Canonicalization preserves admitted values. The table boxes objects whose slots become dynamic.
+- Set operations, binary search, slice access and floating-point literals satisfy their adapter specifications.
+
+### Representation
+
+| Decision | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Type membership](form.rs) | R1 | A union admits exactly the values of its members. An object type identifies one object. | The model treats named types, descriptions, variants, timers and WIT carriers as distinct. |
+| [Type queries](form.rs) | R2 | A reported class holds for every admitted value. Absence and text conversion can be conservative. | The type can hide the value class, as `Iterable` does. |
+| [Joins](joins.rs) and [union reduction](unions.rs) | R2 | Joins preserve all input values. A nondynamic result adds at most numbers, regular expressions and thrown values. A primitive [least upper bound](algebra.rs) wins when it exists. Reduction can choose dynamic storage only past the member limit. | General joins may widen to dynamic. Recursive termination is open. |
+| [Object identity](form.rs) | R2 | Types for the same object agree. A merge joins the corresponding slots. | The object table chooses which identities to merge. |
+| [Operators](algebra.rs) | R2 | The result type covers every modeled primitive conversion of the operands. Only addition can yield text. A bigint result requires two possible bigint operands. | Lowering chooses the operation. |
+| [Ranges](range.rs) | R2 | Result ranges cover every operand pair. [Monotonicity](law.rs) justifies endpoint bounds. A comparison is constant exactly when all pairs agree. | MIR supplies operand ranges, recursive dependencies and dominating comparisons. |
+| [Integer operations](range.rs) | R2 | A specialized operation preserves the exact result or the demanded low bits. Rounding and observable negative zero preclude exact integer lowering. | MIR supplies the ranges and the observed bits. |
+| [Registers](numeric.rs) and [carriers](carriers.rs) | R2 | The selected register covers the range. Integer casts preserve the low bits. A possible `NaN` allows any integer. | MIR supplies range and demand. |
+| [Value words](native.rs) and [union layouts](storage.rs) | R2 | A packed word identifies its member up to NaN equivalence. An untagged reference preserves the address. Unboxed objects in a union share a format. JSON maps negative zero to zero and nonfinite numbers to null. | Generated code quiets signaling NaNs from the host. |
+| [Optional values](carrier.rs) | R2 | The carrier represents every admitted absence. Selected cases agree on the present type. | The caller supplies the cases. A selection can decline. |
+| [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) | R2 | Native conversion requires an operand whose conversion the program cannot override. | MIR supplies the operand kind. |
+| [Function IDs](function_ids.rs) and [helper selection](implementations.rs) | R2 | Each issued ID is fresh. Calls to a specialized helper agree on one implementation. | Passes request IDs and the linker supplies calls. |
+
+### Property observations
+
+| Decision | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Absence](fields.rs) and [branch tests](absence.rs) | R2 | Adding absence preserves present values. Removing it reports the possible absent states. A branch retains the states consistent with its test. | MIR supplies states and test outcomes. |
+| [Members](records.rs) and [items](unions.rs) | R2 | Reads include each matching value and `undefined` for missing fields. Writes cover every matching slot. | The solver discovers prototypes and writes. |
+| [Property edits](property.rs) | R3 | Published edits wake readers whose observations can change. Layout requirements cover the resulting object. | The solver identifies receivers and classifies writes. |
+| [Receivers and throws](algebra.rs) | R2 | Named receivers include carried objects. A throw keeps an object's identity unless a dynamic reader can receive it. | The solver supplies the readers. Some types hide object names. |
+| [Lengths](slack.rs), [keys](keys.rs) and [indices](index.rs) | R2 | Backward bounds preserve index safety. A dense write requires room for every possible index. Array keys use canonical decimal spelling. | MIR supplies length dependencies. The runtime converts other keys. |
+| [JSON fields](record.rs) | R2 | Successful projections match names or tuple positions and preserve both field types. | The caller supplies field lists. The codec executes the projection. |
+| [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | MIR checks whether the target admits every [serialized absence](native.rs). Null survives. Undefined becomes null in arrays and disappears from objects. | The caller supplies the position and target states. The codec remains unchecked. |
+
+### Binding
+
+| Decision | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Arguments](arguments.rs), [slots](slots.rs) and [locations](locations.rs) | R2 | Parameters admit the arguments that can reach them across spreads. Writes preserve previous values, include the new value and notify readers. | The solver supplies the argument prefix. Generated code checks dynamic values. |
+| [Variables](variables.rs) | R3 | Nested functions share a variable's location in one activation. Reads admit prior writes and can include `undefined` before initialization. | The solver supplies the enclosing activation and write order. |
+| [Loop variables](iterations.rs) | R2 | Each step observes the specified values. An iteration gets a fresh binding where a capture can distinguish it. | The source stage discovers captures and emits the steps. |
+| [Block functions](scopes.rs) | R2 | A block function also introduces a `var` binding exactly when a replacement `var` would be legal and no parameter has that name. | The source stage supplies intervening declarations. |
+
+### Scheduling
+
+| Decision | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Call effects](effects.rs) | R3 | A caller receives effects whether the call or write arrives first. Parameter writes follow the argument binding. Writes to fresh callee objects stay local. | The solver supplies calls and writes. Termination is open. |
+| [Subscriptions](subscriptions.rs) | R3 | After any modeled history of reads, announcements and restarts, a reader outside the worklist has seen the current facts it read. | The driver announces changes and resets a reader's observations on restart. |
+| [MIR demand](requirements.rs) | R3 | Changes reach dependent operations. Unfixed demands grow by [least joins](../runtime/abi/src/join.rs). Ordinary jobs run before deferred calls. | MIR supplies dependencies, fixed domains and the first-pass cursor. |
+
+## Time complexity
+
+For one [MIR dependency](requirements.rs) (R2), a change can add an operation revisit only if the operation precedes the first-pass cursor and the edge observes that change. A pending operation cannot acquire another queue entry. The number of notifications, repeated visits and total compilation time remain open.
+
+## Space complexity
+
+| Structure | Level | Bound | Scope |
+| --- | --- | --- | --- |
+| [MIR queue](requirements.rs) | R2 | Each outstanding job occupies one entry across the ordinary and deferred queues. Popping releases its membership. | Logical entries in a queue whose membership set agrees with both lists. |
+| [Effect summaries](effects.rs) | R2 | Beyond the [distinct-write limit](../crates/perry-frontend/src/engine/solve/effects.rs), additional entries describe reentry or writes through parameters and the receiver. | This limits precise local writes. It leaves the total summary length open. |
+| [Dense arrays](native.rs) | R2 | Capacity covers a request and at least doubles where possible. Each dense index has a slot. String lengths fit the selected units. | The allocator supplies storage. Sparse writes use the property store. |
+| [Weak tables](../runtime/abi/src/ephemeron.rs) | R2 | For `n` live entries, the [bucket count](ephemeron.rs) is at least `2n` and either eight or below `4n`. | The collector supplies the live count within the allocator's range. |
+
+[Subscriptions](subscriptions.rs) track reader membership. Their ordering invariant permits equal entries. Retained capacity, scratch memory and generated code size remain open.
+
+## Mutations
+
+[Mutation checks](../scripts/mutate.py) inject [named defects](defects.toml) and changes generated by [cargo-mutants](https://mutants.rs). The default run skips [listed survivors](accepted.txt) and fails on newly accepted changes.
+
+## Verification
+
+Run the [pinned Verus](verus.nix) harness and mutation checks from the repository root.
 
 ```sh
 scripts/check.sh proofs mutants
 ```
 
-The first stage verifies the [harness](verify.rs) with the [pinned Verus](verus.nix). The second [injects defects](../scripts/mutate.py) into the checked files, which are [past bugs](defects.toml) and the mutants of cargo-mutants. It fails if the proofs accept one that is not on the list.
-
-This checks one file:
+To restrict mutation checks to one file, pass its path.
 
 ```sh
 nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c \
   python3 scripts/mutate.py crates/perry-mir/src/ranges/slack.rs
 ```
 
-`--accepted` judges the defects on the list instead and drops those that the proofs reject now.
+`--accepted` rechecks the listed changes and updates the list.
