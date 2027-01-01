@@ -311,6 +311,8 @@ export function run(rawId: u64, delta: s64, u: number) {
         if (view.id !== rawId || view.delta !== delta || JSON.stringify(union) !== text) return -2;
         const overlap: any = JSON.parse<{ id: u64 } | Packet>(text);
         if (overlap.delta !== delta) return -3;
+        const quoted: any = JSON.parse<{"a.b": u64} | {a: {b: u64}}>('{"a.b":7,"a":{"b":9}}');
+        if (quoted.a.b !== 9n || quoted["a.b"] !== 7) return -4;
     } catch (e) {
         if (e instanceof TypeError) return -1;
         throw e;
