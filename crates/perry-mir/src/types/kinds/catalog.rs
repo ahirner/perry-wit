@@ -110,7 +110,6 @@ macro_rules! kinds {
         pub enum ViewKind { Uint8, $($($element,)?)* }
 
         impl ValueKind {
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.element()))]
             pub(crate) fn element(self) -> Option<ViewKind> {
                 match self {
                     Self::Bytes => Some(ViewKind::Uint8),
@@ -136,7 +135,6 @@ pub enum CloneMethod {
 }
 
 impl ValueKind {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures copies_with(self, out)))]
     pub fn clone_method(self) -> CloneMethod {
         match self {
             Self::Array => CloneMethod::Array,
@@ -151,7 +149,6 @@ impl ValueKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.class()))]
     pub fn class(self) -> Option<crate::ValueClass> {
         use crate::ValueClass as T;
         match self {
@@ -165,7 +162,6 @@ impl ValueKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
     pub fn scalar(self) -> Option<Self> {
         match self.class() {
             Some(class) if class.constant_truth().is_none() => Some(self),
@@ -173,7 +169,6 @@ impl ValueKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.class() is Some && !(self is Record || self is Callable)))]
     pub fn converts_natively(self) -> bool {
         self.class().is_some() && !matches!(self, Self::Record | Self::Callable)
     }

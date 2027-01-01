@@ -13,9 +13,7 @@ pub enum Holder {
     Payload,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Eq + Copy> Carrier<T> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if holds(self.absent, value) { Some(Holder::Marker) } else if boxed { Some(Holder::Payload) } else { None }))]
     pub(crate) fn holder(self, boxed: bool, value: Absent) -> Option<Holder> {
         match self.absent {
             Some(states) if states.admits(value) => Some(Holder::Marker),
@@ -24,7 +22,6 @@ impl<T: Eq + Copy> Carrier<T> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires exact::<T>(), returns admitted(Some(self.present), self.absent, payload)))]
     pub(crate) fn admits_payload(self, payload: Option<Self>) -> bool {
         match payload {
             Some(case) => self.present == case.present && case.absent.is_subset_of(self.absent),
@@ -32,13 +29,11 @@ impl<T: Eq + Copy> Carrier<T> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires exact::<T>(), finite(cases), ensures out@ == projection(self, cases.remaining())))]
     pub(crate) fn project<K>(
         self,
         cases: impl Iterator<Item = (K, Option<Self>)>,
     ) -> Vec<(K, Option<T>)> {
         let mut tags = Vec::new();
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), tags@ == projection(self, it.seq().take(it.index@ as int))))]
         for (tag, ty) in cases {
             if self.admits_payload(ty) {
                 tags.push((
@@ -54,7 +49,6 @@ impl<T: Eq + Copy> Carrier<T> {
         tags
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires exact::<T>(), finite(cases), tags matches Some(t) ==> hash_set_inv(t) && obeys_key_model::<K>(), ensures selected(tags, cases.remaining(), cases.remaining().len() as int, out)))]
     pub(crate) fn select<K: Eq + Hash>(
         tags: Option<&HashSet<K>>,
         cases: impl Iterator<Item = (K, Option<Self>)>,
@@ -63,7 +57,6 @@ impl<T: Eq + Copy> Carrier<T> {
             present: None,
             absent: None,
         };
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), selected(tags, it.seq(), it.index@ as int, Some(result))))]
         for (tag, payload) in cases {
             if matches!(tags, Some(allowed) if !allowed.contains(&tag)) {
                 continue;

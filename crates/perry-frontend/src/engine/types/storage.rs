@@ -9,7 +9,6 @@ pub(crate) enum UnionFamily {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Storage {
     Record,
     Dictionary,
@@ -27,7 +26,6 @@ pub(super) enum Storage {
 }
 
 impl TyKind {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.storage(ty)))]
     pub(super) fn storage(self, ty: Ty) -> Option<Storage> {
         match self {
             Self::Layout(Layout::Record(_)) => Some(Storage::Record),
@@ -52,10 +50,8 @@ impl TyKind {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures native(self, members@, out)))]
     pub(super) fn shared_storage(&self, members: &[Ty]) -> UnionFamily {
         let (mut storage, mut scalar) = (None, false);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant share(self, members@.take(it.index@), storage, scalar)))]
         for &member in members {
             let kind = self.kind(member);
             scalar |= kind.scalar().is_some()

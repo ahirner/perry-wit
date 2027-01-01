@@ -2,7 +2,6 @@ use super::{Layout, Ty, TyKind, TypeListId, TypeTable};
 use perry_mir::{RegexShape, join::Monotone};
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == alternatives(self.now(ty))))]
     pub(crate) fn alternatives(&self, ty: Ty) -> &[Ty] {
         let (this, form) = self.choices(ty);
         match form {
@@ -11,14 +10,12 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out != Ty::BOTTOM, keeps(members@, seq![out])))]
     pub(crate) fn union(&mut self, members: &[Ty]) -> Ty {
         let mut flat = std::mem::take(&mut self.scratch);
         self.flatten_union(members, &mut flat);
         self.finish_union(flat)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures listed(old(self), ty, out)))]
     pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
         if self.kind(ty).lists() {
             Some(self.element(ty))
@@ -27,7 +24,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match old(self).look(ty) { TyKind::Bottom | TyKind::Never | TyKind::Open => out == ty, k if k.positional() => listed(old(self), ty, Some(out)), _ => out == Ty::DYNAMIC }))]
     pub(in crate::engine) fn element(&mut self, ty: Ty) -> Ty {
         match self.kind(ty) {
             TyKind::Bottom | TyKind::Never | TyKind::Open => ty,
@@ -39,22 +35,15 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures elements(old(self), items(span), out)))]
     pub(super) fn slot_union(&mut self, span: TypeListId) -> Ty {
         let slots = self.ty_slice(span);
         // Joining two record schemas registers them for shared storage, even if the result is discarded.
         if !slots.is_empty() {
             let first = slots[0];
-            if first != Ty::BOTTOM && slots.iter().all(
-                #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (*slot == first)))]
-                |slot: &Ty| -> bool { *slot == first },
-            ) {
+            if first != Ty::BOTTOM && slots.iter().all(|slot| *slot == first) {
                 return self.canonical(first);
             }
-            if !slots.iter().all(
-                #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> scalar(*slot)))]
-                |slot: &Ty| -> bool { self.scalar_or_absent(*slot) },
-            ) {
+            if !slots.iter().all(|slot| self.scalar_or_absent(*slot)) {
                 return Ty::DYNAMIC;
             }
         }
@@ -63,9 +52,6 @@ impl TypeTable {
         self.finish_union(flat)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match layout {
-        Layout::Sequence(span, _) => out matches Layout::Array(item) && elements(old(self), items(span), item),
-        _ => out == layout }))]
     pub(in crate::engine) fn storage_layout(&mut self, layout: Layout) -> Layout {
         match layout {
             Layout::Sequence(span, _) => Layout::Array(self.slot_union(span)),
@@ -73,7 +59,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures reads(self.look(ty), slot, out)))]
     pub(in crate::engine) fn item(&self, ty: Ty, slot: Option<Ty>) -> Item {
         match (slot, self.kind(ty)) {
             (Some(slot), _) => Item::Slot(slot),
@@ -101,13 +86,10 @@ pub(in crate::engine) enum Item {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures merges(seq![], members@, final(flat)@)))]
     fn flatten_union(&self, members: &[Ty], flat: &mut Vec<Ty>) {
         flat.clear();
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant merges(seq![], members@.take(it.index@), flat@)))]
         for &member in members {
             let arms = self.alternatives(member);
-            #[cfg_attr(verus_keep_ghost, verus_spec(at => invariant merges(members@.take(it.index@), arms@.take(at.index@), flat@)))]
             for &arm in arms {
                 add(flat, arm);
             }
@@ -126,7 +108,6 @@ struct Merged {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(merged).valid(), single(ty), kind == old(self).look(ty), ensures final(merged).absorbs(old(merged), ty, out)))]
     fn absorb(&mut self, merged: &mut Merged, ty: Ty, kind: TyKind) -> bool {
         let group = match kind {
             TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => &mut merged.number,
@@ -154,7 +135,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires merged.valid(), canonical(old(members)@), ensures canonical(final(members)@), forall |v: Content| #[trigger] held(final(members)@, v) == (held(old(members)@, v) || merged.holds(v))))]
     fn restore(&mut self, merged: Merged, members: &mut Vec<Ty>) {
         add(members, merged.number);
         add(members, merged.boolean);
@@ -169,7 +149,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), ensures canonical(final(members)@), keeps(old(members)@, final(members)@), forall |v: Content| #[trigger] held(final(members)@, v) ==> held(old(members)@, v) || widening(v) || old(members)@.len() > MAX_OBJECT_ARMS))]
     fn reduce(&mut self, members: &mut Vec<Ty>) {
         if matches!(members.first(), Some(&(Ty::OPEN | Ty::DYNAMIC))) {
             members.truncate(1);
@@ -183,7 +162,6 @@ impl TypeTable {
             caught: None,
         };
         let (mut kept, mut objects) = (0, 0);
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant reducing(old(members)@, members@, i as int, kept as int, merged), objects <= i))]
         for i in 0..members.len() {
             let ty = members[i];
             let kind = self.kind(ty);
@@ -209,7 +187,6 @@ impl TypeTable {
         self.restore(merged, members);
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(members@), ensures out != Ty::BOTTOM, forall |v: Content| #[trigger] admits(out, v) == held(members@, v)))]
     pub(super) fn intern_union(&mut self, members: &[Ty]) -> Ty {
         match members.len() {
             0 => Ty::NEVER,
@@ -221,7 +198,6 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(members@), ensures out != Ty::BOTTOM, keeps(members@, seq![out])))]
     fn finish_union(&mut self, mut members: Vec<Ty>) -> Ty {
         self.reduce(&mut members);
         let result = self.intern_union(&members);
@@ -231,7 +207,6 @@ impl TypeTable {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(requires canonical(old(members)@), !(kind_of(ty) is Union), ensures merges(old(members)@, seq![ty], final(members)@)))]
 pub(super) fn add(members: &mut Vec<Ty>, ty: Ty) {
     if matches!(ty, Ty::BOTTOM | Ty::NEVER) {
         return;

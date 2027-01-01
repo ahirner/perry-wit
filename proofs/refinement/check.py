@@ -1,0 +1,112 @@
+"""Run a verified validator on live compilations and isolated negative controls."""
+
+import argparse
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+FLAGS = ['--edition=2024', '--no-cheating', '--rlimit', '30']
+WITNESSES = 'lower::tests::translation::witnesses'
+MUTANTS = 'lower::tests::translation::mutants::reject'
+
+
+def tests(validator, name, workspace=ROOT, *, rejection=False):
+    result = subprocess.run(
+        [
+            'cargo',
+            'test',
+            '--locked',
+            '--manifest-path',
+            workspace / 'Cargo.toml',
+            '-p',
+            'perry-frontend',
+            '--lib',
+            '--',
+            '--ignored',
+            '--exact',
+            name,
+            '--nocapture',
+        ],
+        env={**os.environ, 'PERRY_VALIDATOR': str(validator)},
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if rejection:
+        if result.returncode == 101 and 'rejected export function select(' in result.stdout:
+            return
+        print(result.stdout)
+        raise SystemExit('Expected the positive select witness to reject the mutant')
+    print(result.stdout, end='', flush=True)
+    result.check_returncode()
+    if 'test result: ok. 1 passed' not in result.stdout:
+        raise SystemExit(f'Missing test {name}')
+
+
+def validator_controls(verus, scratch):
+    (scratch / 'model').symlink_to(HERE.parent / 'model')
+    source = scratch / 'refinement'
+    shutil.copytree(HERE, source)
+    path = source / 'validator.rs'
+    text = path.read_text()
+    if text.count('pub fn validate(') != 1:
+        raise SystemExit('Missing or ambiguous validate function')
+    start = text.index('\n{', text.index('pub fn validate(')) + 2
+    end = text.index('\n}', start)
+
+    path.write_text(text[:start] + '\n    true' + text[end:])
+    result = subprocess.run(
+        [verus, *FLAGS, '--multiple-errors', '5', '--crate-type', 'lib', source / 'verify.rs'],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if not (
+        result.returncode
+        and 'postcondition not satisfied' in result.stdout
+        and 'validator.rs:' in result.stdout
+        and 'agrees(' in result.stdout
+    ):
+        print(result.stdout)
+        raise SystemExit('Always accept must fail the universal agreement postcondition')
+    print('Always accept failed the soundness proof', flush=True)
+
+    # Exactness also rules out always rejecting. Execute the broken body in
+    # isolation to check that a real witness independently detects the defect.
+    path.write_text(text[:start] + '\n    false' + text[end:])
+    reject = scratch / 'reject'
+    subprocess.run(
+        [verus, '--edition=2024', '--compile', '--no-verify', source / 'verify.rs', '-o', reject],
+        check=True,
+    )
+    tests(reject, WITNESSES, rejection=True)
+    print('Always reject failed the positive witness', flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=('witnesses', 'mutants'))
+    parser.add_argument('verus', type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='perry-refinement-') as directory:
+        scratch = Path(directory)
+        validator = scratch / 'validate'
+        subprocess.run(
+            [args.verus, *FLAGS, '-D', 'warnings', '--compile', HERE / 'verify.rs', '-o', validator],
+            check=True,
+        )
+        if args.stage == 'witnesses':
+            tests(validator, WITNESSES)
+        else:
+            tests(validator, MUTANTS)
+            validator_controls(args.verus, scratch)
+
+
+if __name__ == '__main__':
+    main()

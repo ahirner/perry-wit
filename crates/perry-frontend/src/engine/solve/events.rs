@@ -3,7 +3,6 @@ use crate::engine::types::NameId;
 
 /// Observable operations that determine which runtime behaviors a program needs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) enum Observation {
     CallableProperty,
     PrototypeConversion,
@@ -26,22 +25,18 @@ pub(crate) enum Observation {
 
 impl Observation {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
 pub(super) const CONVERSION_KEYS: [&str; 3] = ["toString", "valueOf", "__proto__"];
 
-#[cfg(not(verus_keep_ghost))]
 pub(super) fn conversion_key(name: &str) -> bool {
     CONVERSION_KEYS.contains(&name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     Source(Observation),
     Flag(Flag),
@@ -58,7 +53,6 @@ pub(super) enum Fact {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Flag {
     Escape(TemplateId),
     /// The template's function values are dynamic objects from their creation.
@@ -76,7 +70,6 @@ pub(super) const KINDS: usize = 16;
 
 impl Fact {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.key()))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),

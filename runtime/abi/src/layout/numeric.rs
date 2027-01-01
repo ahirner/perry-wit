@@ -4,11 +4,9 @@ macro_rules! integers {
     ($($ud:ident, $sd:ident => $unsigned:ident, $int:ident);+ $(;)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
-        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         pub enum Integer { $($unsigned, $int,)+ }
 
         impl Integer {
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::new(bits, signed)))]
             pub fn new(bits: u32, signed: bool) -> Option<Self> {
                 match bits {
                     $($ud::BITS => Some(if signed { Self::$int } else { Self::$unsigned }),)+
@@ -16,22 +14,18 @@ macro_rules! integers {
                 }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bits()))]
             pub fn bits(self) -> u32 {
                 match self { $(Self::$unsigned | Self::$int => $ud::BITS,)+ }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns (Interval { lower: 0i128, upper: (self.bits() - 1) as i128 })))]
             pub fn shift_counts(self) -> Interval {
                 Interval::up_to(self.bits() as i128 - 1)
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.limits().lower < 0))]
             pub fn signed(self) -> bool {
                 matches!(self, $(Self::$int)|+)
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.limits()))]
             pub fn limits(self) -> Interval {
                 match self {
                     $(Self::$unsigned => Interval { lower: 0, upper: $ud::MAX as i128 },
@@ -52,7 +46,6 @@ macro_rules! integers {
 
         impl Interval {
             /// The narrowest matching integer and the largest interval preserving all matches.
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.narrowest(out.0), self.le(out.1) && is_end(out.1.lower) && is_end(out.1.upper)))]
             pub fn coverage(self) -> (Option<Integer>, Self) {
                 $(
                     let unsigned = Integer::$unsigned.limits();
@@ -90,7 +83,6 @@ pub enum IntegerToken {
 }
 
 impl IntegerToken {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.decoded(signed, out)))]
     pub fn bits(self, signed: bool) -> Option<u64> {
         match self {
             Self::Exact {
@@ -112,31 +104,26 @@ impl IntegerToken {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub struct Interval {
     pub lower: i128,
     pub upper: i128,
 }
 
 impl Interval {
-    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const FULL: Self = Self {
         lower: i128::MIN,
         upper: i128::MAX,
     };
     /// Every integer in [-2^53, 2^53] is exactly representable in an f64.
-    #[cfg_attr(verus_keep_ghost, verus_spec)]
     pub const CONSECUTIVE_DOUBLES: Self = Self {
         lower: -9_007_199_254_740_992,
         upper: 9_007_199_254_740_992,
     };
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |j: Interval| #[trigger] least(self, domain.limits(), j) && j.narrowest(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         self.join(domain.limits()).coverage().0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.le(domain.limits()) ==> out == Some(domain), match out { Some(r) => self.le(r.limits()) && (domain.limits().le(r.limits()) || r.bits() == 64), None => forall |r: Integer| !self.le(#[trigger] r.limits()) }))]
     pub fn register(self, domain: Integer) -> Option<Integer> {
         match (self.include(domain), self.include(Integer::I64)) {
             (Some(register), _) | (None, Some(register)) => Some(register),
@@ -144,14 +131,10 @@ impl Interval {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: 0i128, upper })))]
     pub fn up_to(upper: i128) -> Self {
         Self { lower: 0, upper }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.lower <= self.upper, rhs.lower <= rhs.upper, ensures ({
-        let decides = |t: bool| (self.lower < rhs.upper ==> less == t) && (self.upper > rhs.lower ==> greater == t) && (self.lower <= rhs.upper && rhs.lower <= self.upper ==> equal == t);
-        match out { Some(t) => decides(t), None => !decides(true) && !decides(false) } })))]
     pub fn compare(self, rhs: Self, less: bool, equal: bool, greater: bool) -> Option<bool> {
         if self.upper < rhs.lower {
             return Some(less);
@@ -172,7 +155,6 @@ impl Interval {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: value, upper: value })))]
     pub fn point(value: i128) -> Self {
         Self {
             lower: value,
@@ -199,9 +181,6 @@ impl crate::join::Monotone for Integer {
 }
 
 impl Integer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures ({
-        let held = if self.limits().lower < 0 { out as i64 as int } else { out as int };
-        self.limits().lower <= held <= self.limits().upper && out << sub(64, self.bits()) == bits << sub(64, self.bits()) })))]
     pub fn normalize(self, bits: u64) -> u64 {
         let shift = 64 - self.bits();
         let high = bits << shift;
@@ -211,7 +190,6 @@ impl Integer {
             high >> shift
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures common(self, other, out)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
     }

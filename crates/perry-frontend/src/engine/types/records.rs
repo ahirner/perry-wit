@@ -9,7 +9,6 @@ pub(in crate::engine) enum Read {
 }
 
 impl Ty {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns integer_type(domain)))]
     pub(crate) fn integer_value(domain: perry_mir::Integer) -> Self {
         if domain.bits() == 64 {
             Self::BIGINT
@@ -20,7 +19,6 @@ impl Ty {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures normalized(field, out)))]
     pub(super) fn normalize_field(&mut self, mut field: ObjectProp) -> ObjectProp {
         if field.optional {
             let present = self.partition_absences(field.ty, Absence::Undefined).0;
@@ -31,10 +29,8 @@ impl TypeTable {
         field
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures normalizes(fields@, props(out), fields@.len() as int)))]
     pub(crate) fn intern_properties(&mut self, fields: &[ObjectProp]) -> PropertiesId {
         let mut changed = Vec::new();
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant normalizes(fields@, if changed@.len() > 0 { changed@ } else { fields@ }, i as int)))]
         for i in 0..fields.len() {
             let field = self.normalize_field(fields[i]);
             if field.ty != fields[i].ty {
@@ -47,7 +43,6 @@ impl TypeTable {
         self.intern_normalized(if changed.is_empty() { fields } else { &changed })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.look(ty) { TyKind::Layout(layout) => Some(layout), _ => None }))]
     pub(crate) fn layout(&self, ty: Ty) -> Option<Layout> {
         match self.kind(ty) {
             TyKind::Layout(layout) => Some(layout),
@@ -57,10 +52,8 @@ impl TypeTable {
 
     /// Open records accept extra keys. A member requiring only constraints
     /// common to every arm therefore accepts the entire union.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures cover(*self,members@,out)))]
     pub(in crate::engine) fn covering_record(&self, members: &[Ty]) -> Option<Ty> {
         let mut candidate = None;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant narrowest(*self,members@,it.index@ as int,candidate)))]
         for &member in members {
             let width = self.object_slice(self.closed_record(member)?).len();
             if !matches!(candidate, Some((_, n)) if n <= width) {
@@ -69,10 +62,8 @@ impl TypeTable {
         }
         let (ty, _) = candidate?;
         let common = self.object_slice(self.closed_record(ty)?);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |k:int| 0 <= k < it.index@ ==> includes_fields(common@, common.len() as int, fields(*self,#[trigger] members@[k]))))]
         for &member in members {
             let other = self.object_slice(self.closed_record(member)?);
-            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant includes_fields(common@,it.index@ as int,other@)))]
             for (i, key) in common.iter().enumerate() {
                 if other.get(field_index(other, i, key.name)?)? != key {
                     return None;
@@ -82,7 +73,6 @@ impl TypeTable {
         Some(ty)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.look(ty) { TyKind::Layout(Layout::Record(p)) => Some(p), _ => None }))]
     pub(crate) fn closed_record(&self, ty: Ty) -> Option<PropertiesId> {
         match self.layout(ty) {
             Some(Layout::Record(props)) => Some(props),
@@ -90,11 +80,9 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures finds(old(self), ty, name, added, out)))]
     pub(in crate::engine) fn read_field(&mut self, ty: Ty, name: NameId, added: bool) -> Read {
         let mut values: Vec<Ty> = Vec::new();
         let mut missing = false;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && #[trigger] gives(self, self.look(alternatives(self.now(ty))[i]), name, v) ==> held(values@, v) || missing && v is Undefined, values.len() > 0 ==> !alternatives(self.now(ty)).all(lacks(self, name))))]
         for &arm in self.alternatives(ty) {
             let (slot, optional) = match self.layout(arm) {
                 Some(Layout::Record(props)) => {
@@ -130,7 +118,6 @@ impl TypeTable {
         Read::Field(read)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |i: int| out.start <= i < out.end <==> target(*self, object, key, i)))]
     pub(in crate::engine) fn written_slots(
         &self,
         object: Ty,
@@ -159,24 +146,20 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores(item, out), stores_all(types(fields), out)))]
     pub(in crate::engine) fn join_members(&mut self, fields: PropertiesId, item: Ty) -> Ty {
         let mut joined = item;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores(item, joined), stores_all(types(fields).take(i as int), joined)))]
         for i in 0..self.object_slice(fields).len() {
             joined = self.grow(joined, self.object_slice(fields)[i].ty);
         }
         joined
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires distinct(props(left)), distinct(props(right)), ensures distinct(props(out)), carries(props(left), props(out)), carries(props(right), props(out))))]
     pub(in crate::engine) fn join_fields(
         &mut self,
         left: PropertiesId,
         right: PropertiesId,
     ) -> PropertiesId {
         let mut fields: Vec<ObjectProp> = Vec::new();
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(props(left), i as int, props(right), 0, fields@)))]
         for i in 0..self.object_slice(left).len() {
             let field = self.object_slice(left)[i];
             let field = match field_index(self.object_slice(right), i, field.name) {
@@ -196,7 +179,6 @@ impl TypeTable {
             };
             fields.push(self.normalize_field(field));
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant joined(props(left), props(left).len() as int, props(right), i as int, fields@)))]
         for i in 0..self.object_slice(right).len() {
             let field = self.object_slice(right)[i];
             if field_index(self.object_slice(left), i, field.name).is_none() {
@@ -209,7 +191,6 @@ impl TypeTable {
         self.intern_normalized(&fields)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures overlays(earlier, copied, skips, out)))]
     pub(in crate::engine) fn copied_field(
         &mut self,
         earlier: Option<ObjectProp>,
@@ -233,13 +214,9 @@ impl TypeTable {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(found => ensures match found { Some(i) => i < fields.len() && fields[i as int].name == name, None => !names(fields@, fields.len() as int, name) }))]
 pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
     if position != 0 && position < fields.len() && fields[position].name == name {
         return Some(position);
     }
-    fields.iter().position(
-        #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (field.name == name)))]
-        |field: &ObjectProp| -> bool { field.name == name },
-    )
+    fields.iter().position(|field| field.name == name)
 }

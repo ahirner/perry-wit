@@ -25,5 +25,5 @@ unlisted name and any behavior beyond that column is a **Gap**. See the
 | Derived · typed decoding | JsonParse JsonParseTyped | | JsonDecodeOp | [`decode`](intent.rs) accepts preclassified numeric tokens and records with an optional integer id. [`record_boundary`](examples/replayed.rs) distinguishes exact and rounded results. |
 
 [`inventory.py`](inventory.py) checks names and linked functions during
-`scripts/check.sh proofs`. A change in operands or semantics under an
+`scripts/check.sh model`. A change in operands or semantics under an
 existing name still needs review.

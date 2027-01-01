@@ -22,7 +22,8 @@ let
     };
   }.${stdenv.hostPlatform.system};
   name = "verus-${version}-${archive.target}.zip";
-  loader = if stdenv.hostPlatform.isDarwin then "DYLD_LIBRARY_PATH" else "LD_LIBRARY_PATH";
+  # Let the Darwin linker load its own LLVM when rust_verify invokes it.
+  loader = if stdenv.hostPlatform.isDarwin then "DYLD_FALLBACK_LIBRARY_PATH" else "LD_LIBRARY_PATH";
 in stdenv.mkDerivation {
   pname = "perry-verus";
   inherit version;

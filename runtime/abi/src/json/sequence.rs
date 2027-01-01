@@ -2,9 +2,6 @@ use crate::layout::descriptor::Repr;
 
 /// The empty schema rejects every present value. Its second word specifies
 /// the carrier for null, undefined and omission.
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(
-    ensures forall |a| !(target is Integer) ==> #[trigger] reads_marker(empty_detail(target), target, a),
-    returns empty_detail(target)))]
 pub fn empty_detail(target: Repr) -> u32 {
     match target {
         Repr::Bool => 1,
@@ -13,7 +10,6 @@ pub fn empty_detail(target: Repr) -> u32 {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns empty_repr(detail)))]
 pub fn empty_repr(detail: u32) -> Repr {
     match detail {
         1 => Repr::Bool,
@@ -38,9 +34,7 @@ pub enum Event {
     End,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bounds {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.required == width && out.rest == width))]
     pub fn fixed(width: u32) -> Self {
         Self {
             required: width,
@@ -49,12 +43,10 @@ impl Bounds {
     }
 
     /// The cursor needs a length only for a rest with a fixed suffix.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (self.rest + 1 >= width)))]
     pub fn streaming(self, width: usize) -> bool {
         self.rest as usize >= width.saturating_sub(1)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == step(fields@, self, index as int, length as int, event)))]
     pub fn next(self, fields: &[u32], index: usize, length: usize, event: Event) -> u32 {
         let start = self.rest as usize;
         let width = fields.len();

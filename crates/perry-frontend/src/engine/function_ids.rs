@@ -5,9 +5,7 @@ pub(super) struct FunctionIds {
     given: BitSet,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl FunctionIds {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ids => ensures ids.sound(), ids.last() == last))]
     pub(super) fn after(last: u32) -> Self {
         Self {
             last,
@@ -15,7 +13,6 @@ impl FunctionIds {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), original matches Some(id) ==> id <= old(self).last(), ensures final(self).sound(), final(self).last() >= old(self).last(), out matches Some(id) ==> final(self).gives(old(self), id)))]
     pub(super) fn next(&mut self, original: Option<u32>) -> Option<u32> {
         let id = match original {
             Some(id) if !self.given.contains(id as usize) => id,

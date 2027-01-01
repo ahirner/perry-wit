@@ -6,7 +6,6 @@ impl Ty {
         self == Self::NEVER || self.absence().is_some()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.absence()))]
     pub(crate) fn absence(self) -> Option<perry_mir::Absence> {
         match self {
             Self::VOID => Some(perry_mir::Absence::Undefined),
@@ -17,7 +16,6 @@ impl Ty {
 }
 
 impl TypeTable {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures within(ty, out), (out == Ty::BOTTOM) == (ty == Ty::BOTTOM), out != Ty::BOTTOM ==> forall |v: Content| lacking(states, v) ==> #[trigger] admits(out, v)))]
     pub(super) fn add_absences(&mut self, ty: Ty, states: Option<Absence>) -> Ty {
         match states {
             None => ty,
@@ -30,7 +28,6 @@ impl TypeTable {
 }
 
 impl Ty {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self.absence() { Some(s) if s.le(states) => Some(s), _ => None }))]
     pub(super) fn absence_in(self, states: Absence) -> Option<Absence> {
         match self.absence() {
             Some(state) if state.is_subset_of(states) => Some(state),
@@ -41,7 +38,6 @@ impl Ty {
 
 impl TypeTable {
     /// What a read finds in a variable that no path has written before.
-    #[cfg_attr(verus_keep_ghost, verus_spec(found => ensures within(held, found), admits(found, Content::Undefined)))]
     pub(in crate::engine) fn unwritten(&mut self, held: Ty) -> Ty {
         if held == Ty::BOTTOM {
             Ty::VOID
@@ -50,15 +46,12 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures partitions(ty, Absence::Both, out.0, out.1)))]
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
         self.partition_absences(ty, Absence::Both)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out ==> self.look(ty).scalar() is None, !out ==> ty != Ty::BOTTOM && forall |v: Content| lacking(Some(states), v) ==> !#[trigger] admits(ty, v)))]
     pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
         let members = self.alternatives(ty);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant forall |i: int, v: Content| 0 <= i < it.index@ && lacking(Some(states), v) ==> !#[trigger] fits(members@[i], v)))]
         for &member in members {
             let kind = self.kind(member);
             if kind.unnamed()
@@ -71,7 +64,6 @@ impl TypeTable {
         ty == Ty::BOTTOM
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures partitions(ty, excluded, out.0, out.1)))]
     pub(super) fn partition_absences(
         &mut self,
         ty: Ty,
@@ -80,7 +72,6 @@ impl TypeTable {
         let mut kept = std::mem::take(&mut self.scratch);
         let mut removed = None;
         kept.clear();
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant canonical(kept@), splits(alternatives(self.now(ty)).take(it.index@), excluded, kept@, removed)))]
         for &member in self.alternatives(ty) {
             match member.absence_in(excluded) {
                 Some(state) => removed = removed.join(Some(state)),

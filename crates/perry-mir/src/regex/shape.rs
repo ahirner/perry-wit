@@ -1,7 +1,6 @@
 use crate::join::Monotone;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub struct RegexShape {
     pub global: Option<bool>,
     pub captures: Option<(u8, bool)>,

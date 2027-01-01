@@ -1,6 +1,6 @@
 ---
 name: develop-verus-proofs
-description: Plan, develop, simplify or review Perry-WIT proofs with rust-verify-with-verus. Choose the model or production proof root, trace a compiler decision and check its witnesses and coverage.
+description: Plan, develop, simplify or review Perry-WIT proofs with rust-verify-with-verus. Choose the model or refinement proof root, trace a compiler decision and check its witnesses and coverage.
 ---
 
 # Develop Perry-WIT proofs
@@ -17,14 +17,14 @@ in `rust-verify-with-verus`.
   Check the [syntax map](../../../proofs/model/COVERAGE.md) for a direct rule,
   a derivation or a gap.
 - **Executable operation (R2) or producer and consumer (R3).** Find the
-  [guarantee](../../../proofs/README.md) and its [remaining obligation](../../../proofs/model/LAWS.md).
+  [guarantee and remaining obligation](../../../proofs/README.md).
   Read [the architecture](../../../ARCHITECTURE.md) and trace the HIR or WIT
   fact to the operation that uses it. Keep work and space bounds separate.
 
-Register new modules in the corresponding root. The [production root](../../../proofs/verify.rs)
-pairs source with laws in `proofs/`. Keep contracts under `cfg_attr(verus_keep_ghost, …)`,
-lemmas in proof modules with `broadcast use`, and trusted contracts in
-[`proofs/adapters.rs`](../../../proofs/adapters.rs).
+Register new modules in the corresponding root. The [refinement root](../../../proofs/refinement/verify.rs)
+checks an executable validator against independent source and target interpretations.
+Keep proofs out of production code. Document mechanical [extraction assumptions](../../../proofs/README.md#extraction-assumptions)
+and prove any semantic correspondence inside the validator.
 
 ## Challenge the claim
 
@@ -33,10 +33,11 @@ Use a reachable history with an independent expected result. For example,
 expose a shared write and leave private bindings alone. A source and target
 that share the same faulty action can agree on the wrong answer.
 
-- Run `scripts/check.sh proofs` for both roots. For the [model alone](../../../proofs/model/README.md#verification)
+- Run `scripts/check.sh model refinement` for both roots. For the [model alone](../../../proofs/model/README.md#verification)
   change one transition in a scratch copy and keep its oracle fixed.
-- Use `scripts/check.sh mutants` for production. A named defect must break
-  the promised postcondition. Let CI report a failing law before pushing a
+- Use `scripts/check.sh witnesses mutants` for real compilations. Every
+  mutation needs a positive witness and must fail at the intended boundary.
+  Let CI report a failing law before pushing a
   repair because another push cancels the run.
 - Update the affected guarantee, witness and coverage rows. Retire a weaker
   law only when its replacement excludes the same defects.

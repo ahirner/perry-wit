@@ -19,7 +19,6 @@ pub(crate) enum Step {
     Keep,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(steps => ensures conforms(steps@, captured, statement_update)))]
 pub(crate) fn iteration(captured: Captured, statement_update: bool) -> &'static [Step] {
     use Step::*;
     match (captured, statement_update) {

@@ -1,145 +1,234 @@
-# Compiler proofs
+# Compiler verification
 
-## Guarantees
+## Verification boundary
 
-### Correctness
+| Status | Evidence |
+| --- | --- |
+| Proven | A current proof reaches the stated endpoint. |
+| Modeled | A result holds in the [mathematical model](model/README.md). |
+| Witnessed | A regression case exercises the named behavior. |
+| Open | A required result still needs evidence. |
+| Superseded | A replacement has made the old mechanism unnecessary. |
 
-#### Types and values
+R1 describes mathematical results. R2 concerns an executable operation and
+R3 connects a producer with its consumer. R4 would cover execution from
+source through the host. A witness establishes a case, never the universal
+claim. Work and space bounds need separate evidence.
 
-| Decision | [Level](#verification-boundary) | Guarantee |
+| Endpoint | Status | Scope |
 | --- | --- | --- |
-| [Type membership](form.rs) | R1 | A union admits exactly its members’ values. An object type identifies one object. |
-| [Type queries](form.rs) | R2 | A reported class holds for every admitted value. Queries can miss a class hidden by the type. |
-| [Joins](joins.rs) and [union reduction](unions.rs) | R2 | Joins retain every input value and prefer the primitive [least upper bound](algebra.rs) when one exists. Union reduction can widen to dynamic only past the member limit. |
-| [Object identity](form.rs) | R2 | Merging two layouts of the same object joins corresponding slots. |
-| [Operators](algebra.rs) | R2 | The result type covers every modeled primitive conversion. Only addition can yield text. |
-| [Ranges](range.rs) | R2 | [Monotonicity](law.rs) justifies endpoint bounds. A comparison is constant exactly when all pairs in the supplied ranges agree. |
-| [Integer operations](range.rs) | R2 | Specialization preserves the exact result or the demanded low bits. Rounding and observable negative zero rule out exact integer lowering. |
-| [Registers](numeric.rs) and [carriers](carriers.rs) | R2 | The register covers the supplied range. Integer casts preserve the demanded low bits. |
-| [Union words](native.rs) | R3 | Reading a packed word recovers its class and payload up to NaN equivalence. Host signaling NaNs must be quieted first. |
-| [Numbers](native.rs) and [union layouts](storage.rs) | R2 | JSON maps negative zero to zero and nonfinite numbers to null. Unboxed objects in one union share a layout. |
-| [Optional values](carrier.rs) | R2 | The carrier represents every admitted absence. If selection succeeds, the selected cases agree on the present type. |
-| [Structured clone](catalog.rs) | R2 | Only scalars may retain identity. The selected copy method fits the carrier. Opaque values require a graph copy. |
-| [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) | R2 | The native path requires a conversion the program cannot override. |
-| [Function IDs](function_ids.rs) and [helper selection](implementations.rs) | R2 | Each issued ID is fresh. Calls to a specialized helper agree on one implementation. |
+| [Module histories](model/optimal.rs) | Modeled | An eligible connector preserves observable behavior for all legal histories. The [examples](model/examples.rs) exercise a storage connector. |
+| [Structural specialization](model/structure.rs) | Modeled | Typed named projections agree with positional loads on K1 values. |
+| [Immutable records](#immutable-records) | Proven | For every accepted pair of extracted programs, the returned K1 values agree on all admitted inputs. |
+| [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
+| Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
+| Whole compiler | Open | No source-to-host theorem. |
 
-#### Property access
+## Immutable records
 
-| Decision | [Level](#verification-boundary) | Guarantee |
+The [executable validator](refinement/validator.rs) checks one exported
+function at a time. Its theorem quantifies over every Boolean input vector
+of the declared arity. Acceptance implies that the HIR is supported, the
+MIR is well formed, and both return the same value of the source shape.
+For example, with `a = true` and `b = false`, projecting `left` from
+`{ right: b, left: a }` returns `true`. Reading `right` instead preserves
+the type and changes the answer. The [examples](refinement/examples.rs)
+prove both outcomes and the corresponding validator decisions.
+
+The fragment admits Boolean parameters and literals, immutable local
+bindings, closed records with distinct required fields, named projections,
+shape-compatible ternaries and returning branches. It excludes mutation,
+coercions, accessors, optional fields, dynamic keys and exceptions.
+The [source interpreter](refinement/source.rs) resolves lexical identities
+and records both the name and insertion rank of each initializer.
+The [target interpreter](refinement/target.rs) resolves actual SSA operands
+in the current scope. At a branch exit it reads the outgoing argument before
+discarding branch-local definitions. The join binds the selected value
+to the block argument. Two returning arms select a result directly.
+
+Both interpretations build [symbolic terms](refinement/trace.rs) in
+evaluation order. A reference names an earlier term, so a change of receiver
+is visible even when the layouts coincide. Both arms are checked. The guard
+selects one value and all admitted operations are pure and total.
+Comparing the entire sequence also checks unused fields.
+
+| Obligation | Status | Endpoint |
 | --- | --- | --- |
-| [Absence](fields.rs) and [branch tests](absence.rs) | R2 | Adding absence preserves present values. Branches retain the states consistent with the test. |
-| [Members](records.rs) and [items](unions.rs) | R2 | Reads include matching values and `undefined` for missing fields. Writes select exactly the matching slots, including tuple indices and dictionary entries. |
-| [Optional fields](records.rs) | R3 | Normalization and joins preserve presence, mutability and possible reads. Only optional fields can move `undefined` out of the payload. |
-| [List elements](unions.rs) | R3 | The [list query](form.rs) returns an element type exactly for arrays, tuples and sequences. It covers every position. |
-| [Property edits](property.rs) | R3 | Published edits wake affected readers. Each edit restricts the allowed tuple widths and dictionary layouts. An undeclared element rules out fixed width. |
-| [Receivers and throws](algebra.rs) | R2 | Receiver sets include carried objects. A throw keeps the object’s identity unless a dynamic reader can receive it. |
-| [Lengths](slack.rs), [keys](keys.rs) and [indices](index.rs) | R2 | Backward bounds preserve index safety. A dense write requires room for every possible index. Array keys use canonical decimal spelling. |
+| P0 Admission | Proven | [`admit`](refinement/source.rs) decides `supported` using only the source view. |
+| P1 Source typing | Proven | [`type_safety`](refinement/source.rs) gives the returned K1 shape for every admitted input. |
+| P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
+| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [comparison](refinement/validator.rs) preserves argument positions and operand origins. |
+| P4 Allocation | Proven | [`allocated_field`](refinement/correspondence.rs) relates every initializer to the operand, type and value of its physical slot through the actual order attribute. |
+| P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. [K1 projection](model/structure.rs) relates named lookup to positional access. |
+| P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
+| P7 Soundness | Proven | [`validate`](refinement/validator.rs) accepts exactly matching supported traces and implies typed value agreement. |
+| P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) exercise the fragment. |
+| P9 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
+| Universal compiler admissibility | Open | [Counterexamples](#admitted-programs-the-validator-rejects) show that some admitted programs lower correctly and fail validation. |
 
-#### JSON conversion
+### Admitted programs the validator rejects
 
-| Decision | [Level](#verification-boundary) | Guarantee |
-| --- | --- | --- |
-| [Input classes](native.rs) | R2 | The first token and the parsed node agree on the input class for valid JSON. |
-| [Descriptor fields](schema.rs) | R3 | Rows preserve the field name, slot offset and absence flags. Optional fields and bare JSON allow omission. Boxing a required field keeps it required. |
-| [Field and case lookup](schema.rs) | R3 | For distinct sorted keys and a consistent comparator, lookup returns the matching row exactly when present. Field lookup yields its stored slot or the table length on a miss. |
-| [Scalar matches](choice.rs) | R3 | A match requires the declared input kind and any string literal. Accepted values fit the descriptor’s slot. A 64-bit conversion records the exact bits and signedness. |
-| [Union selection](choice.rs) | R3 | Given correct input classes and member checks, the [selector](../runtime/json/src/choice.rs) rejects exactly when no member matches. A match needing no conversion always wins. Otherwise it minimizes any ranking consistent with conversion path order. |
-| [Integer conversion paths](choice.rs) | R3 | For edits on the same input, the comparison finds the first differing key recursively and accounts for later conversions on both sides, regardless of key insertion order. |
-| [Array elements](native.rs) | R2 | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. |
-| [Open record unions](records.rs) | R2 | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. |
-| [Record projections](record.rs) | R3 | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. |
-| [Sequence headers](schema.rs) | R3 | Reading a projected array header recovers its declared width, required count and rest position. |
-| [Sequence positions](sequence.rs) | R2 | For any element decoder, arrays select the declared slot at the actual length, including after a rest. Fixed slots agree at exact width. |
-| [Tuple storage](unions.rs) and [slot joins](joins.rs) | R3 | Mixed slots that can hold objects use dynamic elements for computed reads and iteration. Joining fixed slots keeps a raw 64-bit integer’s type or uses dynamic storage. Converting a tuple of 64-bit integers to an array uses dynamic elements. |
-| [Absence markers](sequence.rs) | R3 | An [absence-only descriptor](../runtime/abi/src/json/sequence.rs) preserves null, undefined and omission in every carrier with markers. |
-| [Wide integers](numeric.rs) | R2 | An exact magnitude and sign convert to two’s complement bits precisely in the declared 64-bit range. Decimal parsing is outside this proof. |
-| [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | MIR checks whether the target admits each [serialized absence](native.rs). Null survives. Undefined becomes null in arrays and disappears from objects. |
+Admission checks the source before specialization. The validator can then
+reject a correct translation for two known reasons.
 
-#### Bindings and calls
+* **Constant conditions.** In `const on = true; return { x: on ? a : b };`,
+  the solver determines that the condition is true. Lowering emits only
+  the selected value `a`. The source trace still contains the join, so the
+  traces differ.
+* **Empty records.** In `const v = {}; return v;`, admission treats `{}` as
+  a closed record. Lowering emits `JsonObject`, an open object outside the
+  target fragment. In `return { y: {} };`, the field supplies a record
+  layout for the empty literal and validation succeeds.
 
-| Decision | [Level](#verification-boundary) | Guarantee |
-| --- | --- | --- |
-| [Arguments](arguments.rs), [slots](slots.rs) and [locations](locations.rs) | R2 | Given the prefix before a spread, parameters admit all arguments that can reach them. Writes preserve prior types and notify readers. |
-| [Variable aliases](variables.rs) | R3 | Module addresses stay fixed. Nested functions read the declaring activation’s slot or its shared replacement. Reads admit earlier writes. |
-| [Activations](dense.rs) | R3 | Each activation gets fresh slots. [Parameter initialization](../crates/perry-frontend/src/engine/solve/locations.rs) checks the owner, index and capacity and changes only the assigned slot. |
-| [Loop variables](iterations.rs) | R2 | Each iteration preserves test and body writes and gives known captures fresh bindings. |
-| [Block functions](scopes.rs) | R2 | A block function adds a `var` binding exactly when a replacement `var` is legal and no parameter has that name. |
-| [Call effects](effects.rs) | R3 | One argument binding determines the receiver, key, value and phase of each edit, including through a catch. A dynamic receiver requires list storage. |
+### Extraction assumptions
 
-#### Scheduling
+The [standalone Verus root](refinement/verify.rs) imports K1 directly.
+The compiler has no dependency on Verus or on the model. The guarantee
+starts at the [plain data](refinement/data.rs) supplied to the validator.
+The following reads and transport steps are outside the proof.
 
-| Decision | [Level](#verification-boundary) | Guarantee |
-| --- | --- | --- |
-| [Effect delivery](effects.rs) | R3 | Callers receive earlier and later writes unless an existing effect covers them. |
-| [Subscriptions](subscriptions.rs) | R3 | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. |
-| [MIR demand](requirements.rs) | R3 | Changes reach registered dependents. Unfixed demands grow by [least joins](../runtime/abi/src/join.rs). Ordinary jobs precede deferred calls. |
-| [MIR revisits](requirements.rs) | R2 | A change can reschedule only dependent operations before the first-pass cursor. |
+* [HIR capture](refinement/extract/hir.rs) reads the source export,
+  parameter annotations, binding IDs and expression order from
+  `perry_input::prepare`. It recognizes Perry's generated literal
+  constructors by their field assignments. It interns source names in
+  lexical order before the same program reaches `engine::specialize`.
+* [MIR capture](refinement/extract/mir.rs) reads the exported symbol,
+  signatures, identities, layouts, attributes, operands, block arguments
+  and successors after `build_module` and Pliron `mem2reg`. The traversal
+  must preserve all operations and distinct identities. The validator
+  checks the serialized block order against the edges.
+* The [wire format](refinement/wire.rs) must transmit the views and
+  return the correct decision. The witness harness checks round trips.
+  The [mutations](refinement/extract/mutants.rs) exercise both live Pliron
+  edits and changes to extracted programs. [Negative controls](refinement/check.py)
+  challenge the proof and the witness.
 
-### Time complexity
+The theorem assumes no solver result, field selection or correspondence
+between a source expression and an emitted instruction. It ends before
+later MIR optimizations, code generation, runtime and host execution.
 
-#### Runtime
+## Production obligations
 
-The [selector](choice.rs) requests at most one validation per union member. This excludes the cost of checking subtrees and comparing paths.
+These 49 former R2 and R3 claims and the two runtime time bounds have lost
+their production proofs. The R1 column records the modeled part. Every
+full production obligation remains open, including the ones with executable
+[defect witnesses](#defect-audit). The [syntax map](model/COVERAGE.md)
+accounts separately for HIR and MIR coverage.
 
-[Field and case lookup](../runtime/abi/src/layout/schema.rs) scans tables of up to 15 entries. For larger tables, at most half the entries remain after each miss. This bounds comparisons, excluding the cost of reading keys.
+### Types and values
+
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| Type queries | R2 | Atomic predicates | A reported class holds for every admitted value. Queries can miss a class hidden by the type. | Open |
+| Joins and union reduction | R2 | Exact union and least upper bound | Joins retain every input value and prefer the primitive least upper bound when one exists. Union reduction can widen to dynamic only past the member limit. | Open |
+| Object identity | R2 | Cell identity | Merging two layouts of the same object joins corresponding slots. | Open |
+| Operators | R2 | Number and BigInt arithmetic | The result type covers every modeled primitive conversion. Only addition can yield text. | Witnessed D25 |
+| Ranges | R2 | BigInt intervals, addition and guards | Monotonicity justifies endpoint bounds. A comparison is constant exactly when all pairs in the supplied ranges agree. | Witnessed D16, D18 |
+| Integer operations | R2 | Exact and low-bit addition, rounding, signed zero | Specialization preserves the exact result or the demanded low bits. Rounding and observable negative zero rule out exact integer lowering. | Witnessed D11, D19 |
+| Registers and carriers | R2 | Unsigned 32-bit round trip for bounded BigInts | The register covers the supplied range. Integer casts preserve the demanded low bits. | Witnessed D09, D10, D17 |
+| Union words | R3 | Abstract word decoding | Reading a packed word recovers its class and payload up to NaN equivalence. Host signaling NaNs must be quieted first. | Open |
+| Numbers and union layouts | R2 | Floating classes and signed zero | JSON maps negative zero to zero and nonfinite numbers to null. Unboxed objects in one union share a layout. | Open |
+| Optional values | R2 | Logical presence | The carrier represents every admitted absence. If selection succeeds, the selected cases agree on the present type. | Open |
+| Structured clone | R2 | Independent cells | Only scalars may retain identity. The selected copy method fits the carrier. Opaque values require a graph copy. | Witnessed D26 |
+| Conversions | R2 | Numeric conversion | The native path requires a conversion the program cannot override. | Open |
+| Function IDs and helper selection | R2 | [Function object identity](model/functions.rs) and closure code addresses | Each issued ID is fresh. Calls to a specialized helper agree on one implementation. | Open |
+
+### Property access
+
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| Absence and branch tests | R2 | Presence and exact predicate refinement | Adding absence preserves present values. Branches retain the states consistent with the test. | Witnessed D24 |
+| Members and items | R2 | Named lookup and tuple slots | Reads include matching values and `undefined` for missing fields. Writes select exactly the matching slots, including tuple indices and dictionary entries. | Witnessed D06 |
+| Optional fields | R3 | Optional versus required members | Normalization and joins preserve presence, mutability and possible reads. Only optional fields can move `undefined` out of the payload. | Open |
+| List elements | R3 | Sequence membership by actual length | The list query returns an element type exactly for arrays, tuples and sequences. It covers every position. | Open |
+| Property edits | R3 | Direct write provenance | Published edits wake affected readers. Each edit restricts the allowed tuple widths and dictionary layouts. An undeclared element rules out fixed width. | Witnessed D05, D28, D30 |
+| Receivers and throws | R2 | Cells and explicit throw continuations | Receiver sets include carried objects. A throw keeps the object’s identity unless a dynamic reader can receive it. | Open |
+| Lengths, keys and indices | R2 | Tuple positions | Backward bounds preserve index safety. A dense write requires room for every possible index. Array keys use canonical decimal spelling. | Witnessed D15 |
+
+### JSON conversion
+
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| Input classes | R2 | Preclassified numbers and single-field records | The first token and the parsed node agree on the input class for valid JSON. | Open |
+| Descriptor fields | R3 | Field presence | Rows preserve the field name, slot offset and absence flags. Optional fields and bare JSON allow omission. Boxing a required field keeps it required. | Open |
+| Field and case lookup | R3 | Field lookup and [variant payloads](model/examples/values.rs) | For distinct sorted keys and a consistent comparator, lookup returns the matching row exactly when present. Field lookup yields its stored slot or the table length on a miss. | Open |
+| Scalar matches | R3 | Fixed-width token acceptance | A match requires the declared input kind and any string literal. Accepted values fit the descriptor’s slot. A 64-bit conversion records the exact bits and signedness. | Open |
+| Union selection | R3 | — | Given correct input classes and member checks, the selector rejects exactly when no member matches. A match needing no conversion always wins. Otherwise it minimizes any ranking consistent with conversion path order. | Witnessed D12 |
+| Integer conversion paths | R3 | — | For edits on the same input, the comparison finds the first differing key recursively and accounts for later conversions on both sides, regardless of key insertion order. | Witnessed D13 |
+| Array elements | R2 | Abstract numeric carriers | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. | Witnessed D14 |
+| Open record unions | R2 | Open field constraints | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. | Open |
+| Record projections | R3 | Projection by name or position | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. | Open |
+| Sequence headers | R3 | Sequence shape | Reading a projected array header recovers its declared width, required count and rest position. | Open |
+| Sequence positions | R2 | Prefix, optional slots, rest and suffix | For any element decoder, arrays select the declared slot at the actual length, including after a rest. Fixed slots agree at exact width. | Open |
+| Tuple storage and slot joins | R3 | Exact union and mixed numeric storage | Mixed slots that can hold objects use dynamic elements for computed reads and iteration. Joining fixed slots keeps a raw 64-bit integer’s type or uses dynamic storage. Converting a tuple of 64-bit integers to an array uses dynamic elements. | Witnessed D32 |
+| Absence markers | R3 | Absent, undefined and null | An absence-only descriptor preserves null, undefined and omission in every carrier with markers. | Witnessed D31 |
+| Wide integers | R2 | [Declared and dynamic id decoding](model/examples/replayed.rs) and integer round trips | An exact magnitude and sign convert to two’s complement bits precisely in the declared 64-bit range. Decimal parsing is outside this proof. | Open |
+| JSON absence | R3 | Logical presence | MIR checks whether the target admits each serialized absence. Null survives. Undefined becomes null in arrays and disappears from objects. | Open |
+
+### Bindings and calls
+
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| Arguments, slots and locations | R2 | Spread positions and typed writes | Given the prefix before a spread, parameters admit all arguments that can reach them. Writes preserve prior types and notify readers. | Witnessed D08 |
+| Variable aliases | R3 | [Overlapping captures](model/allocation.rs) and retained handles across frame growth | Module addresses stay fixed. Nested functions read the declaring activation’s slot or its shared replacement. Reads admit earlier writes. | Witnessed D23 |
+| Activations | R3 | [Arbitrary frame widths and repeated calls at one site](model/examples/make_counter.rs) | Each activation gets fresh slots. Parameter initialization checks the owner, index and capacity and changes only the assigned slot. | Open |
+| Loop variables | R2 | Fresh captured cells | Each iteration preserves test and body writes and gives known captures fresh bindings. | Witnessed D20–22 |
+| Block functions | R2 | Lexical shadowing | A block function adds a `var` binding exactly when a replacement `var` is legal and no parameter has that name. | Witnessed D01 |
+| Call effects | R3 | [Persistent signed zero and explicit handlers](model/examples/replayed.rs) | One argument binding determines the receiver, key, value and phase of each edit, including through a catch. A dynamic receiver requires list storage. | Witnessed D02, D27, D29 |
+
+### Scheduling
+
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| Effect delivery | R3 | [Write provenance](model/effects.rs) across calls | Callers receive earlier and later writes unless an existing effect covers them. | Open |
+| Subscriptions | R3 | Guard invalidation example | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. | Open |
+| MIR demand | R3 | Numeric observation demands | Changes reach registered dependents. Unfixed demands grow by least joins. Ordinary jobs precede deferred calls. | Open |
+| MIR revisits | R2 | — | A change can reschedule only dependent operations before the first-pass cursor. | Open |
 
 ### Space complexity
 
-#### Compiler
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| MIR queue | R2 | — | At most one entry per pending job across both queues. | Open |
+| Effect summaries | R2 | — | Each summary caps distinct local writes. The cap excludes reentry and writes through parameters or the receiver. | Open |
+| Dense arrays | R2 | — | The new capacity covers the request and at least doubles the previous capacity when representable. | Witnessed D15 |
+| Weak tables | R2 | — | For `n ≤ usize::MAX / 8` live entries, the bucket count is at least `2n` and either eight or below `4n`. | Open |
 
-| Structure | [Level](#verification-boundary) | Bound |
+### Time complexity
+
+| Decision | Status | Production obligation |
 | --- | --- | --- |
-| [MIR queue](requirements.rs) | R2 | At most one entry per pending job across both queues. |
-| [Effect summaries](effects.rs) | R2 | Each summary caps [distinct local writes](../crates/perry-frontend/src/engine/solve/effects.rs). The cap excludes reentry and writes through parameters or the receiver. |
+| [JSON selection](../runtime/json/src/choice/graph.rs) | Open | At most one validation per union member, excluding subtree and path comparisons. |
+| [Field and case lookup](../runtime/abi/src/layout/schema.rs) | Open | Scan at most 15 rows or halve the remaining search interval on each miss, excluding key reads. |
 
-#### Runtime
+## Defect audit
 
-| Structure | [Level](#verification-boundary) | Bound |
+[The catalog](defects.toml) preserves the original defects, edits and
+historical revisions. IDs below follow file order. A witnessed defect has
+an executable regression case. The general production invariant remains
+open even when a test catches the defect.
+
+| ID | Status | Behavior and evidence |
 | --- | --- | --- |
-| [Dense arrays](native.rs) | R2 | The new capacity covers the request and at least doubles the previous capacity when representable. |
-| [Weak tables](../runtime/abi/src/ephemeron.rs) | R2 | For `n ≤ usize::MAX / 8` live entries, the [bucket count](ephemeron.rs) is at least `2n` and either eight or below `4n`. |
-
-## Checking the proofs
-
-### Verification boundary
-
-The [module model](model/README.md) has its own R1 proof root. Its
-[law map](model/LAWS.md) identifies the separate obligations behind each
-R2 and R3 guarantee.
-
-The [Verus harness](verify.rs) checks selected Rust functions. Each level applies only to the claim in its row. The proofs stop before WebAssembly execution.
-
-| Level | Scope |
-| --- | --- |
-| R0 | Specification only |
-| R1 | Mathematical model |
-| R2 | Executable Rust operation |
-| R3 | A producer and the operation that consumes its result |
-| R4 | Observable execution from source to host |
-
-### Trusted dependencies
-
-Verus trusts the [adapter contracts](adapters.rs). Callers must also supply complete inputs. For example, the subscription proof covers every announced change. A write the solver misses can still leave a reader with stale facts.
-
-The JSON proofs assume valid descriptor addresses and consistent key order. They do not verify [aggregate traversal and validation](../runtime/json/src/choice/graph.rs), [array layout selection](../crates/perry-mir/src/views.rs) or the [Wasm decoder](../runtime/json/src/decode.wat).
-
-### Running the checks
-
-From the repository root, run [Verus](verus.nix) and the mutation tests together.
-
-```sh
-scripts/check.sh proofs mutants
-```
-
-### Mutation tests
-
-[Mutation checks](../scripts/mutate.py) inject [named defects](defects.toml) and changes generated by [cargo-mutants](https://mutants.rs). Each named defect must break a postcondition of the operation or its designated consumer. A timeout or invalid mutant does not count. The default run skips [listed survivors](accepted.txt) and fails on newly accepted generated changes.
-
-To restrict mutation checks to one file, pass its path.
-
-```sh
-nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c \
-  python3 scripts/mutate.py crates/perry-mir/src/ranges/slack.rs
-```
-
-`--accepted` rechecks listed changes and removes entries that disappeared or now break a postcondition.
+| D01 | Witnessed | [Block function](../crates/perry-input/src/source/scopes.rs) replacement conflicts with a parameter, ordinary `var` does not. |
+| D02 | Witnessed | [`nullable_property_guards_follow_control_flow`](../crates/perry-frontend/src/lower/tests.rs) keeps a guard valid until a delayed write can run. |
+| D03 | Open | Callers must receive a growing callee summary across re-evaluation. |
+| D04 | Open | [`Call::actual`](../crates/perry-frontend/src/engine/solve/effects.rs) uses `UNKNOWN` beyond the known arguments of a spread call. A witness must distinguish writes to existing objects from writes to fresh ones there. |
+| D05 | Witnessed | [`property_reads_preserve_identity_effects_and_absence`](../tests/integration/object_test.rs) catches a missing notification when a key receives its first edit. |
+| D06 | Witnessed | [`properties_outside_a_layout_reach_the_host`](../tests/integration/component_test/mod.rs) and [`normalize_json_copy_rewrites_parse_stringify_and_preserves_edge_cases`](../tests/integration/optimization_test/json_copy.rs) observe properties outside the declared layout. |
+| D07 | Open | Restoring the active reader after a nested announcement requires a subscription invariant. |
+| D08, D24 | Witnessed | [`an_unwritten_reference_can_be_absent_and_a_dynamic_write_can_replace_it`](../crates/perry-frontend/src/engine/mod.rs) exercises absence and object slot widening. |
+| D09–10, D17 | Witnessed | [Carrier joins and casts](../crates/perry-mir/src/facts/carriers.rs) retain the original wide literal and account for NaN. [Bitwise operands](../tests/integration/optimization_test/integers.rs) exercise the Wasm result. |
+| D11, D16 | Witnessed | [Rounding precedes low-bit observation](../runtime/abi/tests/layout.rs) for an inexact integer product. |
+| D12 | Witnessed | [`wide_integers_cross_boundaries_and_helpers`](../tests/integration/optimization_test/integers.rs) prefers a number to a conversion in both member orders. |
+| D13 | Witnessed | [Nested conversion paths](../runtime/json/src/choice.rs) compare a sibling after a common prefix. |
+| D14–15, D18–19, D31 | Witnessed | [ABI layout tests](../runtime/abi/tests/layout.rs) distinguish payloads from node addresses, lengths from indices, a boundary comparison from a constant, mask bounds and Boolean null markers. |
+| D20–22 | Witnessed | [`loop_let_boxes_nullable_functions_typeof_and_wide_objects`](../tests/integration/command_test/inference.rs) captures body writes and generator iterations with a destructuring update. |
+| D23 | Witnessed | [`callable_instances_preserve_arguments_identity_captures_and_exceptions`](../tests/integration/command_test/inference.rs) reads an enclosing activation. |
+| D25 | Witnessed | [`operators_convert_objects_to_any_primitive`](../tests/integration/command_test/inference.rs) returns a BigInt from `valueOf`. |
+| D26 | Witnessed | [`structured_clone_shares_storage_only_within_the_copy`](../tests/integration/collection_test.rs) writes through a direct `ArrayBuffer` clone and observes the original buffer unchanged. |
+| D27 | Witnessed | [`caught_writes_reach_the_thrown_object`](../tests/integration/command_test/inference.rs) preserves the value written through a caught alias of a thrown object. |
+| D28 | Witnessed | [`tuple_guards_survive_writes_to_other_indexes`](../tests/integration/component_test/mod.rs) preserves an unrelated element. |
+| D29 | Witnessed | [`every_write_to_a_tuple_reaches_its_typed_view`](../tests/integration/collection_test.rs) exercises indirect writes. |
+| D30 | Witnessed | [`every_write_to_a_tuple_reaches_its_typed_view`](../tests/integration/collection_test.rs) and [`tuple_guards_survive_writes_to_other_indexes`](../tests/integration/component_test/mod.rs) catch a write that widens an unrelated tuple slot. |
+| D32 | Witnessed | [`typed_stringify_keeps_undeclared_members_and_mutations`](../tests/integration/json_read_test.rs) decodes different record shapes in a fixed tuple and after a rest. |

@@ -311,6 +311,9 @@ export function run(rawId: u64, delta: s64, u: number) {
         if (view.id !== rawId || view.delta !== delta || JSON.stringify(union) !== text) return -2;
         const overlap: any = JSON.parse<{ id: u64 } | Packet>(text);
         if (overlap.delta !== delta) return -3;
+        const direct: any = JSON.parse<{ id: u64 } | { id: number }>(text);
+        const reversed: any = JSON.parse<{ id: number } | { id: u64 }>(text);
+        if (typeof direct.id !== "number" || typeof reversed.id !== "number") return -10;
         const quoted: any = JSON.parse<{"a.b": u64} | {a: {b: u64}}>('{"a.b":7,"a":{"b":9}}');
         if (quoted.a.b !== 9n || quoted["a.b"] !== 7) return -4;
         const rows: [number[], [number, u64]?] = JSON.parse('[[],[1,9007199254740993]]');
