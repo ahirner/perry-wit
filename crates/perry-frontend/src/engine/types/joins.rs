@@ -93,7 +93,7 @@ impl TypeTable {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores_all(items(slots), out), stores(element, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures stores_all(items(slots), out), stores(element, out), crate::unions::array_element(items(slots), out)))]
     fn join_items(&mut self, slots: TypeListId, element: Ty) -> Ty {
         let mut joined = element;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant stores_all(items(slots).take(i as int), joined), stores(element, joined)))]

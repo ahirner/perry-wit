@@ -318,6 +318,10 @@ export function run(rawId: u64, delta: s64, u: number) {
         const result: { tag: "ok"; val: u64 } | { tag: "err"; val: string } =
             JSON.parse('{"tag":"ok","val":9007199254740992}');
         if (result.tag !== "ok" || ++result.val !== rawId) return -6;
+        const ids: [u64, u64] = JSON.parse('[9007199254740993,9007199254740993]');
+        let matches = 0;
+        for (const value of ids) if (value === rawId) matches++;
+        if (matches !== 2) return -7;
     } catch (e) {
         if (e instanceof TypeError) return -1;
         throw e;

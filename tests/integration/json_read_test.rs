@@ -352,6 +352,10 @@ export function tuples() {
  if(flags[1]!==null || JSON.stringify(flags)!=='[false,null]')return 27;
  const records:[{kind:"a";a:number},...{kind:"b";b:string}[]]=JSON.parse('[{"kind":"a","a":1},{"kind":"b","b":"s"}]');
  if(records[0].a!==1 || records[1].b!=="s")return 28;
+ const fixed:[{a:number},{b:string}]=JSON.parse('[{"a":1},{"b":"s"}]');
+ let i=0;
+ for(const item of fixed) if(item!==fixed[i++])return 31;
+ if(i!==2 || fixed[0].a!==1 || fixed[1].b!=="s")return 32;
  const tuple:[number,string?]=JSON.parse('[1]');
  const target={n:0};
  mark(...tuple,target);

@@ -19,12 +19,18 @@ pub(super) open spec fn scalar(ty: Ty) -> bool {
 pub(super) open spec fn uniform(s: Seq<Ty>) -> bool {
     forall |i:int| 0 <= i < s.len() ==> #[trigger] s[i] == s[0]
 }
+pub(crate) open spec fn shared_element(s: Seq<Ty>, out: Ty) -> bool {
+    uniform(s) || out == Ty::DYNAMIC || forall |i:int| 0 <= i < s.len() ==> scalar(#[trigger] s[i])
+}
+pub(crate) open spec fn array_element(s: Seq<Ty>, out: Ty) -> bool {
+    &&& shared_element(s, out)
+    &&& s.len() > 0 && uniform(s) && (kind_of(s[0]) matches TyKind::Integer(d) && d.bits() == 64) ==> out == Ty::DYNAMIC
+}
 pub(super) open spec fn elements(t: &TypeTable, s: Seq<Ty>, parsed: bool, out: Ty) -> bool {
     &&& keeps(s, seq![out])
     &&& !parsed ==> out != Ty::BOTTOM && (s.len() == 1 && s[0] != Ty::BOTTOM ==> out == t.now(s[0]))
-    &&& parsed && s.len() > 0 ==> if uniform(s) { out == s[0] } else {
-        out == Ty::DYNAMIC || forall |i:int| 0 <= i < s.len() ==> scalar(#[trigger] s[i])
-    }
+    &&& parsed && s.len() > 0 && uniform(s) ==> out == s[0]
+    &&& shared_element(s, out)
 }
 impl Merged {
     spec fn valid(&self) -> bool { self.number.le(Ty::NUMBER) && self.boolean.le(Ty::BOOLEAN) && self.string.le(Ty::STRING) && !self.holds(Content::Undefined) }
