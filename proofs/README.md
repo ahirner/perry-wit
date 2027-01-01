@@ -4,7 +4,7 @@ The compiler describes a value by three independent facts: its type, the object 
 
 R0 is a specification. R1 verifies a model. R2 verifies production Rust. R3 connects the producer of a fact to its consumer. R4 would cover the entire observable execution. No row claims R4.
 
-The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and the runtime. [Outside the proofs](#outside-the-proofs) lists what that leaves open.
+The [harness](verify.rs) includes 38 compiler and runtime files. [Outside the proofs](#outside-the-proofs) lists the gaps.
 
 ## Types
 
@@ -44,7 +44,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 | [Numbers](native.rs) and [union layouts](storage.rs) | R2 | JSON converts negative zero to zero and nonfinite numbers to null. All objects in an unboxed union share one format. | The runtime supplies the number bits and MIR supplies the candidate layouts. |
 | [Optional values](carrier.rs) | R2 | A carrier has room for each absence that can occur. Selected cases agree on the present type. | The caller supplies the cases. |
 | [Record projections](record.rs) | R3 | Copies use the matching name or tuple position and both field types. Missing fields are omitted if allowed. Only a boundary can supply null instead. With distinct names a refusal requires different tuple widths, an extra JSON source field or a required field missing from the source. | MIR supplies the record, field names, types and destination absence states in field order. The recursive conversions, loads and stores remain unchecked. |
-| [JSON positions](sequence.rs) | R2 | A tuple accepts exactly the declared lengths and element decodings. Both array and eligible fixed storage preserve length, presence and the supplied decoder results. A rest before a required suffix needs the input length. | SWC and HIR supply the bounds and types. MIR layout selection, descriptor construction, individual decoders, boxing and WAT control flow remain unchecked. |
+| [JSON positions](sequence.rs) | R2 | Array storage preserves declared positions at every width. For exact widths, fixed slots agree on acceptance, length, presence and decoded values. A rest before a required suffix needs the input length to locate that suffix and reject holes in it. | SWC and HIR supply the bounds and types. Individual decoders must agree on each declared field before storage. MIR selection, descriptor construction, dynamic boxing and the Wasm loop remain unchecked. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R2 | Null survives serialization. Undefined is left out of objects and becomes null in arrays. | The codec that runs the plan is outside the proof. |
 | [Structured clone](catalog.rs) | R2 | Only scalars may keep their identity. A native copy matches its carrier and an opaque carrier goes through the graph copier. | MIR supplies the carrier. The catalog pairs each view kind with its runtime operations. Source layout selection and the runtime copy are unchecked. |
 | [Conversions](../crates/perry-mir/src/types/kinds/catalog.rs) and [helpers](implementations.rs) | R2 | An operation converts an operand itself only if the program cannot define how. All calls to a specialized helper link one function. | MIR supplies the kinds, the linker the calls. |
@@ -64,7 +64,7 @@ The [checked files](verify.rs) hold 2.4% of the Rust source of the compiler and 
 - **Composition.** The rows hold one by one. No theorem connects the solver to MIR, MIR to WebAssembly or WebAssembly to the host.
 - **Drivers.** The solver, the lowering and the code generator call the checked decisions. Verus does not see whether they call each one, or whether they use its answer.
 - **Compile time.** Queues and subscriptions hold no duplicates. The number of visits and the size of generated code have no bound.
-- **Accepted defects.** The proofs accept about one in seven of the defects that [cargo-mutants](https://mutants.rs) generates in the checked files. [One list](accepted.txt) names them.
+- **Accepted defects.** The default check skips [listed mutations](accepted.txt), including replacing `Carrier::select` with unconditional refusal.
 - **Assumptions.** The proofs assume the contracts below and a 64-bit host.
 
 ## Assumptions
@@ -93,4 +93,4 @@ nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c
   python3 scripts/mutate.py crates/perry-mir/src/ranges/slack.rs
 ```
 
-`--accepted` judges the defects on the list instead and drops those that the proofs reject now.
+`--accepted` checks only the listed mutations. It removes entries that disappeared or now fail a postcondition.

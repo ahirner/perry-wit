@@ -47,9 +47,12 @@ impl Bounds {
         } else {
             start.max(width.saturating_sub(length - index))
         };
-        if slot >= width || matches!(event, Event::Hole) && index < self.required as usize {
-            return 0;
+        if let Event::Hole = event {
+            let suffix = width.saturating_sub(start).saturating_sub(1);
+            if slot > start || index < (self.required as usize).saturating_sub(suffix) {
+                return 0;
+            }
         }
-        fields[slot]
+        fields.get(slot).copied().unwrap_or(0)
     }
 }
