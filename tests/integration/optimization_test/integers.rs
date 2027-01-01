@@ -309,6 +309,8 @@ export function run(rawId: u64, delta: s64, u: number) {
         const union = JSON.parse<Packet | { other: boolean }>(text);
         const view: any = union;
         if (view.id !== rawId || view.delta !== delta || JSON.stringify(union) !== text) return -2;
+        const overlap: any = JSON.parse<{ id: u64 } | Packet>(text);
+        if (overlap.delta !== delta) return -3;
     } catch (e) {
         if (e instanceof TypeError) return -1;
         throw e;
