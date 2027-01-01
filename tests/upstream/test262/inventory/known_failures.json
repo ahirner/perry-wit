@@ -368,7 +368,6 @@
     ],
     "built-ins/Array/prototype/every": [
       "15.4.4.16-1-12.js",
-      "15.4.4.16-5-7.js",
       "15.4.4.16-7-c-iii-24.js",
       "15.4.4.16-7-c-iii-27.js",
       "callbackfn-resize-arraybuffer.js",
@@ -382,7 +381,6 @@
     ],
     "built-ins/Array/prototype/filter": [
       "15.4.4.20-1-12.js",
-      "15.4.4.20-5-7.js",
       "15.4.4.20-9-c-iii-25.js",
       "15.4.4.20-9-c-iii-28.js",
       "callbackfn-resize-arraybuffer.js",
@@ -442,7 +440,6 @@
     ],
     "built-ins/Array/prototype/forEach": [
       "15.4.4.18-1-12.js",
-      "15.4.4.18-5-7.js",
       "callbackfn-resize-arraybuffer.js",
       "resizable-buffer-grow-mid-iteration.js",
       "resizable-buffer-shrink-mid-iteration.js",
@@ -474,7 +471,6 @@
     ],
     "built-ins/Array/prototype/lastIndexOf": [
       "15.4.4.15-1-12.js",
-      "15.4.4.15-2-8.js",
       "calls-only-has-on-prototype-after-length-zeroed.js",
       "coerced-position-grow.js",
       "coerced-position-shrink.js",
@@ -482,7 +478,6 @@
     ],
     "built-ins/Array/prototype/map": [
       "15.4.4.19-1-12.js",
-      "15.4.4.19-5-7.js",
       "callbackfn-resize-arraybuffer.js",
       "create-ctor-non-object.js",
       "create-ctor-poisoned.js",
@@ -540,7 +535,6 @@
     ],
     "built-ins/Array/prototype/some": [
       "15.4.4.17-1-12.js",
-      "15.4.4.17-5-7.js",
       "15.4.4.17-7-c-iii-24.js",
       "15.4.4.17-7-c-iii-26.js",
       "callbackfn-resize-arraybuffer.js",
@@ -576,31 +570,6 @@
       "invoke-element-tolocalestring.js",
       "not-a-constructor.js",
       "resizable-buffer.js"
-    ],
-    "built-ins/Array/prototype/toSpliced": [
-      "deleteCount-clamped-between-zero-and-remaining-count.js",
-      "deleteCount-missing.js",
-      "deleteCount-undefined.js",
-      "discarded-element-not-read.js",
-      "elements-read-in-order.js",
-      "frozen-this-value.js",
-      "ignores-species.js",
-      "immutable.js",
-      "length-casted-to-zero.js",
-      "length-clamped-to-2pow53minus1.js",
-      "length-exceeding-array-length-limit.js",
-      "length-increased-while-iterating.js",
-      "length-tolength.js",
-      "mutate-while-iterating.js",
-      "not-a-constructor.js",
-      "start-and-deleteCount-missing.js",
-      "start-and-deleteCount-undefineds.js",
-      "start-bigger-than-length.js",
-      "start-neg-infinity-is-zero.js",
-      "start-neg-less-than-minus-length-is-zero.js",
-      "start-neg-subtracted-from-length.js",
-      "start-undefined-and-deleteCount-missing.js",
-      "unmodified.js"
     ],
     "built-ins/Array/prototype/values": [
       "resizable-buffer-grow-mid-iteration.js",
@@ -1797,9 +1766,6 @@
     "language/destructuring/binding/syntax": [
       "recursive-array-and-object-patterns.js"
     ],
-    "language/expressions/arrow-function/dstr": [
-      "syntax-error-ident-ref-static-escaped.js"
-    ],
     "language/expressions/assignment/dstr": [
       "array-elem-iter-thrw-close-skip.js",
       "array-elem-trlg-iter-list-thrw-close-skip.js",
@@ -2324,8 +2290,6 @@
       "is-a-constructor.js"
     ],
     "built-ins/eval": [
-      "length-enumerable.js",
-      "length-non-writable.js",
       "no-proto.js",
       "not-a-constructor.js",
       "prop-desc.js"
@@ -2361,8 +2325,6 @@
       "non-definable-global-function.js",
       "non-definable-global-generator.js",
       "non-definable-global-var.js",
-      "non-string-object.js",
-      "non-string-primitive.js",
       "switch-case-decl-strict.js",
       "switch-dflt-decl-strict.js",
       "this-value-func.js",
@@ -7607,7 +7569,6 @@
     ],
     "built-ins/Promise/all": [
       "ctx-ctor.js",
-      "ctx-non-ctor.js",
       "invoke-then-error-reject.js",
       "invoke-then-get-error-reject.js",
       "invoke-then.js",
@@ -7615,7 +7576,6 @@
     ],
     "built-ins/Promise/allSettled": [
       "ctx-ctor.js",
-      "ctx-non-ctor.js",
       "invoke-then-error-reject.js",
       "invoke-then-get-error-reject.js",
       "invoke-then.js"
@@ -7722,19 +7682,14 @@
     ],
     "built-ins/Promise/race": [
       "ctx-ctor.js",
-      "ctx-non-ctor.js",
       "invoke-then-error-reject.js",
       "invoke-then-get-error-reject.js",
       "invoke-then.js",
       "resolve-prms-cstm-then.js"
     ],
-    "built-ins/Promise/reject": [
-      "ctx-non-ctor.js"
-    ],
     "built-ins/Promise/resolve": [
       "context-non-object-with-promise.js",
       "ctx-ctor.js",
-      "ctx-non-ctor.js",
       "resolve-prms-cstm-then.js"
     ],
     "built-ins/Promise/try": [
@@ -9456,8 +9411,7 @@
       "splice-species-changes-length.js",
       "to-length.js",
       "toLocaleString-01.js",
-      "toLocaleString-nointl.js",
-      "toSpliced-dense.js"
+      "toLocaleString-nointl.js"
     ],
     "staging/sm/ArrayBuffer": [
       "getter-name.js"
