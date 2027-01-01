@@ -343,6 +343,26 @@ fn verifier_rejects_ill_typed_heap_ops() {
 }
 
 #[test]
+fn field_lookup_preserves_declaration_slots() -> Result<()> {
+    let ctx = &Context::new();
+    let number = FP64Type::get(ctx).into();
+    let predicate = IntegerType::get(ctx, 1, Signedness::Signless).into();
+    let mut fields = vec![
+        ("z".into(), number),
+        ("active".into(), predicate),
+        ("x".into(), number),
+    ];
+    let record = crate::RecordType::get(ctx, pliron::ident!("Point"), Some(fields.clone()))?;
+    for (i, (name, ty)) in fields.iter().enumerate() {
+        assert_eq!(record.deref(ctx).field(name), Some((i, *ty)));
+    }
+    assert_eq!(record.deref(ctx).field("unknown"), None);
+    fields.push(("z".into(), predicate));
+    assert!(crate::RecordType::get(ctx, pliron::ident!("Duplicate"), Some(fields)).is_err());
+    Ok(())
+}
+
+#[test]
 fn record_redefinition_with_other_fields_is_rejected() {
     let body = "p = perry.alloc Unassigned (v, v) : perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>; q = perry.alloc Unassigned (v) : perry.record <Point { x: builtin.fp64 }>;";
     let error = verify_text(&single_block(body)).expect_err("conflicting shapes");

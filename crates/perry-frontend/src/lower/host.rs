@@ -50,7 +50,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn object_literal_pairs(
         &self,
         expr: &'s Expr,
-    ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>> {
+    ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + Clone + use<'s>> {
         self.definitions
             .plan
             .instances

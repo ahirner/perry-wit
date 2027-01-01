@@ -55,7 +55,7 @@ pub fn nested_types(
 /// Immediate storage types. A forward-declared record has unknown children.
 pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHandle> + '_> {
     let fields = match ty.downcast_ref::<RecordType>() {
-        Some(record) => record.fields.as_deref()?,
+        Some(record) => record.fields.as_ref()?.slots.as_ref(),
         None => &[],
     };
     let cases = ty
@@ -154,8 +154,57 @@ pub const VARIANT_PAYLOAD: &str = "val";
 #[derive(Debug)]
 pub struct RecordType {
     name: Identifier,
-    fields: Option<Vec<(String, TypeHandle)>>,
+    fields: Option<RecordFields>,
     kind: RecordKind,
+}
+
+#[derive(Debug)]
+struct RecordFields {
+    slots: Box<[(String, TypeHandle)]>,
+    by_name: Option<Box<[usize]>>,
+}
+
+impl RecordFields {
+    fn new(name: &Identifier, fields: Vec<(String, TypeHandle)>) -> Result<Self> {
+        let by_name = if fields.is_sorted_by(|a, b| a.0 < b.0) {
+            None
+        } else {
+            let mut keys: Vec<_> = fields
+                .iter()
+                .enumerate()
+                .map(|(i, (key, _))| (key, i))
+                .collect();
+            keys.sort_unstable_by_key(|&(key, _)| key);
+            for &[(left, _), (right, _)] in keys.array_windows() {
+                if left == right {
+                    input_err_noloc!(RecordErr::DuplicateField(name.to_string(), left.clone()))?
+                }
+            }
+            Some(keys.into_iter().map(|(_, i)| i).collect())
+        };
+        Ok(Self {
+            slots: fields.into_boxed_slice(),
+            by_name,
+        })
+    }
+
+    fn lookup(&self, field: &str) -> Option<(usize, TypeHandle)> {
+        let slot = match &self.by_name {
+            None => self
+                .slots
+                .binary_search_by(|(name, _)| name.as_str().cmp(field))
+                .ok()?,
+            Some(indices) => {
+                let position = indices
+                    .binary_search_by_key(&Some(field), |&i| {
+                        self.slots.get(i).map(|(name, _)| name.as_str())
+                    })
+                    .ok()?;
+                *indices.get(position)?
+            }
+        };
+        Some((slot, self.slots.get(slot)?.1))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -170,28 +219,6 @@ enum RecordErr {
     Opaque(String),
     #[error("a variant needs distinct literal tags")]
     InvalidVariant,
-}
-
-pub fn project_record(
-    ctx: &Context,
-    from: TypedHandle<RecordType>,
-    to: TypedHandle<RecordType>,
-    mut policy: crate::Projection,
-) -> Result<Option<Vec<crate::RecordSlot>>> {
-    let (src, dst) = (from.deref(ctx), to.deref(ctx));
-    if src.is_tuple() || dst.is_tuple() {
-        policy = crate::Projection::Tuple;
-    }
-    if policy != crate::Projection::Boundary && src.kind() != dst.kind() {
-        return Ok(None);
-    }
-    let fields = dst.fields()?;
-    Ok(policy.project(
-        src.fields()?,
-        fields,
-        from,
-        fields.iter().map(|f| absence(ctx, f.1)),
-    ))
 }
 
 impl RecordType {
@@ -212,16 +239,9 @@ impl RecordType {
         fields: Option<Vec<(String, TypeHandle)>>,
         kind: RecordKind,
     ) -> Result<TypedHandle<Self>> {
-        if let Some(fields) = &fields {
-            for (index, (field, _)) in fields.iter().enumerate() {
-                if fields[..index].iter().any(|(other, _)| other == field) {
-                    input_err_noloc!(RecordErr::DuplicateField(
-                        name.to_string(),
-                        field.to_string()
-                    ))?
-                }
-            }
-        }
+        let fields = fields
+            .map(|slots| RecordFields::new(&name, slots))
+            .transpose()?;
         let handle = Type::instantiate(
             RecordType {
                 name,
@@ -237,7 +257,7 @@ impl RecordType {
                 .downcast_mut::<RecordType>()
                 .ok_or_else(|| crate::diagnostics::internal("a record handle has another type"))?;
             match &record.fields {
-                Some(existing) if *existing != fields || record.kind != kind => {
+                Some(existing) if existing.slots != fields.slots || record.kind != kind => {
                     input_err_noloc!(RecordErr::Mismatch(record.name.to_string()))?
                 }
                 Some(_) => {}
@@ -277,7 +297,7 @@ impl RecordType {
 
     pub fn fields(&self) -> Result<&[(String, TypeHandle)]> {
         match &self.fields {
-            Some(fields) => Ok(fields),
+            Some(fields) => Ok(&fields.slots),
             None => input_err_noloc!(RecordErr::Opaque(self.name.to_string())),
         }
     }
@@ -295,12 +315,7 @@ impl RecordType {
 
     /// Index and type of `field`, if the record is defined and has it.
     pub fn field(&self, field: &str) -> Option<(usize, TypeHandle)> {
-        self.fields
-            .as_ref()?
-            .iter()
-            .enumerate()
-            .find(|(_, (name, _))| name == field)
-            .map(|(index, (_, ty))| (index, *ty))
+        self.fields.as_ref()?.lookup(field)
     }
 }
 
@@ -365,7 +380,7 @@ impl Printable for RecordType {
             }
             if let Some(fields) = &self.fields {
                 write!(f, " {}", if self.is_tuple() { '[' } else { '{' })?;
-                for (index, (name, ty)) in fields.iter().enumerate() {
+                for (index, (name, ty)) in fields.slots.iter().enumerate() {
                     if index > 0 {
                         write!(f, ",")?;
                     }

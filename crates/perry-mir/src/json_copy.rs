@@ -133,7 +133,7 @@ impl JsonCopyPlan {
                     .into_iter()
                     .map(|slot| match slot {
                         crate::RecordSlot::Copy(field) => Some(CopySlot::Field(field)),
-                        crate::RecordSlot::Missing(_) => None,
+                        crate::RecordSlot::Missing(..) => None,
                     })
                     .collect();
             }

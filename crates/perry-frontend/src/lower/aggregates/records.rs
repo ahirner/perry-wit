@@ -187,142 +187,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             .emit_value(AllocOp::ordered(self.ctx, record, values, order), self.ctx))
     }
 
-    pub(crate) fn record_literal(
-        &mut self,
-        fields: &[(&str, &'s Expr)],
-        expected: Option<TypeHandle>,
-        kind: RecordKind,
-    ) -> Result<Value> {
-        let expected = expected.map(|ty| present_type(self.ctx, ty));
-        let expected = if let Some(ty) =
-            expected.filter(|ty| ty.deref(self.ctx).is::<perry_mir::ValueUnionType>())
-        {
-            perry_mir::VariantType::of(self.ctx, ty)
-                .to_diag(self.ctx)?
-                .case("object")
-                .flatten()
-        } else {
-            expected
-        };
-        if kind == RecordKind::Object {
-            if expected.is_some_and(|ty| ty.deref(self.ctx).is::<JsonType>()) {
-                let object = self.intrinsic(Intrinsic::JsonObject, vec![]);
-                for &(name, expr) in fields {
-                    let value = self.expression_with(expr, expected)?;
-                    self.json_put(object, name, value);
-                }
-                return Ok(object);
-            }
-            if let Some(ty) = expected
-                && ty.deref(self.ctx).is::<perry_mir::VariantType>()
-            {
-                return self.variant_literal(ty, fields);
-            }
-            if let Some(ty) = expected
-                && let Some((_, value, tuple)) =
-                    crate::lower::shapes::dict_entry_types(self.ctx, ty)
-            {
-                return self.dict_literal(fields, value, tuple);
-            }
-        }
-        let expected = expected
-            .and_then(|ty| perry_mir::typed::<RecordType>(self.ctx, ty))
-            .filter(|record| record.deref(self.ctx).kind() == kind);
-        // A function the literal's own shape erases is stored where the expected shape holds
-        // the field, as one of the identities the field joins.
-        let holds = |ctx: &Context, record: Option<TypedHandle<RecordType>>, name: &str| {
-            record.is_some_and(|record| record.deref(ctx).field(name).is_some())
-        };
-        let mut retained = Vec::with_capacity(fields.len());
-        for &(name, value) in fields {
-            if !self.erased_operand(value)? || holds(self.ctx, expected, name) {
-                retained.push(name);
-            }
-        }
-        if let Some(record) = expected {
-            let def = record.deref(self.ctx);
-            let missing: Vec<_> = def
-                .fields()
-                .to_diag(self.ctx)?
-                .iter()
-                .filter(|(name, ty)| {
-                    !admits_undefined(self.ctx, *ty) && !retained.contains(&name.as_str())
-                })
-                .map(|(name, _)| name.as_str())
-                .collect();
-            if !missing.is_empty() {
-                bail_diag!(
-                    codes::MISSING_REQUIRED_FIELD,
-                    "missing required record fields: {}",
-                    missing.join(", ")
-                );
-            }
-        }
-        let expected = expected.filter(|r| {
-            retained
-                .iter()
-                .all(|name| r.deref(self.ctx).field(name).is_some())
-        });
-        let mut values = Vec::with_capacity(retained.len());
-        for &(name, expr) in fields {
-            if self.erased_operand(expr)? && !holds(self.ctx, expected, name) {
-                self.discard_function_operand(expr)?;
-                continue;
-            }
-            let hint = expected
-                .and_then(|r| r.deref(self.ctx).field(name))
-                .map(|(_, ty)| ty);
-            let value = self.expression_with(expr, hint)?;
-            if let Some((_, previous)) = values.iter_mut().find(|(key, _)| *key == name) {
-                *previous = value;
-            } else {
-                values.push((name, value));
-            }
-        }
-        let record = match expected {
-            Some(record) => record,
-            None => self.shapes.mir_record(
-                self.ctx,
-                RecordKind::Object,
-                values
-                    .iter()
-                    .map(|(name, v)| (name.to_string(), v.get_type(self.ctx)))
-                    .collect(),
-            )?,
-        };
-        // Each field's type with the value written to it, if any.
-        let mut slots: Vec<(TypeHandle, Option<Value>)> =
-            (record.deref(self.ctx).fields().to_diag(self.ctx)?)
-                .iter()
-                .map(|&(_, ty)| (ty, None))
-                .collect();
-        let mut order = Vec::with_capacity(values.len());
-        for (name, value) in values {
-            let (i, slot) = record
-                .deref(self.ctx)
-                .field(name)
-                .and_then(|(i, _)| Some((i, slots.get_mut(i)?)))
-                .ok_or_else(|| internal!("missing field {name}"))?;
-            slot.1 = Some(
-                self.fit(value, slot.0)
-                    .map_err(|err| err.with_note(format!("in record field '{name}'")))?,
-            );
-            order.push(i as u32);
-        }
-        let slots = slots
-            .into_iter()
-            .map(|(ty, slot)| {
-                slot.unwrap_or_else(|| {
-                    self.mir
-                        .emit_value(OmittedOp::with_type(self.ctx, ty), self.ctx)
-                })
-            })
-            .collect();
-        Ok(self
-            .mir
-            .emit_value(AllocOp::ordered(self.ctx, record, slots, order), self.ctx))
-    }
-
     pub(crate) fn object_rest(
         &mut self,
         object: &'s Expr,
@@ -364,11 +228,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(None);
         };
         let mut values = Vec::with_capacity(plan.len());
-        for (i, slot) in plan.into_iter().enumerate() {
+        for slot in plan {
             let field = match slot {
                 RecordSlot::Copy(field) => field,
-                RecordSlot::Missing(marker) => {
-                    let ty = record.deref(self.ctx).fields().to_diag(self.ctx)?[i].1;
+                RecordSlot::Missing(marker, ty) => {
                     values.push(self.absent_literal(marker, Some(ty))?);
                     continue;
                 }
