@@ -1,160 +1,192 @@
+# D01
 ["a function in a block replaces a parameter of its name"]
 file = "crates/perry-input/src/source/scopes.rs"
 correct = 'Declarer::Parameter => replaced.is_none(),'
 defective = 'Declarer::Parameter => true,'
 
+# D02
 ["a callee's delayed write counts as immediate (b9d4779f7)"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = 'When::InLaterJob => When::InLaterJob,'
 defective = 'When::InLaterJob => effect.1,'
 
+# D03
 ["callers miss a grown callee (0a3e496c5)"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = 'self.kept.push((function, effect));'
 defective = ''
 
+# D04
 ["unknown code writes to fresh objects only"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = 'places: Places::One([Place::Dynamic]),'
 defective = 'places: Places::One([Place::Fresh]),'
 contract = 'actual'
 
+# D05
 ["a new edit wakes no reader of its key"]
 file = "crates/perry-frontend/src/engine/solve/property.rs"
 correct = 'subs.announce(jobs, target);'
 defective = ''
 
+# D06
 ["an undeclared member answers no read (e9d5bf862)"]
 file = "crates/perry-frontend/src/engine/solve/property.rs"
 correct = '| (Self::Member(_), Change::Undeclared) => true,'
 defective = '=> true,'
 
+# D07
 ["an announcement unsubscribes the reader in evaluation"]
 file = "crates/perry-frontend/src/engine/solve/subscriptions.rs"
 correct = 'row.readers.push(reader);'
 defective = ''
 
+# D08
 ["a slot of objects takes a dynamic value unboxed"]
 file = "crates/perry-frontend/src/engine/types/slots.rs"
 correct = ' && !types.may_reference(slot);'
 defective = ';'
 
+# D09
 ["a truncated literal keeps only its register's range (2eefbaaeb)"]
 file = "crates/perry-mir/src/facts/carriers.rs"
 correct = 'range.or_truncated(register))'
 defective = 'Range::of(Some(register)))'
 
+# D10
 ["two integers share a register that misses their range (21d689cca)"]
 file = "crates/perry-mir/src/facts/carriers.rs"
 correct = 'Some(common) if held.fits(common) =>'
 defective = 'Some(common) =>'
 
+# D11
 ["a product beyond 2^53 wraps (90cf1c868)"]
 file = "runtime/abi/src/layout/range.rs"
 correct = '!held.is_subset_of(Interval::CONSECUTIVE_DOUBLES)'
 defective = 'false'
 
+# D12
 ["the first match hides a member that needs no conversion"]
-file = "runtime/json/src/choice.rs"
+file = "runtime/json/src/choice/graph.rs"
 correct = 'if result.empty() {'
 defective = 'if true {'
 
+# D13
 ["a shorter path prefix wins despite a conversion in a later field"]
 file = "runtime/json/src/choice.rs"
 correct = 'Self::LeftPrefix if left => Self::RightFirst,'
 defective = 'Self::LeftPrefix if left => Self::LeftPrefix,'
 
+# D14
 ["a numeric array element stores its node address instead of its bits"]
 file = "runtime/abi/src/layout/native.rs"
 correct = 'NUMBER => data,'
 defective = 'NUMBER => node as u64,'
 
+# D15
 ["the longest dense length counts as an index"]
 file = "runtime/abi/src/layout/native.rs"
 correct = 'dense_lengths().upper - 1'
 defective = 'dense_lengths().upper'
 
+# D16
 ["a rounded result keeps exact bounds (c748ed436)"]
 file = "runtime/abi/src/layout/range.rs"
 correct = 'exact.rounded_to_double()'
 defective = 'exact'
 
+# D17
 ["a cast trusts a range that says nothing about NaN"]
 file = "crates/perry-mir/src/facts/carriers.rs"
 correct = 'Self::Original => Range::Bounds(domain.limits()),'
 defective = ''
 
+# D18
 ["a comparison is decided by one end of the ranges"]
 file = "runtime/abi/src/layout/numeric.rs"
 correct = 'first == equal && equal == last'
 defective = 'first == equal || equal == last'
 
+# D19
 ["a mask that fits the register loses it"]
 file = "runtime/abi/src/layout/range.rs"
 correct = '(Self::And, false, true) => Interval::up_to(a.upper),'
 defective = ''
 
+# D20
 ["a captured assignment does not reach the next iteration"]
 file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '&[Update, Test, Copy, Body, Keep]'
 defective = '&[Update, Test, Copy, Body]'
 
+# D21
 ["a generator leaves a destructuring update in the loop head"]
 file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '(Captured::BodyOnly, false)'
 defective = '(Captured::BodyOnly, _)'
 
+# D22
 ["a yield leaves all iterations of a loop one location"]
 file = "crates/perry-input/src/hir_compat/iterations.rs"
 correct = '&[Copy, Update, Test, Body, Keep]'
 defective = '&[Update, Test, Body]'
 
+# D23
 ["a function lacks the variables of the functions around it"]
 file = "crates/perry-frontend/src/engine/solve/variables.rs"
 correct = 'location(frame.capture_owner, instances, address, collapsed)'
 defective = 'None'
 
+# D24
 ["a read before the first write finds the declared type only"]
 file = "crates/perry-frontend/src/engine/types/fields.rs"
 correct = 'self.add_absences(held, Some(Absence::Undefined))'
 defective = 'held'
 
+# D25
 ["an object as an operand never becomes a bigint"]
 contract = "becomes"
 file = "crates/perry-frontend/src/engine/types/algebra.rs"
 correct = '_ if self.refers() => true,'
 defective = ''
 
+# D26
 ["structuredClone keeps the identity of an opaque object"]
 file = "crates/perry-mir/src/types/kinds/catalog.rs"
 correct = 'None => CloneMethod::Graph,'
 defective = 'None => CloneMethod::Retain,'
 
+# D27
 ["an edit to a resolved object loses its payload"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = 'Write::Edit(target, edit, stored)'
 defective = 'Write::Edit(target, edit, if matches!(self, Self::Object(..)) { Stored::Type(Ty::BOTTOM) } else { stored })'
 
+# D28
 ["an assignment to one array index removes unrelated elements"]
 file = "crates/perry-frontend/src/engine/solve/property.rs"
 correct = '(Change::Value, Self::Item(_)) => false,'
 defective = ''
 
+# D29
 ["an indirect write assumes fixed tuple storage"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = '(ty, Needs::of(reach, edit, types))'
 defective = '(ty, Needs::of(Reach::Named, edit, types))'
 
+# D30
 ["a point write widens an unrelated tuple slot"]
 file = "crates/perry-frontend/src/engine/solve/effects.rs"
 correct = '(ty, Needs::of(reach, edit, types))'
 defective = '(ty, Needs::of(Reach::Dynamic, edit, types))'
 
+# D31
 ["a null tuple element gets the floating-point marker in a boolean array (cab2926bf)"]
 file = "runtime/abi/src/json/sequence.rs"
 correct = 'Repr::Bool => 1,'
 defective = 'Repr::Bool => 0,'
 
+# D32
 ["a parsed sequence decodes distinct record shapes as one element type (cab2926bf)"]
 file = "crates/perry-frontend/src/engine/types/unions.rs"
 correct = 'if !slots.is_empty()'

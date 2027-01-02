@@ -21,6 +21,12 @@ export function shared(): number {
     return leaf.x * 10 + copy.b.x;
 }
 
+export function opaque(): number {
+    const buffer = new ArrayBuffer(4);
+    new Uint8Array(structuredClone(buffer))[0] = 7;
+    return new Uint8Array(buffer)[0];
+}
+
 export function views(): number {
     const buffer = new ArrayBuffer(16);
     const words = new Uint16Array(buffer, 4, 2);
@@ -69,6 +75,7 @@ export function invalid(): number {
             ("run", &[1.], 1.),
             ("run", &[0.], 0.),
             ("shared", &[], 17.),
+            ("opaque", &[], 0.),
             ("views", &[], 0.),
             ("builtins", &[], 2.),
             ("transfer", &[], 9.),

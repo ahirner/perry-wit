@@ -18,7 +18,7 @@ pub enum CopySlot {
 impl CopySlot {
     pub fn types(&self) -> TypePair {
         match self {
-            Self::Field(field) => field.types,
+            Self::Field(field) => (field.source.ty, field.target),
             Self::Child(types) => *types,
         }
     }
@@ -133,7 +133,7 @@ impl JsonCopyPlan {
                     .into_iter()
                     .map(|slot| match slot {
                         crate::RecordSlot::Copy(field) => Some(CopySlot::Field(field)),
-                        crate::RecordSlot::Missing(_) => None,
+                        crate::RecordSlot::Missing(..) => None,
                     })
                     .collect();
             }

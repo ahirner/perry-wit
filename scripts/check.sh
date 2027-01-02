@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check.sh [proofs|mutants|suites|upstream]...
+# scripts/check.sh [model|refinement|witnesses|mutants|suites|upstream]...
 # Runs the named stages, or the ones that CI runs from the fastest to the slowest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,17 +20,19 @@ release_compiler() {
   export PERRY_WIT
 }
 
-proofs() {
-  local root
+model() {
   nix shell --inputs-from . nixpkgs#python3 -c python3 proofs/model/inventory.py >/dev/null
-  for root in proofs/verify.rs proofs/model/verify.rs; do
-    nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib "$root"
-  done
+  nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/model/verify.rs
 }
 
-mutants() {
-  nix shell --inputs-from . .#verus nixpkgs#{cargo,rustc,cargo-mutants,python3} -c \
-    python3 scripts/mutate.py
+refinement() {
+  nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 -D warnings --crate-type lib proofs/refinement/verify.rs
+}
+
+translation() {
+  local verus
+  verus=$(nix build --no-link --print-out-paths .#verus)
+  nix develop -c python3 proofs/refinement/check.py "$1" "$verus/bin/rust_verify"
 }
 
 suites() {
@@ -57,5 +59,11 @@ upstream() {
 UPSTREAM
 }
 
-if (( $# == 0 )); then set -- proofs mutants suites upstream; fi
-for stage; do "$stage"; done
+if (( $# == 0 )); then set -- model refinement witnesses mutants suites upstream; fi
+for stage; do
+  case "$stage" in
+    witnesses|mutants) translation "$stage" ;;
+    model|refinement|suites|upstream) "$stage" ;;
+    *) echo "Unknown check stage $stage" >&2; exit 2 ;;
+  esac
+done

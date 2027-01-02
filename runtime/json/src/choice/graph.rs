@@ -2,30 +2,19 @@ use alloc::boxed::Box;
 use perry_rt_sys::{
     bytes,
     json::{
-        field_descriptor, integer_token, kind::*, lookup_field, node, object, record_meta,
-        sequence::Event, variant_case, word,
+        field_descriptor, integer_token,
+        kind::{self, *},
+        lookup_field, node, object, record_meta,
+        sequence::Event,
+        variant_case, word,
     },
-    layout::descriptor as d,
+    layout::descriptor::{self as d, Codec, UnionKey},
 };
 
-use super::{Change, Edits, Node, Selector};
+use super::{Change, Edits, Node, PathOrder, Selector};
 
-impl super::Input for Node {
-    fn test(&mut self, selector: &mut Selector, schema: u32) -> Option<Edits> {
-        selector.check(schema, *self, false)
-    }
-
-    fn number(&self) -> perry_rt_sys::layout::numeric::IntegerToken {
-        unsafe { integer_token(*self).read() }
-    }
-
-    fn strings(&self, literal: u32) -> (&[u8], &[u8]) {
-        unsafe { (bytes(*self), bytes(node(literal))) }
-    }
-
-    fn earlier(&self, a: Node, b: Node) -> bool {
-        unsafe { bytes(a) < bytes(b) }
-    }
+fn matches_text(value: Node, detail: u32) -> bool {
+    detail == 0 || unsafe { bytes(value) == bytes(node(detail)) }
 }
 
 impl Selector {
@@ -36,13 +25,52 @@ impl Selector {
     }
 
     #[inline(always)]
-    fn choose(&mut self, schema: u32, mut value: Node) -> Option<Edits> {
+    fn choose(&mut self, schema: u32, value: Node) -> Option<Edits> {
         if value.is_null() {
             return None;
         }
         let members = unsafe { d::union_members(schema as *const u32) };
         let tag = unsafe { word(value, 0) };
-        self.select(tag, members, &mut value)
+        let key = UnionKey::Graph(tag);
+        let mut i = 0;
+        let mut best = None;
+        loop {
+            let at = key.next_member(members, i);
+            if at == members.len() {
+                break;
+            }
+            let child = members[at][1];
+            if let Some(result) = self.check(child, value, false) {
+                if result.empty() {
+                    return Some(result);
+                }
+                if match best {
+                    Some(prior) => matches!(
+                        self.difference(result, prior),
+                        PathOrder::LeftFirst | PathOrder::LeftPrefix
+                    ),
+                    None => true,
+                } {
+                    best = Some(result);
+                }
+            }
+            i = at + 1;
+        }
+        best
+    }
+
+    fn scalar(&mut self, kind: u32, detail: u32, tag: u32, value: Node) -> Option<Edits> {
+        match (Codec::of(kind), tag, detail) {
+            (Codec::Number, kind::NUMBER, _) | (Codec::Boolean, kind::BOOLEAN, _) => {}
+            (Codec::String, kind::STRING, _) if matches_text(value, detail) => {}
+            (codec @ (Codec::Signed | Codec::Unsigned), kind::NUMBER, 64) => {
+                let signed = matches!(codec, Codec::Signed);
+                let bits = unsafe { integer_token(value).read() }.bits(signed)?;
+                return Some(self.add(Change::Integer { bits, signed }));
+            }
+            _ => return None,
+        }
+        Some(Edits::keep())
     }
 
     fn check(&mut self, mut schema: u32, value: Node, shared: bool) -> Option<Edits> {
@@ -68,7 +96,7 @@ impl Selector {
                 }
                 d::JSON_VALUE_UNION => {
                     let arms = unsafe { d::union_members(desc.cast()) };
-                    let i = d::UnionKey::Graph(tag).next_member(arms, 0);
+                    let i = UnionKey::Graph(tag).next_member(arms, 0);
                     schema = arms.get(i)?[1];
                 }
                 d::JSON_CHOICE => break (desc, kind),
@@ -156,7 +184,7 @@ impl Selector {
                         edits = self.extend(edits, payload.0, payload.1, changes);
                     }
                 }
-                _ => return self.scalar(kind, n, tag, &value),
+                _ => return self.scalar(kind, n, tag, value),
             }
         }
         Some(edits)
@@ -224,7 +252,7 @@ impl Selector {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn perry_json_literal(detail: u32, value: Node) -> bool {
-    super::matches_text(&value, detail)
+    matches_text(value, detail)
 }
 
 type State = Option<Box<Selector>>;

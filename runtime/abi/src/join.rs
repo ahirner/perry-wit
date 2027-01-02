@@ -1,6 +1,3 @@
-#[cfg(not(verus_keep_ghost))]
-use core::cmp::Eq as Order;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoConsensus {
     Empty,
@@ -8,7 +5,6 @@ pub enum NoConsensus {
 }
 
 /// Stop at the first mismatch or at the optional sentinel for an unknown answer.
-#[cfg_attr(verus_keep_ghost, verus_verify(external))]
 pub fn consensus<T: Eq + Copy>(
     answers: &mut impl Iterator<Item = T>,
     unknown: Option<T>,
@@ -22,16 +18,13 @@ pub fn consensus<T: Eq + Copy>(
     }
 }
 
-pub trait Monotone: Copy + PartialEq + Order {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures least(self, other, out)))]
+pub trait Monotone: Copy + Eq {
     fn join(self, other: Self) -> Self;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(other)))]
     fn is_subset_of(self, other: Self) -> bool {
         self.join(other) == other
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures least(*old(self), incoming, *final(self)), out == (*old(self) != *final(self))))]
     fn advance(&mut self, incoming: Self) -> bool {
         let next = self.join(incoming);
         if *self == next {

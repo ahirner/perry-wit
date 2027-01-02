@@ -419,10 +419,19 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{Access, Layout, TemplateId, Ty, TypeTable};
+    use super::types::{Access, Layout, TemplateId, Ty, TypeTable, placed};
     use crate::Absence;
     use pliron::context::Context;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn an_unwritten_reference_can_be_absent_and_a_dynamic_write_can_replace_it() {
+        let mut table = TypeTable::new();
+        let list = table.allocate(Layout::Array(Ty::NUMBER), Ty::OPEN);
+        assert_eq!(table.unwritten(list), table.union(&[list, Ty::VOID]));
+        assert_eq!(placed(&mut table, list, Ty::DYNAMIC), Ty::DYNAMIC);
+        assert_eq!(placed(&mut table, Ty::NUMBER, Ty::DYNAMIC), Ty::NUMBER);
+    }
 
     #[test]
     fn a_list_that_holds_itself_keeps_one_layout() {

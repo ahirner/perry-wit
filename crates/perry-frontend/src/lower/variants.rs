@@ -46,11 +46,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn variant_literal(
         &mut self,
         ty: TypeHandle,
-        fields: &[(&str, &'s Expr)],
+        fields: impl Iterator<Item = (&'s str, &'s Expr)> + Clone,
     ) -> Result<Value> {
         let tag_expr = fields
-            .iter()
-            .find_map(|&(n, e)| (n == "tag").then_some(e))
+            .clone()
+            .find_map(|(n, e)| (n == "tag").then_some(e))
             .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "variant literal needs a tag"))?;
         let Expr::String(tag) = tag_expr else {
             bail_unsupported!("variant construction needs a literal tag");
@@ -63,7 +63,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             )
         })?;
         let mut value = None;
-        for &(name, arg) in fields {
+        for (name, arg) in fields {
             if self.erased_operand(arg)? {
                 self.discard_function_operand(arg)?;
             } else if name == "val" {

@@ -18,7 +18,6 @@ pub enum StringUnit {
 }
 
 impl StringUnit {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns held(prefix + count * width, self)))]
     pub fn extend(self, prefix: usize, count: u64, width: usize) -> Option<u32> {
         let total = count
             .checked_mul(width as u64)?
@@ -45,7 +44,6 @@ pub enum Elements {
 }
 
 /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures dense(out, 0)))]
 pub fn dense_lengths() -> Interval {
     let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
     Interval {
@@ -54,7 +52,6 @@ pub fn dense_lengths() -> Interval {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures dense(out, 1)))]
 pub fn dense_indices() -> Interval {
     Interval {
         lower: 0,
@@ -69,7 +66,6 @@ pub fn byte_lengths() -> Interval {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures match out { Some(n) => length <= n && stored(n as int) && (stored(2 * current) ==> 2 * current <= n), None => !stored(length as int) }))]
 pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
     let limit = dense_lengths().upper as u32;
     if length > limit {
@@ -79,7 +75,6 @@ pub fn dense_capacity(current: u32, length: u32) -> Option<u32> {
 }
 
 /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
-#[cfg_attr(verus_keep_ghost, verus_spec(returns if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) }))]
 pub fn length_after_write(end: u32, index: u32) -> Option<u32> {
     if index > end {
         return None;
@@ -102,7 +97,6 @@ pub enum Sentinel {
 }
 
 impl Sentinel {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.payload()))]
     pub fn payload(self) -> u64 {
         match self {
             Self::FloatBits(bits) => bits,
@@ -116,7 +110,6 @@ pub const COPY_FIELD: i32 = 1;
 pub const COPY_ELEMENT: i32 = 2;
 
 /// JSON numbers have one zero. Nonfinite binary64 values become null.
-#[cfg_attr(verus_keep_ghost, verus_spec(returns (if bits == 0x8000_0000_0000_0000 { Some(0u64) } else if bits % 0x8000_0000_0000_0000 < 0x7ff0_0000_0000_0000 { Some(bits) } else { None })))]
 pub fn json_float(bits: u64) -> Option<u64> {
     match bits % 0x8000_0000_0000_0000 {
         0 => Some(0),
@@ -127,12 +120,6 @@ pub fn json_float(bits: u64) -> Option<u64> {
 
 impl Repr {
     /// Pack a validated JSON element. A reference keeps the original node.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires self.can_store(tag, marker), node > 2,
-            tag == crate::json::kind::NUMBER ==> !is_nan(data),
-            tag == crate::json::kind::BOOLEAN ==> data as u32 <= 1,
-            tag == crate::json::kind::BIGINT ==> data as u32 > 2,
-        ensures self.reads_node(tag, marker, node, data, out)))]
     pub fn json_element(self, tag: u32, marker: bool, node: u32, data: u64) -> u64 {
         use crate::json::kind::*;
         if tag == NULL && marker {
@@ -154,7 +141,6 @@ impl Repr {
     }
     pub const VALUE_UNION: Self = Self::Boxed;
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self is Boxed || self is F64 && optional))]
     pub fn marks_numbers(self, optional: bool) -> bool {
         match self {
             Self::F64 => optional,
@@ -166,7 +152,6 @@ impl Repr {
 
 impl Repr {
     /// Whether this storage can represent every integer in the source domain exactly.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self { Self::Integer(target) => domain.limits().le(target.limits()), Self::F64 => domain.limits().le(doubles()), _ => false }))]
     pub fn holds(self, domain: Integer) -> bool {
         match self {
             Self::Integer(target) => domain.limits().is_subset_of(target.limits()),
@@ -184,7 +169,6 @@ pub enum UnionKey {
 }
 
 impl UnionKey {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.head()))]
     #[inline(always)]
     pub fn head(&self) -> Option<u32> {
         use crate::json::ValueClass;
@@ -201,16 +185,12 @@ impl UnionKey {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(i => requires start <= members.len(), ensures first(members@, self.head(), start as int, i as int), visits(members@, self.head(), start as int) == visits(members@, self.head(), i as int)))]
     #[inline(always)]
     pub fn next_member(self, members: &[[u32; 2]], start: usize) -> usize {
         let Some(head) = self.head() else {
             return members.len();
         };
         let mut i = start;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant start <= i <= members.len(), visits(members@, self.head(), start as int) == visits(members@, self.head(), i as int),
-            forall |j:int| start <= j < i ==> (#[trigger] members@[j])[0] != head,
-            decreases members.len() - i))]
         while i < members.len() && members[i][0] != head {
             i += 1;
         }
@@ -222,7 +202,6 @@ pub const NUMBER_HEAD: u32 = 0;
 pub const FIRST_HEAD: u32 = 0x7ff0_0001;
 pub const HEADS: u32 = 4;
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns member_head(class)))]
 pub fn member_head(class: crate::json::ValueClass) -> Option<u32> {
     use crate::json::ValueClass;
     match class {
@@ -235,12 +214,10 @@ pub fn member_head(class: crate::json::ValueClass) -> Option<u32> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires head == NUMBER_HEAD || payload <= u32::MAX, ensures out == packed(head, payload), if head == NUMBER_HEAD { out == payload } else { out / 0x1_0000_0000 == head && out % 0x1_0000_0000 == payload }))]
 pub fn boxed_word(head: u32, payload: u64) -> u64 {
     head as u64 * 0x1_0000_0000 + payload
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns unbox_word(word)))]
 pub fn unbox_word(word: u64) -> (u32, u64) {
     let head = (word / 0x1_0000_0000) as u32;
     if head.wrapping_sub(FIRST_HEAD) < HEADS {
@@ -253,9 +230,7 @@ pub fn unbox_word(word: u64) -> (u32, u64) {
 pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
 pub const UNDEFINED_BOOL: i32 = 2;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absent {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns encoded(self, position)))]
     pub fn serialized(self, position: i32) -> Option<Self> {
         match (self.class(), position) {
             (crate::json::ValueClass::Null, _) | (_, COPY_ELEMENT) => Some(Self::Null),
@@ -264,7 +239,6 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns Self::from_offset(offset)))]
     pub fn from_offset(offset: u64) -> Option<Self> {
         match offset {
             0 => Some(Self::Undefined),
@@ -274,13 +248,11 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) == #[trigger] a.stored(repr, bits)))]
     pub(super) fn decode(repr: Repr, bits: u64) -> Option<Self> {
         let base = Self::Undefined.bits(repr)?.payload();
         Self::from_offset(bits.wrapping_sub(base))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bits(repr)))]
     pub fn bits(self, repr: Repr) -> Option<Sentinel> {
         match repr {
             Repr::F64 | Repr::Boxed => Some(Sentinel::FloatBits(UNDEFINED_BITS + self as u64)),

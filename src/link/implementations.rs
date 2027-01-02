@@ -5,12 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Implementations(pub(super) BTreeMap<u32, u32>);
 
 impl Implementations {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.sound(), returns self.runs(function)))]
     pub(super) fn of(&self, function: u32) -> u32 {
         self.0.get(&function).copied().unwrap_or(function)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures final(self).sound(), old(self).selected(*final(self), generic, variant, out)))]
     pub(super) fn select(&mut self, generic: u32, variant: u32) -> bool {
         let admitted = self.admits(generic, variant) && self.admits(variant, variant);
         if admitted {
@@ -20,7 +18,6 @@ impl Implementations {
         admitted
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires btree_map_inv(&self.0), returns self.allows(function, variant)))]
     fn admits(&self, function: u32, variant: u32) -> bool {
         match self.0.get(&function) {
             Some(selected) => *selected == variant,
@@ -28,7 +25,6 @@ impl Implementations {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.sound(), self.implements(old(reachable)@), btree_set_inv(linked), btree_set_inv(old(reachable)), ensures self.visited(linked@, old(reachable)@, final(reachable)@, call, out), btree_set_inv(final(reachable))))]
     pub(super) fn visit(
         &self,
         call: u32,

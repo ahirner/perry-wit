@@ -273,7 +273,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
                 if let Some(fields) = self.object_literal_pairs(expr) =>
             {
-                self.record_literal(&fields.collect::<Vec<_>>(), expected, RecordKind::Object)?
+                self.object_literal(fields, expected)?
             }
             Expr::ObjectSpread { parts } => self.object_spread(parts, expected)?,
             Expr::ObjectRest {
@@ -603,17 +603,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::New { class_name, .. } => {
                 bail_unsupported!("class {class_name} is not supported yet")
             }
-            // `[a, b]` where a tuple is expected: its record `{ _0: a, _1: b }`.
             Expr::Array(items, _)
-                if expected.is_some_and(|ty| {
+                if let Some(record) = expected.and_then(|ty| {
                     perry_mir::typed::<RecordType>(self.ctx, present_type(self.ctx, ty))
-                        .is_some_and(|record| record.deref(self.ctx).kind() == RecordKind::Tuple)
-                }) =>
+                }) && record.deref(self.ctx).kind() == RecordKind::Tuple =>
             {
-                let names: Vec<String> = (0..items.len()).map(|i| format!("_{i}")).collect();
-                let fields: Vec<(&str, &'s Expr)> =
-                    names.iter().map(String::as_str).zip(items).collect();
-                self.record_literal(&fields, expected, RecordKind::Tuple)?
+                self.tuple_literal(items, record)?
             }
             Expr::Array(items, _) => self.array_literal(items, expected)?,
             Expr::ArraySpread(items) => self.array_spread(items, expected)?,

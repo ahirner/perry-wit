@@ -5,7 +5,6 @@ use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::{BuiltinHome, Integer, RegexShape, ValueClass, ValueKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(crate) enum Property {
     Field(NameId),
     Argument(u32),
@@ -74,7 +73,6 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Array || self is Tuple || self is Sequence))]
     pub(in crate::engine) fn lists(self) -> bool {
         matches!(self, Self::Array(_) | Self::Tuple(_) | Self::Sequence(..))
     }
@@ -115,17 +113,14 @@ pub(crate) enum TyKind {
 }
 
 impl TyKind {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns *self matches TyKind::Layout(Layout::Array(_))))]
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.positional()))]
     pub(in crate::engine) fn lists(self) -> bool {
         matches!(self, Self::Layout(layout) if layout.lists())
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.positional() || self matches TyKind::Layout(Layout::Dictionary(_))))]
     pub(in crate::engine) fn list_or_dictionary(self) -> bool {
         self.lists() || matches!(self, Self::Layout(Layout::Dictionary(_)))
     }
@@ -137,7 +132,6 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches TyKind::Integer(d) && d.bits() == 64))]
     pub(in crate::engine) fn wide_integer(self) -> bool {
         matches!(self, Self::Integer(d) if d.bits() == 64)
     }
@@ -146,7 +140,6 @@ impl TyKind {
         matches!(self, Self::Layout(Layout::Promise(..)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
         match self.direct() {
             Some(kind) => kind.scalar(),
@@ -154,18 +147,15 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.refers()))]
     pub(crate) fn refers(self) -> bool {
         self.scalar().is_none()
             && !matches!(self, Self::Void | Self::Null | Self::Never | Self::Symbol)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.thrown_as_is()))]
     pub(crate) fn thrown_as_is(self) -> bool {
         matches!(self, Self::Layout(Layout::Array(_) | Layout::Record(_)))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.unnamed()))]
     pub(crate) fn unnamed(self) -> bool {
         matches!(
             self,
@@ -173,7 +163,6 @@ impl TyKind {
         )
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.known_class()))]
     pub(crate) fn known_class(self) -> Option<ValueClass> {
         match self {
             Self::Void => Some(ValueClass::Undefined),
@@ -192,7 +181,6 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.direct()))]
     pub(crate) fn direct(self) -> Option<ValueKind> {
         use ValueKind as K;
         match self {
@@ -205,7 +193,6 @@ impl TyKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self == kind_of(ty), ensures ty.le(out), !(kind_of(out) matches (Self::Literal(_) | Self::NumberLiteral(_) | Self::BooleanLiteral(_)))))]
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,
@@ -219,7 +206,6 @@ impl TyKind {
 macro_rules! builtins {
     (@index $id:expr;) => {};
     (@index $id:expr; $next:ident, $($tail:ident,)*) => {
-        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
         pub(crate) const $next: Self=Self($id);
         builtins!(@index $id+1; $($tail,)*);
     };
@@ -228,7 +214,6 @@ macro_rules! builtins {
             builtins!(@index 0; $($name,)*);
         }
 
-        #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_spec)]
         pub(crate) const INITIAL_KINDS: [TyKind; 15] = [$($form,)*];
     }
 }

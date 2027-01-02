@@ -191,23 +191,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(Member::Dictionary(key, v));
         }
         let field_slot = |ctx: &Context, record: TypedHandle<RecordType>, name: Cow<'s, str>| {
-            let (index, ty) = record.deref(ctx).field(&name).ok_or_else(|| {
+            let slot = record.deref(ctx).field(&name).ok_or_else(|| {
                 diag!(
                     codes::TYPE_MISMATCH,
                     "property {name} does not exist on this shape (subset rule R1)"
                 )
             })?;
             Ok(if let Some(private) = private {
-                Member::Field(name, Visibility::Private(private), ty)
+                Member::Field(name, Visibility::Private(private), slot.ty)
             } else if let Some((field, _)) = self
                 .shapes
                 .class_records
                 .get(&record.into())
-                .and_then(|class| class.fields.get(index))
+                .and_then(|class| class.fields.get(slot.index))
             {
-                Member::definition(field, ty)
+                Member::definition(field, slot.ty)
             } else {
-                Member::Field(name, Visibility::Public, ty)
+                Member::Field(name, Visibility::Public, slot.ty)
             })
         };
         let builtin = match key {

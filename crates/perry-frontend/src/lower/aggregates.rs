@@ -1,4 +1,5 @@
 //! Arrays and records: literals, element and field writes.
+mod literal;
 mod records;
 
 use super::*;

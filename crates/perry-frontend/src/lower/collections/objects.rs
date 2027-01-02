@@ -6,7 +6,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// Lower an object literal `{ k1: v1, ... }` when expected type is `Record<K, V>`.
     pub(crate) fn dict_literal(
         &mut self,
-        fields: &[(&str, &'s Expr)],
+        fields: impl Iterator<Item = (&'s str, &'s Expr)>,
         v_ty: TypeHandle,
         tuple_rec: TypedHandle<RecordType>,
     ) -> Result<Value> {
@@ -14,7 +14,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ArrayNewOp::new(self.ctx, tuple_rec.into(), vec![]),
             self.ctx,
         );
-        for &(name, val_expr) in fields {
+        for (name, val_expr) in fields {
             if self.erased_operand(val_expr)? {
                 self.discard_function_operand(val_expr)?;
                 continue;

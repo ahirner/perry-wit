@@ -1,5 +1,8 @@
 use pliron::{builtin::ops::ModuleOp, context::Context, op::Op, printable::Printable};
 
+#[path = "../../../../proofs/refinement/extract/mod.rs"]
+mod translation;
+
 /// Lower a source without foreign (WIT) types.
 fn lower_without_foreign(
     ctx: &mut Context,
@@ -289,7 +292,10 @@ export function run(input:string):string {
     });
     for ty in [alias, link] {
         let record = TypedHandle::<perry_mir::RecordType>::from_handle(ty, ctx)?;
-        assert!(record.deref(ctx).field("next").unwrap().1 == link);
+        assert_eq!(
+            record.deref(ctx).field("next").map(|field| field.ty),
+            Some(link)
+        );
     }
     Ok(())
 }

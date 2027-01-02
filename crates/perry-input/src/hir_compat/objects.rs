@@ -5,7 +5,7 @@ use perry_hir::ir::ClassField;
 pub fn object_literal_pairs<'s>(
     expr: &'s Expr,
     literal: Option<&'s [ClassField]>,
-) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>> {
+) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + Clone + use<'s>> {
     let (fields, defined, names, args) = match expr {
         Expr::Object(fields) => (&fields[..], &[][..], &[][..], &[][..]),
         Expr::ObjectSpread { parts }

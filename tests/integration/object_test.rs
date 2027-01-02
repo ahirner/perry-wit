@@ -653,6 +653,12 @@ export function run() {
     const first: Pair = {z: 1, a: 2}; const second: Pair = {a: 2, z: 1};
     if (check(first, 'z,a', '1,2') !== 0) return 1;
     if (check(second, 'a,z', '2,1') !== 0) return 2;
+    let trace = "";
+    function step(n: number) { trace += n; return n; }
+    const duplicate: Pair = { z: step(1), a: step(2), z: step(3) };
+    if (trace !== "123" || check(duplicate, 'z,a', '3,2') !== 0) return 28;
+    const present: Pair = { missing: undefined, z: 1, a: 2 };
+    if (Object.keys(present).join(',') !== 'missing,z,a' || present.missing !== undefined) return 29;
     first.missing = undefined;
     if (Object.keys(first).join(',') !== 'z,a,missing') return 3;
     delete first.missing;

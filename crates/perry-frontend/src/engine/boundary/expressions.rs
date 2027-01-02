@@ -83,7 +83,7 @@ impl<'h> Expressions<'h> {
     pub(crate) fn object_fields<'s>(
         &self,
         expr: &'s Expr,
-    ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>>
+    ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + Clone + use<'s>>
     where
         'h: 's,
     {

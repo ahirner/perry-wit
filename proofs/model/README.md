@@ -40,7 +40,7 @@ belong to the effectful layer.
 
 ## Verification
 
-Run `scripts/check.sh proofs` for the inventory and both Verus roots.
+Run `scripts/check.sh model` for the inventory and the model proofs.
 For the model alone, run the following from the repository root.
 
 ```sh

@@ -13,7 +13,6 @@ perry-rt-sys = { path = "sys" }
 perry-runtime = { path = "core" }
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
 unreachable_pub = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 

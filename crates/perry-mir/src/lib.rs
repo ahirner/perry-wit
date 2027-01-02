@@ -146,7 +146,7 @@ pub use perry_abi::layout::exception::error_statuses;
 pub use perry_abi::layout::numeric::{Integer, Interval};
 pub use perry_abi::layout::range::{Operator, Range};
 use pliron_control::functions;
-pub use record::{ProjectedField, Projection, RecordSlot};
+pub use record::{ProjectedField, Projection, RecordSlot, project_record};
 pub use walk::{block_operations, function_values, operations, reachable_functions};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

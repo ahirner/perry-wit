@@ -4,7 +4,6 @@ use crate::engine::types::{TyKind, TypeTable};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Place {
     Object(Ty, Reach),
     Parameter(u32),
@@ -14,19 +13,12 @@ pub(super) enum Place {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Stored {
     Type(Ty),
     Parameter(u32),
 }
 
 impl Place {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out == Write::Edit(match self {
-            Self::Object(t, _) if t == receiver => Self::Object(t, Reach::Named), _ => self,
-        }, edit, match value {
-            Some((place, ty)) => place.supplies(ty), None => Stored::Type(Ty::VOID),
-        })))]
     pub(super) fn edit(self, receiver: Ty, edit: Edit, value: Option<(Place, Ty)>) -> Write {
         let stored = match value {
             Some((place, ty)) => place.stores(ty),
@@ -39,7 +31,6 @@ impl Place {
         Write::Edit(target, edit, stored)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.supplies(ty)))]
     pub(super) fn stores(self, ty: Ty) -> Stored {
         match self {
             Self::Parameter(i) if ty == Ty::DYNAMIC => Stored::Parameter(i),
@@ -49,10 +40,6 @@ impl Place {
 }
 
 impl Stored {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        self matches Stored::Type(ty) ==> out.0 == ty,
-        forall |f: Frame, v: Content| #[trigger] f.value(self, v) ==> admits(out.0, v),
-        out.1.supports(types, edit, reach)))]
     pub(super) fn storage(self, reach: Reach, edit: Edit, types: &TypeTable) -> (Ty, Needs) {
         let ty = match self {
             Self::Type(ty) => ty,
@@ -63,7 +50,6 @@ impl Stored {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Write {
     Edit(Place, Edit, Stored),
     Local(LocalId),
@@ -71,7 +57,6 @@ pub(super) enum Write {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum When {
     BeforeReturn,
     InLaterJob,
@@ -87,13 +72,10 @@ pub(super) enum Places {
     Many(Vec<Place>),
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Places {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures names(out@, types, alternatives(types.now(ty)), fallback)))]
     pub(super) fn of(types: &TypeTable, ty: Ty, fallback: Place) -> Self {
         let mut places = Self::Empty;
         let arms = types.alternatives(ty);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant names(places@, types, arms@.take(it.index@), fallback)))]
         for &arm in arms {
             if arm == Ty::BOTTOM || !types.may_reference(arm) {
                 continue;
@@ -107,10 +89,8 @@ impl Places {
         places
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures records(old(self)@, final(self)@, types, alternatives(types.now(ty)))))]
     fn record(&mut self, types: &TypeTable, ty: Ty) {
         let targets = types.alternatives(ty);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant records(old(self)@, self@, types, targets@.take(it.index@))))]
         for &target in targets {
             if types.may_reference(target) {
                 self.push(Place::Object(types.canonical(target), Reach::Dynamic));
@@ -118,7 +98,6 @@ impl Places {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self)@ == old(self)@.push(place)))]
     pub(super) fn push(&mut self, place: Place) {
         match self {
             Self::One([first]) => *self = Self::Many(vec![*first, place]),
@@ -127,7 +106,6 @@ impl Places {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self@))]
     pub(super) fn all(&self) -> &[Place] {
         match self {
             Self::Empty => &[],
@@ -144,9 +122,7 @@ pub(super) struct Actual {
     stored: Stored,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Actual {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.projects(types, ty, origin, computed)))]
     pub(super) fn project(types: &TypeTable, ty: Ty, origin: Place, computed: Property) -> Self {
         let places = match Places::of(types, ty, origin) {
             Places::Empty => Places::One([Place::Fresh]),
@@ -175,13 +151,11 @@ pub(super) struct Call {
     pub(super) fixed: usize,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 const MISSING: Actual = Actual {
     places: Places::One([Place::Fresh]),
     key: Property::Any,
     stored: Stored::Type(Ty::VOID),
 };
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 const UNKNOWN: Actual = Actual {
     places: Places::One([Place::Dynamic]),
     key: Property::Any,
@@ -189,7 +163,6 @@ const UNKNOWN: Actual = Actual {
 };
 
 impl Call {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns &self.passed(position)))]
     fn actual(&self, position: u32) -> &Actual {
         match self.args.get(position as usize) {
             Some(arg) => arg,
@@ -198,7 +171,6 @@ impl Call {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures self.carries(effect, old(pending)@, final(pending)@)))]
     pub(super) fn import(&self, effect: (Write, When), pending: &mut Vec<Effect>) {
         let when = match self.when {
             When::BeforeReturn => effect.1,
@@ -223,7 +195,6 @@ impl Call {
             Stored::Parameter(position) => self.actual(position).stored,
             _ => stored,
         };
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.edits(old(pending)@, pending@, places@.take(it.index@), (change, key), stored, when)))]
         for &target in places {
             let edit = Write::Edit(target, (change, key), stored);
             pending.push((self.caller, (edit, when)));
@@ -231,7 +202,6 @@ impl Call {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 const DISTINCT_WRITES: usize = 64;
 
 /// Retained effects wake callers. Even a write covered by reentry has to reach the heap.
@@ -241,13 +211,6 @@ pub(super) struct Added {
 }
 
 impl Added {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        match out {
-            Some(by) => effect != by && within(effect, by) && (effects.len() < DISTINCT_WRITES ==> effects@.contains(by))
-                && final(self).kept == old(self).kept && final(self).summarized@ == old(self).summarized@.push((function, effect)),
-            None => (bounded(effects@) ==> bounded(effects@.push(effect))) && final(self).summarized == old(self).summarized
-                && final(self).kept@ == old(self).kept@.push((function, effect)),
-        }))]
     fn publish(
         &mut self,
         function: InstanceId,
@@ -276,22 +239,18 @@ pub(super) struct Effects {
 }
 
 impl Effects {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).closed(), ensures final(self).closed(), final(self).extends(*old(self)), final(self).size() == old(self).size() + 1))]
     pub(super) fn register(&mut self) {
         self.functions.push(Vec::new());
         self.callers.push(Vec::new());
     }
 
     /// Records the effects and those that follow from them.
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
-    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).owes(owed@), ensures final(self).closed(), final(self).tells(*old(self), added), forall |x: Effect| #[trigger] owed@.contains(x) ==> final(self).has(x) || added.summarized@.contains(x)))]
     pub(super) fn include(&mut self, owed: Vec<Effect>) -> Added {
         let mut pending = owed;
         let mut added = Added {
             kept: Vec::new(),
             summarized: Vec::new(),
         };
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.owes(pending@), self.tells(*old(self), added), forall |x: Effect| #[trigger] owed@.contains(x) ==> self.has(x) || added.summarized@.contains(x) || pending@.contains(x)))]
         while let Some((function, effect)) = pending.pop() {
             if self.functions[function].contains(&effect) {
                 continue;
@@ -301,7 +260,6 @@ impl Effects {
                 continue;
             }
             let callers = &self.callers[function];
-            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.owes(pending@.push((function, effect))), forall |i: int| 0 <= i < it.index@ ==> self.serves(pending@.push((function, effect)), *#[trigger] callers@[i], self.effects(function).push(effect)), forall |x: Effect| #[trigger] owed@.contains(x) ==> self.has(x) || added.summarized@.contains(x) || pending@.push((function, effect)).contains(x)))]
             for call in callers {
                 call.import(effect, &mut pending);
             }
@@ -310,11 +268,9 @@ impl Effects {
         added
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).closed(), call.caller.at() < old(self).size(), call.callee.at() < old(self).size(), ensures final(self).closed(), final(self).makes(call), final(self).tells(*old(self), added), old(self).replayed(*call, added)))]
     pub(super) fn link(&mut self, call: Rc<Call>) -> Added {
         let mut owed = Vec::new();
         let effects = &self.functions[call.callee];
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.serves(owed@, *call, effects@.take(it.index@)), forall |x: Effect| #[trigger] owed@.contains(x) ==> x.0 == call.caller))]
         for &effect in effects {
             call.import(effect, &mut owed);
         }
@@ -322,7 +278,6 @@ impl Effects {
         self.include(owed)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(effects => requires self.closed(), function.at() < self.size(), ensures forall |x: (Write, When)| effects@.contains(x) == #[trigger] self.has((function, x))))]
     pub(super) fn all(&self, function: InstanceId) -> &[(Write, When)] {
         &self.functions[function]
     }

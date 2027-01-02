@@ -1,0 +1,195 @@
+//! Actual pre-specialization HIR and post-promotion MIR in a frontend test.
+use indexmap::IndexSet;
+use perry_input::Program;
+use pliron::{
+    builtin::ops::FuncOp, context::Context, op::Op, operation::verify_operation,
+    opts::mem2reg::mem2reg, pass::AnalysisManager,
+};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdout, Command, Stdio},
+};
+
+macro_rules! verus {
+    ($($item:item)*) => { $(#[derive(Debug, PartialEq)] $item)* };
+}
+
+pub(super) use verus;
+
+#[allow(unreachable_pub)]
+#[path = "../data.rs"]
+mod data;
+mod hir;
+mod mir;
+mod mutants;
+#[path = "../wire.rs"]
+mod wire;
+
+use data::{Hir, Mir};
+use wire::Wire;
+
+struct Validator {
+    child: Child,
+    replies: BufReader<ChildStdout>,
+}
+
+impl Validator {
+    fn start() -> Self {
+        let mut child = Command::new(std::env::var_os("PERRY_VALIDATOR").expect("validator path"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start verified validator");
+        let replies = BufReader::new(child.stdout.take().unwrap());
+        Self { child, replies }
+    }
+
+    fn accepts(&mut self, h: &Hir, m: Option<&Mir>) -> bool {
+        let mut words = vec![if m.is_some() {
+            wire::VALIDATE
+        } else {
+            wire::ADMIT
+        }];
+        h.write(&mut words);
+        if let Some(m) = m {
+            m.write(&mut words);
+        }
+        let line = words
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").expect("send query");
+        let mut reply = String::new();
+        self.replies.read_line(&mut reply).unwrap();
+        reply.trim().parse().expect("expected a Boolean reply")
+    }
+
+    fn finish(mut self) {
+        assert!(self.child.wait().unwrap().success(), "validator failed");
+    }
+}
+
+struct Compilation {
+    h: Hir,
+    names: IndexSet<String>,
+    ctx: Context,
+    function: FuncOp,
+}
+
+impl Compilation {
+    fn validate(&mut self, validator: &mut Validator, text: &str) -> Mir {
+        let m = mir::extract(&self.ctx, &self.function, &mut self.names);
+        assert!(
+            validator.accepts(&self.h, Some(&m)),
+            "rejected {text}\n{:?}\n{m:?}\n{:?}",
+            self.h,
+            self.names
+        );
+        m
+    }
+}
+
+fn compile(validator: &mut Validator, text: &str) -> Compilation {
+    let sources = Default::default();
+    let types = Default::default();
+    let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
+    let (h, names) = hir::extract(&program);
+    assert!(
+        validator.accepts(&h, None),
+        "admission failed for {text}\n{h:?}"
+    );
+    let Program {
+        mut source,
+        exports,
+    } = program;
+    let mut ctx = Context::new();
+    let plan = crate::engine::specialize(&ctx, &mut source, exports, &types).unwrap();
+    let lowered = crate::lower::program::build_module(&mut ctx, plan).unwrap();
+    let module = lowered.module.get_operation();
+    mem2reg(module, &mut ctx, &mut AnalysisManager::default()).unwrap();
+    verify_operation(module, &ctx).unwrap();
+    let mut exports = pliron_control::functions(module, &ctx)
+        .into_iter()
+        .filter(|f| perry_mir::is_exported(&ctx, f));
+    let function = exports.next().expect("exported MIR function");
+    assert!(exports.next().is_none(), "multiple exported MIR functions");
+    Compilation {
+        h,
+        names,
+        ctx,
+        function,
+    }
+}
+
+const SELECT: &str = "export function select(a: boolean, b: boolean) {
+    const r = { right: b, left: a };
+    return r.left;
+}";
+
+const CHOOSE: &str = "export function choose(a: boolean, b: boolean, c: boolean) {
+    const r = c ? { right: { value: a }, left: b } : { right: { value: b }, left: false };
+    return c ? r.left : r.right.value;
+}";
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn witnesses() {
+    let mut validator = Validator::start();
+    for text in [
+        SELECT,
+        "export function correct(a: boolean, b: boolean) { return { left: a, right: b }.left; }",
+        "export function wrong(a: boolean, b: boolean) { return { left: a, right: b }.right; }",
+        "export function records(a: boolean, b: boolean) {
+            const r = { right: { first: b, second: a }, left: { first: a, second: b } };
+            const s = { right: r.left, left: r.right };
+            return r.left.first ? s.right.second : s.left.first;
+        }",
+        "export function arms(a: boolean, b: boolean) {
+            if (a) { const r = {x:b}; return r.x; } else { const r = {x:a}; return r.x; }
+        }",
+        "export function fallthrough(a: boolean, b: boolean) {
+            if (a) { if (b) return a; return false; }
+            return b;
+        }",
+        "export function empty(a: boolean) { return a ? {} : {}; }",
+        CHOOSE,
+        "export function constant() { return true; }",
+        "export function identity(a: boolean) { const x = a; return x; }",
+        "export function nested(a: boolean, b: boolean) {
+            return { first: a ? (b ? a : b) : b, second: a };
+        }",
+        "export function reorder(a: boolean, b: boolean) {
+            return a ? { first: b, second: a } : { second: b, first: a };
+        }",
+    ] {
+        let mut input = compile(&mut validator, text);
+        let m = input.validate(&mut validator, text);
+        let mut encoded = Vec::new();
+        input.h.write(&mut encoded);
+        m.write(&mut encoded);
+        let mut words = encoded.into_iter();
+        assert_eq!(Hir::read(&mut words), input.h);
+        assert_eq!(Mir::read(&mut words), m);
+        assert_eq!(words.next(), None);
+    }
+    for text in [
+        "export function mutable(a: boolean) { let x = a; x = false; return x; }",
+        "export function getter(a: boolean) { return { get x() { return a; } }.x; }",
+        "export function computed(a: boolean) { return { [a ? 'x' : 'y']: a }; }",
+        "export function duplicate(a: boolean) { return { x: a, x: true }.x; }",
+        "export function optional(a?: boolean) { return a; }",
+        "export function missing(a: boolean) { return { x: a }.y; }",
+        "export function nullable(a: boolean) { const r: { x?: boolean } = { x: a }; return r.x; }",
+        "export function throws(a: boolean) { if (a) throw a; return false; }",
+        "export function coercion(a: number) { return !!a; }",
+        "export function incompatible(a: boolean) { return a ? { x: a } : { y: a }; }",
+    ] {
+        let sources = Default::default();
+        let types = Default::default();
+        let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
+        let (h, _) = hir::extract(&program);
+        assert!(!validator.accepts(&h, None), "admitted {text}\n{h:?}");
+    }
+    validator.finish();
+}

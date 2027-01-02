@@ -144,7 +144,7 @@ impl JsonSchema {
                     let fields = record.deref(ctx);
                     Self::Dictionary {
                         entry: record,
-                        value: fields.field("_1")?.1,
+                        value: fields.field("_1")?.ty,
                     }
                 }
                 _ => Self::Array(element),

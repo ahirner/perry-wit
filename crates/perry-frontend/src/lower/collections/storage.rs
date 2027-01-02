@@ -125,7 +125,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let record = expected.and_then(|ty| perry_mir::typed::<RecordType>(self.ctx, ty));
         let slots = record.and_then(|record| {
             let record = record.deref(self.ctx);
-            Some([record.field("_0")?.1, record.field("_1")?.1])
+            Some([record.field("_0")?.ty, record.field("_1")?.ty])
         });
         let slots = slots.unwrap_or_else(|| fields.map(|field| field.get_type(self.ctx)));
         let tuple = (self.shapes).positional_record(self.ctx, RecordKind::Tuple, slots)?;

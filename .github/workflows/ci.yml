@@ -17,7 +17,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verus:
+  verification:
+    name: ${{ matrix.stage }}
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [model, refinement]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -26,26 +31,20 @@ jobs:
       with:
         persist-credentials: false
     - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-    - run: scripts/check.sh proofs
-
-  mutants:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-    - run: scripts/check.sh mutants
+    - run: scripts/check.sh ${{ matrix.stage }}
 
   conformance-and-tests:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [conformance-and-tests, translation-validation]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.name == 'translation-validation' && '0' || '1' }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -61,12 +60,13 @@ jobs:
       id: rust
       with:
         cmd-format: nix develop -c {0}
-        key: ${{ hashFiles('flake.lock') }}
+        key: ${{ hashFiles('flake.lock') }}-${{ matrix.name }}
         cache-directories: ${{ runner.temp }}/cargo-git-deps
         workspaces: |
           . -> target
           runtime -> target
     - name: Use the compiler build's vendored Git dependencies
+      id: vendor
       env:
         CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
       run: |
@@ -78,8 +78,16 @@ jobs:
           echo "$vendor" > "$path"
         fi
         ln -s "$vendor/config.toml" "$HOME/.cargo/config.toml"
-    - run: scripts/check.sh suites
+    - if: matrix.name == 'conformance-and-tests'
+      run: scripts/check.sh suites
+    - name: Check compilation witnesses
+      if: matrix.name == 'translation-validation'
+      run: scripts/check.sh witnesses
+    - name: Reject semantic mutations
+      if: "!cancelled() && matrix.name == 'translation-validation' && steps.vendor.outcome == 'success'"
+      run: scripts/check.sh mutants
     - name: Report build size and free space before caching
+      if: matrix.name == 'conformance-and-tests'
       run: |
         du -sh target runtime/target
         df -h .

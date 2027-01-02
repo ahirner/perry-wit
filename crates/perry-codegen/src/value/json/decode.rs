@@ -143,11 +143,10 @@ fn json_copy_plan(
             continue;
         };
         let offset = if let perry_mir::CopySlot::Field(field) = slot {
-            let (record, index) = field.source;
-            let layout = state.record_layouts.get(ctx, record)?;
+            let layout = state.record_layouts.get(ctx, field.source_record)?;
             let (_, field) = layout
                 .fields
-                .get_index(index)
+                .get_index(field.source.index)
                 .ok_or_else(|| internal!("missing JSON copy source field"))?;
             field.offset
         } else {
