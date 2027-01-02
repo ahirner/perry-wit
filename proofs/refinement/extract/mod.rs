@@ -22,6 +22,8 @@ mod data;
 mod hir;
 mod mir;
 mod mutants;
+#[path = "../../../tests/support/random_records.rs"]
+mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
@@ -78,15 +80,18 @@ struct Compilation {
 }
 
 impl Compilation {
-    fn validate(&mut self, validator: &mut Validator, text: &str) -> Mir {
+    fn check(&mut self, validator: &mut Validator, text: &str) -> Result<Mir, String> {
         let m = mir::extract(&self.ctx, &self.function, &mut self.names);
-        assert!(
-            validator.accepts(&self.h, Some(&m)),
-            "rejected {text}\n{:?}\n{m:?}\n{:?}",
-            self.h,
-            self.names
-        );
-        m
+        if validator.accepts(&self.h, Some(&m)) {
+            return Ok(m);
+        }
+        let (h, names) = (&self.h, &self.names);
+        Err(format!("rejected {text}\n{h:?}\n{m:?}\n{names:?}"))
+    }
+
+    fn validate(&mut self, validator: &mut Validator, text: &str) -> Mir {
+        self.check(validator, text)
+            .unwrap_or_else(|rejection| panic!("{rejection}"))
     }
 }
 
@@ -192,4 +197,42 @@ fn witnesses() {
         assert!(!validator.accepts(&h, None), "admitted {text}\n{h:?}");
     }
     validator.finish();
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn random_programs() {
+    use random_records::PROGRAMS;
+    let threads = std::thread::available_parallelism().unwrap().get() as u64;
+    let rejections: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|first| {
+                scope.spawn(move || {
+                    let mut validator = Validator::start();
+                    let rejections: Vec<_> = (first..PROGRAMS)
+                        .step_by(threads as usize)
+                        .filter_map(|seed| {
+                            let text = format!("export {}", random_records::program("f", seed));
+                            compile(&mut validator, &text)
+                                .check(&mut validator, &text)
+                                .err()
+                        })
+                        .collect();
+                    validator.finish();
+                    rejections
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    let count = rejections.len();
+    let shortest = rejections.iter().min_by_key(|r| r.len());
+    assert!(
+        rejections.is_empty(),
+        "{count} of {PROGRAMS} random programs were {}",
+        shortest.unwrap()
+    );
 }

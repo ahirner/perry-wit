@@ -1,7 +1,35 @@
 use vstd::prelude::*;
-use crate::structure::{Shape, Value};
+use crate::structure::{Shape, Value, projection};
 
 verus! {
+
+#[derive(Clone, Copy)]
+pub enum Leaf {
+    Bit(bool),
+    Rank(usize),
+}
+
+pub type Data = Value<Leaf>;
+
+// Enumeration observes insertion order, so a property holds its rank and its content.
+pub open spec fn property(rank: Leaf, content: Data) -> Data {
+    Value::Field(0, Box::new(Value::Atom(rank)),
+        Box::new(Value::Field(1, Box::new(content), Box::new(Value::End))))
+}
+
+pub broadcast proof fn property_content(rank: Leaf, content: Data)
+    ensures #[trigger] property(rank, content).lookup(1) == content
+{
+    reveal_with_fuel(Value::lookup, 2);
+}
+
+pub open spec fn read(record: Data, name: nat) -> Data {
+    record.lookup(name).lookup(1)
+}
+
+pub open spec fn load(record: Data, slot: nat) -> Data {
+    record.slot(slot).slot(1)
+}
 
 pub enum Ty {
     Bit,
@@ -10,6 +38,11 @@ pub enum Ty {
 }
 
 impl Ty {
+    pub open spec fn property(content: Shape) -> Shape {
+        Shape::Field(0, Box::new(Shape::Atom),
+            Box::new(Shape::Field(1, Box::new(content), Box::new(Shape::End))))
+    }
+
     pub open spec fn shape(self) -> Shape
         decreases self
     {
@@ -17,7 +50,7 @@ impl Ty {
             Self::Bit => Shape::Atom,
             Self::End => Shape::End,
             Self::Field(k, t, rest) =>
-                Shape::Field(k as nat, Box::new(t.shape()), Box::new(rest.shape())),
+                Shape::Field(k as nat, Box::new(Self::property(t.shape())), Box::new(rest.shape())),
         }
     }
 
@@ -63,8 +96,19 @@ impl Ty {
         }
     }
 
+    pub proof fn content(self, property: Data)
+        requires property.shape() == Self::property(self.shape())
+        ensures
+            property.lookup(1) == property.slot(1),
+            property.lookup(1).shape() == self.shape(),
+    {
+        reveal_with_fuel(Shape::index, 2);
+        reveal_with_fuel(Shape::member, 2);
+        projection(property, 1);
+    }
+
     pub proof fn lookup(self, name: usize)
-        ensures self.shape().member(name as nat) == match self.find(name) { Some(t) => Some(t.shape()), None => None }
+        ensures self.shape().member(name as nat) == match self.find(name) { Some(t) => Some(Self::property(t.shape())), None => None }
         decreases self
     {
         match self {
@@ -126,17 +170,17 @@ impl Row {
         }
     }
 
-    pub open spec fn make(self, env: Seq<Value<bool>>) -> Value<bool>
+    pub open spec fn make(self, env: Seq<Data>) -> Data
         decreases self
     {
         match self {
             Self::End => Value::End,
-            Self::Cons(f, r) => Value::Field(f.name as nat, Box::new(env[f.value as int]),
-                                             Box::new(r.make(env))),
+            Self::Cons(f, r) => Value::Field(f.name as nat,
+                Box::new(property(Leaf::Rank(f.rank), env[f.value as int])), Box::new(r.make(env))),
         }
     }
 
-    pub proof fn allocation(self, env: Seq<Value<bool>>, types: Seq<Ty>)
+    pub proof fn allocation(self, env: Seq<Data>, types: Seq<Ty>)
         requires
             typed(env, types),
             self.infer(types) is Some,
@@ -146,11 +190,12 @@ impl Row {
         if let Self::Cons(f, r) = self {
             r.allocation(env, types);
             assert(env[f.value as int].shape() == types[f.value as int].shape());
+            reveal_with_fuel(Value::shape, 3);
         }
     }
 }
 
-pub open spec fn typed(env: Seq<Value<bool>>, types: Seq<Ty>) -> bool {
+pub open spec fn typed(env: Seq<Data>, types: Seq<Ty>) -> bool {
     env.len() == types.len() &&
     forall|i: int| 0 <= i < env.len() ==> #[trigger] env[i].shape() == types[i].shape()
 }

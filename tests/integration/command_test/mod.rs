@@ -2,6 +2,7 @@
 //! output drains through WASI P3 streams, `process.exitCode`/`process.exit` and uncaught
 //! exceptions decide the result, and exceptions are values `try`/`catch` can inspect.
 mod inference;
+mod random_records;
 use crate::world::Compiler::Standard;
 use anyhow::Result;
 use wasmtime::component::Component;

@@ -6,30 +6,16 @@ use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn corresponds(h: Hir, m: Mir) -> bool {
-    &&& source::supported(h)
-    &&& h.symbol == m.symbol
-    &&& h.params.len() == m.inputs.len()
-    &&& target::interpret(m) is Some
-    &&& {
-        let s = source::interpret(h).unwrap();
-        let t = target::interpret(m).unwrap();
-        t.pc == Pc::Returned(s.returned.unwrap()) && t.code == s.code
-    }
-}
-
 pub open spec fn agrees(h: Hir, m: Mir, input: Seq<bool>) -> bool {
     source::result(h, input) == target::result(m, input)
-    && target::result(m, input).shape() == source::result_type(h)
 }
 
-pub proof fn sound(h: Hir, m: Mir, input: Seq<bool>)
-    requires corresponds(h, m), input.len() == h.params.len()
-    ensures target::well_formed(m), agrees(h, m, input)
-{
-    let code = source::interpret(h).unwrap().code;
-    source::type_safety(h, input);
-    trace::preservation(code, input, h.params.len());
+pub open spec fn refines(h: Hir, m: Mir) -> bool {
+    &&& source::supported(h)
+    &&& target::well_formed(m)
+    &&& h.symbol == m.symbol
+    &&& h.params.len() == m.inputs.len()
+    &&& forall|input: Seq<bool>| input.len() == h.params.len() ==> #[trigger] agrees(h, m, input)
 }
 
 fn matching(a: &Vec<Event>, b: &Vec<Event>) -> (ok: bool)
@@ -52,10 +38,8 @@ fn matching(a: &Vec<Event>, b: &Vec<Event>) -> (ok: bool)
 
 pub fn validate(h: &Hir, m: &Mir) -> (ok: bool)
     ensures
-        ok == corresponds(*h, *m),
-        ok ==> source::supported(*h) && target::well_formed(*m),
-        ok ==> forall|input: Seq<bool>| input.len() == h.params.len() ==>
-            #[trigger] agrees(*h, *m, input),
+        ok ==> refines(*h, *m),
+        refines(*h, *m) ==> ok,
 {
     if h.symbol != m.symbol || h.params.len() != m.inputs.len() { return false; }
     let Some(s) = source::interpret_hir(h) else { return false; };
@@ -68,7 +52,7 @@ pub fn validate(h: &Hir, m: &Mir) -> (ok: bool)
     if !matching(&s.code, &t.code) { return false; }
     assert forall|input: Seq<bool>| input.len() == h.params.len()
         implies #[trigger] agrees(*h, *m, input) by {
-        sound(*h, *m, input);
+        trace::preservation(s.code@, input, h.params.len());
     }
     true
 }

@@ -1,8 +1,8 @@
 use crate::data::{Def, Hir, HirOp, Sort};
 use crate::env::*;
-use crate::records::{Field, Row};
+use crate::records::{Data, Field, Row};
 use crate::trace::{self, Event};
-use crate::structure::{Shape, Value};
+use crate::structure::Shape;
 use vstd::prelude::*;
 
 verus! {
@@ -338,7 +338,7 @@ pub fn admit(h: &Hir) -> (ok: bool)
     }
 }
 
-pub open spec fn result(h: Hir, input: Seq<bool>) -> Value<bool>
+pub open spec fn result(h: Hir, input: Seq<bool>) -> Data
     recommends supported(h), input.len() == h.params.len()
 {
     let source = interpret(h).unwrap();

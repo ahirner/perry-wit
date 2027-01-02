@@ -1,4 +1,4 @@
-use crate::records::{Row, Ty, typed};
+use crate::records::{Data, Leaf, Row, Ty, load, read, typed};
 use crate::structure::{Value, projection};
 use vstd::prelude::*;
 
@@ -57,24 +57,22 @@ impl Event {
         }
     }
 
-    pub open spec fn eval(self, env: Seq<Value<bool>>, input: Seq<bool>, slots: bool)
-        -> Value<bool>
-    {
+    pub open spec fn eval(self, env: Seq<Data>, input: Seq<bool>, slots: bool) -> Data {
         match self {
-            Self::Argument(i) => Value::Atom(input[i as int]),
-            Self::Literal(b) => Value::Atom(b),
+            Self::Argument(i) => Value::Atom(Leaf::Bit(input[i as int])),
+            Self::Literal(b) => Value::Atom(Leaf::Bit(b)),
             Self::Allocate(r) => r.make(env),
             Self::Project(i, k) => {
                 let v = env[i as int];
-                if slots { v.slot(v.shape().index(k as nat)) } else { v.lookup(k as nat) }
+                if slots { load(v, v.shape().index(k as nat)) } else { read(v, k as nat) }
             },
-            Self::Join(c, a, b) => if env[c as int] == Value::Atom(true) {
+            Self::Join(c, a, b) => if env[c as int] == Value::Atom(Leaf::Bit(true)) {
                 env[a as int]
             } else { env[b as int] },
         }
     }
 
-    proof fn preserve(self, env: Seq<Value<bool>>, types: Seq<Ty>, input: Seq<bool>, arity: usize)
+    proof fn preserve(self, env: Seq<Data>, types: Seq<Ty>, input: Seq<bool>, arity: usize)
         requires
             input.len() == arity,
             typed(env, types),
@@ -89,6 +87,7 @@ impl Event {
                 assert(env[i as int].shape() == types[i as int].shape());
                 types[i as int].lookup(k);
                 projection(env[i as int], k as nat);
+                types[i as int].find(k).unwrap().content(env[i as int].lookup(k as nat));
             },
             Self::Join(c, a, b) => {
                 assert(env[c as int].shape() == types[c as int].shape());
@@ -145,7 +144,7 @@ pub fn check(code: &Vec<Event>, arity: usize) -> (ts: Option<Vec<Ty>>)
     Some(types)
 }
 
-proof fn ill_typed(code: Seq<Event>, arity: usize, n: int)
+pub proof fn ill_typed(code: Seq<Event>, arity: usize, n: int)
     requires 0 <= n <= code.len(), signature(code.take(n), arity) is None
     ensures signature(code, arity) is None
     decreases code.len() - n
@@ -158,7 +157,7 @@ proof fn ill_typed(code: Seq<Event>, arity: usize, n: int)
     }
 }
 
-pub open spec fn evaluate(code: Seq<Event>, input: Seq<bool>, slots: bool) -> Seq<Value<bool>>
+pub open spec fn evaluate(code: Seq<Event>, input: Seq<bool>, slots: bool) -> Seq<Data>
     decreases code.len()
 {
     if code.len() == 0 { Seq::empty() }

@@ -11,10 +11,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FLAGS = ['--edition=2024', '--no-cheating', '--rlimit', '30']
 WITNESSES = 'lower::tests::translation::witnesses'
+RANDOM = 'lower::tests::translation::random_programs'
 MUTANTS = 'lower::tests::translation::mutants::reject'
 
 
-def tests(validator, name, workspace=ROOT, *, rejection=False):
+def tests(validator, *names, workspace=ROOT, rejection=False):
     result = subprocess.run(
         [
             'cargo',
@@ -28,7 +29,7 @@ def tests(validator, name, workspace=ROOT, *, rejection=False):
             '--',
             '--ignored',
             '--exact',
-            name,
+            *names,
             '--nocapture',
         ],
         env={**os.environ, 'PERRY_VALIDATOR': str(validator)},
@@ -44,8 +45,8 @@ def tests(validator, name, workspace=ROOT, *, rejection=False):
         raise SystemExit('Expected the positive select witness to reject the mutant')
     print(result.stdout, end='', flush=True)
     result.check_returncode()
-    if 'test result: ok. 1 passed' not in result.stdout:
-        raise SystemExit(f'Missing test {name}')
+    if f'test result: ok. {len(names)} passed' not in result.stdout:
+        raise SystemExit(f'Missing one of the tests {names}')
 
 
 def validator_controls(verus, scratch):
@@ -110,7 +111,7 @@ def compiler_control(validator, workspace):
     if text.count(call) != 1:
         raise SystemExit('Missing or ambiguous record lowering mutation target')
     path.write_text(text.replace(call, call.replace('order)', 'order.into_iter().rev().collect())')))
-    tests(validator, WITNESSES, workspace, rejection=True)
+    tests(validator, WITNESSES, workspace=workspace, rejection=True)
     print('Reversed compiler insertion order failed the positive witness', flush=True)
 
 
@@ -127,7 +128,7 @@ def main():
             check=True,
         )
         if args.stage == 'witnesses':
-            tests(validator, WITNESSES)
+            tests(validator, WITNESSES, RANDOM)
         else:
             tests(validator, MUTANTS)
             validator_controls(args.verus, scratch)

@@ -2,6 +2,7 @@ use crate::data::{Def, Mir, MirOp, Slot, Sort};
 use crate::env::*;
 use crate::layout;
 use crate::trace::{self, Event};
+use crate::records::Data;
 use crate::structure::Value;
 use vstd::prelude::*;
 
@@ -444,7 +445,7 @@ pub open spec fn well_formed(m: Mir) -> bool {
     }
 }
 
-pub open spec fn result(m: Mir, input: Seq<bool>) -> Value<bool>
+pub open spec fn result(m: Mir, input: Seq<bool>) -> Data
     recommends well_formed(m), input.len() == m.inputs.len()
 {
     let target = interpret(m).unwrap();
