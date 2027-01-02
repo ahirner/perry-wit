@@ -54,10 +54,10 @@ use perry_mir::{
     FieldSetOp, IsAbsentOp, JsonStringifyOp, JsonType, LoadOp, NegateOp, NeverType, NotOp,
     NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp,
     PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp,
-    RecordKind, RecordType, RethrowOp, ReturnOp, StoreOp, StringLenOp, StringType, TimerOp,
-    ToNumberOp, ToStringOp, TruthyOp, UndefOp, UndefinedOp, UnwrapOp, ValueIntrinsic as Intrinsic,
-    VoidIntrinsic, WrapOp, absence, admits_undefined, may_throw, optional_parts, optional_value,
-    present_type, property_flags::ENUMERABLE, set_async,
+    RecordKind, RecordType, RethrowOp, ReturnOp, StaticFunctionOp, StaticFunctionType, StoreOp,
+    StringLenOp, StringType, TimerOp, ToNumberOp, ToStringOp, TruthyOp, UndefOp, UndefinedOp,
+    UnwrapOp, ValueIntrinsic as Intrinsic, VoidIntrinsic, WrapOp, absence, admits_undefined,
+    may_throw, optional_parts, optional_value, present_type, property_flags::ENUMERABLE, set_async,
 };
 use perry_wit_diagnostics::{
     Diagnostic, Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag,

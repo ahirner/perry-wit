@@ -1,7 +1,7 @@
 //! Instruction placement, integrity checks and exceptional successors for one MIR function.
 use super::*;
 use perry_mir::{IntrinsicOp, LocalOp, StringConstOp};
-use pliron::builtin::{attributes::FPDoubleAttr, type_interfaces::FunctionTypeInterface};
+use pliron::builtin::attributes::FPDoubleAttr;
 
 pub(super) struct Cursor {
     region: Ptr<pliron::region::Region>,
@@ -11,19 +11,11 @@ pub(super) struct Cursor {
     pub(super) handler: Option<Handler>,
     labels: usize,
     freezes_objects: bool,
-    pub(super) reference_result: Option<FuncId>,
 }
 
 impl Cursor {
     pub(super) fn new(ctx: &Context, func: &FuncOp, freezes_objects: bool) -> Self {
         let entry = func.get_entry_block(ctx);
-        let reference_result = func
-            .get_type(ctx)
-            .deref(ctx)
-            .res_types()
-            .first()
-            .and_then(|&ty| perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty))
-            .map(|ty| ty.deref(ctx).function());
         Self {
             region: func.get_operation().deref(ctx).get_region(0),
             entry,
@@ -32,7 +24,6 @@ impl Cursor {
             handler: None,
             labels: 0,
             freezes_objects,
-            reference_result,
         }
     }
 

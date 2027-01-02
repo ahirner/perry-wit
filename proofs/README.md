@@ -79,13 +79,27 @@ arms and joins them by a choice on its condition. `return` in one arm leaves the
 the branch to the other arm.
 
 A captured variable lives in a cell if a closure can observe it change. The source then reads and
-writes the property of an object, as the target does. Other captured variables are values in
+writes the property of an object, as the target does. A closure observes nothing if no code
+reads the local variable that holds it. Other captured variables are values in
 the environment of the closure. The validator checks the body of each closure on its own,
 for every environment, and the creation of the closure inside the enclosing function.
 
-A function that captures nothing is a constant. The compiler passes none at run time and
-calls its code directly. The result of comparing two closures without captures is an
-unknown answer, because the compiler can share them while the source creates new ones.
+A function that captures nothing is a constant. The result of comparing two closures without
+captures is an unknown answer, because the compiler can share them while the source creates
+new ones.
+
+### Values without storage
+
+A function that captures nothing has no storage at run time. Neither has the `undefined` of a
+property that a record type lacks. MIR states both until a [pass](../crates/perry-mir/src/known.rs)
+after the validation boundary erases them:
+
+* The type `perry.static_function` has one value, a source function. Arguments, results,
+  properties and captured variables can have this type.
+* A record type lists such properties after its stored fields. Allocations, reads and writes
+  must agree with the type. Each object of a type therefore holds the same function in `f`, and a
+  read of `f` has the type of this function.
+* A read of a property that the record type lacks has the type `undefined`.
 
 ### Shared terms
 
@@ -123,11 +137,9 @@ no others. A wrong narrowing of an exported parameter is Different.
 
 A [MIR declaration and its calls](../crates/perry-mir/src/identity.rs) carry the same
 source function and specialization IDs. The extractor resolves the actual symbol and
-checks those IDs. Global slots carry local IDs. A `FuncRefOp` has the singleton type of
-its function. These values remain explicit in arguments, returned values, module
-initializers and captured slots until the erasure pass after the validation boundary.
-When different dispatch arms return different singletons, the selected arm
-materializes its callable value before the results join.
+checks those IDs. Global slots carry local IDs. When different dispatch arms return
+different static functions, the selected arm materializes its callable value before the
+results join.
 
 The compiler omits a parameter that the body never reads. Such an argument is still
 evaluated, and it is no operand of the call. A missing argument is `undefined`.
@@ -143,8 +155,9 @@ export that omits or permutes one.
 The [module checker](refinement/module.rs) requires distinct specialization IDs and
 a unique target for each export name. A named export on a function without an
 instance prevents linking, even if another function supplies that name.
-Each tagged function constant in the MIR initializer must match a source binding
-by both local ID and function ID. Changing the initializer cannot change which
+A module variable is a constant if its declaration and every assignment write the same
+function. Each tagged function constant in the MIR initializer must match such a source
+binding by both local ID and function ID. Changing the initializer cannot change which
 function the source calls.
 
 A successful local verdict covers every emitted specialization, with the weakest
@@ -179,9 +192,9 @@ and [generated programs](../tests/support/random_records.rs) require module vali
 [Mutations](refinement/extract/changes.rs) exchange specialization IDs and corrupt
 argument, capture and answer contracts while keeping the local verdicts unchanged.
 
-The verdict Different also covers correct compilations. Known cases are record types, which
-omit properties that hold a capture-free function or that no value has, a branch on a
-captured constant, and a variable that only an unreachable closure captures.
+The verdict Different also covers correct compilations. Known cases are a branch on a captured
+variable with a literal type, a comparison of functions that the compiler decides by their
+types, and a variable that changes and that only a closure in unreachable code captures.
 
 The source capture covers declarations, assignments, `if`, `return`, `throw`, conditional
 and logical expressions, object literals with fixed keys, property access by name, direct
@@ -234,7 +247,7 @@ The following reads and transport steps are outside the proof.
   The [changes](refinement/extract/changes.rs) edit live MIR and extracted contracts and require the expected rejection.
 
 The theorem assumes no correspondence between a source expression and an emitted
-instruction. It ends before reference erasure, later MIR optimizations, code generation, runtime and host execution.
+instruction. It ends before the erasure of values without storage, later MIR optimizations, code generation, runtime and host execution.
 
 ## Production obligations
 

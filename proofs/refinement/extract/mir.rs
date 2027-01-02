@@ -1,5 +1,6 @@
 use super::{
     Argument as Formal, Instance, Local, Lowered, Name, Names, Parameters, SourceAttribute,
+    StaticFunctionOp, StaticFunctionType,
     data::{
         Answer, Argument, Contract, Edge, Facts, Held, Kind, Leaf, Linkage, Mir, MirOp, Operand,
         Operator, Relation, Slot,
@@ -69,7 +70,8 @@ struct Capture<'a> {
     performed: IndexMap<Operator, Vec<Performed>>,
     /// The record types.
     layouts: IndexSet<TypeHandle>,
-
+    /// The reads of a property that the record type lacks, by the names of both.
+    absent: IndexSet<(usize, usize)>,
     body: Vec<MirOp>,
 }
 
@@ -87,6 +89,10 @@ fn bit(ctx: &Context, ty: TypeHandle) -> bool {
 
 fn record<R>(ctx: &Context, ty: TypeHandle, read: impl FnOnce(&RecordType) -> R) -> Option<R> {
     ty.deref(ctx).downcast_ref::<RecordType>().map(read)
+}
+
+fn properties(ctx: &Context, ty: TypeHandle) -> Option<Vec<(String, TypeHandle)>> {
+    record(ctx, ty, |r| r.properties().map(<[_]>::to_vec))?.ok()
 }
 
 fn pair<A, B>(a: Vec<A>, b: Vec<B>) -> Option<impl Iterator<Item = (A, B)>> {
@@ -223,8 +229,7 @@ impl Capture<'_> {
     fn capture_types(&self, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
         let environment = self.environment(ty)?;
         let mut types = vec![None; environment.slots.iter().flatten().count()];
-        let fields = record(self.ctx, ty, |r| r.fields().map(<[_]>::to_vec))?.ok()?;
-        for (position, (_, slot)) in pair(environment.slots, fields)? {
+        for (position, (_, slot)) in pair(environment.slots, properties(self.ctx, ty)?)? {
             if let Some(position) = position {
                 *types.get_mut(position)? = Some(slot);
             }
@@ -258,7 +263,7 @@ impl Capture<'_> {
                 Absence::Both => None,
             };
         }
-        if let Some(ty) = perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty) {
+        if let Some(ty) = perry_mir::typed::<StaticFunctionType>(ctx, ty) {
             return self.bare(ty.deref(ctx).function());
         }
         if let Some(code) = self.closure(ty) {
@@ -281,24 +286,28 @@ impl Capture<'_> {
         .find_map(|(signature, kind)| signature.matches(ctx, ty).then_some(kind))
     }
 
-    /// A property read uses the field type.
+    /// The type of a record tells what reading a property results in.
     fn reads(&mut self) -> Vec<Answer> {
-        let (mut answers, mut layout) = (Vec::new(), 0);
-        while let Some(&ty) = self.layouts.get_index(layout) {
-            let receiver = Operand {
+        let answer = |layout, property, kind| Answer {
+            operator: Operator::Get(property),
+            operands: vec![Operand {
                 name: 0,
-                kind: Kind::Record(self.name(Name::Layout(ty))),
-            };
-            let fields = record(self.ctx, ty, |r| r.fields().map(<[_]>::to_vec));
-            for (key, slot) in fields.into_iter().flatten().flatten() {
+                kind: Kind::Record(layout),
+            }],
+            captures: Vec::new(),
+            kind,
+        };
+        let absent = self.absent.iter();
+        let mut answers: Vec<_> = absent
+            .map(|&(layout, property)| answer(layout, property, Kind::Undefined))
+            .collect();
+        let mut layout = 0;
+        while let Some(&ty) = self.layouts.get_index(layout) {
+            let record = self.name(Name::Layout(ty));
+            for (key, slot) in properties(self.ctx, ty).into_iter().flatten() {
                 let property = self.names.get_index_of(&Name::Property(key));
                 if let (Some(property), Some(kind)) = (property, self.kind(slot)) {
-                    answers.push(Answer {
-                        operator: Operator::Get(property),
-                        operands: vec![receiver],
-                        captures: Vec::new(),
-                        kind,
-                    });
+                    answers.push(answer(record, property, kind));
                 }
             }
             layout += 1;
@@ -311,10 +320,10 @@ impl Capture<'_> {
         let record = record.deref(self.ctx);
         let closure = record.closure()?;
         let source = &self.interfaces.get(&closure.id)?.captures;
-        // A singleton describes a function, not the mutable cell that contains it.
-        for (binding, (_, ty)) in closure.captures.iter().zip(record.fields().ok()?) {
+        // A static function is no cell that contains it.
+        for (binding, (_, ty)) in closure.captures.iter().zip(record.properties().ok()?) {
             if binding.is_some_and(|id| self.interfaces.cell(id))
-                && ty.deref(self.ctx).is::<perry_mir::FuncRefType>()
+                && StaticFunctionType::is(self.ctx, *ty)
             {
                 return None;
             }
@@ -339,10 +348,7 @@ impl Capture<'_> {
         ty: TypeHandle,
     ) -> Option<Vec<Input>> {
         let ctx = self.ctx;
-        let names: Vec<_> = record(ctx, ty, |r| {
-            let fields = r.fields().ok()?;
-            Some(fields.iter().map(|(name, _)| name.clone()).collect())
-        })??;
+        let names = properties(ctx, ty)?;
         let operands: Vec<_> = op.deref(ctx).operands().collect();
         let order: Vec<usize> = match alloc.get_attr_perry_field_order(ctx) {
             Some(order) => order.0.iter().map(|&i| i as usize).collect(),
@@ -356,7 +362,7 @@ impl Capture<'_> {
         let mut remaining: HashMap<_, _> = pair(names, operands)?.enumerate().collect();
         let mut inputs = Vec::new();
         for slot in order {
-            let (name, operand) = remaining.remove(&slot)?;
+            let ((name, _), operand) = remaining.remove(&slot)?;
             if !omitted(&operand) {
                 let property = self.property(&name);
                 inputs.push(self.input(property, operand));
@@ -407,17 +413,18 @@ impl Capture<'_> {
             return Some(());
         }
         if let Some(environment) = self.environment(ty) {
-            let slot = record(ctx, ty, |r| {
-                let fields = r.fields().ok()?;
-                fields.iter().position(|(name, _)| *name == field.as_str())
-            })??;
-            let name = (*environment.slots.get(slot)?)?;
+            let slot = record(ctx, ty, |r| r.property(field.as_str()))??;
+            let name = (*environment.slots.get(slot.index)?)?;
             self.body.push(MirOp::Project(id, from, name));
             return Some(());
         }
         (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;
-        let get = Operator::Get(self.property(field.as_str()));
-        self.positional(id, get, &[from]);
+        let property = self.property(field.as_str());
+        if record(ctx, ty, |r| r.property(field.as_str()).is_none())? {
+            let layout = self.name(Name::Layout(ty));
+            self.absent.insert((layout, property));
+        }
+        self.positional(id, Operator::Get(property), &[from]);
         Some(())
     }
 
@@ -541,8 +548,8 @@ impl Capture<'_> {
         let id = self.id(result);
         let ty = result.get_type(ctx);
         let operator = match *operands {
-            [] if Operation::is_op::<perry_mir::FuncRefOp>(op, ctx) => {
-                let code = perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty)?
+            [] if Operation::is_op::<StaticFunctionOp>(op, ctx) => {
+                let code = perry_mir::typed::<StaticFunctionType>(ctx, ty)?
                     .deref(ctx)
                     .function();
                 let symbol = self.function(code);
@@ -905,7 +912,7 @@ pub(super) fn extract(
         values: IndexSet::new(),
         performed: IndexMap::new(),
         layouts: IndexSet::new(),
-
+        absent: IndexSet::new(),
         body: Vec::new(),
     };
     let linkage = if perry_mir::is_exported(ctx, f) {

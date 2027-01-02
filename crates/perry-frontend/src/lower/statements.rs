@@ -126,9 +126,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     if local.global()
                         && let Some(function) = self.definitions.plan.singleton(identity)
                     {
-                        let reference = perry_mir::FuncRefOp::new(self.ctx, function);
-                        perry_mir::Local(*id).attach(self.ctx, &reference);
-                        self.mir.emit(reference, self.ctx);
+                        let function = StaticFunctionType::get(self.ctx, function);
+                        let constant = StaticFunctionOp::new(self.ctx, function);
+                        perry_mir::Local(*id).attach(self.ctx, &constant);
+                        self.mir.emit(constant, self.ctx);
                     }
                     if local.sharing.guard().is_some() {
                         if local.global() {
@@ -182,9 +183,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Stmt::Return(value, _) => {
+                // A promise does not carry a static function.
                 let erased = matches!(self.frame.owner, BodyOwner::Function(id) if self.definitions.named.get(&id).and_then(Signature::source)
                     .is_some_and(|s| matches!(s.result, crate::engine::InstanceResult::ErasedFunction(_))));
-                let value = if erased {
+                let value = if erased && self.is_async {
                     if let Some(expr) = value {
                         self.discard_function_operand(expr)?;
                     }
@@ -274,7 +276,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     codes::TYPE_MISMATCH,
                     "return value type differs from the declared result"
                 );
-                self.emit_return(values);
+                self.mir.emit(ReturnOp::new(self.ctx, values), self.ctx);
                 self.mir.after_terminator(self.ctx);
             }
             Stmt::If {
@@ -651,6 +653,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             | Expr::ExternFuncRef { .. } => Ok(()),
             Expr::PropertyGet {
                 object,
+                property,
                 byte_offset,
                 ..
             } if !resolution.is_some_and(|site| site.requires_member_read()) => {
@@ -659,7 +662,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     && !perry_input::builtin::inert(object)
                 {
                     let receiver = self.expression(object)?;
-                    self.receiver(expr, receiver, *byte_offset)?;
+                    let receiver = self.receiver(expr, receiver, *byte_offset)?;
+                    if let Some(ty) = self.unstored(receiver, property) {
+                        self.known_property(receiver, property, ty)?;
+                    }
                 }
                 Ok(())
             }

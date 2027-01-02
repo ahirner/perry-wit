@@ -25,13 +25,12 @@ mod foreign;
 mod globals;
 mod heap;
 mod identity;
-pub use identity::{
-    Argument, FuncRefOp, FuncRefType, Instance, Local, Parameters, SourceAttribute,
-};
+pub use identity::{Argument, Instance, Local, Parameters, SourceAttribute};
 mod integers;
 mod intrinsics;
 mod json_copy;
 mod json_schema;
+mod known;
 mod lifetimes;
 mod literals;
 mod locals;
@@ -135,6 +134,7 @@ pub use intrinsics::{
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
+pub use known::StaticFunctionOp;
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use operators::{NegateOp, NotOp, TruthyOp};
 pub use optional::{

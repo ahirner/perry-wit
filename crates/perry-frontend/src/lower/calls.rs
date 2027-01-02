@@ -199,6 +199,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<()> {
         match param.origin {
+            signature::Parameter::Source(_)
+                if StaticFunctionType::is(self.ctx, param.binding.carrier) => {}
             signature::Parameter::Source(source)
             | signature::Parameter::Arguments(source, _)
             | signature::Parameter::Capture(source, _) => {
@@ -240,7 +242,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                             }
                             self.bindings.insert(local, binding)?;
                         }
-                        EnvironmentField::Unit | EnvironmentField::Settler(_) => {}
+                        EnvironmentField::Unit
+                        | EnvironmentField::Function { .. }
+                        | EnvironmentField::Settler(_) => {}
                     }
                 }
             }
@@ -614,9 +618,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     this.bind_argument(param, value)?;
                 }
                 let result = expected.unwrap_or_else(|| {
-                    signature
-                        .result
-                        .map_or(InlineResult::Void, |ty| InlineResult::Declared(ty.carrier))
+                    (signature.result.map(|result| result.carrier))
+                        .filter(|&ty| !StaticFunctionType::is(this.ctx, ty))
+                        .map_or(InlineResult::Void, InlineResult::Declared)
                 });
                 this.inline_body(
                     this.definitions.plan.templates[function.template].body,
@@ -636,19 +640,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(Some(self.mir.emit_value(op, self.ctx)));
         }
-        let mut values = values;
-        for &(_, id) in &signature.references.parameters {
-            values.push(
-                self.mir
-                    .emit_value(perry_mir::FuncRefOp::new(self.ctx, id), self.ctx),
-            );
-        }
-        let op = CallOp::new(
-            self.ctx,
-            signature.name.clone(),
-            values,
-            signature.results(self.ctx),
-        );
+        let results = signature.result.iter().map(|result| result.carrier);
+        let op = CallOp::new(self.ctx, signature.name.clone(), values, results.collect());
         if let Some(instance) = signature.instance(self.definitions.plan) {
             instance.attach(self.ctx, &op);
         }

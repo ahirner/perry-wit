@@ -413,8 +413,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut receiver = value;
         let result = match resolution {
             Some(SiteResolution::MissingProperty) => {
-                self.receiver(site, value, key.offset())?;
-                self.absent_literal(Absent::Undefined, None).map(Some)
+                let object = self.receiver(site, value, key.offset())?;
+                match key {
+                    MemberKey::Named(name, _) if let Some(ty) = self.unstored(object, name) => {
+                        self.known_property(object, name, ty).map(Some)
+                    }
+                    _ => self.absent_literal(Absent::Undefined, None).map(Some),
+                }
             }
             Some(SiteResolution::Accessor(MemberCall::Get(getter))) => {
                 let object = self.defined(value)?;

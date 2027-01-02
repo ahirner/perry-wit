@@ -1,9 +1,9 @@
 //! Closure environments, callback bindings, and finite function dispatch.
 use super::InstancePlanner;
+use crate::engine::EnvironmentField;
 use crate::engine::boundary::TemplateKind;
 use crate::engine::iteration::Binding;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use crate::engine::{CapturedFunctions, EnvironmentField};
 use perry_wit_diagnostics::{Result, codes, diag, unsupported};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
@@ -27,10 +27,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         Some((loc, ty))
     }
 
-    fn capture_fields(
-        &self,
-        ident: FuncIdentity,
-    ) -> Result<(Vec<EnvironmentField>, CapturedFunctions)> {
+    fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
         let mut functions = Vec::new();
@@ -66,8 +63,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             {
                 // A direct call still observes whether the binding has been initialized.
                 Ty::VOID
-            } else if let Some(function) = self.zero_sized_func(cap_ty) {
-                functions.push((cap_id, function));
+            } else if let Some(identity) = self.zero_sized_func(cap_ty) {
+                let local = cap_id;
+                functions.push(EnvironmentField::Function { local, identity });
                 continue;
             } else {
                 cap_ty
@@ -97,7 +95,8 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         if fields.is_empty() {
             fields.push(EnvironmentField::Unit);
         }
-        Ok((fields, functions))
+        fields.extend(functions);
+        Ok(fields)
     }
 
     pub(super) fn plan_environment(&mut self, ident: FuncIdentity) -> Result<()> {
@@ -105,11 +104,11 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         if self.environments.contains_key(&ident) {
             return Ok(());
         }
-        let (fields, functions) = match self.index.view(ident.template).kind {
+        let fields = match self.index.view(ident.template).kind {
             TemplateKind::Settler { site, .. } => {
                 let promise =
                     super::SiteEntry::promise(&self.solved.inst_sites, ident.capture_owner, site)?;
-                (vec![EnvironmentField::Settler(promise)], Vec::new())
+                vec![EnvironmentField::Settler(promise)]
             }
             _ => self.capture_fields(ident)?,
         };
@@ -120,7 +119,6 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         let layout = crate::engine::Environment {
             record,
             fields: self.environment_fields.extend(fields),
-            functions,
         };
         self.environments.insert(ident, layout);
         Ok(())

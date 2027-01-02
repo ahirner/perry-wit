@@ -108,6 +108,12 @@ pub(crate) enum EnvironmentField {
     /// object and its generator objects share.
     GeneratorProperties(types::GeneratorKind),
     Unit,
+    /// A captured variable that can only hold one capture-free function. It has no storage and
+    /// follows all fields that have.
+    Function {
+        local: LocalId,
+        identity: types::FuncIdentity,
+    },
 }
 
 impl EnvironmentField {
@@ -119,6 +125,10 @@ impl EnvironmentField {
                 Storage::Value(types::Ty::DYNAMIC)
             }
             Self::Unit => Storage::Value(types::Ty::NUMBER),
+            Self::Function { identity, .. } => Storage::ErasedFunction {
+                identity,
+                passed: None,
+            },
         }
     }
 }
@@ -126,11 +136,7 @@ impl EnvironmentField {
 pub(crate) struct Environment {
     pub(crate) record: pliron::r#type::TypedHandle<perry_mir::RecordType>,
     pub(crate) fields: types::EnvFieldSpan,
-    pub(crate) functions: CapturedFunctions,
 }
-
-/// The captured variables without a field because each can only hold one capture-free function.
-pub(crate) type CapturedFunctions = Vec<(LocalId, types::FuncIdentity)>;
 
 #[derive(Default)]
 pub(crate) struct CallTargets<T> {

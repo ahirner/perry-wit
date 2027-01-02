@@ -28,8 +28,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.definitions.plan.instances.site(self.frame.owner, expr)
     }
 
-    pub(in crate::lower) fn erased_operand(&self, expr: &Expr) -> Result<bool> {
-        Ok(self.site(expr)?.function.is_some())
+    /// The type of an operand that can only be one capture-free function.
+    pub(in crate::lower) fn static_type(&self, expr: &Expr) -> Result<Option<TypeHandle>> {
+        let function = self.site(expr)?.function;
+        Ok(function.and_then(|identity| self.shapes.static_function(self.ctx, identity)))
     }
 
     pub(in crate::lower) fn with_runtime_site<T>(
@@ -624,6 +626,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 let class = &self.definitions.plan.bodies.classes[id];
                 self.class_new(class, expr)?
+            }
+            (ZeroSizedFieldSet, _)
+                if let Some(hir_compat::Reference {
+                    object,
+                    key: hir_compat::MemberKey::Named(name, _),
+                    access: hir_compat::Access::Assign(value),
+                }) = hir_compat::Reference::of(expr)
+                    && let Some(ty) = self.static_type(value)? =>
+            {
+                let object = self.expression(object)?;
+                let function = self.expression_with(value, Some(ty))?;
+                if self.unstored(object, name) == Some(ty) {
+                    let set = FieldSetOp::new(self.ctx, object, name.to_owned(), function);
+                    self.mir.emit(set, self.ctx);
+                }
+                return match demand {
+                    Demand::Value => (self.absent_literal(Absent::Undefined, expected)).map(Some),
+                    Demand::Effect => Ok(None),
+                };
             }
             (NullishReceiver | ZeroSizedFieldSet, _)
                 if let Some(reference) = hir_compat::Reference::of(expr) =>

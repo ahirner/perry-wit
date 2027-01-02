@@ -83,15 +83,7 @@ pub(super) enum Body<'s> {
     Native(&'s crate::engine::NativeBody),
 }
 
-/// The trailing singleton arguments and result have no run-time carrier.
-#[derive(Default)]
-pub(super) struct References {
-    pub(super) parameters: Vec<(usize, FuncId)>,
-    pub(super) result: Option<FuncId>,
-}
-
 pub(super) struct Signature<'s> {
-    pub(super) references: References,
     pub(super) body: Body<'s>,
     pub(super) name: Identifier,
     /// `async`: callers start it with `perry.async_call` and get a promise of `result`.
@@ -115,7 +107,6 @@ impl<'s> Signature<'s> {
     ) -> Result<Self> {
         Ok(Self {
             name: identifier(&function.name)?,
-            references: References::default(),
             body: Body::Native(&function.body),
             await_initialization: false,
             is_async: function.is_async,
@@ -192,22 +183,7 @@ impl<'s> Signature<'s> {
             Parameter::Source(_) => position(p.position.checked_sub(environment)?),
             _ => None,
         });
-        let references = self.references.parameters.iter().map(|&(i, _)| position(i));
-        Some(perry_mir::Parameters(
-            args.chain(references).collect::<Option<_>>()?,
-        ))
-    }
-
-    pub(super) fn results(&self, ctx: &Context) -> Vec<TypeHandle> {
-        self.result
-            .iter()
-            .map(|r| r.carrier)
-            .chain(
-                self.references
-                    .result
-                    .map(|id| perry_mir::FuncRefType::get(ctx, id).into()),
-            )
-            .collect()
+        args.collect::<Option<_>>().map(perry_mir::Parameters)
     }
 
     pub(super) fn wit_constraints(&self) -> Option<(Vec<TypeHandle>, Vec<TypeHandle>)> {

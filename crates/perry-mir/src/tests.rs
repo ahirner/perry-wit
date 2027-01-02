@@ -254,8 +254,30 @@ builtin.module @m {{
 #[test]
 fn verifier_rejects_ill_typed_heap_ops() {
     const POINT: &str = "perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>";
+    const METHOD: &str = "perry.record <Method { f: perry.static_function <1>, x: builtin.fp64 }>";
     let flag = "builtin.integer i1";
+    let method = format!(
+        "one = perry.static_function : perry.static_function <1>; two = perry.static_function : perry.static_function <2>; m = perry.alloc Unassigned (v, one) : {METHOD};"
+    );
     let cases = [
+        (
+            format!("{method} n = perry.alloc Unassigned (v, two) : {METHOD};"),
+            "operands differ from the fields of record Method",
+        ),
+        (
+            format!("{method} f = perry.field_get m.\"f\" : perry.static_function <2>;"),
+            "perry.field_get result type does not match its operands",
+        ),
+        (
+            format!(
+                "{method} f = perry.field_get m.\"f\" : perry.optional <perry.never,Undefined>;"
+            ),
+            "perry.field_get result type does not match its operands",
+        ),
+        (
+            format!("{method} perry.field_set m.\"f\" = two;"),
+            "value type differs from the field's type",
+        ),
         (
             format!("b = perry.undef : {flag}; p = perry.alloc Unassigned (b) : {POINT};"),
             "operands differ from the fields of record Point",
@@ -304,6 +326,10 @@ fn verifier_rejects_ill_typed_heap_ops() {
         "p = perry.alloc Task (v, v) : {POINT}; perry.field_set p.\"y\" = v; y = perry.field_get p.\"y\" : builtin.fp64;"
     )))
     .expect("well-typed heap ops verify");
+    verify_text(&single_block(&format!(
+        "{method} perry.field_set m.\"f\" = one; f = perry.field_get m.\"f\" : perry.static_function <1>; y = perry.field_get m.\"y\" : perry.optional <perry.never,Undefined>;"
+    )))
+    .expect("fields without storage verify");
     for (source, target, valid) in [
         ("perry.string", POINT, false),
         ("perry.exception", "builtin.fp64", false),

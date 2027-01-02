@@ -174,9 +174,9 @@ The range of an index also classifies an array access. An index that dense stora
 
 Object references travel forward along value flow through MIR heap cells and the fulfillment slots of promises. Records and arrays keep the field and element types that the solver chose.
 
-Singleton function values have a `FuncRefType` indexed by source function. A `FuncRefOp` materializes the value. Reference arguments and environment slots follow runtime values, with source positions recorded on the declaration and closure layout. Calls and returns retain these values through the validation boundary.
+A function without captures has a `StaticFunctionType` indexed by source function, and a `StaticFunctionOp` materializes the value. Arguments and results keep their source order. A record type lists properties and captured variables of such a type after its stored fields, so its storage stays the same when preparation erases them. Calls, returns, allocations and reads state these values through the validation boundary.
 
-MIR preparation promotes slots, erases singleton function references from SSA, signatures and closure records, expands source operators such as `!` and `+`, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
+MIR preparation promotes slots, erases static functions from SSA, signatures and allocations, expands source operators such as `!` and `+`, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
 
 Inlining and effect analysis visit call graph components in callee order. Functions in a recursive component share transitive effects. A handler in the caller can stop a synchronous exception. The caller checks for collection before it calls an atomic constructor.
 
