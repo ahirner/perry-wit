@@ -330,9 +330,8 @@ pub(crate) fn build_module<'r>(
             perry_mir::constrain_signature(ctx, &func, params, results);
         }
         if let Some(names) = export_names.get(&id) {
-            perry_mir::set_exported(ctx, &func);
             for name in names {
-                perry_mir::add_export_name(ctx, &func, name);
+                perry_mir::add_export(ctx, &func, name);
             }
             functions.insert(id, func);
         }

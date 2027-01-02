@@ -311,10 +311,10 @@ pub(crate) fn prepare(
     let mut loop_calls = functions.map(|_| Vec::new());
     for index in functions.ids() {
         let function = &functions[index];
-        let meta = crate::calls::function_meta(ctx, function);
+        let asynchronous = crate::calls::is_async(ctx, function);
         let mut effects = Effects {
-            allocates: meta.asynchronous,
-            may_suspend: meta.asynchronous,
+            allocates: asynchronous,
+            may_suspend: asynchronous,
             ..Effects::default()
         };
         let cyclic_blocks = cyclic_blocks(ctx, function);
