@@ -155,7 +155,7 @@ fn attempt(h: &Hir, m: &Mir, scope: Scope, facts: &Facts, budget: usize) -> (ver
 {
     let mut g = Terms::new(facts, budget);
     match compare(h, m, scope, &mut g) {
-        Err(Stop::Unsupported | Stop::Escapes(_)) => Verdict::Unsupported,
+        Err(Stop::Unsupported | Stop::Shared(_)) => Verdict::Unsupported,
         Err(Stop::Budget) => Verdict::OutOfBudget,
         Ok(false) => Verdict::Different,
         Ok(true) => {

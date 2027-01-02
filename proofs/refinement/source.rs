@@ -378,11 +378,11 @@ pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
     Ok(left)
 }
 
-// The slot of a cell that the function passes on.
-pub fn escape(h: &Hir, budget: usize) -> Option<usize> {
+// The slot of a cell that cannot be private.
+pub fn shared(h: &Hir, budget: usize) -> Option<usize> {
     let none = Facts { inputs: Vec::new(), answers: Vec::new() };
     match execute(h, &mut Terms::new(&none, budget)) {
-        Err(Stop::Escapes(slot)) => Some(slot),
+        Err(Stop::Shared(slot)) => Some(slot),
         _ => None,
     }
 }

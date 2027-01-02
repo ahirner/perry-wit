@@ -729,12 +729,12 @@ pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: R
     Ok(s.left)
 }
 
-// The slot of a cell that the function passes on.
-pub fn escape(m: &Mir, budget: usize) -> Option<usize> {
+// The slot of a cell that cannot be private.
+pub fn shared(m: &Mir, budget: usize) -> Option<usize> {
     let none = Facts { inputs: Vec::new(), answers: Vec::new() };
     let arity = m.facts.inputs.len().saturating_sub(m.captures);
     match execute(m, m.captures, arity, &mut Terms::new(&none, budget)) {
-        Err(Stop::Escapes(slot)) => Some(slot),
+        Err(Stop::Shared(slot)) => Some(slot),
         _ => None,
     }
 }

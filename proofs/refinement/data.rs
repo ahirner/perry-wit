@@ -54,9 +54,7 @@ pub enum Operator {
     // Call known code, with its environment at position 0.
     Call(usize),
     Named(usize),
-    // Create a cell, which holds a binding that closures share. An empty row leaves it
-    // uninitialized.
-    // Of a variable.
+    // Create the cell of a variable. An empty row leaves it uninitialized.
     Cell(usize),
     Ready,
     Read,
@@ -104,7 +102,7 @@ pub struct Hir {
     pub symbol: usize,
     pub captures: Vec<usize>,
     pub params: Vec<usize>,
-    // The declarations whose cells stay in this activation. A wrong entry only loses the proof.
+    // The variables whose cells stay in this activation. A wrong entry only loses the proof.
     pub private: Vec<usize>,
     pub body: Block,
 }
@@ -193,7 +191,7 @@ pub struct Mir {
     pub linkage: Linkage,
     pub args: Vec<Argument>,
     pub facts: Facts,
-    // The results of the allocations whose cells stay in this activation.
+    // The variables whose cells stay in this activation. A wrong entry only loses the proof.
     pub private: Vec<usize>,
     pub body: Vec<MirOp>,
 }

@@ -41,10 +41,10 @@ fn main() {
         assert!(words.next().is_none(), "trailing data");
         // A cell that other code can receive is not private. The theorem holds for any choice.
         for f in &mut h.functions {
-            while let Some(slot) = source::escape(f, BUDGET) { f.private.remove(slot); }
+            while let Some(slot) = source::shared(f, BUDGET) { f.private.remove(slot); }
         }
         for f in &mut m.functions {
-            while let Some(slot) = target::escape(f, BUDGET) { f.private.remove(slot); }
+            while let Some(slot) = target::shared(f, BUDGET) { f.private.remove(slot); }
         }
         let mut reply = Vec::new();
         module::validate_module(&h, &m, BUDGET).write(&mut reply);

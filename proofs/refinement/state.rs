@@ -75,16 +75,14 @@ impl State {
     {
         let mut scope: Vec<Name> = Vec::new();
         let mut s = State { live: TRUE, history: START, values: Vec::new() };
-        let empty = g.pair(FALSE, END)?;
         for i in 0..private.len()
             invariant
-                g.valid(), g.extends(*old(g)), s.known(*g), s.values.len() == i, empty < g.count(),
+                g.valid(), g.extends(*old(g)), s.known(*g), s.values.len() == i,
                 s.live == TRUE, s.history == START, scope@ == cells(private@.take(i as int)),
-                forall|c: Context| #[trigger] g.at(empty, c) == Meaning::Value(cell(Value::End)),
-                forall|k: int| 0 <= k < i ==> #[trigger] s.values@[k] == empty,
+                forall|k: int| 0 <= k < i ==> #[trigger] s.values@[k] == END,
         {
             scope.push(Name::Cell(private[i]));
-            s.values.push(empty);
+            s.values.push(END);
             assert(scope@ =~= cells(private@.take(i + 1)));
         }
         assert(private@.take(private.len() as int) =~= private@);
@@ -233,7 +231,7 @@ impl State {
                 g.pair(ready, x)?
             },
             Operator::Initialize => g.pair(TRUE, value)?,
-            _ => return Err(Stop::Escapes(slot)),
+            _ => return Err(Stop::Shared(slot)),
         };
         self.set(slot, cell);
         assert forall|c: Context| true implies
@@ -291,6 +289,16 @@ impl State {
         hide(operate);
         broadcast use {State::lasts, State::keeps};
         let Some(i) = slot else { return self.operate(g, Operator::Cell(variable), initial); };
+        if self.live == FALSE { return Ok(END); }
+        let held = self.values[i];
+        let empty = g.restrict(held, self.live)?;
+        if empty != END { return Err(Stop::Shared(i)); }
+        assert forall|c: Context| self.reached(*old(g), c) implies
+            (#[trigger] self.at(*old(g), c)).values[i as int] is End by {
+            assert(old(g).holds(self.live, c));
+            assert(g.at(empty, c) == old(g).at(held, c));
+            assert(self.at(*old(g), c).values[i as int] == old(g).value(held, c));
+        }
         let (ready, value) = if initial == END { (FALSE, END) } else { (TRUE, g.part(initial, 0)?) };
         let content = g.pair(ready, value)?;
         self.set(i, content);

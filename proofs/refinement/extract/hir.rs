@@ -45,7 +45,7 @@ pub(super) struct Interface {
 pub(super) struct Interfaces {
     /// By ID. A shared ID has no entry.
     codes: HashMap<u32, Interface>,
-    /// The variables that a closure captures before they have their last value.
+    /// The captured variables that change or that a closure captures before their declaration.
     cells: HashSet<u32>,
 }
 

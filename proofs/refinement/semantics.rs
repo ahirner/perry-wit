@@ -326,7 +326,7 @@ pub open spec fn perform(operator: Operator, x: Data, history: History, world: W
 #[derive(Structural, PartialEq, Eq, Clone, Copy)]
 pub enum Name {
     Local(usize),
-    // The private cell of a declaration or an allocation.
+    // The private cell of a variable.
     Cell(usize),
 }
 
@@ -368,15 +368,18 @@ pub open spec fn cell(initial: Data) -> Data {
 }
 
 pub open spec fn reserved(private: Seq<usize>) -> Seq<Data> {
-    Seq::new(private.len(), |i: int| cell(Value::End))
+    Seq::new(private.len(), |i: int| Value::End)
 }
 
-// The history records a cell only if other code can receive it.
+// The history records a cell only if other code can receive it. A slot holds one cell. If the
+// declaration runs again, the references to the first cell must keep their meaning.
 pub open spec fn create(variable: usize, slot: Option<int>, initial: Data, s: Store, world: World)
     -> Option<(Store, Data)>
 {
     match slot {
-        Some(i) => if 0 <= i <= usize::MAX { Some((s.set(i, cell(initial)), private(i as usize))) } else { None },
+        Some(i) => if 0 <= i <= usize::MAX && s.values[i] == Value::<Leaf>::End {
+            Some((s.set(i, cell(initial)), private(i as usize)))
+        } else { None },
         None => operate(Operator::Cell(variable), initial, s, world),
     }
 }
@@ -392,6 +395,29 @@ pub open spec fn access(operator: Operator, slot: int, x: Data, s: Store) -> Opt
             _ => None,
         }
     }
+}
+
+// A write changes the cell of its own variable and no other.
+proof fn separate(private: Seq<usize>, a: usize, b: usize, x: Data, s: Store)
+    requires a != b, private.contains(a), private.contains(b), s.values.len() >= private.len()
+    ensures
+        ({
+            let slot = |id: usize| position(cells(private), Name::Cell(id))->0;
+            let (after, _) = access(Operator::Write, slot(a), x, s)->0;
+            after.values[slot(a)].lookup(1) == x && after.values[slot(b)] == s.values[slot(b)]
+        }),
+{
+    reveal_with_fuel(Value::lookup, 3);
+    found(cells(private), Name::Cell(a), private.index_of(a));
+    found(cells(private), Name::Cell(b), private.index_of(b));
+}
+
+proof fn found(scope: Seq<Name>, name: Name, i: int)
+    requires 0 <= i < scope.len(), scope[i] == name
+    ensures position(scope, name) matches Some(j) && 0 <= j < scope.len() && scope[j] == name
+    decreases scope.len()
+{
+    if scope.last() != name { found(scope.drop_last(), name, i); }
 }
 
 // No world can know what happens to a private cell, so execution stops if an operation would

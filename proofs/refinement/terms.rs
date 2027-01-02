@@ -13,8 +13,8 @@ broadcast use group_hash_axioms;
 pub enum Stop {
     Unsupported,
     Budget,
-    // An operation would pass on the private cell in this slot.
-    Escapes(usize),
+    // The cell in this slot cannot be private.
+    Shared(usize),
 }
 
 // The index of a term.
@@ -331,7 +331,7 @@ impl<'a> Terms<'a> {
         ensures out is Ok ==> forall|c: Context| admits(self.facts, c) ==> public((#[trigger] self.at(x, c)).value())
     {
         match self.mentions[x] {
-            Some(slot) => Err(Stop::Escapes(slot)),
+            Some(slot) => Err(Stop::Shared(slot)),
             None => Ok(()),
         }
     }
