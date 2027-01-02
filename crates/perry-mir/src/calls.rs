@@ -191,6 +191,22 @@ pub fn export_names(ctx: &Context, function: &FuncOp) -> Vec<StringAttr> {
     exports(ctx, function).unwrap_or_default().0
 }
 
+pliron::dict_key!(FINALIZATION_JOB, "perry_finalization_job");
+
+/// Called by the host at a job boundary, even without an explicit call in guest code.
+pub fn set_finalization_job(ctx: &mut Context, function: &FuncOp) {
+    set_attribute(
+        ctx,
+        function.get_operation(),
+        &FINALIZATION_JOB,
+        UnitAttr::new(),
+    );
+}
+
+pub fn is_finalization_job(ctx: &Context, function: &FuncOp) -> bool {
+    attribute::<UnitAttr>(ctx, function.get_operation(), &FINALIZATION_JOB).is_some()
+}
+
 pliron::dict_key!(ASYNC, "perry_async");
 
 /// Mark `function` as an `async` function. Its body may use `perry.await`, callers start it

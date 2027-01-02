@@ -28,7 +28,7 @@ pub(super) fn lower_integer(
     let invalid = body.num(NumOpcode::I32Or, vec![invalid, extra_len]);
     // An invalid canonical value cannot cross the boundary. Compiled bigint arithmetic
     // remains outside the transport domain, so overflow is never silently truncated.
-    trap_if(body, invalid);
+    body.trap_if(invalid);
     Ok(numeric::apply_integer_sign(body, magnitude, negative))
 }
 
@@ -37,12 +37,5 @@ pub(super) fn lower_integer(
 pub(super) fn check_integer_signedness(body: &mut Body<'_, '_>, raw: Value) {
     let zero = body.i64_const(0);
     let outside = body.num(NumOpcode::I64LtS, vec![raw, zero]);
-    trap_if(body, outside);
-}
-
-/// Continue only when `condition` is false; otherwise trap.
-pub(super) fn trap_if(body: &mut Body<'_, '_>, condition: Value) {
-    let valid = body.enter_if(condition);
-    body.trap();
-    body.block = valid;
+    body.trap_if(outside);
 }

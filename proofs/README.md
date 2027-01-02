@@ -90,6 +90,8 @@ an arm or remove an unused record, and the validator still accepts the
 result. In `const on = true; return on ? a : b;` both sides normalize to `a`.
 Keeping `b` instead fails validation. A tree can grow exponentially with
 the number of inputs it depends on, as the parity of many flags does.
+A join of two different records visits a part that they share once for
+every path to it.
 
 ### Coverage
 

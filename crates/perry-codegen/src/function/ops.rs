@@ -405,11 +405,17 @@ pub(crate) fn op(body: &mut Body<'_, '_>, op: Ptr<Operation>) -> Result<()> {
     if let Some(call) = Operation::get_op::<AsyncCallOp>(op, body.ctx) {
         // The callee's ramp runs it to its first suspension and returns its promise.
         let callee = call.callee(body.ctx);
+        let exits = body.state.effects(&callee)?.exits;
         let args = body.operands_from(op, 0)?;
         let i32 = i32_type(body.ctx);
         let ramp = CallOp::new(body.ctx, callee, args, vec![i32]).get_operation();
         let promise = body.result(ramp);
         body.define(op, promise);
+        if exits {
+            let ended = body.runtime(Runtime::TaskEnded, vec![]);
+            let throw = exceptions::throw_target(body, ended);
+            body.br_if(ended, throw);
+        }
         return Ok(());
     }
     let name = Operation::get_op_dyn(op, body.ctx).get_opid().to_string();

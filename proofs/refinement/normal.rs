@@ -543,6 +543,7 @@ impl Normal {
             Event::Join(c, a, b) if *c < env.len() && *a < env.len() && *b < env.len() => {
                 assert(env[*c as int].reduced(bound));
                 match &env[*c] {
+                    Form::Atom(_) if *a == *b => Some(env[*a].copy()),
                     Form::Atom(test) => Form::choose(test, &env[*a], &env[*b], Ghost(bound)),
                     _ => None,
                 }

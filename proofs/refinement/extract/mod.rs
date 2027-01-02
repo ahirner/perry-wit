@@ -191,7 +191,7 @@ export function calls(a: boolean, n: number) {
     return a ? first(x) : n;
 }";
 
-/// Every record holds the previous one twice, so its value has `2^depth` atoms.
+/// Every record holds the previous one twice, so the result has `2^depth` atoms.
 fn doubled(depth: usize) -> Hir {
     let x = Def {
         id: 0,
@@ -201,10 +201,19 @@ fn doubled(depth: usize) -> Hir {
         let pair = HirOp::Object(vec![0, 1]);
         [HirOp::Use(i), HirOp::Use(i), pair, HirOp::Bind(i + 1)]
     });
+    let last = || HirOp::Use(depth);
+    let choice = [
+        HirOp::Use(0),
+        HirOp::Then,
+        last(),
+        HirOp::Else,
+        last(),
+        HirOp::Conditional,
+    ];
     Hir {
         symbol: 2,
         params: vec![x],
-        body: records.chain([HirOp::Use(0)]).collect(),
+        body: records.chain(choice).collect(),
     }
 }
 

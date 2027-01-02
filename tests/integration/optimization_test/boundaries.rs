@@ -53,6 +53,17 @@ fn scalar_signatures_do_not_hide_runtime_effects() -> Result<()> {
         let run = instance.get_typed_func::<(f64,), (f64,)>(&mut store, "run")?;
         assert_eq!(run.call(&mut store, (1.0,))?, (1.0,));
     }
+    for (registers, cleans_up) in [(true, true), (false, false)] {
+        let source = format!(
+            "const registry = new FinalizationRegistry<number>(() => {{}}); function track(a:number, on:boolean) {{ if(on)registry.register({{ a }}, a); return a; }} export function run(a:number) {{ return track(a, {registers}); }}"
+        );
+        let compiled = compile(&source, "func(a:f64)->f64")?;
+        let names = crate::world::function_names(&compiled.core)?;
+        assert_eq!(
+            names.iter().any(|name| name.ends_with("runFinalizers")),
+            cleans_up
+        );
+    }
     Ok(())
 }
 

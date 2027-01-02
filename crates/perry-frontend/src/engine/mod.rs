@@ -267,7 +267,7 @@ impl<'s> Specialization<'s> {
             || self.flags.observes(Observation::GlobalThis)
             || self.flags.error_views()
             || self.flags.observes(Observation::Prototype)
-            || self.flags.observes(Observation::ToStringTag)
+            || self.flags.installs_to_string_tags()
             || self
                 .instances
                 .generated_calls

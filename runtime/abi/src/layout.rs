@@ -269,6 +269,7 @@ pub mod exception {
     /// Native payloads get a tag for each logical type and specialized storage layout.
     pub const FIRST_TYPED_RECEIVER: u32 = TAG_JSON + 1;
     pub const THROWN_VALUE: u32 = 4;
+    pub const EXIT: u32 = 5;
     pub const TAG_NUMBER: u32 = 1;
     pub const TAG_BOOLEAN: u32 = 2;
     pub const TAG_STRING: u32 = 3;

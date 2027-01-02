@@ -95,7 +95,7 @@ pub use attrs::{
 };
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, add_export, export_names, is_async,
-    is_exported, set_async, set_exported,
+    is_exported, is_finalization_job, set_async, set_exported, set_finalization_job,
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
