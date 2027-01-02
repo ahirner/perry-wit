@@ -2002,6 +2002,40 @@ console.log(code("a").toFixed(1), code("z") === undefined, size("hello"), size()
 "#,
             "1.0 true 5 -1 bad 1 14 3 5\n",
         ),
+        (
+            "functions_without_storage_leave_the_other_values_and_effects",
+            r#"
+type Fn = (x: number) => number;
+let calls = 0;
+function twice(x: number) { return x * 2; }
+function between(a: number, f: Fn, b: number) { return a - f(b); }
+function mixed(a: number, f: Fn, b: number) { return (x: number) => f(a) * 100 + b * 10 + x; }
+function pick(n: number) { calls += n; return twice; }
+function run(n: number) { return [between(n, twice, n + 1), mixed(n, twice, n + 2)(n), pick(n)(n), calls].join(); }
+console.log(run(3), run(4));
+"#,
+            "-5,653,6,3 -6,864,8,7\n",
+        ),
+        (
+            "a_write_without_storage_checks_its_receiver_after_the_value",
+            r#"
+let calls = 0;
+function twice(x: number) { return x * 2; }
+function value(fails: boolean) { calls++; if (fails) throw new RangeError("value"); return twice; }
+function write(present: boolean, absent: null | undefined, fails: boolean) {
+    const r = present ? { f: twice, x: 1 } : absent;
+    try { r!.f = value(fails); return "written"; } catch (e) { return (e as Error).name; }
+}
+for (const absent of [null, undefined])
+    console.log(write(true, absent, false), write(false, absent, false), write(true, absent, true), write(false, absent, true), calls);
+function constant(present: boolean) {
+    const r = present ? { f: twice, x: 1 } : undefined;
+    try { r!.f = twice; return "written"; } catch (e) { return (e as Error).name; }
+}
+console.log(constant(true), constant(false));
+"#,
+            "written TypeError RangeError RangeError 4\nwritten TypeError RangeError RangeError 8\nwritten TypeError\n",
+        ),
     ];
     for &(name, source, expected) in cases {
         let run = execute(source)

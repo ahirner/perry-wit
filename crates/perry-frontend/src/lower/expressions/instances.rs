@@ -630,14 +630,27 @@ impl<'s> FunctionBuilder<'s, '_> {
             (ZeroSizedFieldSet, _)
                 if let Some(hir_compat::Reference {
                     object,
-                    key: hir_compat::MemberKey::Named(name, _),
+                    key,
                     access: hir_compat::Access::Assign(value),
-                }) = hir_compat::Reference::of(expr)
-                    && let Some(ty) = self.static_type(value)? =>
+                }) = hir_compat::Reference::of(expr) =>
             {
-                let object = self.expression(object)?;
-                let function = self.expression_with(value, Some(ty))?;
-                if self.unstored(object, name) == Some(ty) {
+                let receiver = self.expression(object)?;
+                if let Some(key) = key.expression() {
+                    self.discard_function_operand(key)?;
+                }
+                let function = match self.static_type(value)? {
+                    Some(ty) => Some(self.expression_with(value, Some(ty))?),
+                    None => {
+                        self.discard_function_operand(value)?;
+                        None
+                    }
+                };
+                // PutValue checks the base after evaluating the RHS.
+                let object = self.defined(receiver)?;
+                if let hir_compat::MemberKey::Named(name, _) = key
+                    && let Some(function) = function
+                    && self.unstored(object, name) == Some(function.get_type(self.ctx))
+                {
                     let set = FieldSetOp::new(self.ctx, object, name.to_owned(), function);
                     self.mir.emit(set, self.ctx);
                 }
@@ -646,22 +659,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Demand::Effect => Ok(None),
                 };
             }
-            (NullishReceiver | ZeroSizedFieldSet, _)
-                if let Some(reference) = hir_compat::Reference::of(expr) =>
-            {
+            (NullishReceiver, _) if let Some(reference) = hir_compat::Reference::of(expr) => {
                 for operand in reference.operands() {
                     self.discard_function_operand(operand)?;
                 }
-                if matches!(site, NullishReceiver) {
-                    return Ok(Some(self.raise_error(
-                        ErrorKind::TypeError,
-                        "Cannot access a property of null or undefined",
-                    )));
-                }
-                return match demand {
-                    Demand::Value => (self.absent_literal(Absent::Undefined, expected)).map(Some),
-                    Demand::Effect => Ok(None),
-                };
+                return Ok(Some(self.raise_error(
+                    ErrorKind::TypeError,
+                    "Cannot access a property of null or undefined",
+                )));
             }
             (Selected(arm), _)
                 if let Some((effect, operand)) =
