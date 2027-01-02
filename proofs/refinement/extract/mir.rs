@@ -12,7 +12,7 @@ use pliron::{
     basic_block::BasicBlock,
     builtin::{
         attributes::{FPDoubleAttr, IntegerAttr},
-        op_interfaces::{OneRegionInterface, SymbolOpInterface},
+        op_interfaces::OneRegionInterface,
         ops::{ConstantOp, FuncOp},
         type_interfaces::FunctionTypeInterface,
         types::{IntegerType, Signedness},
@@ -316,7 +316,18 @@ fn postorder(
     order.push(block);
 }
 
-pub(super) fn extract(ctx: &Context, f: &FuncOp, names: &mut IndexSet<String>) -> Mir {
+pub(super) fn exported(ctx: &Context, f: &FuncOp, names: &mut IndexSet<String>) -> Mir {
+    match perry_mir::export_names(ctx, f).as_slice() {
+        [name] => extract(ctx, (name.as_str(), f), names),
+        found => panic!("expected one export name, found {found:?}"),
+    }
+}
+
+pub(super) fn extract(
+    ctx: &Context,
+    (name, f): (&str, &FuncOp),
+    names: &mut IndexSet<String>,
+) -> Mir {
     let blocks: IndexSet<_> = f.get_region(ctx).iter(ctx).collect();
     let mut order = Vec::new();
     postorder(ctx, blocks[0], &mut IndexSet::new(), &mut order);
@@ -338,7 +349,7 @@ pub(super) fn extract(ctx: &Context, f: &FuncOp, names: &mut IndexSet<String>) -
         [ty] => capture.sort(*ty),
         _ => Sort::Unsupported,
     };
-    let symbol = capture.name(source_name(f.get_symbol_name(ctx).as_ref()));
+    let symbol = capture.name(name);
     let args = capture.blocks[0]
         .deref(ctx)
         .arguments()

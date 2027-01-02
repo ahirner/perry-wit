@@ -24,7 +24,7 @@ fn live(
     change(&c.ctx, &c.function);
     verify_operation(c.function.get_operation(), &c.ctx)
         .unwrap_or_else(|_| panic!("Pliron rejected the {label} mutation"));
-    let changed = mir::extract(&c.ctx, &c.function, &mut c.names);
+    let changed = mir::exported(&c.ctx, &c.function, &mut c.names);
     assert_ne!(original, changed, "no target for {label}");
     assert!(!validator.accepts(&c.h, &changed), "survived {label}");
     eprintln!("Rejected live {label}");

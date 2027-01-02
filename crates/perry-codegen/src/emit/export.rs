@@ -18,12 +18,12 @@ use pliron_wasm::{
 
 /// A generated export whose entire body forwards its arguments and results contributes
 /// only an export name. All marshalling, initialization and cleanup remain in real stubs.
-pub(crate) fn append_export(
+pub(crate) fn append_export<'a>(
     ctx: &mut Context,
     state: &mut ModuleState,
     wrapper: &FuncOp,
     inner: &FuncOp,
-    name: &str,
+    names: impl IntoIterator<Item = &'a str>,
 ) {
     let transparent = (|| {
         let region = wrapper.get_region(ctx);
@@ -52,11 +52,13 @@ pub(crate) fn append_export(
         .then_some(())
     })()
     .is_some();
+    let entry = if transparent { inner } else { wrapper };
+    for name in names {
+        set_export(ctx, entry, name);
+    }
     if transparent {
-        set_export(ctx, inner, name);
         Operation::erase(wrapper.get_operation(), ctx);
     } else {
-        set_export(ctx, wrapper, name);
         state.wasm.append_operation(ctx, wrapper.get_operation(), 0);
     }
 }

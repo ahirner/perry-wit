@@ -2,6 +2,7 @@ use crate::data::Relation;
 use crate::known::{compare, compared, truth, truthy};
 use crate::records::Leaf;
 use crate::trace::{Inputs, Unknown};
+use std::rc::Rc;
 use vstd::prelude::*;
 
 verus! {
@@ -19,7 +20,7 @@ pub open spec fn generic(inputs: Inputs) -> bool {
 // trees denote the same function only if they are equal.
 pub enum Tree {
     Leaf(Leaf),
-    Test(usize, Box<Tree>, Box<Tree>),
+    Test(usize, Rc<Tree>, Rc<Tree>),
 }
 
 impl Tree {
@@ -46,7 +47,7 @@ impl Tree {
         }
     }
 
-    pub proof fn raise(self, low: int, bound: int, high: int)
+    pub proof fn raise(&self, low: int, bound: int, high: int)
         requires self.reduced(low, bound), bound <= high
         ensures self.reduced(low, high)
         decreases self
@@ -58,7 +59,7 @@ impl Tree {
     }
 
     // A later input changes nothing.
-    pub proof fn stable(self, low: int, bound: int, inputs: Inputs, x: Unknown)
+    pub proof fn stable(&self, low: int, bound: int, inputs: Inputs, x: Unknown)
         requires self.reduced(low, bound)
         ensures self.eval(update(inputs, bound, x)) == self.eval(inputs)
         decreases self
@@ -89,21 +90,21 @@ impl Tree {
     }
 
     // A condition other than `false` holds for some input.
-    pub proof fn satisfiable(self, bound: int)
+    pub proof fn satisfiable(&self, bound: int)
         requires self.reduced(0, bound), self.binary(), self != Self::Leaf(Leaf::Bit(false))
         ensures exists|inputs: Inputs| generic(inputs) && #[trigger] self.eval(inputs) == Leaf::Bit(true)
     {
         let never = Self::Leaf(Leaf::Bit(false));
         if forall|inputs: Inputs| generic(inputs)
             ==> #[trigger] self.eval(inputs) == never.eval(inputs) {
-            self.unique(never, 0, bound);
+            self.unique(&never, 0, bound);
         }
         let inputs = choose|inputs: Inputs| generic(inputs)
             && #[trigger] self.eval(inputs) != never.eval(inputs);
         self.two_valued(inputs);
     }
 
-    pub proof fn two_valued(self, inputs: Inputs)
+    pub proof fn two_valued(&self, inputs: Inputs)
         requires self.binary()
         ensures self.decided(), self.eval(inputs) is Bit
         decreases self
@@ -125,7 +126,7 @@ impl Tree {
         match self { Self::Leaf(_) => usize::MAX as int, Self::Test(i, _, _) => i as int }
     }
 
-    proof fn independent(self, low: int, bound: int, inputs: Inputs, i: int, x: Unknown)
+    proof fn independent(&self, low: int, bound: int, inputs: Inputs, i: int, x: Unknown)
         requires self.reduced(low, bound), i < low, x.token == inputs(i).token
         ensures self.eval(update(inputs, i, x)) == self.eval(inputs)
         decreases self
@@ -136,7 +137,7 @@ impl Tree {
         }
     }
 
-    pub proof fn unique(self, other: Tree, low: int, bound: int)
+    pub proof fn unique(&self, other: &Tree, low: int, bound: int)
         requires
             0 <= low, self.reduced(low, bound), other.reduced(low, bound),
             forall|inputs: Inputs| generic(inputs)
@@ -159,7 +160,7 @@ impl Tree {
                     b.independent(i + 1, bound, inputs, i, x);
                     assert(self.eval(fixed) == other.eval(fixed));
                 }
-                a.unique(b, i + 1, bound);
+                a.unique(&b, i + 1, bound);
             }
             assert(self.given(i, true) == other.given(i, true));
             assert(self.given(i, false) == other.given(i, false));
@@ -184,11 +185,10 @@ impl Tree {
 
     pub fn copy(&self) -> (tree: Self)
         ensures tree == *self
-        decreases self
     {
         match self {
             Self::Leaf(leaf) => Self::Leaf(*leaf),
-            Self::Test(i, yes, no) => Self::Test(*i, Box::new(yes.copy()), Box::new(no.copy())),
+            Self::Test(i, yes, no) => Self::Test(*i, yes.clone(), no.clone()),
         }
     }
 
@@ -232,11 +232,11 @@ impl Tree {
 
     fn test(i: usize, yes: Tree, no: Tree) -> (tree: Tree)
         ensures
-            tree == if yes == no { yes } else { Self::Test(i, Box::new(yes), Box::new(no)) },
+            tree == if yes == no { yes } else { Self::Test(i, Rc::new(yes), Rc::new(no)) },
             forall|inputs: Inputs| #[trigger] tree.eval(inputs)
                 == if inputs(i as int).bit { yes.eval(inputs) } else { no.eval(inputs) },
     {
-        if yes.same(&no) { yes } else { Self::Test(i, Box::new(yes), Box::new(no)) }
+        if yes.same(&no) { yes } else { Self::Test(i, Rc::new(yes), Rc::new(no)) }
     }
 }
 

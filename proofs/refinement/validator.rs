@@ -108,7 +108,7 @@ pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
                 #[trigger] a.eval(inputs) == b.eval(inputs) by {
                 assert(agrees(*h, *m, inputs, world));
             }
-            a.unique(*b, arity as int);
+            a.unique(b, arity as int);
         }
     }
     if !a.same(b) || !matched(&source.requests, &target.requests) { return Verdict::Rejected; }

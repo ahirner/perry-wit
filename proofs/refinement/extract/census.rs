@@ -26,14 +26,14 @@ fn judge(
     h: &Hir,
     names: &mut IndexSet<String>,
     ctx: &Context,
-    specializations: &[FuncOp],
+    (name, specializations): (&str, &[FuncOp]),
 ) -> Outcome {
     if !validator.admits(h) {
         return Outcome::UnsupportedSource;
     }
     let mut assumed = BTreeSet::new();
     for function in specializations {
-        let m = mir::extract(ctx, function, names);
+        let m = mir::extract(ctx, (name, function), names);
         match validator.judge(h, &m) {
             Verdict::Rejected if unsupported(&m) => return Outcome::UnsupportedTarget,
             Verdict::Rejected => return Outcome::Rejected(format!("{h:?}\n{m:?}\n{names:?}")),
@@ -58,11 +58,13 @@ fn outcomes(validator: &mut Validator, path: &str, text: &str) -> Vec<(String, O
     let sources = Default::default();
     let types = Default::default();
     let program = perry_input::prepare(text, path, &sources, &types, None).unwrap();
-    let captured: Vec<_> = (program.source.bodies.functions.iter())
+    let functions = &program.source.bodies.functions;
+    let captured: Vec<_> = (functions.iter())
         .filter(|f| !program.source.locations.is_embedded(f.byte_offset))
         .map(|f| {
             let mut names = IndexSet::new();
-            let h = hir::extract(&program, f, &mut names);
+            let h = hir::identifies(functions, &f.name)
+                .then(|| hir::extract(&program, (&f.name, f), &mut names));
             (f.name.clone(), h, names)
         })
         .collect();
@@ -77,7 +79,9 @@ fn outcomes(validator: &mut Validator, path: &str, text: &str) -> Vec<(String, O
         .into_iter()
         .map(|(name, h, mut names)| {
             let specializations = compiled.get(&name).map_or(&[][..], Vec::as_slice);
-            let outcome = judge(validator, &h, &mut names, &ctx, specializations);
+            let outcome = h.map_or(Outcome::UnsupportedSource, |h| {
+                judge(validator, &h, &mut names, &ctx, (&name, specializations))
+            });
             (format!("{path} {name}"), outcome)
         })
         .collect()

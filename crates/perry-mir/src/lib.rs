@@ -93,8 +93,8 @@ pub use attrs::{
     Tier, integer_literal,
 };
 pub use calls::{
-    AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, is_async, is_exported, set_async,
-    set_exported,
+    AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, add_export_name, export_names, is_async,
+    is_exported, set_async, set_exported,
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,

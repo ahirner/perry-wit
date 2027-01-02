@@ -8,6 +8,7 @@ use perry_input::{
     Program,
     hir_compat::{ExportDeclaration, Target, Witness},
 };
+use pliron::identifier::Identifier;
 
 // Names of operations and constants that both captures use.
 pub(super) fn string(value: &str) -> String {
@@ -26,9 +27,11 @@ pub(super) fn source_name(symbol: &str) -> &str {
     }
 }
 
-/// Whether the name alone tells a function from every other one and its specializations.
-fn identifies(functions: &[Function], name: &str) -> bool {
-    source_name(name) == name && functions.iter().filter(|f| f.name == name).count() == 1
+/// Whether MIR symbols tell the function of this name from every other one.
+pub(super) fn identifies(functions: &[Function], name: &str) -> bool {
+    Identifier::is_valid(name)
+        && source_name(name) == name
+        && functions.iter().filter(|f| f.name == name).count() == 1
 }
 
 fn scalar(ty: &Type) -> Option<Scalar> {
@@ -370,20 +373,21 @@ fn unary(op: UnaryOp) -> &'static str {
     }
 }
 
-pub(super) fn exported<'p>(program: &'p Program<'_, '_>) -> &'p Function {
-    let [Witness::Export(ExportDeclaration::Source(_), Target::Function(id))] =
+pub(super) fn exported<'p>(program: &'p Program<'_, '_>) -> (&'p str, &'p Function) {
+    let [Witness::Export(ExportDeclaration::Source(name), Target::Function(id))] =
         program.exports.as_slice()
     else {
         panic!("expected a single source function export")
     };
-    (program.source.bodies.functions.iter())
+    let function = (program.source.bodies.functions.iter())
         .find(|f| f.id == *id)
-        .expect("exported function")
+        .expect("exported function");
+    (name, function)
 }
 
 pub(super) fn extract(
     program: &Program<'_, '_>,
-    f: &Function,
+    (name, f): (&str, &Function),
     names: &mut IndexSet<String>,
 ) -> Hir {
     let bodies = &program.source.bodies;
@@ -407,7 +411,7 @@ pub(super) fn extract(
             }
         })
         .collect();
-    let symbol = names.insert_full(f.name.clone()).0;
+    let symbol = names.insert_full(name.to_owned()).0;
     let mut capture = Capture {
         classes: &bodies.classes,
         functions: &bodies.functions,
@@ -418,7 +422,6 @@ pub(super) fn extract(
         || f.is_generator
         || !f.type_params.is_empty()
         || !f.captures.is_empty()
-        || !identifies(&bodies.functions, &f.name)
         || !closed(&f.return_type)
         || capture.tail(&f.body).is_none()
     {

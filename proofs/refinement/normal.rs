@@ -6,6 +6,7 @@ use crate::trace::{
     self, Call, Event, Inputs, Run, Unknown, World, decision, evaluate, kind, operand,
     operand_shape, scalar_shape, scalars, signature, silent,
 };
+use std::rc::Rc;
 use vstd::prelude::*;
 
 verus! {
@@ -15,7 +16,7 @@ pub enum Form {
     Atom(Tree),
     Opaque(Tree),
     End,
-    Field(usize, Box<Form>, Box<Form>),
+    Field(usize, Rc<Form>, Rc<Form>),
 }
 
 impl Form {
@@ -54,7 +55,7 @@ impl Form {
         }
     }
 
-    proof fn raise(self, bound: int, high: int)
+    proof fn raise(&self, bound: int, high: int)
         requires self.reduced(bound), bound <= high
         ensures self.reduced(high)
         decreases self
@@ -69,7 +70,7 @@ impl Form {
         }
     }
 
-    proof fn stable(self, bound: int, inputs: Inputs, x: Unknown)
+    proof fn stable(&self, bound: int, inputs: Inputs, x: Unknown)
         requires self.reduced(bound)
         ensures self.eval(update(inputs, bound, x)) == self.eval(inputs)
         decreases self
@@ -84,7 +85,7 @@ impl Form {
         }
     }
 
-    proof fn shaped(self, inputs: Inputs)
+    proof fn shaped(&self, inputs: Inputs)
         ensures self.eval(inputs).shape() == self.shape()
         decreases self
     {
@@ -95,7 +96,7 @@ impl Form {
         }
     }
 
-    pub proof fn unique(self, other: Form, bound: int)
+    pub proof fn unique(&self, other: &Form, bound: int)
         requires
             self.reduced(bound), other.reduced(bound),
             forall|inputs: Inputs| generic(inputs)
@@ -122,8 +123,8 @@ impl Form {
                     implies #[trigger] xs.eval(inputs) == ys.eval(inputs) by {
                     assert(self.eval(inputs) == other.eval(inputs));
                 }
-                x.unique(*y, bound);
-                xs.unique(*ys, bound);
+                x.unique(y, bound);
+                xs.unique(ys, bound);
             },
             _ => (),
         }
@@ -143,13 +144,12 @@ impl Form {
 
     fn copy(&self) -> (form: Self)
         ensures form == *self
-        decreases self
     {
         match self {
             Self::Atom(tree) => Self::Atom(tree.copy()),
             Self::Opaque(tree) => Self::Opaque(tree.copy()),
             Self::End => Self::End,
-            Self::Field(k, x, rest) => Self::Field(*k, Box::new(x.copy()), Box::new(rest.copy())),
+            Self::Field(k, x, rest) => Self::Field(*k, x.clone(), rest.clone()),
         }
     }
 
@@ -229,7 +229,7 @@ impl Form {
             (Self::Field(k, x, xs), Self::Field(l, y, ys)) if *k == *l => {
                 let Some(content) = Self::choose(test, x, y, Ghost(bound)) else { return None; };
                 let Some(rest) = Self::choose(test, xs, ys, Ghost(bound)) else { return None; };
-                let field = Self::Field(*k, Box::new(content), Box::new(rest));
+                let field = Self::Field(*k, Rc::new(content), Rc::new(rest));
                 assert forall|inputs: Inputs|
                     #[trigger] field.eval(inputs) == if test.eval(inputs) == Leaf::Bit(true) {
                         a.eval(inputs)
@@ -262,10 +262,10 @@ impl Form {
                 if f.value >= env.len() { return None; }
                 let value = env[f.value].copy();
                 assert(value.reduced(bound));
-                let content = Self::Field(1, Box::new(value), Box::new(Self::End));
+                let content = Self::Field(1, Rc::new(value), Rc::new(Self::End));
                 let rank = Self::Atom(Tree::Leaf(Leaf::Rank(f.rank)));
-                let property = Self::Field(0, Box::new(rank), Box::new(content));
-                let form = Self::Field(f.name, Box::new(property), Box::new(others));
+                let property = Self::Field(0, Rc::new(rank), Rc::new(content));
+                let form = Self::Field(f.name, Rc::new(property), Rc::new(others));
                 assert forall|inputs: Inputs|
                     #[trigger] form.eval(inputs) == row.make(values(env@, inputs)) by {
                 }
@@ -286,7 +286,7 @@ impl Form {
         match scalar {
             Scalar::Bit => {
                 let (yes, no) = (Tree::Leaf(Leaf::Bit(true)), Tree::Leaf(Leaf::Bit(false)));
-                Self::Atom(Tree::Test(i, Box::new(yes), Box::new(no)))
+                Self::Atom(Tree::Test(i, Rc::new(yes), Rc::new(no)))
             },
             Scalar::Opaque => Self::Opaque(Tree::Leaf(Leaf::Input(i))),
         }
@@ -608,7 +608,7 @@ impl Normal {
                 }
             }
             if opaque { Form::input(next, Scalar::Opaque) } else {
-                let answer = Tree::Test(next, Box::new(yes), Box::new(no));
+                let answer = Tree::Test(next, Rc::new(yes), Rc::new(no));
                 proof {
                     reveal_with_fuel(Tree::reduced, 2);
                     reveal_with_fuel(Tree::decided, 2);

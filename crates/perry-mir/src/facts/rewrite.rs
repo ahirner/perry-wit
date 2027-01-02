@@ -243,8 +243,12 @@ fn rewrite(
             && analysis.unreferenced_entry(&original, id, &reachable)
         {
             let orig_name = original.get_symbol_name(ctx);
+            let exports = crate::calls::export_names(ctx, &original);
             Operation::erase(original.get_operation(), ctx);
             implementation.function.set_symbol_name(ctx, orig_name);
+            for name in exports {
+                crate::calls::add_export_name(ctx, &implementation.function, name.as_str());
+            }
             continue;
         }
         crate::calls::set_specialized_entry(ctx, &implementation.function);
@@ -349,7 +353,9 @@ fn clone_implementation(
         name = Legaliser::default().legalise(&format!("_{name}"));
     }
     function.set_symbol_name(ctx, name);
-    cloned.deref_mut(ctx).attributes.0.remove(&WIT_SIGNATURE);
+    for key in [&WIT_SIGNATURE, &crate::calls::EXPORT_NAMES] {
+        cloned.deref_mut(ctx).attributes.0.remove(key);
+    }
     cloned.insert_after(ctx, body.function.get_operation());
     implementation.function = function;
     set_signature(ctx, implementation);

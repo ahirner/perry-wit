@@ -33,7 +33,7 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Hir, Mir, MirOp, Verdict};
+use data::{Def, Hir, HirOp, Mir, MirOp, Sort, Verdict};
 use wire::{Query, Wire};
 
 struct Validator {
@@ -97,7 +97,7 @@ struct Compilation {
 
 impl Compilation {
     fn check(&mut self, validator: &mut Validator, text: &str) -> Result<Mir, String> {
-        let m = mir::extract(&self.ctx, &self.function, &mut self.names);
+        let m = mir::exported(&self.ctx, &self.function, &mut self.names);
         if validator.accepts(&self.h, &m) {
             return Ok(m);
         }
@@ -191,6 +191,23 @@ export function calls(a: boolean, n: number) {
     return a ? first(x) : n;
 }";
 
+/// Every record holds the previous one twice, so its value has `2^depth` atoms.
+fn doubled(depth: usize) -> Hir {
+    let x = Def {
+        id: 0,
+        ty: Sort::Bit,
+    };
+    let records = (0..depth).flat_map(|i| {
+        let pair = HirOp::Object(vec![0, 1]);
+        [HirOp::Use(i), HirOp::Use(i), pair, HirOp::Bind(i + 1)]
+    });
+    Hir {
+        symbol: 2,
+        params: vec![x],
+        body: records.chain([HirOp::Use(0)]).collect(),
+    }
+}
+
 /// Code generation chooses the slot of a field, and no program can observe it.
 fn permuted_slots(validator: &mut Validator) {
     let text = "export function stored(a: boolean, b: boolean) { return { right: b, left: a }; }";
@@ -238,6 +255,9 @@ fn witnesses() {
         "export function reorder(a: boolean, b: boolean) {
             return a ? { first: b, second: a } : { second: b, first: a };
         }",
+        "export function $f(x: boolean) { const r = {x}; return r.x; }",
+        "export function café(x: boolean) { const r = {x}; return r.x; }",
+        "function inner(x: boolean) { return x; } export { inner as $outer };",
         "export function folded(a: boolean) { return 2 < 3 ? a : 0 === -0; }",
         CALLS,
         "export function arithmetic(a: number, b: number) { return { sum: a + b, less: a < b }; }",
@@ -262,6 +282,7 @@ fn witnesses() {
         assert_eq!(words.next(), None);
     }
     permuted_slots(&mut validator);
+    assert!(validator.admits(&doubled(60)));
     for text in [
         "export function mutable(a: boolean) { let x = a; x = false; return x; }",
         "export function getter(a: boolean) { return { get x() { return a; } }.x; }",
@@ -289,7 +310,8 @@ fn witnesses() {
 fn random_programs() {
     use random_records::{CALLEES, PROGRAMS, program};
     let rejections: Vec<_> = distribute((0..PROGRAMS).collect(), |validator, seed| {
-        let text = format!("{CALLEES}\nexport {}", program("f", *seed));
+        let name = ["f", "$f", "café"][*seed as usize % 3];
+        let text = format!("{CALLEES}\nexport {}", program(name, *seed));
         compile(validator, &text).check(validator, &text).err()
     })
     .into_iter()

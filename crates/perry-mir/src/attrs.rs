@@ -233,6 +233,14 @@ pub(crate) struct FunctionMeta {
     pub(crate) atomic_construction: bool,
 }
 
+#[pliron_attr(
+    name = "perry.export_names",
+    format = "`[` vec($0, CharSpace(`,`)) `]`",
+    verifier = "succ"
+)]
+#[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
+pub(crate) struct ExportNames(pub(crate) Vec<pliron::builtin::attributes::StringAttr>);
+
 #[pliron::derive::format("`(` $length opt($name) `)`")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct CallableInfo {
