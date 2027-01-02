@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub(super) enum Outcome {
     UnsupportedSource,
     NotCompiled,
+    NotExported,
     UnsupportedTarget,
     OutOfBudget,
     Different(String),

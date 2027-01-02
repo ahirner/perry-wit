@@ -1,7 +1,7 @@
 //! The MIR capture reports each fact that a change of the compiled function can touch.
 use super::*;
 use perry_mir::{
-    AllocOp, CallOp, CondBrOp, FieldGetOp, FieldOrder, FieldSetOp, GlobalLoadOp, RaiseOp,
+    AllocOp, BinaryOp, CallOp, CondBrOp, FieldGetOp, FieldOrder, FieldSetOp, GlobalLoadOp, RaiseOp,
     RethrowOp, ReturnOp, StoreOp, TruthyOp,
 };
 use pliron::{
@@ -44,6 +44,14 @@ fn redeclare(ctx: &mut Context, f: &FuncOp) {
     f.set_attr_builtin_func_type(ctx, TypeAttr::new(signature.into()));
 }
 
+/// Make the first argument a pending exception and return.
+fn leave_pending(ctx: &mut Context, f: &FuncOp) {
+    let thrown = entry(ctx, f).deref(ctx).get_argument(0);
+    let raise = RaiseOp::new(ctx, thrown).get_operation();
+    let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
+    raise.insert_before(ctx, exit);
+}
+
 fn closure(lowered: &Lowered) -> FuncOp {
     (lowered.functions())
         .find(|f| !perry_mir::is_exported(&lowered.ctx, f))
@@ -60,6 +68,7 @@ fn swap_operands(ctx: &Context, op: Ptr<Operation>) {
 enum Rejection {
     Different,
     Unsupported,
+    NotExported,
 }
 
 impl Rejection {
@@ -67,6 +76,7 @@ impl Rejection {
         match self {
             Self::Different => matches!(outcome, Outcome::Different(_)),
             Self::Unsupported => *outcome == Outcome::UnsupportedTarget,
+            Self::NotExported => *outcome == Outcome::NotExported,
         }
     }
 }
@@ -219,6 +229,44 @@ const CHANGES: &[Change] = &[
         },
     },
     Change {
+        name: "export without its name",
+        text: "export function f(a: boolean) { return a; }",
+        rejection: Rejection::NotExported,
+        apply: |Lowered { ctx, .. }, f| {
+            let exports = Identifier::try_from("perry_exports").unwrap();
+            let removed = (f.get_operation().deref_mut(ctx).attributes.0).remove(&exports);
+            assert!(removed.is_some());
+        },
+    },
+    Change {
+        name: "export without its declaration",
+        text: "export function f(a: boolean) { return a; }",
+        rejection: Rejection::NotExported,
+        apply: |Lowered {
+                    ctx, declarations, ..
+                },
+                f| {
+            declarations.remove(&f.get_symbol_name(ctx)).unwrap();
+        },
+    },
+    Change {
+        name: "wrong specialization after an unsupported one",
+        text: "function g(x, a: number, b: number) { return { x, d: a - b }; }
+        export function f(a: number, b: number): number { return g(true, a, b).d - g(1, a, b).d; }",
+        rejection: Rejection::Different,
+        apply: |lowered, _| {
+            let internal: Vec<_> = (lowered.functions())
+                .filter(|f| !perry_mir::is_exported(&lowered.ctx, f))
+                .collect();
+            let [unsupported, wrong] = internal[..] else {
+                panic!("two specializations")
+            };
+            let ctx = &mut lowered.ctx;
+            leave_pending(ctx, &unsupported);
+            swap_operands(ctx, operations::<BinaryOp>(ctx, &wrong)[0].get_operation());
+        },
+    },
+    Change {
         name: "export that trusts the type of its argument",
         text: "export function f(x: unknown): number {
             const r = { k: true };
@@ -284,12 +332,7 @@ const CHANGES: &[Change] = &[
         name: "pending exception without a throw",
         text: "export function f(n: number): number { return n; }",
         rejection: Rejection::Unsupported,
-        apply: |Lowered { ctx, .. }, f| {
-            let n = entry(ctx, f).deref(ctx).get_argument(0);
-            let raise = RaiseOp::new(ctx, n).get_operation();
-            let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
-            raise.insert_before(ctx, exit);
-        },
+        apply: |Lowered { ctx, .. }, f| leave_pending(ctx, f),
     },
     Change {
         name: "read of another captured cell",

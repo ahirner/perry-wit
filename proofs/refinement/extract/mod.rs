@@ -253,7 +253,7 @@ fn check(
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn every_function_validates() {
     let programs = programs::VALID.iter().map(ToString::to_string);
-    check(programs.chain(programs::shared_terms()).collect(), failing);
+    check(programs.chain(programs::large()).collect(), failing);
 }
 
 #[test]

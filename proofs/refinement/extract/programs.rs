@@ -60,6 +60,12 @@ pub(super) const VALID: &[&str] = &[
         add(n);
         return add(2) + t;
     }",
+    "export function parameters(a: number, b: number): number {
+        const difference = (): number => a - b;
+        a = 1;
+        b = 2;
+        return difference();
+    }",
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.
@@ -75,8 +81,8 @@ pub(super) const UNSUPPORTED: [&str; 8] = [
     "export function redeclared(a: boolean): number { var x = 0; if (a) { var x = 1; } return x; }",
 ];
 
-/// Shared terms keep both linear. Separate decision trees would need `2^60` leaves.
-pub(super) fn shared_terms() -> [String; 2] {
+/// Shared terms keep the first two linear. Separate decision trees would need `2^60` leaves.
+pub(super) fn large() -> [String; 3] {
     let flags: Vec<_> = (0..60).map(|i| format!("p{i}")).collect();
     let params: Vec<_> = flags.iter().map(|p| format!("{p}: boolean")).collect();
     let params = params.join(", ");
@@ -92,6 +98,10 @@ pub(super) fn shared_terms() -> [String; 2] {
         format!(
             "export function steps({params}): number {{ let n = 0; {} return n; }}",
             steps.join(" ")
+        ),
+        format!(
+            "export function flat(x: boolean) {{ {} return x; }}",
+            "true; ".repeat(1000)
         ),
     ]
 }

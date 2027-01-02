@@ -27,6 +27,7 @@ fn conformance_programs() {
         let kind = match &outcome {
             Outcome::UnsupportedSource => "unsupported source",
             Outcome::NotCompiled => "not compiled",
+            Outcome::NotExported => "not exported",
             Outcome::UnsupportedTarget => "unsupported target",
             Outcome::OutOfBudget => "out of budget",
             Outcome::Different(_) => "different",
