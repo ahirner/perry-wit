@@ -19,6 +19,7 @@ claim. Work and space bounds need separate evidence.
 | --- | --- | --- |
 | [Structural specialization](model/README.md) | Modeled | Typed specialization preserves values, shapes and membership in logical types. |
 | [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order and returns or throws the same value for every input in the scope of its verdict. |
+| [Module validation](refinement/module.rs) | Proven | A linked module supplies every export. Each finite execution in the [call model](refinement/composition.rs) agrees with the source at the export and every internal invocation. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
@@ -33,9 +34,9 @@ them it covers.
 | Scope | Executions |
 | --- | --- |
 | Every | All of them. |
-| Typed | Those that respect the [type facts](#type-facts). That callers respect them is unproven. |
+| Typed | Those that respect the [type facts](#type-facts). Module validation checks internal callers and results. |
 
-The validator reports the scope Typed only if it finds no proof for every execution.
+The validator tries Every first. [`validate_module`](refinement/module.rs) reports one local verdict for each source declaration and a separate `linked` flag. Only `linked` certifies the whole module. Local verdicts remain useful when another function is unsupported or an internal contract fails.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -110,9 +111,9 @@ with an object `x` it returns 1 without a test. The capture passes the types of
 the target as [facts](refinement/facts.rs): the kind of each input, and the kind of an
 answer if the operands have given kinds.
 
-The solver inferred these types. A proof that needs them therefore has the scope Typed. The
-validator also proves that an execution respects all facts. Facts that contradict each
-other would prove anything and make the program unsupported.
+A local proof that needs inferred types has scope Typed. The validator constructs a
+context that satisfies the facts, including captured values in closure environments.
+Contradictory facts would prove anything, so the validator rejects them.
 
 The host knows only the signature in the source and converts its arguments to scalar
 annotations. An export therefore has facts about parameters with such an annotation and about
@@ -120,11 +121,11 @@ no others. A wrong narrowing of an exported parameter is Different.
 
 ### Calls of specialized functions
 
-A MIR symbol is only a display name. Lowering therefore returns the
-[declaration](../crates/perry-frontend/src/lower/mod.rs) behind each symbol. It holds the
-ID of the source function, the source parameter in each MIR argument and the capture-free
-functions that MIR omits. The same applies to captured variables and to variables of the
-module.
+A [MIR declaration and its calls](../crates/perry-mir/src/identity.rs) carry the same
+source function and specialization IDs. The extractor resolves the actual symbol and
+checks those IDs. Global slots carry local IDs. A `FuncRefOp` has the singleton type of
+its function. These values remain explicit in arguments, returned values, module
+initializers and captured slots until the erasure pass after the validation boundary.
 
 The compiler omits a parameter that the body never reads. Such an argument is still
 evaluated, and it is no operand of the call. A missing argument is `undefined`.
@@ -137,11 +138,38 @@ The host passes the arguments of an export by position. An export therefore hold
 source parameter at its own position, and the [entry](refinement/target.rs) rejects an
 export that omits or permutes one.
 
+The [module checker](refinement/module.rs) requires distinct specialization IDs and
+a unique target for each export name. A successful local verdict covers every emitted
+specialization, with the weakest scope and the union of the operations used by their
+proofs. The [call check](refinement/links.rs) follows the target's symbolic execution.
+It checks each argument and capture against the selected specialization's input
+contract. Each called body must establish its result contract at every reachable
+return. That contract must imply every applicable answer fact at the call site.
+Two calls to the same declaration can use different answers when their operands
+exclude each other's conditions.
+
+The [composition theorem](refinement/composition.rs) starts with converted host inputs
+and a finite tree of MIR invocations. Each child receives the caller's actual
+environment and arguments and returns the value observed by the caller. Induction
+over the tree discharges the input and answer contracts for all internal calls.
+A [replay lemma](refinement/replay.rs) shows why completing the answer table at
+unobserved histories leaves the source behavior unchanged. The theorem compares
+the value and history at the root and recursively at each reached call.
+
+The root can return or throw. The tree models normally returning internal calls.
+It makes no termination claim and does not model an exception propagating across
+a call boundary. Unresolved target calls fail the module check. Host conversion
+and the behavior and result types of primitive operations, including heap reads,
+remain assumptions.
+
 ### Coverage
 
 The [census](refinement/extract/census.rs) validates every function and closure of the
 [conformance programs](../crates/conformance/cases) and prints the number per verdict.
-CI fails if fewer functions validate, if one is different or if an export is missing.
+The census counts linked nonempty modules separately. The [small programs](refinement/extract/programs.rs)
+and [generated programs](../tests/support/random_records.rs) require module validation.
+[Mutations](refinement/extract/changes.rs) exchange specialization IDs and corrupt
+argument, capture and answer contracts while keeping the local verdicts unchanged.
 
 The verdict Different also covers correct compilations. Known cases are record types, which
 omit properties that hold a capture-free function or that no value has, a branch on a
@@ -162,7 +190,8 @@ validation recurse over them.
 | Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges, and a jump backwards is unsupported. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
-| Types of inputs and answers | Open | Every caller and every operation must respect the facts that a Typed proof assumes. |
+| Internal inputs and answers | Proven | [`exports_refine`](refinement/composition.rs) quantifies over finite call trees without assuming the internal facts of a Typed proof. |
+| Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must respect their answer contracts. |
 | Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
 | Termination | Proven | Verus checks the executable validator. |
 | Bounded work | Open | Every new term and every new choice spends from a fixed budget. The cost of a step has no proven bound. |
@@ -190,10 +219,10 @@ The following reads and transport steps are outside the proof.
   JSON, and `WrapOp`, which makes a value optional, are the identity. The validator therefore
   cannot detect a value that the compiler stores or reads in the wrong representation.
 * The [wire format](refinement/wire.rs) must transmit both programs and return the verdict.
-  The [changes](refinement/extract/changes.rs) edit live MIR and expect the verdict Different.
+  The [changes](refinement/extract/changes.rs) edit live MIR and extracted contracts and require the expected rejection.
 
 The theorem assumes no correspondence between a source expression and an emitted
-instruction. It ends before later MIR optimizations, code generation, runtime and host execution.
+instruction. It ends before reference erasure, later MIR optimizations, code generation, runtime and host execution.
 
 ## Production obligations
 

@@ -1,4 +1,4 @@
-use crate::data::{Facts, Hir, Mir, Operator, Scope, Verdict};
+use crate::data::{Facts, Hir, Mir, Operator, Scope};
 use crate::semantics::{Context, Store, called, decided};
 use crate::source;
 use crate::state::State;
@@ -10,6 +10,15 @@ use vstd::prelude::*;
 verus! {
 
 broadcast use {Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants, State::lasts, State::keeps};
+
+pub enum Verdict {
+    Unsupported,
+    OutOfBudget,
+    Different,
+    Proven(Scope),
+    // The proof assumes that these operations mean the same in source and target.
+    ProvenExcept(Scope, Vec<Operator>),
+}
 
 pub open spec fn includes(scope: Scope, m: Mir, c: Context) -> bool {
     scope is Every || admits(&m.facts, c)

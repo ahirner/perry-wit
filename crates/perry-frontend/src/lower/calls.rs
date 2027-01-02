@@ -630,17 +630,28 @@ impl<'s> FunctionBuilder<'s, '_> {
             let result = signature
                 .result
                 .ok_or_else(|| Diagnostic::internal("async function must settle one result"))?;
-            return Ok(Some(self.mir.emit_value(
-                AsyncCallOp::new(self.ctx, signature.name.clone(), values, result.carrier),
-                self.ctx,
-            )));
+            let op = AsyncCallOp::new(self.ctx, signature.name.clone(), values, result.carrier);
+            if let Some(instance) = signature.instance(self.definitions.plan) {
+                instance.attach(self.ctx, &op);
+            }
+            return Ok(Some(self.mir.emit_value(op, self.ctx)));
+        }
+        let mut values = values;
+        for &(_, id) in &signature.references.parameters {
+            values.push(
+                self.mir
+                    .emit_value(perry_mir::FuncRefOp::new(self.ctx, id), self.ctx),
+            );
         }
         let op = CallOp::new(
             self.ctx,
             signature.name.clone(),
             values,
-            signature.carrier_results(),
+            signature.results(self.ctx),
         );
+        if let Some(instance) = signature.instance(self.definitions.plan) {
+            instance.attach(self.ctx, &op);
+        }
         let op = self.mir.emit(op, self.ctx);
         let Some(result_ty) = signature.result else {
             return Ok(None);

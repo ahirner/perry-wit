@@ -165,6 +165,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     });
     let mut preparation = Passes::default();
     preparation.add_pass(Mem2RegPass);
+    preparation.add_pass(pass("erase-function-references", crate::identity::erase));
     preparation.add_pass(PassWrapper::new(
         "expand-operators",
         crate::operators::Expand,

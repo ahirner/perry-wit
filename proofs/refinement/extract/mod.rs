@@ -36,7 +36,6 @@ mod changes;
 #[path = "../data.rs"]
 mod data;
 mod hir;
-mod judge;
 mod mir;
 mod programs;
 #[path = "../../../tests/support/random_records.rs"]
@@ -44,9 +43,8 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use crate::{Closure, Declaration};
-use data::{Hir, Mir, Verdict};
-use judge::Outcome;
+use data::{Hir, Judgment, Mir, Report};
+use perry_mir::{Argument, Instance, Local, Parameters, SourceAttribute};
 use wire::Wire;
 
 /// What a number of a captured program stands for. Both captures share the numbering.
@@ -61,6 +59,7 @@ enum Name {
     Text(String),
     /// A variable of the module.
     Variable(u32),
+    Layout(TypeHandle),
 }
 
 type Names = IndexSet<Name>;
@@ -81,19 +80,15 @@ impl Validator {
         Self { child, replies }
     }
 
-    fn judge(&mut self, h: &Hir, m: &Mir) -> Verdict {
+    fn validate(&mut self, h: &Vec<Hir>, m: &Vec<Mir>) -> Report {
         let mut words = Vec::new();
         h.write(&mut words);
         m.write(&mut words);
-        self.ask(&words)
-    }
-
-    fn ask<R: Wire>(&mut self, words: &[usize]) -> R {
-        let request = wire::line(words);
+        let request = wire::line(&words);
         writeln!(self.child.stdin.as_mut().unwrap(), "{request}").expect("send query");
         let mut reply = String::new();
         self.replies.read_line(&mut reply).unwrap();
-        R::read(
+        Report::read(
             &mut reply
                 .split_whitespace()
                 .map(|n| n.parse().expect("integer")),
@@ -105,19 +100,36 @@ impl Validator {
     }
 }
 
-/// The extracted source of a function or closure.
-struct Source {
-    id: u32,
-    display: String,
-    hir: Hir,
-    names: Names,
-}
-
 struct Compilation {
-    sources: Vec<Source>,
-    exports: HashMap<u32, Vec<String>>,
+    sources: Vec<Hir>,
+    display: HashMap<u32, String>,
+    names: Names,
     interfaces: hir::Interfaces,
     lowered: Lowered,
+}
+
+impl Compilation {
+    fn report(&mut self, validator: &mut Validator) -> Report {
+        let targets = self.targets();
+        validator.validate(&self.sources, &targets)
+    }
+
+    fn targets(&mut self) -> Vec<Mir> {
+        let lowered = &self.lowered;
+        lowered
+            .functions()
+            .filter_map(|f| {
+                let instance = Instance::of(&lowered.ctx, &f)?;
+                Some(mir::extract(
+                    lowered,
+                    &self.interfaces,
+                    &f,
+                    instance,
+                    &mut self.names,
+                ))
+            })
+            .collect()
+    }
 }
 
 /// Compile a program and extract the functions that its author wrote.
@@ -126,31 +138,38 @@ fn compile(path: &str, text: &str) -> Compilation {
     let types = Default::default();
     let program = perry_input::prepare(text, path, &sources, &types, None).unwrap();
     let functions = &program.source.bodies.functions;
-    let display: HashMap<_, _> = functions.iter().map(|f| (f.id, f.name.clone())).collect();
+    let mut display: HashMap<_, _> = functions.iter().map(|f| (f.id, f.name.clone())).collect();
+    let mut names = Names::new();
     let mut exports: HashMap<_, Vec<_>> = HashMap::new();
     for witness in &program.exports {
         if let Witness::Export(ExportDeclaration::Source(name), Target::Function(id)) = witness {
-            exports.entry(*id).or_default().push(name.clone());
+            exports
+                .entry(*id)
+                .or_default()
+                .push(names.insert_full(Name::Export(name.clone())).0);
         }
     }
     let module = hir::Module::new(&program);
     let sources = (module.codes.iter())
         .filter(|code| !program.source.locations.is_embedded(code.offset))
         .map(|code| {
-            let mut names = Names::new();
-            Source {
-                id: code.id,
-                display: (display.get(&code.id).cloned())
-                    .unwrap_or_else(|| format!("closure {}", code.id)),
-                hir: hir::extract(&module, code, &mut names),
-                names,
-            }
+            display
+                .entry(code.id)
+                .or_insert_with(|| format!("closure {}", code.id));
+            let mut source = hir::extract(&module, code, &mut names);
+            source.exports = exports.remove(&code.id).unwrap_or_default();
+            source
         })
         .collect();
+    assert!(
+        exports.is_empty(),
+        "export without a source declaration: {exports:?}"
+    );
     let interfaces = module.interfaces;
     Compilation {
         sources,
-        exports,
+        names,
+        display,
         interfaces,
         lowered: lower(program, &types),
     }
@@ -160,9 +179,6 @@ fn compile(path: &str, text: &str) -> Compilation {
 struct Lowered {
     ctx: Context,
     module: ModuleOp,
-    declarations: HashMap<Identifier, Declaration>,
-    closures: HashMap<TypeHandle, Closure>,
-    functions: HashMap<u32, u32>,
 }
 
 impl Lowered {
@@ -170,8 +186,35 @@ impl Lowered {
         pliron_control::functions(self.module.get_operation(), &self.ctx).into_iter()
     }
 
-    fn declaration(&self, f: &FuncOp) -> Option<&Declaration> {
-        self.declarations.get(&f.get_symbol_name(&self.ctx))
+    fn constants(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let ctx = &self.ctx;
+        self.functions()
+            .filter(|f| f.get_symbol_name(ctx).as_ref() == perry_mir::INITIALIZER)
+            .flat_map(|f| perry_mir::operations(ctx, &f))
+            .filter_map(|op| {
+                use pliron::{builtin::op_interfaces::OneResultInterface, r#type::Typed};
+                let reference =
+                    pliron::operation::Operation::get_op::<perry_mir::FuncRefOp>(op, ctx)?;
+                let Local(local) = Local::of(ctx, &reference)?;
+                let ty = reference.get_result(ctx).get_type(ctx);
+                Some((
+                    local,
+                    perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty)?
+                        .deref(ctx)
+                        .function(),
+                ))
+            })
+    }
+
+    fn resolve(&self, call: &perry_mir::CallOp) -> Option<FuncOp> {
+        let symbol = call.get_attr_perry_callee(&self.ctx)?;
+        let mut table = pliron::symbol_table::SymbolTableCollection::default();
+        let symbol = table.lookup_symbol_in_nearest_table(
+            &self.ctx,
+            call.get_operation(),
+            symbol.as_ref(),
+        )?;
+        pliron::operation::Operation::get_op::<FuncOp>(symbol.get_operation(), &self.ctx)
     }
 }
 
@@ -182,23 +225,12 @@ fn lower(program: Program<'_, '_>, types: &WorldTypes) -> Lowered {
     } = program;
     let mut ctx = Context::new();
     let plan = crate::engine::specialize(&ctx, &mut source, exports, types).unwrap();
-    let crate::LoweredProgram {
-        module,
-        declarations,
-        closures,
-        functions,
-        ..
-    } = crate::lower::program::build_module(&mut ctx, plan).unwrap();
+    let crate::LoweredProgram { module, .. } =
+        crate::lower::program::build_module(&mut ctx, plan).unwrap();
     let root = module.get_operation();
     mem2reg(root, &mut ctx, &mut AnalysisManager::default()).unwrap();
     verify_operation(root, &ctx).unwrap();
-    Lowered {
-        ctx,
-        module,
-        declarations,
-        closures,
-        functions,
-    }
+    Lowered { ctx, module }
 }
 
 /// Check every input on its own validator per thread.
@@ -227,19 +259,11 @@ fn distribute<T: Send + Sync, R: Send>(
     })
 }
 
-fn failing(mut outcomes: Vec<(String, Outcome)>) -> Vec<(String, Outcome)> {
-    outcomes.retain(|(_, outcome)| outcome.fails());
-    outcomes
-}
-
-/// Compile every program and judge its functions. The shortest program with a problem is reported.
-fn check(
-    programs: Vec<String>,
-    problems: impl Fn(Vec<(String, Outcome)>) -> Vec<(String, Outcome)> + Sync,
-) {
+/// Report the shortest program that misses its expected verdict.
+fn check(programs: Vec<String>, accepts: impl Fn(&Report) -> bool + Sync) {
     let found = distribute(programs, |validator, text| {
-        let problems = problems(compile("fixture.ts", text).outcomes(validator));
-        (!problems.is_empty()).then(|| format!("{problems:#?}\n{text}"))
+        let report = compile("fixture.ts", text).report(validator);
+        (!accepts(&report)).then(|| format!("{report:#?}\n{text}"))
     });
     let found: Vec<_> = found.into_iter().flatten().collect();
     if let Some(shortest) = found.iter().min_by_key(|problem| problem.len()) {
@@ -251,7 +275,9 @@ fn check(
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn every_function_validates() {
     let programs = programs::VALID.iter().map(ToString::to_string);
-    check(programs.chain(programs::large()).collect(), failing);
+    check(programs.chain(programs::large()).collect(), |report| {
+        report.linked
+    });
 }
 
 #[test]
@@ -259,10 +285,8 @@ fn every_function_validates() {
 fn unsupported_sources() {
     let mut programs: Vec<_> = programs::UNSUPPORTED.map(str::to_owned).into();
     programs.push(programs::flat(hir::LONGEST + 1));
-    check(programs, |outcomes| {
-        let last = outcomes.into_iter().last().into_iter();
-        last.filter(|(_, outcome)| *outcome != Outcome::UnsupportedSource)
-            .collect()
+    check(programs, |report| {
+        !report.linked && matches!(report.outcomes.last(), Some(Judgment::UnsupportedSource))
     });
 }
 
@@ -277,5 +301,8 @@ fn random_programs() {
             .map(|seed| format!("export {}\n", program(&format!("f{seed}"), seed)));
         format!("{CALLEES}\n{}", functions.collect::<String>())
     };
-    check((0..PROGRAMS).step_by(SHARED).map(module).collect(), failing);
+    check(
+        (0..PROGRAMS).step_by(SHARED).map(module).collect(),
+        |report| report.linked,
+    );
 }

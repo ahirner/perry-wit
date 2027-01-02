@@ -83,7 +83,15 @@ pub(super) enum Body<'s> {
     Native(&'s crate::engine::NativeBody),
 }
 
+/// The trailing singleton arguments and result have no run-time carrier.
+#[derive(Default)]
+pub(super) struct References {
+    pub(super) parameters: Vec<(usize, FuncId)>,
+    pub(super) result: Option<FuncId>,
+}
+
 pub(super) struct Signature<'s> {
+    pub(super) references: References,
     pub(super) body: Body<'s>,
     pub(super) name: Identifier,
     /// `async`: callers start it with `perry.async_call` and get a promise of `result`.
@@ -107,6 +115,7 @@ impl<'s> Signature<'s> {
     ) -> Result<Self> {
         Ok(Self {
             name: identifier(&function.name)?,
+            references: References::default(),
             body: Body::Native(&function.body),
             await_initialization: false,
             is_async: function.is_async,
@@ -157,8 +166,48 @@ impl<'s> Signature<'s> {
         }
     }
 
-    pub(super) fn carrier_results(&self) -> Vec<TypeHandle> {
-        self.result.iter().map(|r| r.carrier).collect()
+    pub(super) fn instance(
+        &self,
+        plan: &crate::engine::Specialization<'_>,
+    ) -> Option<perry_mir::Instance> {
+        let Body::Source(function) = self.body else {
+            return None;
+        };
+        let template = &plan.templates[function.template];
+        Some(perry_mir::Instance {
+            function: template.func_id,
+            specialization: function.id,
+        })
+    }
+
+    pub(super) fn arguments(&self) -> Option<perry_mir::Parameters> {
+        use perry_mir::Argument;
+        let environment = usize::from(matches!(
+            self.params.first().map(|p| p.origin),
+            Some(Parameter::Environment(_))
+        ));
+        let position = |p| u32::try_from(p).ok().map(Argument::Parameter);
+        let args = self.params.iter().map(|p| match p.origin {
+            Parameter::Environment(_) => Some(Argument::Environment),
+            Parameter::Source(_) => position(p.position.checked_sub(environment)?),
+            _ => None,
+        });
+        let references = self.references.parameters.iter().map(|&(i, _)| position(i));
+        Some(perry_mir::Parameters(
+            args.chain(references).collect::<Option<_>>()?,
+        ))
+    }
+
+    pub(super) fn results(&self, ctx: &Context) -> Vec<TypeHandle> {
+        self.result
+            .iter()
+            .map(|r| r.carrier)
+            .chain(
+                self.references
+                    .result
+                    .map(|id| perry_mir::FuncRefType::get(ctx, id).into()),
+            )
+            .collect()
     }
 
     pub(super) fn wit_constraints(&self) -> Option<(Vec<TypeHandle>, Vec<TypeHandle>)> {

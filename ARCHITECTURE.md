@@ -48,7 +48,7 @@ The compiler workspace separates these responsibilities:
 
 In Stages 1–3, `perry-input` provides the source and export witnesses. `perry-frontend` returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
-A standalone validator compares the functions and closures of prepared HIR with SSA after slot promotion. Verus proves that an accepted pair performs the same operations and returns or throws the same value for every input. Loops, method calls and arrays are unsupported. `proofs/README.md` lists the extraction assumptions and open obligations.
+A standalone validator compares prepared HIR with SSA after slot promotion. It reports a local verdict per declaration and checks the module's exports and specialized calls together. For a linked module, Verus proves agreement on results and operation histories for each export and every invocation in its finite call tree, given converted host arguments and the contracts of primitive operations. Internal calls must return normally. [The proof boundary](proofs/README.md#translation-validation) describes unsupported programs and the extraction assumptions.
 
 ## Module resolution
 
@@ -60,7 +60,7 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-The source index owns expression IDs and declarations. The solver specializes each body against this shared index. Once inference finishes, the planner takes the index, the function ID allocator and the live call decisions. Lowering receives the finished plan and returns the source function behind each MIR symbol with the module.
+The source index owns expression IDs and declarations. The solver specializes each body against this shared index. Once inference finishes, the planner takes the index, the function ID allocator and the live call decisions. Lowering uses the finished plan to attach the source function and specialization IDs to MIR functions and their calls. Global bindings carry their source local ID. Symbols still resolve callees in Pliron.
 
 The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
 
@@ -174,7 +174,9 @@ The range of an index also classifies an array access. An index that dense stora
 
 Object references travel forward along value flow through MIR heap cells and the fulfillment slots of promises. Records and arrays keep the field and element types that the solver chose.
 
-MIR preparation promotes slots, expands source operators such as `!` and `+`, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
+Singleton function values have a `FuncRefType` indexed by source function. A `FuncRefOp` materializes the value. Reference arguments and environment slots follow runtime values, with source positions recorded on the declaration and closure layout. Calls and returns retain these values through the validation boundary.
+
+MIR preparation promotes slots, erases singleton function references from SSA, signatures and closure records, expands source operators such as `!` and `+`, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
 
 Inlining and effect analysis visit call graph components in callee order. Functions in a recursive component share transitive effects. A handler in the caller can stop a synchronous exception. The caller checks for collection before it calls an atomic constructor.
 

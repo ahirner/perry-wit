@@ -131,16 +131,24 @@ record!(Operand { name, kind });
 record!(Answer {
     operator,
     operands,
-    kind
+    kind,
+    captures
 });
+record!(Contract { kind, captures });
 record!(Facts { inputs, answers });
 record!(Hir {
+    exports,
+    converted,
     symbol,
     captures,
     params,
     body
 });
 record!(Mir {
+    instance,
+    exports,
+    captures,
+    result,
     symbol,
     linkage,
     args,
@@ -240,7 +248,7 @@ cases!(MirOp {
     4 => Row(result, slots),
     5 => Project(result, row, name),
     6 => Environment(result, function),
-    7 => Operate(result, operator, row),
+    7 => Operate(result, operator, row, instance),
     8 => CondBr(test, then, other),
     9 => Br(edge),
     10 => Return(value),
@@ -253,10 +261,14 @@ cases!(Scope {
     1 => Typed,
 });
 
-cases!(Verdict {
-    0 => Unsupported,
-    1 => OutOfBudget,
-    2 => Different,
-    3 => Proven(scope),
-    4 => ProvenExcept(scope, operators),
+cases!(Judgment {
+    0 => UnsupportedSource,
+    1 => NotCompiled,
+    2 => NotExported,
+    3 => UnsupportedTarget,
+    4 => OutOfBudget,
+    5 => Different(instance),
+    6 => Proven(scope, operators),
 });
+
+record!(Report { outcomes, linked });

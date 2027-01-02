@@ -155,7 +155,15 @@ pub const VARIANT_PAYLOAD: &str = "val";
 pub struct RecordType {
     name: Identifier,
     fields: Option<RecordFields>,
+    closure: Option<Box<Closure>>,
     kind: RecordKind,
+}
+
+/// The source binding held by each environment slot. A unit slot holds no binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closure {
+    pub id: u32,
+    pub captures: Vec<Option<u32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +261,7 @@ impl RecordType {
             RecordType {
                 name,
                 fields: None,
+                closure: None,
                 kind,
             },
             ctx,
@@ -275,6 +284,49 @@ impl RecordType {
             }
         }
         Ok(handle)
+    }
+
+    pub fn closure(&self) -> Option<&Closure> {
+        self.closure.as_deref()
+    }
+
+    pub fn define_closure(ctx: &Context, ty: TypedHandle<Self>, closure: Closure) -> Result<()> {
+        let mut ty = ty.to_handle().deref_mut(ctx);
+        let record = ty
+            .downcast_mut::<Self>()
+            .ok_or_else(|| crate::diagnostics::internal("expected a closure record"))?;
+        if record.fields()?.len() != closure.captures.len()
+            || record.closure().is_some_and(|prior| prior != &closure)
+        {
+            input_err_noloc!(RecordErr::Mismatch(record.name.to_string()))?
+        }
+        record.closure = Some(Box::new(closure));
+        Ok(())
+    }
+
+    pub(crate) fn erase_references(ctx: &Context, handle: TypedHandle<Self>) -> Result<bool> {
+        let record = handle.deref(ctx);
+        let Some(fields) = &record.fields else {
+            return Ok(false);
+        };
+        if !fields
+            .slots
+            .iter()
+            .any(|(_, field)| field.deref(ctx).is::<crate::FuncRefType>())
+        {
+            return Ok(false);
+        }
+        let mut slots = fields.slots.to_vec();
+        drop(record);
+        let ty = handle.to_handle();
+        slots.retain(|(_, field)| !field.deref(ctx).is::<crate::FuncRefType>());
+        let mut ty = ty.deref_mut(ctx);
+        let record = ty
+            .downcast_mut::<Self>()
+            .ok_or_else(|| crate::diagnostics::internal("expected a closure record"))?;
+        record.closure = None;
+        record.fields = Some(RecordFields::new(&record.name, slots)?);
+        Ok(true)
     }
 
     pub fn name(&self) -> &Identifier {

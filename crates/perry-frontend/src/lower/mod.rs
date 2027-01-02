@@ -34,7 +34,7 @@ mod variants;
 mod wrappers;
 
 use crate::engine::BodyOwner;
-use crate::engine::boundary::{ArgumentsUse, TemplateKind};
+use crate::engine::boundary::ArgumentsUse;
 use crate::engine::program::InstanceFunction as Function;
 use crate::engine::statics::Adoption;
 use crate::hir_compat;
@@ -94,7 +94,7 @@ use frame::{
     ComputedMember, Control, DynamicInput, Handler, Heritage, Jump, LiveCursor, RuntimeIterator,
     StaticField, This,
 };
-use perry_mir::void_type;
+use perry_mir::{SourceAttribute, void_type};
 use signature::{Body, Definitions, Invocation, Signature};
 
 /// `wasi:cli/run` runs top-level statements for commands and awaits initialization for exports.
@@ -145,42 +145,9 @@ pub enum ExportTarget<'r> {
     Command(FuncOp, perry_contract::WorldFunction<'r>),
 }
 
-/// The source function that a MIR function specializes.
-pub struct Declaration {
-    pub id: FuncId,
-    /// What each MIR argument holds. Lowering omits unused parameters.
-    pub arguments: Vec<Argument>,
-    /// The parameters that MIR omits because each can only hold one capture-free function.
-    pub functions: HashMap<usize, FuncId>,
-    /// The function that MIR does not return for the same reason.
-    pub result: Option<FuncId>,
-}
-
-#[derive(PartialEq, Eq)]
-pub enum Argument {
-    Environment,
-    /// The source parameter at this position.
-    Parameter(usize),
-}
-
-/// The source closure whose captured values an environment record holds.
-pub struct Closure {
-    pub id: FuncId,
-    /// The captured variable in each field. A record without one has an unused field.
-    pub captures: Vec<Option<LocalId>>,
-    /// The captured variables without a field because each can only hold one capture-free function.
-    pub functions: HashMap<LocalId, FuncId>,
-}
-
 pub struct LoweredProgram<'r> {
     pub module: ModuleOp,
     pub exports: Vec<ExportTarget<'r>>,
-    /// MIR symbols are display names, so only this map tells which function a call reaches.
-    pub declarations: HashMap<Identifier, Declaration>,
-    /// Every closure has its own environment type.
-    pub closures: HashMap<TypeHandle, Closure>,
-    /// The module variables that MIR omits because each can only hold one capture-free function.
-    pub functions: HashMap<LocalId, FuncId>,
 }
 
 #[cfg(test)]

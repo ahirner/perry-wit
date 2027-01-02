@@ -1,4 +1,4 @@
-use crate::data::{Answer, Facts, Kind, Leaf, Operand};
+use crate::data::{Answer, Contract, Facts, Kind, Leaf, Operand};
 use crate::semantics::*;
 use crate::structure::Value;
 use vstd::prelude::*;
@@ -11,12 +11,24 @@ pub open spec fn applies(answer: Answer, call: Call) -> bool {
         fits(Some((#[trigger] answer.operands[i]).kind), call.operand.lookup(answer.operands[i].name as nat))
 }
 
+pub open spec fn captured(kinds: Seq<Option<Kind>>, x: Data) -> bool {
+    forall|i: int| 0 <= i < kinds.len() ==> fits(#[trigger] kinds[i], environment(x).lookup(i as nat))
+}
+
+pub open spec fn satisfies(contract: Contract, x: Data) -> bool {
+    fits(contract.kind, x) && captured(contract.captures@, x)
+}
+
+pub open spec fn matches_answer(a: Answer, x: Data) -> bool {
+    fits(Some(a.kind), x) && captured(a.captures@, x)
+}
+
 // Whether an execution respects the types of the target.
 pub open spec fn admits(facts: &Facts, c: Context) -> bool {
-    &&& forall|i: int| 0 <= i < facts.inputs.len() ==> fits(#[trigger] facts.inputs[i], (c.inputs)(i))
+    &&& forall|i: int| 0 <= i < facts.inputs.len() ==> satisfies(#[trigger] facts.inputs[i], (c.inputs)(i))
     &&& forall|i: int, calls: History| 0 <= i < facts.answers.len() && calls.len() > 0
         && applies(facts.answers[i], calls.last()) ==>
-            fits(Some((#[trigger] facts.answers[i]).kind), #[trigger] (c.world.answer)(calls))
+            matches_answer(#[trigger] facts.answers[i], #[trigger] (c.world.answer)(calls))
 }
 
 spec fn sample(kind: Option<Kind>) -> Data {
@@ -34,7 +46,7 @@ spec fn sample(kind: Option<Kind>) -> Data {
     }
 }
 
-fn disjoint(a: Kind, b: Kind) -> (out: bool)
+pub fn disjoint(a: Kind, b: Kind) -> (out: bool)
     ensures out ==> forall|x: Data| !(#[trigger] fits(Some(a), x) && fits(Some(b), x))
 {
     match (a, b) {
@@ -76,40 +88,106 @@ fn excludes(a: &Answer, b: &Answer) -> (out: bool)
     false
 }
 
+spec fn row(kinds: Seq<Option<Kind>>) -> Data
+    decreases kinds.len()
+{
+    if kinds.len() == 0 { Value::End }
+    else { Value::Field((kinds.len() - 1) as nat, Box::new(sample(kinds.last())), Box::new(row(kinds.drop_last()))) }
+}
+
+proof fn row_fits(kinds: Seq<Option<Kind>>, i: int)
+    requires 0 <= i < kinds.len()
+    ensures fits(kinds[i], row(kinds).lookup(i as nat))
+    decreases kinds.len()
+{
+    reveal_with_fuel(Value::lookup, 4);
+    if i < kinds.len() - 1 { row_fits(kinds.drop_last(), i); }
+}
+
+spec fn witness(kind: Option<Kind>, kinds: Seq<Option<Kind>>) -> Data {
+    if let Some(Kind::Function(code)) = kind {
+        function(code, Value::Atom(Leaf::Anonymous), row(kinds))
+    } else { sample(kind) }
+}
+
+proof fn inhabits(kind: Option<Kind>, kinds: Seq<Option<Kind>>)
+    requires (kind matches Some(Kind::Function(_))) || kinds.len() == 0
+    ensures fits(kind, witness(kind, kinds)), captured(kinds, witness(kind, kinds))
+{
+    reveal_with_fuel(Value::lookup, 4);
+    assert forall|j: int| 0 <= j < kinds.len() implies
+        fits(#[trigger] kinds[j], environment(witness(kind, kinds)).lookup(j as nat)) by {
+        row_fits(kinds, j);
+    }
+}
+
+spec fn agree(a: Answer, b: Answer) -> bool {
+    a.kind == b.kind && a.captures@ == b.captures@
+}
+
+fn agrees(a: &Answer, b: &Answer) -> (ok: bool)
+    ensures ok ==> agree(*a, *b)
+{
+    if a.kind != b.kind || a.captures.len() != b.captures.len() { return false; }
+    for i in 0..a.captures.len()
+        invariant a.captures.len() == b.captures.len(),
+            forall|k: int| 0 <= k < i ==> (#[trigger] a.captures[k]) == b.captures[k]
+    {
+        if a.captures[i] != b.captures[i] { return false; }
+    }
+    assert(a.captures@ =~= b.captures@);
+    true
+}
+
 // Facts that contradict each other would admit no execution and prove anything.
 pub fn consistent(facts: &Facts) -> (out: bool)
     ensures out ==> exists|c: Context| admits(facts, c)
 {
+    for i in 0..facts.inputs.len()
+        invariant forall|k: int| 0 <= k < i ==> ((#[trigger] facts.inputs[k]).kind matches Some(Kind::Function(_)))
+            || facts.inputs[k].captures.len() == 0
+    {
+        if !matches!(facts.inputs[i].kind, Some(Kind::Function(_))) && !facts.inputs[i].captures.is_empty() {
+            return false;
+        }
+    }
     let answers = &facts.answers;
     for i in 0..answers.len()
-        invariant answers == &facts.answers, forall|a: int, b: int| 0 <= b < a < i ==>
-            (#[trigger] answers[a]).kind == (#[trigger] answers[b]).kind || exclusive(answers[a], answers[b])
+        invariant answers == &facts.answers,
+            forall|a: int| 0 <= a < i ==> (#[trigger] answers[a]).kind is Function || answers[a].captures.len() == 0,
+            forall|a: int, b: int| 0 <= b < a < i ==>
+                agree(#[trigger] answers[a], #[trigger] answers[b]) || exclusive(answers[a], answers[b])
     {
+        if !matches!(answers[i].kind, Kind::Function(_)) && !answers[i].captures.is_empty() { return false; }
         for j in 0..i
             invariant i < answers.len(), answers == &facts.answers, forall|b: int| 0 <= b < j ==>
-                answers[i as int].kind == (#[trigger] answers[b]).kind || exclusive(answers[i as int], answers[b])
+                agree(answers[i as int], #[trigger] answers[b]) || exclusive(answers[i as int], answers[b])
         {
-            if answers[i].kind != answers[j].kind && !excludes(&answers[i], &answers[j]) { return false; }
+            if !agrees(&answers[i], &answers[j]) && !excludes(&answers[i], &answers[j]) { return false; }
         }
     }
     proof {
         let of = |call: Call| choose|i: int| 0 <= i < answers.len() && applies(#[trigger] answers[i], call);
         let c = Context {
-            inputs: |i: int| if 0 <= i < facts.inputs.len() { sample(facts.inputs[i]) } else { sample(None) },
+            inputs: |i: int| if 0 <= i < facts.inputs.len() { witness(facts.inputs[i].kind, facts.inputs[i].captures@) } else { sample(None) },
             world: World {
-                answer: |calls: History| sample(Some(answers[of(calls.last())].kind)),
+                answer: |calls: History| witness(Some(answers[of(calls.last())].kind), answers[of(calls.last())].captures@),
                 filled: |leaf: Leaf| false,
             },
         };
         assert(admits(facts, c)) by {
             reveal_with_fuel(Value::lookup, 4);
+            assert forall|i: int| 0 <= i < facts.inputs.len() implies satisfies(#[trigger] facts.inputs[i], (c.inputs)(i)) by {
+                inhabits(facts.inputs[i].kind, facts.inputs[i].captures@);
+            }
             assert forall|i: int, calls: History| 0 <= i < facts.answers.len() && calls.len() > 0
                 && applies(facts.answers[i], calls.last()) implies
-                    fits(Some((#[trigger] facts.answers[i]).kind), #[trigger] (c.world.answer)(calls)) by {
+                    matches_answer(#[trigger] facts.answers[i], #[trigger] (c.world.answer)(calls)) by {
                 let k = of(calls.last());
                 assert(applies(answers[k], calls.last()));
-                assert(answers[k].kind == answers[i].kind || exclusive(answers[k], answers[i])
+                assert(agree(answers[k], answers[i]) || exclusive(answers[k], answers[i])
                     || exclusive(answers[i], answers[k]));
+                inhabits(Some(answers[i].kind), answers[i].captures@);
             }
         }
     }

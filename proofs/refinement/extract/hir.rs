@@ -729,6 +729,8 @@ pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -
     let captures = interface.map_or(&[][..], |interface| &interface.captures);
     let body = interface.and_then(|_| capture.body(code));
     Hir {
+        exports: Vec::new(),
+        converted: interface.map(|i| i.converted.clone()).unwrap_or_default(),
         symbol,
         captures: captures.iter().map(|&id| id as usize).collect(),
         params: code.params.iter().map(|p| p.id as usize).collect(),

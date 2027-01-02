@@ -338,7 +338,8 @@ impl Shapes<'_> {
         let plans = &self.specialization.instances;
         for (identity, layout) in &plans.environments {
             let record = layout.record;
-            let fields = plans.environment_fields[layout.fields]
+            let slots = &plans.environment_fields[layout.fields];
+            let mut fields = slots
                 .iter()
                 .enumerate()
                 .map(|(slot, field)| {
@@ -365,9 +366,33 @@ impl Shapes<'_> {
                             .expected_type(ctx),
                     ))
                 })
-                .collect::<Result<_>>()?;
+                .collect::<Result<Vec<_>>>()?;
+            let template = &self.specialization.templates[identity.template];
+            for &(_, reference) in &layout.functions {
+                let function = self.specialization.templates[reference.template].func_id;
+                let ty = perry_mir::FuncRefType::get(ctx, function);
+                fields.push((format!("c{}", fields.len()), ty.into()));
+            }
             let name = record.deref(ctx).name().clone();
             RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?;
+            if matches!(
+                template.kind,
+                crate::engine::boundary::TemplateKind::Closure(_)
+            ) {
+                let captures = slots.iter().map(|field| match field {
+                    crate::engine::EnvironmentField::Capture { local, .. } => Some(Some(*local)),
+                    crate::engine::EnvironmentField::Unit => Some(None),
+                    _ => None,
+                });
+                if let Some(mut captures) = captures.collect::<Option<Vec<_>>>() {
+                    captures.extend(layout.functions.iter().map(|&(local, _)| Some(local)));
+                    let closure = perry_mir::Closure {
+                        id: template.func_id,
+                        captures,
+                    };
+                    RecordType::define_closure(ctx, record, closure).to_diag(ctx)?;
+                }
+            }
         }
         Ok(())
     }

@@ -217,6 +217,12 @@ pub(crate) struct Specialization<'s> {
 }
 
 impl<'s> Specialization<'s> {
+    pub(crate) fn singleton(&self, identity: types::FuncIdentity) -> Option<FuncId> {
+        identity
+            .zero_sized(&self.capture_free)
+            .then(|| self.templates[identity.template].func_id)
+    }
+
     pub(crate) fn exception_displays(
         &self,
         owner: BodyOwner,
@@ -366,20 +372,6 @@ impl<'s> InstancePlans<'s> {
             Expr::FuncRef(id) => Some(id),
             _ => None,
         }
-    }
-
-    /// The module variables that can only hold one function without run-time data.
-    pub(crate) fn erased_variables(
-        &self,
-        initializer: types::TemplateId,
-    ) -> impl Iterator<Item = (LocalId, types::FuncIdentity)> {
-        let variables = (self.locals.iter()).filter(move |l| l.address.owner == initializer);
-        variables.filter_map(
-            |local| match self.storage(BodyOwner::Initializer, local.id)? {
-                Storage::ErasedFunction { identity, .. } => Some((local.id, identity)),
-                _ => None,
-            },
-        )
     }
 
     pub(crate) fn static_fields(&self) -> impl Iterator<Item = LocalId> {

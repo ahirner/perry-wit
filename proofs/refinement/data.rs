@@ -73,6 +73,8 @@ super::verus! {
 
 // Parameters follow the captured values in the scope of the body.
 pub struct Hir {
+    pub exports: Vec<usize>,
+    pub converted: Vec<Option<Kind>>,
     pub symbol: usize,
     pub captures: Vec<usize>,
     pub params: Vec<usize>,
@@ -135,17 +137,28 @@ pub struct Answer {
     pub operator: Operator,
     pub operands: Vec<Operand>,
     pub kind: Kind,
+    pub captures: Vec<Option<Kind>>,
+}
+
+// A value crossing a call boundary, including the environment of a closure.
+pub struct Contract {
+    pub kind: Option<Kind>,
+    pub captures: Vec<Option<Kind>>,
 }
 
 // What the types of a well-typed target tell about the source.
 pub struct Facts {
     // The captured values, then the parameters.
-    pub inputs: Vec<Option<Kind>>,
+    pub inputs: Vec<Contract>,
     // What operations result in.
     pub answers: Vec<Answer>,
 }
 
 pub struct Mir {
+    pub instance: usize,
+    pub exports: Vec<usize>,
+    pub captures: usize,
+    pub result: Contract,
     pub symbol: usize,
     pub linkage: Linkage,
     pub args: Vec<Argument>,
@@ -173,7 +186,7 @@ pub enum MirOp {
     Row(usize, Vec<Slot>),
     Project(usize, usize, usize),
     Environment(usize, usize),
-    Operate(usize, Operator, usize),
+    Operate(usize, Operator, usize, Option<usize>),
     CondBr(usize, Edge, Edge),
     Br(Edge),
     Return(usize),
@@ -185,17 +198,23 @@ pub enum MirOp {
 #[derive(Clone, Copy)]
 pub enum Scope {
     Every,
-    // Those that respect the facts of the target. No proof shows that its types are right.
+    // A local proof. Module validation checks the internal premises separately.
     Typed,
 }
 
-pub enum Verdict {
-    Unsupported,
+pub enum Judgment {
+    UnsupportedSource,
+    NotCompiled,
+    NotExported,
+    UnsupportedTarget,
     OutOfBudget,
-    Different,
-    Proven(Scope),
-    // The proof assumes that these operations mean the same in source and target.
-    ProvenExcept(Scope, Vec<Operator>),
+    Different(usize),
+    Proven(Scope, Vec<Operator>),
+}
+
+pub struct Report {
+    pub outcomes: Vec<Judgment>,
+    pub linked: bool,
 }
 
 }
