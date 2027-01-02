@@ -10,7 +10,9 @@ use crate::{
 };
 use pliron::{
     builtin::{
-        attributes::IdentifierAttr, op_interfaces::SymbolOpInterface, ops::FuncOp,
+        attributes::{IdentifierAttr, StringAttr},
+        op_interfaces::SymbolOpInterface,
+        ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
     },
     common_traits::Verify,
@@ -181,6 +183,23 @@ pub fn set_exported(ctx: &mut Context, function: &FuncOp) {
 /// Whether `function` is exported from the component.
 pub fn is_exported(ctx: &Context, function: &FuncOp) -> bool {
     function_meta(ctx, function).exported
+}
+
+pliron::dict_key!(EXPORT_NAMES, "perry_export_names");
+
+/// Name an export of `function` as the source spells it, which need not be an identifier.
+/// Specialized copies share the original's export and carry no names.
+pub fn add_export_name(ctx: &mut Context, function: &FuncOp, name: &str) {
+    let mut names = export_names(ctx, function);
+    names.push(StringAttr::new(name.to_owned()));
+    let names = crate::attrs::ExportNames(names);
+    set_attribute(ctx, function.get_operation(), &EXPORT_NAMES, names);
+}
+
+pub fn export_names(ctx: &Context, function: &FuncOp) -> Vec<StringAttr> {
+    attribute::<crate::attrs::ExportNames>(ctx, function.get_operation(), &EXPORT_NAMES)
+        .unwrap_or_default()
+        .0
 }
 
 /// Called by the host at a job boundary, even without an explicit call in guest code.

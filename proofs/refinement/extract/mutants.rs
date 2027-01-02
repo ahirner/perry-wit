@@ -26,7 +26,7 @@ fn live(
         .unwrap_or_else(|_| panic!("Pliron rejected the {label} mutation"));
     let changed = mir::extract(&c.ctx, &c.function, &mut c.names);
     assert_ne!(original, changed, "no target for {label}");
-    assert!(!validator.accepts(&c.h, Some(&changed)), "survived {label}");
+    assert!(!validator.accepts(&c.h, &changed), "survived {label}");
     eprintln!("Rejected live {label}");
 }
 
@@ -41,7 +41,7 @@ fn extracted(validator: &mut Validator, text: &str, cases: &[Mutation]) {
         let mut m = Mir::read(&mut words.iter().copied());
         change(&mut m);
         assert_ne!(original, m, "no target for {name}");
-        assert!(!validator.accepts(&c.h, Some(&m)), "survived {name}");
+        assert!(!validator.accepts(&c.h, &m), "survived {name}");
         eprintln!("Rejected {name}");
     }
 }
@@ -76,7 +76,7 @@ fn reject() {
     live(
         &mut v,
         "declaration order in place of insertion order",
-        SELECT,
+        "export function ordered(a: boolean, b: boolean) { return { right: b, left: a }; }",
         |ctx, f| {
             operations::<AllocOp>(ctx, f)[0]
                 .set_attr_perry_field_order(ctx, FieldOrder(vec![0, 1]));
@@ -181,23 +181,38 @@ fn reject() {
     extracted(
         &mut v,
         CHOOSE,
-        &[
-            ("non-dominating branch operand", |m| {
-                let mut arms = m.body.iter_mut().filter_map(|op| match op {
-                    MirOp::Br(_, arg) => Some(arg),
-                    _ => None,
-                });
-                let then_value = *arms.next().expect("missing first arm");
-                *arms.next().expect("missing second arm") = then_value;
-            }),
-            ("wrong literal in the other arm", |m| {
-                for op in &mut m.body {
-                    if let MirOp::Constant(_, value) = op {
-                        *value = !*value;
-                    }
+        &[("non-dominating branch operand", |m| {
+            let mut arms = m.body.iter_mut().filter_map(|op| match op {
+                MirOp::Br(_, arg) => Some(arg),
+                _ => None,
+            });
+            let then_value = *arms.next().expect("missing first arm");
+            *arms.next().expect("missing second arm") = then_value;
+        })],
+    );
+    extracted(
+        &mut v,
+        "export function both(a: boolean, b: boolean) { return a ? b : false; }",
+        &[("wrong literal in the other arm", |m| {
+            for op in &mut m.body {
+                if let MirOp::Constant(_, value) = op {
+                    *value = !*value;
                 }
-            }),
-        ],
+            }
+        })],
+    );
+    extracted(
+        &mut v,
+        "export function decided(a: boolean, b: boolean) {
+        const on = true;
+        return on ? a : b;
+    }",
+        &[("wrong arm of a constant condition", |m| {
+            let Some(MirOp::Return(value)) = m.body.last_mut() else {
+                panic!("missing return")
+            };
+            *value = m.args[1].id;
+        })],
     );
     v.finish();
 }

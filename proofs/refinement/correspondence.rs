@@ -1,23 +1,14 @@
 use crate::data::{Slot, Sort};
 use crate::env::resolve;
 use crate::layout::{rank, slots};
-use crate::records::{Field, Row};
+use crate::records::{Data, Field, Leaf, Row, property};
 use crate::source::fields;
-use crate::structure::{Value, projection};
+use crate::structure::Value;
 use vstd::prelude::*;
 
 verus! {
 
 impl Row {
-    pub open spec fn named(self, key: usize) -> Option<Field>
-        decreases self
-    {
-        match self {
-            Self::End => None,
-            Self::Cons(g, r) => if g.name == key { Some(g) } else { r.named(key) },
-        }
-    }
-
     pub open spec fn ordered(self, low: int) -> bool
         decreases self
     {
@@ -27,64 +18,47 @@ impl Row {
         }
     }
 
-    proof fn absent(self, low: int, key: usize)
+    proof fn absent(self, low: int, key: usize, env: Seq<Data>)
         requires self.ordered(low), key <= low
-        ensures self.named(key) is None
+        ensures self.make(env).lookup(key as nat) == Value::<_>::End
         decreases self
     {
-        if let Self::Cons(g, r) = self { r.absent(g.name as int, key); }
+        if let Self::Cons(g, r) = self { r.absent(g.name as int, key, env); }
     }
 
-    proof fn inserted(self, low: int, f: Field, key: usize)
+    proof fn inserted(self, low: int, f: Field, key: usize, env: Seq<Data>)
         requires self.ordered(low), f.name > low, self.insert(f) is Some
         ensures
             self.insert(f).unwrap().ordered(low),
-            self.named(f.name) is None,
-            self.insert(f).unwrap().named(key) ==
-                if key == f.name { Some(f) } else { self.named(key) },
+            self.make(env).lookup(f.name as nat) == Value::<_>::End,
+            self.insert(f).unwrap().make(env).lookup(key as nat) ==
+                if key == f.name { property(Leaf::Rank(f.rank), env[f.value as int]) }
+                else { self.make(env).lookup(key as nat) },
         decreases self
     {
         reveal_with_fuel(Row::ordered, 2);
         if let Self::Cons(g, r) = self {
-            if f.name < g.name {
-                r.absent(g.name as int, f.name);
-            } else {
-                r.inserted(g.name as int, f, key);
-            }
-        }
-    }
-
-    proof fn read(self, key: usize, env: Seq<Value<bool>>)
-        requires self.named(key) is Some
-        ensures self.make(env).lookup(key as nat) == env[self.named(key).unwrap().value as int]
-        decreases self
-    {
-        if let Self::Cons(g, r) = self {
-            if key != g.name { r.read(key, env); }
+            if f.name < g.name { r.absent(g.name as int, f.name, env); }
+            else { r.inserted(g.name as int, f, key, env); }
         }
     }
 }
 
-proof fn source_field(names: Seq<usize>, stack: Seq<usize>, base: int, i: int)
-    requires
-        names.len() <= usize::MAX,
-        fields(names, stack, base) is Some,
+proof fn initializer(names: Seq<usize>, stack: Seq<usize>, base: int, i: int, env: Seq<Data>)
+    requires names.len() <= usize::MAX, fields(names, stack, base) is Some
     ensures
         fields(names, stack, base).unwrap().ordered(-1),
-        0 <= i < names.len() ==> fields(names, stack, base).unwrap().named(names[i])
-            == Some(Field { name: names[i], value: stack[base + i], rank: i as usize }),
+        0 <= i < names.len() ==> fields(names, stack, base).unwrap().make(env).lookup(names[i] as nat)
+            == property(Leaf::Rank(i as usize), env[stack[base + i] as int]),
     decreases names.len()
 {
     if names.len() > 0 {
-        source_field(names.drop_last(), stack, base, i);
-        let prefix = fields(names.drop_last(), stack, base).unwrap();
         let k = names.len() - 1;
-        prefix.inserted(-1, Field {
+        initializer(names.drop_last(), stack, base, i, env);
+        fields(names.drop_last(), stack, base).unwrap().inserted(-1, Field {
             name: names[k], value: stack[base + k], rank: k as usize,
-        }, names[i]);
-        if 0 <= i < k {
-            assert(names.drop_last()[i] == names[i]);
-        }
+        }, names[i], env);
+        if 0 <= i < k { assert(names.drop_last()[i] == names[i]); }
     }
 }
 
@@ -97,68 +71,39 @@ proof fn rank_is_inverse(order: Seq<usize>, slot: usize)
 {
     if order.len() > 0 && order.last() != slot {
         rank_is_inverse(order.drop_last(), slot);
-        let i = rank(order, slot).unwrap() as int;
-        assert(order.drop_last()[i] == order[i]);
     }
 }
 
-proof fn target_field(
+proof fn operand(
     scope: Seq<(usize, usize)>, types: Seq<Sort>, layout: Seq<Slot>,
-    args: Seq<usize>, order: Seq<usize>, start: int, f: Field, env: Seq<Value<bool>>,
+    args: Seq<usize>, order: Seq<usize>, start: int, slot: usize, env: Seq<Data>,
 )
     requires
-        start >= 0,
+        0 <= start <= layout.len(),
         order.len() <= usize::MAX,
         slots(scope, types, layout, args, order, start) is Some,
-        slots(scope, types, layout, args, order, start).unwrap().named(f.name) == Some(f),
     ensures
-        start + slots(scope, types, layout, args, order, start).unwrap()
-            .make(env).shape().index(f.name as nat) == order[f.rank as int],
-        f.rank < order.len(),
-        start <= order[f.rank as int] < layout.len() == args.len(),
-        layout[order[f.rank as int] as int].name == f.name,
-        resolve(scope, args[order[f.rank as int] as int]) == Some(f.value),
-        f.value < types.len(),
-        types[f.value as int] == layout[order[f.rank as int] as int].ty,
+        slots(scope, types, layout, args, order, start).unwrap().ordered(-1),
+        start <= slot < layout.len() ==> {
+            &&& rank(order, slot) is Some
+            &&& order[rank(order, slot).unwrap() as int] == slot
+            &&& resolve(scope, args[slot as int]) is Some
+            &&& slots(scope, types, layout, args, order, start).unwrap().make(env)
+                .lookup(layout[slot as int].name as nat)
+                == property(Leaf::Rank(rank(order, slot).unwrap()),
+                    env[resolve(scope, args[slot as int]).unwrap() as int])
+        },
     decreases layout.len() - start
 {
     if start < layout.len() {
-        if layout[start].name == f.name {
-            rank_is_inverse(order, start as usize);
-        } else {
-            target_field(scope, types, layout, args, order, start + 1, f, env);
-        }
+        operand(scope, types, layout, args, order, start + 1, slot, env);
+        rank_is_inverse(order, start as usize);
+        slots(scope, types, layout, args, order, start + 1).unwrap().inserted(-1, Field {
+            name: layout[start].name,
+            value: resolve(scope, args[start]).unwrap(),
+            rank: rank(order, start as usize).unwrap(),
+        }, layout[slot as int].name, env);
     }
-}
-
-pub proof fn allocated_field(
-    names: Seq<usize>, stack: Seq<usize>, base: int, i: int,
-    scope: Seq<(usize, usize)>, types: Seq<Sort>, layout: Seq<Slot>,
-    args: Seq<usize>, order: Seq<usize>, env: Seq<Value<bool>>,
-)
-    requires
-        names.len() <= usize::MAX, order.len() <= usize::MAX,
-        0 <= i < names.len(), 0 <= base, base + names.len() == stack.len(),
-        env.len() == types.len(),
-        fields(names, stack, base) is Some,
-        fields(names, stack, base) == slots(scope, types, layout, args, order, 0),
-    ensures
-        i < order.len(),
-        order[i] < layout.len() == args.len(),
-        layout[order[i] as int].name == names[i],
-        resolve(scope, args[order[i] as int]) == Some(stack[base + i]),
-        stack[base + i] < env.len(),
-        types[stack[base + i] as int] == layout[order[i] as int].ty,
-        slots(scope, types, layout, args, order, 0).unwrap().make(env).slot(order[i] as nat)
-            == env[stack[base + i] as int],
-        fields(names, stack, base).unwrap().make(env).lookup(names[i] as nat)
-            == env[stack[base + i] as int],
-{
-    source_field(names, stack, base, i);
-    let r = fields(names, stack, base).unwrap();
-    target_field(scope, types, layout, args, order, 0, r.named(names[i]).unwrap(), env);
-    r.read(names[i], env);
-    projection(r.make(env), names[i] as nat);
 }
 
 }

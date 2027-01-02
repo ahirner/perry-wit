@@ -10,7 +10,7 @@ impl Sort {
         ensures b == (self == other)
     {
         match (self, other) {
-            (Self::Bit, Self::Bit) | (Self::Unsupported, Self::Unsupported) => true,
+            (Self::Bit, Self::Bit) | (Self::Open, Self::Open) | (Self::Unsupported, Self::Unsupported) => true,
             (Self::Record(i), Self::Record(j)) => i == j,
             _ => false,
         }
@@ -86,7 +86,7 @@ pub open spec fn slots(
                slots(scope, types, layout, args, order, i + 1)) {
             (Some(value), Some(rank), Some(r))
                 if value < types.len() && types[value as int] == layout[i].ty =>
-                    Some(Row::Cons(Field { name: layout[i].name, value, rank }, Box::new(r))),
+                    r.insert(Field { name: layout[i].name, value, rank }),
             _ => None,
         }
     }
@@ -112,7 +112,7 @@ pub fn allocate(
         row = match (lookup(scope, args[i]), position(order, i), row) {
             (Some(value), Some(rank), Some(r))
                 if value < types.len() && types[value].same(layout[i].ty) =>
-                    Some(Row::Cons(Field { name: layout[i].name, value, rank }, Box::new(r))),
+                    r.put(Field { name: layout[i].name, value, rank }),
             _ => None,
         };
     }

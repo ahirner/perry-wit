@@ -22,11 +22,13 @@ mod data;
 mod hir;
 mod mir;
 mod mutants;
+#[path = "../../../tests/support/random_records.rs"]
+mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Hir, Mir};
-use wire::Wire;
+use data::{Def, Hir, HirOp, Mir, MirOp, Sort};
+use wire::{Query, Wire};
 
 struct Validator {
     child: Child,
@@ -44,16 +46,22 @@ impl Validator {
         Self { child, replies }
     }
 
-    fn accepts(&mut self, h: &Hir, m: Option<&Mir>) -> bool {
-        let mut words = vec![if m.is_some() {
-            wire::VALIDATE
-        } else {
-            wire::ADMIT
-        }];
+    fn admits(&mut self, h: &Hir) -> bool {
+        let mut words = Vec::new();
+        Query::Admit.write(&mut words);
         h.write(&mut words);
-        if let Some(m) = m {
-            m.write(&mut words);
-        }
+        self.ask(&words)
+    }
+
+    fn accepts(&mut self, h: &Hir, m: &Mir) -> bool {
+        let mut words = Vec::new();
+        Query::Validate.write(&mut words);
+        h.write(&mut words);
+        m.write(&mut words);
+        self.ask(&words)
+    }
+
+    fn ask(&mut self, words: &[usize]) -> bool {
         let line = words
             .iter()
             .map(usize::to_string)
@@ -78,15 +86,18 @@ struct Compilation {
 }
 
 impl Compilation {
-    fn validate(&mut self, validator: &mut Validator, text: &str) -> Mir {
+    fn check(&mut self, validator: &mut Validator, text: &str) -> Result<Mir, String> {
         let m = mir::extract(&self.ctx, &self.function, &mut self.names);
-        assert!(
-            validator.accepts(&self.h, Some(&m)),
-            "rejected {text}\n{:?}\n{m:?}\n{:?}",
-            self.h,
-            self.names
-        );
-        m
+        if validator.accepts(&self.h, &m) {
+            return Ok(m);
+        }
+        let (h, names) = (&self.h, &self.names);
+        Err(format!("rejected {text}\n{h:?}\n{m:?}\n{names:?}"))
+    }
+
+    fn validate(&mut self, validator: &mut Validator, text: &str) -> Mir {
+        self.check(validator, text)
+            .unwrap_or_else(|rejection| panic!("{rejection}"))
     }
 }
 
@@ -95,10 +106,7 @@ fn compile(validator: &mut Validator, text: &str) -> Compilation {
     let types = Default::default();
     let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
     let (h, names) = hir::extract(&program);
-    assert!(
-        validator.accepts(&h, None),
-        "admission failed for {text}\n{h:?}"
-    );
+    assert!(validator.admits(&h), "admission failed for {text}\n{h:?}");
     let Program {
         mut source,
         exports,
@@ -132,6 +140,47 @@ const CHOOSE: &str = "export function choose(a: boolean, b: boolean, c: boolean)
     return c ? r.left : r.right.value;
 }";
 
+/// Every record holds the previous one twice, so the result has `2^depth` atoms.
+fn doubled(depth: usize) -> Hir {
+    let x = Def {
+        id: 0,
+        ty: Sort::Bit,
+    };
+    let records = (0..depth).flat_map(|i| {
+        let pair = HirOp::Object(vec![0, 1]);
+        [HirOp::Use(i), HirOp::Use(i), pair, HirOp::Bind(i + 1)]
+    });
+    Hir {
+        symbol: 2,
+        params: vec![x],
+        body: records
+            .chain([
+                HirOp::Use(0),
+                HirOp::Use(depth),
+                HirOp::Use(depth),
+                HirOp::Conditional,
+            ])
+            .collect(),
+    }
+}
+
+/// Code generation chooses the slot of a field, and no program can observe it.
+fn permuted_slots(validator: &mut Validator) {
+    let text = "export function stored(a: boolean, b: boolean) { return { right: b, left: a }; }";
+    let mut c = compile(validator, text);
+    let mut m = c.validate(validator, text);
+    m.layouts[0].swap(0, 1);
+    let MirOp::Alloc(_, operands, order) = &mut m.body[0] else {
+        panic!("missing allocation")
+    };
+    operands.swap(0, 1);
+    order.iter_mut().for_each(|slot| *slot = 1 - *slot);
+    assert!(
+        validator.accepts(&c.h, &m),
+        "rejected permuted slots\n{m:?}"
+    );
+}
+
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn witnesses() {
@@ -162,6 +211,9 @@ fn witnesses() {
         "export function reorder(a: boolean, b: boolean) {
             return a ? { first: b, second: a } : { second: b, first: a };
         }",
+        "export function $f(x: boolean) { const r = {x}; return r.x; }",
+        "export function café(x: boolean) { const r = {x}; return r.x; }",
+        "function inner(x: boolean) { return x; } export { inner as $outer };",
     ] {
         let mut input = compile(&mut validator, text);
         let m = input.validate(&mut validator, text);
@@ -173,6 +225,8 @@ fn witnesses() {
         assert_eq!(Mir::read(&mut words), m);
         assert_eq!(words.next(), None);
     }
+    permuted_slots(&mut validator);
+    assert!(validator.admits(&doubled(60)));
     for text in [
         "export function mutable(a: boolean) { let x = a; x = false; return x; }",
         "export function getter(a: boolean) { return { get x() { return a; } }.x; }",
@@ -189,7 +243,46 @@ fn witnesses() {
         let types = Default::default();
         let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
         let (h, _) = hir::extract(&program);
-        assert!(!validator.accepts(&h, None), "admitted {text}\n{h:?}");
+        assert!(!validator.admits(&h), "admitted {text}\n{h:?}");
     }
     validator.finish();
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn random_programs() {
+    use random_records::PROGRAMS;
+    let threads = std::thread::available_parallelism().unwrap().get() as u64;
+    let rejections: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|first| {
+                scope.spawn(move || {
+                    let mut validator = Validator::start();
+                    let rejections: Vec<_> = (first..PROGRAMS)
+                        .step_by(threads as usize)
+                        .filter_map(|seed| {
+                            let name = ["f", "$f", "café"][seed as usize % 3];
+                            let text = format!("export {}", random_records::program(name, seed));
+                            compile(&mut validator, &text)
+                                .check(&mut validator, &text)
+                                .err()
+                        })
+                        .collect();
+                    validator.finish();
+                    rejections
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    let count = rejections.len();
+    let shortest = rejections.iter().min_by_key(|r| r.len());
+    assert!(
+        rejections.is_empty(),
+        "{count} of {PROGRAMS} random programs were {}",
+        shortest.unwrap()
+    );
 }

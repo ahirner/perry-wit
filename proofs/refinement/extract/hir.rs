@@ -236,8 +236,6 @@ pub(super) fn extract(program: &Program<'_, '_>) -> (Hir, IndexSet<String>) {
         || capture.tail(&f.body).is_none()
     {
         capture.ops.push(HirOp::Unsupported);
-    } else {
-        capture.ops.push(HirOp::Return);
     }
 
     // Intern by key order before inspecting the solver or any target layout.

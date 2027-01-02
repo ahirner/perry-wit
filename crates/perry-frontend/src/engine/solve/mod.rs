@@ -128,14 +128,8 @@ impl TemplateUse {
 }
 
 #[derive(Clone, Copy)]
-enum Export<'a> {
-    Source(&'a str),
-    Wit,
-}
-
-#[derive(Clone, Copy)]
 struct InstanceReq<'a> {
-    witness: Option<Export<'a>>,
+    is_witness: bool,
     template: TemplateId,
     receiver: Option<Receiver>,
     capture_owner: CaptureOwner,
@@ -153,7 +147,7 @@ impl<'a> InstanceReq<'a> {
         Self {
             given: Some(args.len()),
             template,
-            witness: None,
+            is_witness: false,
             receiver: None,
             capture_owner: CaptureOwner::None,
             args,

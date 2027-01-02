@@ -96,12 +96,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut params: Vec<_> = inputs.iter().map(|p| p.ty).collect();
         let target = target.try_map(|tid| {
             let view = self.index.view(tid);
-            let mut witness = Export::Wit;
             match decl {
-                ExportDeclaration::Source(name) => {
-                    args = self.declared_arguments(tid)?;
-                    witness = Export::Source(name);
-                }
+                ExportDeclaration::Source(_) => args = self.declared_arguments(tid)?,
                 ExportDeclaration::Destructor(_) => (),
                 ExportDeclaration::Function(..) => {
                     let implicit = usize::from(receiver.is_some());
@@ -127,7 +123,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let mut request = InstanceReq::new(tid, &args, None).receiver(receiver);
-            request.witness = Some(witness);
+            request.is_witness = true;
             self.request_instance(request)
         })?;
         Ok(match (decl, target) {

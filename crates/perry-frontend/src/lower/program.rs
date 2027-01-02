@@ -219,13 +219,16 @@ pub(crate) fn build_module<'r>(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut exported_functions = std::collections::HashSet::new();
+    let mut export_names = HashMap::<_, Vec<_>>::new();
     for witness in &exports {
-        if let hir_compat::Witness::Export(_, id) = witness
+        if let hir_compat::Witness::Export(declaration, id) = witness
             && let Some(signature) = signatures.get_mut(id)
         {
             signature.await_initialization = signature.is_async && declarations.has_top_level_await;
-            exported_functions.insert(*id);
+            export_names
+                .entry(*id)
+                .or_default()
+                .push(declaration.name());
         }
     }
     let mut wrappers = Wrappers::new(module);
@@ -332,8 +335,11 @@ pub(crate) fn build_module<'r>(
         if let Some((params, results)) = signature.wit_constraints() {
             perry_mir::constrain_signature(ctx, &func, params, results);
         }
-        if exported_functions.contains(&id) {
+        if let Some(names) = export_names.get(&id) {
             perry_mir::set_exported(ctx, &func);
+            for name in names {
+                perry_mir::add_export_name(ctx, &func, name);
+            }
             functions.insert(id, func);
         }
         if finalization_job == Some(id) {

@@ -14,6 +14,8 @@ mod http_fixture;
 mod node_oracle;
 #[path = "../support/output_capture.rs"]
 mod output_capture;
+#[path = "../support/random_records.rs"]
+mod random_records;
 #[path = "../support/wasi_host.rs"]
 mod wasi_host;
 #[path = "../support/world.rs"]

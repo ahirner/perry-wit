@@ -1805,7 +1805,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
     let source = "import { value as left } from './left'; import * as right from './right.js'; \
                   import base from './base'; import path from 'node:path'; \
                   export function run(x: number) { const posix = path; return right.value(left(x)) + base.scale + posix.join('a', '..', 'bc').length; } \
-                  export { value as reexported } from './left.js';";
+                  export { value as reexported, value as $again } from './left.js';";
     let mut program =
         crate::core_program::Program::from_wasm(perry_wit::compile_core(source, &entry)?);
     for marker in ["perry_constructor:", "$$perry", "arrayRecord"] {
@@ -1818,6 +1818,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
     }
     assert_eq!(program.number("run", 5.0), 24.0);
     assert_eq!(program.number("reexported", 5.0), 6.0);
+    assert_eq!(program.number("$again", 5.0), 6.0);
     Ok(())
 }
 

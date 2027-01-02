@@ -1,27 +1,11 @@
 use crate::core_program::Program;
 use anyhow::{Context, Result, ensure};
-use std::{io::Write, process::Command};
+use std::{fmt::Write, process::Command};
 use wasmtime::Val;
 
-/// Run the same numeric export calls in Node and a memory-checked Wasm instance.
-pub(crate) fn assert_numbers(source: &str, cases: &[(&str, &[f64], f64)]) -> Result<()> {
-    assert_exports("oracle.ts", source, cases)
-}
-
-pub(crate) fn assert_exports(
-    file: &str,
-    source: &str,
-    cases: &[(&str, &[f64], f64)],
-) -> Result<()> {
-    let mut script = tempfile::Builder::new().suffix(".mts").tempfile()?;
-    writeln!(script, "{source}")?;
-    for (export, args, _) in cases {
-        writeln!(
-            script,
-            "console.log({export}(...{}));",
-            serde_json::to_string(args)?
-        )?;
-    }
+pub(crate) fn run(source: &str) -> Result<String> {
+    let script = tempfile::Builder::new().suffix(".mts").tempfile()?;
+    std::fs::write(&script, source)?;
     let output = Command::new("node")
         .args(["--frozen-intrinsics", "--no-warnings"])
         .arg(script.path())
@@ -33,7 +17,25 @@ pub(crate) fn assert_exports(
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8(output.stdout).context("Node oracle stdout is not UTF-8")?;
+    String::from_utf8(output.stdout).context("Node oracle stdout is not UTF-8")
+}
+
+/// Run the same numeric export calls in Node and a memory-checked Wasm instance.
+pub(crate) fn assert_numbers(source: &str, cases: &[(&str, &[f64], f64)]) -> Result<()> {
+    assert_exports("oracle.ts", source, cases)
+}
+
+pub(crate) fn assert_exports(
+    file: &str,
+    source: &str,
+    cases: &[(&str, &[f64], f64)],
+) -> Result<()> {
+    let mut script = String::from(source);
+    for (export, args, _) in cases {
+        let args = serde_json::to_string(args)?;
+        write!(script, "\nconsole.log({export}(...{args}));")?;
+    }
+    let stdout = run(&script)?;
     let mut lines = stdout.lines();
     let mut program = Program::checked(source, file);
     program.stress_collection(true);

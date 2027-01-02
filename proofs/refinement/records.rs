@@ -3,75 +3,18 @@ use crate::structure::{Shape, Value};
 
 verus! {
 
-pub enum Ty {
-    Bit,
-    End,
-    Field(usize, Box<Ty>, Box<Ty>),
+#[derive(Clone, Copy)]
+pub enum Leaf {
+    Bit(bool),
+    Rank(usize),
 }
 
-impl Ty {
-    pub open spec fn shape(self) -> Shape
-        decreases self
-    {
-        match self {
-            Self::Bit => Shape::Atom,
-            Self::End => Shape::End,
-            Self::Field(k, t, rest) =>
-                Shape::Field(k as nat, Box::new(t.shape()), Box::new(rest.shape())),
-        }
-    }
+pub type Data = Value<Leaf>;
 
-    pub fn same(&self, other: &Self) -> (b: bool)
-        ensures b == (*self == *other)
-        decreases self
-    {
-        match (self, other) {
-            (Self::Bit, Self::Bit) | (Self::End, Self::End) => true,
-            (Self::Field(k, t, r), Self::Field(l, u, s)) =>
-                *k == *l && t.same(u) && r.same(s),
-            _ => false,
-        }
-    }
-
-    pub fn copy(&self) -> (t: Self)
-        ensures t == *self
-        decreases self
-    {
-        match self {
-            Self::Bit => Self::Bit,
-            Self::End => Self::End,
-            Self::Field(k, t, r) => Self::Field(*k, Box::new(t.copy()), Box::new(r.copy())),
-        }
-    }
-
-    pub open spec fn find(self, name: usize) -> Option<Ty>
-        decreases self
-    {
-        match self {
-            Self::Field(k, t, r) => if k == name { Some(*t) } else { r.find(name) },
-            _ => None,
-        }
-    }
-
-    pub fn member(&self, name: usize) -> (result: Option<Ty>)
-        ensures result == self.find(name)
-        decreases self
-    {
-        match self {
-            Self::Field(k, t, r) => if *k == name { Some(t.copy()) } else { r.member(name) },
-            _ => None,
-        }
-    }
-
-    pub proof fn lookup(self, name: usize)
-        ensures self.shape().member(name as nat) == match self.find(name) { Some(t) => Some(t.shape()), None => None }
-        decreases self
-    {
-        match self {
-            Self::Field(k, _, r) if k != name => r.lookup(name),
-            _ => (),
-        }
-    }
+// Enumeration observes insertion order, so a property holds its rank and its content.
+pub open spec fn property(rank: Leaf, content: Data) -> Data {
+    Value::Field(0, Box::new(Value::Atom(rank)),
+        Box::new(Value::Field(1, Box::new(content), Box::new(Value::End))))
 }
 
 #[derive(Clone, Copy)]
@@ -86,73 +29,85 @@ pub enum Row {
     Cons(Field, Box<Row>),
 }
 
+// Fields are sorted by name, so the order of slots is invisible.
 impl Row {
-    pub fn same(&self, other: &Self) -> (b: bool)
-        ensures b == (*self == *other)
-        decreases self
-    {
-        match (self, other) {
-            (Self::End, Self::End) => true,
-            (Self::Cons(a, r), Self::Cons(b, s)) => a.name == b.name && a.value == b.value
-                && a.rank == b.rank && r.same(s),
-            _ => false,
-        }
-    }
-
-    pub open spec fn infer(self, env: Seq<Ty>) -> Option<Ty>
+    pub open spec fn insert(self, f: Field) -> Option<Row>
         decreases self
     {
         match self {
-            Self::End => Some(Ty::End),
+            Self::End => Some(Self::Cons(f, Box::new(Self::End))),
+            Self::Cons(g, tail) => {
+                if f.name == g.name { None }
+                else if f.name < g.name { Some(Self::Cons(f, Box::new(self))) }
+                else {
+                    match tail.insert(f) {
+                        Some(r) => Some(Self::Cons(g, Box::new(r))),
+                        None => None,
+                    }
+                }
+            },
+        }
+    }
+
+    pub fn put(self, f: Field) -> (row: Option<Row>)
+        ensures row == self.insert(f)
+        decreases self
+    {
+        match self {
+            Self::End => Some(Self::Cons(f, Box::new(Self::End))),
+            Self::Cons(g, tail) => {
+                if f.name == g.name { None }
+                else if f.name < g.name {
+                    Some(Self::Cons(f, Box::new(Self::Cons(g, tail))))
+                } else {
+                    match tail.put(f) {
+                        Some(r) => Some(Self::Cons(g, Box::new(r))),
+                        None => None,
+                    }
+                }
+            },
+        }
+    }
+
+    pub open spec fn infer(self, env: Seq<Shape>) -> Option<Shape>
+        decreases self
+    {
+        match self {
+            Self::End => Some(Shape::End),
             Self::Cons(f, r) => match r.infer(env) {
                 Some(t) if f.value < env.len() =>
-                    Some(Ty::Field(f.name, Box::new(env[f.value as int]), Box::new(t))),
+                    Some(Shape::Field(f.name as nat, Box::new(Shape::Field(0, Box::new(Shape::Atom),
+                        Box::new(Shape::Field(1, Box::new(env[f.value as int]), Box::new(Shape::End))))),
+                        Box::new(t))),
                 _ => None,
             },
         }
     }
 
-    pub fn check(&self, env: &Vec<Ty>) -> (ty: Option<Ty>)
-        ensures ty == self.infer(env@)
-        decreases self
-    {
-        match self {
-            Self::End => Some(Ty::End),
-            Self::Cons(f, r) => match r.check(env) {
-                Some(t) if f.value < env.len() =>
-                    Some(Ty::Field(f.name, Box::new(env[f.value].copy()), Box::new(t))),
-                _ => None,
-            },
-        }
-    }
-
-    pub open spec fn make(self, env: Seq<Value<bool>>) -> Value<bool>
+    pub open spec fn make(self, env: Seq<Data>) -> Data
         decreases self
     {
         match self {
             Self::End => Value::End,
-            Self::Cons(f, r) => Value::Field(f.name as nat, Box::new(env[f.value as int]),
-                                             Box::new(r.make(env))),
+            Self::Cons(f, r) => Value::Field(f.name as nat,
+                Box::new(property(Leaf::Rank(f.rank), env[f.value as int])), Box::new(r.make(env))),
         }
     }
 
-    pub proof fn allocation(self, env: Seq<Value<bool>>, types: Seq<Ty>)
-        requires
-            typed(env, types),
-            self.infer(types) is Some,
-        ensures self.make(env).shape() == self.infer(types).unwrap().shape()
+    pub proof fn allocation(self, env: Seq<Data>)
+        requires self.infer(shapes(env)) is Some
+        ensures self.make(env).shape() == self.infer(shapes(env)).unwrap()
         decreases self
     {
         if let Self::Cons(f, r) = self {
-            r.allocation(env, types);
-            assert(env[f.value as int].shape() == types[f.value as int].shape());
+            r.allocation(env);
+            reveal_with_fuel(Value::shape, 3);
         }
     }
 }
 
-pub open spec fn typed(env: Seq<Value<bool>>, types: Seq<Ty>) -> bool {
-    env.len() == types.len() &&
-    forall|i: int| 0 <= i < env.len() ==> #[trigger] env[i].shape() == types[i].shape()
+pub open spec fn shapes(env: Seq<Data>) -> Seq<Shape> {
+    env.map_values(|v: Data| v.shape())
 }
 
 }
