@@ -48,7 +48,7 @@ proof fn meaning(wrong: bool)
 // const r = { right: b, left: a }; return r.left
 fn source_example() -> (h: Hir)
     ensures
-        h.symbol == 1, h.params.len() == 2,
+        h.symbol == 1, h.params.len() == 2, h.params[0].ty == Sort::Bit, h.params[1].ty == Sort::Bit,
         source::interpret(h) is Some,
         source::interpret(h).unwrap().code == expected(false),
         source::interpret(h).unwrap().output() == Some(4usize),
@@ -76,15 +76,16 @@ fn source_example() -> (h: Hir)
     h
 }
 
-fn target_example(wrong: bool) -> (m: Mir)
+fn target_example(wrong: bool, params: Ghost<Seq<Def>>) -> (m: Mir)
+    requires params@.len() == 2, params@[0].ty == Sort::Bit, params@[1].ty == Sort::Bit
     ensures
-        m.symbol == 1, m.inputs.len() == 2,
-        target::interpret(m) is Some,
-        target::interpret(m).unwrap().code == expected(wrong),
-        target::interpret(m).unwrap().pc == target::Pc::Returned(4),
+        m.symbol == 1,
+        target::interpret(m, params@) is Some,
+        target::interpret(m, params@).unwrap().code == expected(wrong),
+        target::interpret(m, params@).unwrap().pc == target::Pc::Returned(4),
 {
     let m = Mir {
-        symbol: 1, entry: 0,
+        symbol: 1, entry: 0, parameters: vec![0, 1],
         inputs: vec![Sort::Bit, Sort::Bit], output: Sort::Bit,
         args: vec![Def { id: 21, ty: Sort::Bit }, Def { id: 22, ty: Sort::Bit }],
         layouts: vec![vec![Slot { name: 1, ty: Sort::Bit }, Slot { name: 2, ty: Sort::Bit }]],
@@ -101,10 +102,10 @@ fn target_example(wrong: bool) -> (m: Mir)
         reveal_with_fuel(member, 3);
         reveal_with_fuel(rank, 3);
         reveal_with_fuel(slots, 3);
-        assert(target::entry(m, 2) is Some);
-        assert(target::run(m, 1) is Some);
-        assert(target::run(m, 2) is Some);
-        let t = target::interpret(m);
+        assert(target::entry(m, params@, 2) is Some);
+        assert(target::run(m, params@, 1) is Some);
+        assert(target::run(m, params@, 2) is Some);
+        let t = target::interpret(m, params@);
         assert(t is Some);
         assert(t.unwrap().code =~= expected(wrong));
         assert(t.unwrap().pc == target::Pc::Returned(4));
@@ -114,13 +115,13 @@ fn target_example(wrong: bool) -> (m: Mir)
 
 fn select(wrong: bool) {
     let h = source_example();
-    let m = target_example(wrong);
+    let m = target_example(wrong, Ghost(h.params@));
     let verdict = validate(&h, &m);
     proof {
         meaning(false);
         meaning(wrong);
         assert(source::supported(h));
-        assert(target::well_formed(m));
+        assert(target::well_formed(m, h.params@));
         if wrong { assert(!agrees(h, m, first_holds(), mute())); }
         else {
             assert forall|inputs: Inputs, world: World| #[trigger] agrees(h, m, inputs, world) by {}
@@ -218,7 +219,7 @@ fn increment() {
         ],
     };
     let m = Mir {
-        symbol: 1, entry: 0, inputs: vec![Sort::Opaque], output: Sort::Opaque,
+        symbol: 1, entry: 0, parameters: vec![0], inputs: vec![Sort::Opaque], output: Sort::Opaque,
         args: vec![Def { id: 21, ty: Sort::Opaque }],
         layouts: vec![vec![Slot { name: 0, ty: Sort::Opaque }, Slot { name: 1, ty: Sort::Opaque }]],
         body: vec![
@@ -239,7 +240,7 @@ fn increment() {
         reveal_with_fuel(rank, 3);
         reveal_with_fuel(slots, 3);
         let code = source::interpret(h).unwrap().code;
-        assert(target::interpret(m).unwrap().code =~= code);
+        assert(target::interpret(m, h.params@).unwrap().code =~= code);
         assert(source::behavior(h, first_holds(), mute()).0.len() == 1) by {
             reveal_with_fuel(trace::evaluate, 6);
         }

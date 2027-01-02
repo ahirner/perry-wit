@@ -370,8 +370,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// The negation of a boolean.
     pub(super) fn not(&mut self, value: Value) -> Value {
-        let no = self.mir.boolean(self.ctx, false);
-        self.mir.compare(self.ctx, CompareKind::Eq, value, no)
+        self.mir.emit_value(NotOp::new(self.ctx, value), self.ctx)
     }
 
     /// `left && right`, `left || right` over truthiness, and `left ?? right` over nullishness.

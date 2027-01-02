@@ -1,40 +1,63 @@
-use super::data::{Def, Hir, HirOp, Literal, Operator, Relation, Scalar, Sort};
-use indexmap::IndexSet;
+use super::{
+    Name, Names,
+    data::{Def, Hir, HirOp, Literal, Operator, Relation, Scalar, Sort},
+};
 use perry_hir::{
-    ir::{BinaryOp, Class, CompareOp, Expr, Function, ObjectPart, Stmt, UnaryOp},
-    types::Type,
+    analysis::collect_local_refs_stmt,
+    ir::{BinaryOp, Class, CompareOp, Expr, Function, ObjectPart, Param, Stmt, UnaryOp},
+    types::{Type, TypeParam},
 };
 use perry_input::{
     Program,
     hir_compat::{ExportDeclaration, Target, Witness},
 };
-use pliron::identifier::Identifier;
+use std::collections::{HashMap, HashSet};
 
-// Names of operations and constants that both captures use.
-pub(super) fn string(value: &str) -> String {
-    format!("string {value:?}")
+/// The part of a declaration that its callers depend on.
+pub(super) struct Callee {
+    /// Whether the body reads each parameter. An answer cannot depend on any other argument.
+    pub(super) reads: Vec<bool>,
+    pub(super) answer: Scalar,
 }
 
-pub(super) fn call(callee: &str) -> String {
-    format!("call {callee}")
-}
+/// The declarations by ID. One that no capture can call, or that shares its ID, has no entry.
+pub(super) type Callees = HashMap<u32, Callee>;
 
-/// A function keeps the name of its source in every specialization.
-pub(super) fn source_name(symbol: &str) -> &str {
-    match symbol.rsplit_once("_instance_") {
-        Some((name, number)) if number.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => symbol,
+pub(super) fn callees(functions: &[Function]) -> Callees {
+    let mut count = HashMap::new();
+    for f in functions {
+        *count.entry(f.id).or_insert(0) += 1;
     }
+    (functions.iter().filter(|f| count[&f.id] == 1))
+        .filter_map(|f| Some((f.id, callee(f)?)))
+        .collect()
 }
 
-/// Whether MIR symbols tell the function of this name from every other one.
-pub(super) fn identifies(functions: &[Function], name: &str) -> bool {
-    Identifier::is_valid(name)
-        && source_name(name) == name
-        && functions.iter().filter(|f| f.name == name).count() == 1
+fn callee(f: &Function) -> Option<Callee> {
+    if f.is_async || f.is_generator || !f.params.iter().all(plain) {
+        return None;
+    }
+    let (mut read, mut visited) = (Vec::new(), HashSet::new());
+    for stmt in &f.body {
+        collect_local_refs_stmt(stmt, &mut read, &mut visited);
+    }
+    Some(Callee {
+        reads: f.params.iter().map(|p| read.contains(&p.id)).collect(),
+        answer: scalar(&f.type_params, &f.return_type)?,
+    })
 }
 
-fn scalar(ty: &Type) -> Option<Scalar> {
+/// Whether a parameter holds exactly the argument of its position.
+fn plain(p: &Param) -> bool {
+    p.default.is_none()
+        && !p.optional
+        && !p.is_rest
+        && p.decorators.is_empty()
+        && p.arguments_object.is_none()
+}
+
+/// The kind of a value, where a type parameter in `generics` is opaque like `unknown`.
+fn scalar(generics: &[TypeParam], ty: &Type) -> Option<Scalar> {
     match ty {
         Type::Boolean => Some(Scalar::Bit),
         Type::Any
@@ -47,23 +70,27 @@ fn scalar(ty: &Type) -> Option<Scalar> {
         | Type::Void => Some(Scalar::Opaque),
         Type::Union(cases) => cases
             .iter()
-            .all(|ty| scalar(ty).is_some())
+            .all(|ty| scalar(generics, ty).is_some())
+            .then_some(Scalar::Opaque),
+        Type::Named(name) | Type::TypeVar(name) => generics
+            .iter()
+            .any(|generic| generic.name == *name)
             .then_some(Scalar::Opaque),
         _ => None,
     }
 }
 
 /// Whether a binding of this type stores a value without converting it.
-fn closed(ty: &Type) -> bool {
+fn closed(generics: &[TypeParam], ty: &Type) -> bool {
     match ty {
         Type::Object(record) => {
             record.index_signature.is_none()
                 && record
                     .properties
                     .values()
-                    .all(|p| !p.optional && closed(&p.ty))
+                    .all(|p| !p.optional && closed(generics, &p.ty))
         }
-        _ => scalar(ty).is_some(),
+        _ => scalar(generics, ty).is_some(),
     }
 }
 
@@ -117,22 +144,23 @@ fn literal(class: &Class) -> Option<Vec<&str>> {
 
 struct Capture<'a> {
     classes: &'a [Class],
-    functions: &'a [Function],
-    names: &'a mut IndexSet<String>,
+    callees: &'a Callees,
+    generics: &'a [TypeParam],
+    names: &'a mut Names,
     ops: Vec<HirOp>,
 }
 
 impl Capture<'_> {
-    fn name(&mut self, key: &str) -> usize {
-        self.names.insert_full(key.to_owned()).0
+    fn property(&mut self, key: &str) -> usize {
+        self.names.insert_full(Name::Property(key.to_owned())).0
     }
 
-    fn constant(&mut self, name: &str) -> HirOp {
-        HirOp::Literal(Literal::Named(self.name(name)))
+    fn constant(&mut self, name: Name) -> HirOp {
+        HirOp::Literal(Literal::Named(self.names.insert_full(name).0))
     }
 
-    fn named(&mut self, name: &str, result: Scalar) -> Operator {
-        Operator::Named(self.name(name), result)
+    fn named(&mut self, name: Name, result: Scalar) -> Operator {
+        Operator::Named(self.names.insert_full(name).0, result)
     }
 
     /// Operations take one record of their operands by position.
@@ -162,8 +190,8 @@ impl Capture<'_> {
         let (operator, holds) = match op {
             CompareOp::Eq => (Operator::Compare(Relation::Equal), true),
             CompareOp::Ne => (Operator::Compare(Relation::Equal), false),
-            CompareOp::LooseEq => (self.named("==", Scalar::Bit), true),
-            CompareOp::LooseNe => (self.named("==", Scalar::Bit), false),
+            CompareOp::LooseEq => (self.named(Name::Operator("=="), Scalar::Bit), true),
+            CompareOp::LooseNe => (self.named(Name::Operator("=="), Scalar::Bit), false),
             CompareOp::Lt => (Operator::Compare(Relation::Less), true),
             CompareOp::Le => (Operator::Compare(Relation::LessEqual), true),
             CompareOp::Gt => (Operator::Compare(Relation::Greater), true),
@@ -177,19 +205,21 @@ impl Capture<'_> {
         self.negate()
     }
 
-    fn call(&mut self, callee: u32, args: &[Expr]) -> Option<HirOp> {
-        let f = self.functions.iter().find(|f| f.id == callee)?;
-        if !identifies(self.functions, &f.name) {
+    fn call(&mut self, id: u32, args: &[Expr]) -> Option<HirOp> {
+        let callee = self.callees.get(&id)?;
+        if args.len() != callee.reads.len() {
             return None;
         }
-        let result = scalar(&f.return_type)?;
-        if f.is_async || f.is_generator || args.len() != f.params.len() {
-            return None;
-        }
-        for arg in args {
+        for (arg, &read) in args.iter().zip(&callee.reads) {
             self.expr(arg)?;
+            if !read {
+                // `(arg, unread)` as `{ 0: arg, 1: unread }[1]`.
+                let unread = self.constant(Name::Unread);
+                self.ops
+                    .extend([unread, HirOp::Object(vec![0, 1]), HirOp::Get(1)]);
+            }
         }
-        let operator = self.named(&call(&f.name), result);
+        let operator = self.named(Name::Function(id), callee.answer);
         Some(self.operate(operator, args.len()))
     }
 
@@ -200,7 +230,7 @@ impl Capture<'_> {
         let mut names = Vec::new();
         for field in fields {
             let (key, value) = field?;
-            names.push(self.name(key));
+            names.push(self.property(key));
             self.expr(value)?;
         }
         Some(HirOp::Object(names))
@@ -212,15 +242,15 @@ impl Capture<'_> {
             Expr::Bool(b) => HirOp::Literal(Literal::Bit(*b)),
             Expr::Number(n) => HirOp::Literal(Literal::Number(n.to_bits())),
             Expr::Integer(n) => HirOp::Literal(Literal::Number((*n as f64).to_bits())),
-            Expr::String(text) => self.constant(&string(text)),
-            Expr::Null => self.constant("null"),
-            Expr::Undefined => self.constant("undefined"),
+            Expr::String(text) => self.constant(Name::Text(text.clone())),
+            Expr::Null => self.constant(Name::Null),
+            Expr::Undefined => self.constant(Name::Undefined),
             Expr::Binary {
                 op, left, right, ..
             } => {
                 self.expr(left)?;
                 self.expr(right)?;
-                let operator = self.named(binary(*op), Scalar::Opaque);
+                let operator = self.named(Name::Operator(binary(*op)), Scalar::Opaque);
                 self.operate(operator, 2)
             }
             Expr::Compare {
@@ -239,15 +269,10 @@ impl Capture<'_> {
             }
             Expr::Unary { op, operand } => {
                 self.expr(operand)?;
-                let operator = self.named(unary(*op), Scalar::Opaque);
+                let operator = self.named(Name::Operator(unary(*op)), Scalar::Opaque);
                 self.operate(operator, 1)
             }
-            Expr::Call {
-                callee,
-                args,
-                type_args,
-                ..
-            } if type_args.is_empty() => {
+            Expr::Call { callee, args, .. } => {
                 let Expr::FuncRef(id) = **callee else {
                     return None;
                 };
@@ -283,7 +308,7 @@ impl Capture<'_> {
                 object, property, ..
             } => {
                 self.expr(object)?;
-                HirOp::Get(self.name(property))
+                HirOp::Get(self.property(property))
             }
             Expr::Conditional {
                 condition,
@@ -314,7 +339,7 @@ impl Capture<'_> {
                     init: Some(expr),
                     ty,
                     ..
-                } if closed(ty) => {
+                } if closed(self.generics, ty) => {
                     self.expr(expr)?;
                     self.ops.push(HirOp::Bind(*id as usize));
                 }
@@ -373,7 +398,7 @@ pub(super) fn unary(op: UnaryOp) -> &'static str {
     }
 }
 
-pub(super) fn exported<'p>(program: &'p Program<'_, '_>) -> (&'p str, &'p Function) {
+pub(super) fn exported<'p>(program: &'p Program<'_, '_>) -> (Name, &'p Function) {
     let [Witness::Export(ExportDeclaration::Source(name), Target::Function(id))] =
         program.exports.as_slice()
     else {
@@ -382,27 +407,22 @@ pub(super) fn exported<'p>(program: &'p Program<'_, '_>) -> (&'p str, &'p Functi
     let function = (program.source.bodies.functions.iter())
         .find(|f| f.id == *id)
         .expect("exported function");
-    (name, function)
+    (Name::Export(name.clone()), function)
 }
 
 pub(super) fn extract(
     program: &Program<'_, '_>,
-    (name, f): (&str, &Function),
-    names: &mut IndexSet<String>,
+    callees: &Callees,
+    (name, f): (Name, &Function),
+    names: &mut Names,
 ) -> Hir {
-    let bodies = &program.source.bodies;
     let params = f
         .params
         .iter()
         .map(|p| {
-            let plain = p.default.is_none()
-                && !p.optional
-                && !p.is_rest
-                && p.decorators.is_empty()
-                && p.arguments_object.is_none();
-            let ty = match scalar(&p.ty) {
-                Some(Scalar::Bit) if plain => Sort::Bit,
-                Some(Scalar::Opaque) if plain => Sort::Opaque,
+            let ty = match scalar(&f.type_params, &p.ty) {
+                Some(Scalar::Bit) if plain(p) => Sort::Bit,
+                Some(Scalar::Opaque) if plain(p) => Sort::Opaque,
                 _ => Sort::Unsupported,
             };
             Def {
@@ -411,18 +431,18 @@ pub(super) fn extract(
             }
         })
         .collect();
-    let symbol = names.insert_full(name.to_owned()).0;
+    let symbol = names.insert_full(name).0;
     let mut capture = Capture {
-        classes: &bodies.classes,
-        functions: &bodies.functions,
+        classes: &program.source.bodies.classes,
+        callees,
+        generics: &f.type_params,
         names,
         ops: Vec::new(),
     };
     if f.is_async
         || f.is_generator
-        || !f.type_params.is_empty()
         || !f.captures.is_empty()
-        || !closed(&f.return_type)
+        || !closed(&f.type_params, &f.return_type)
         || capture.tail(&f.body).is_none()
     {
         capture.ops.push(HirOp::Unsupported);

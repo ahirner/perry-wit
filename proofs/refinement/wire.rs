@@ -115,6 +115,7 @@ record!(Hir {
 });
 record!(Mir {
     symbol,
+    parameters,
     inputs,
     output,
     entry,

@@ -197,6 +197,7 @@ fn compile_resolved(
     let perry_frontend::LoweredProgram {
         module: mir,
         exports: targets,
+        ..
     } = perry_frontend::lower_world(
         &mut ctx,
         source,

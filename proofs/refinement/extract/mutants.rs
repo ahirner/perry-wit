@@ -21,10 +21,10 @@ fn live(
 ) {
     let mut c = compile(validator, text);
     let original = c.validate(validator, text);
-    change(&c.ctx, &c.function);
-    verify_operation(c.function.get_operation(), &c.ctx)
+    change(&c.lowered.ctx, &c.function);
+    verify_operation(c.function.get_operation(), &c.lowered.ctx)
         .unwrap_or_else(|_| panic!("Pliron rejected the {label} mutation"));
-    let changed = mir::exported(&c.ctx, &c.function, &mut c.names);
+    let changed = c.extract();
     assert_ne!(original, changed, "no target for {label}");
     assert!(!validator.accepts(&c.h, &changed), "survived {label}");
     eprintln!("Rejected live {label}");
@@ -63,10 +63,33 @@ fn join(m: &mut Mir) -> &mut Vec<data::Def> {
         .expect("missing block argument")
 }
 
+/// The test and both successors of the first branch.
+fn branch(m: &mut Mir) -> (&mut usize, &mut usize, &mut usize) {
+    m.body
+        .iter_mut()
+        .find_map(|op| match op {
+            MirOp::CondBr(test, then, other) => Some((test, then, other)),
+            _ => None,
+        })
+        .expect("missing branch")
+}
+
+/// The join of the first branch and the value that each arm passes to it.
+fn arms(m: &mut Mir) -> [(&mut usize, &mut usize); 2] {
+    let passed = m.body.iter_mut().filter_map(|op| match op {
+        MirOp::Br(join, value) => Some((join, value)),
+        _ => None,
+    });
+    (passed.take(2).collect::<Vec<_>>())
+        .try_into()
+        .expect("missing arm")
+}
+
 // An operation follows the record of its operands.
 fn operations_of(m: &Mir) -> Vec<usize> {
+    let tests = |op: &MirOp| matches!(op, MirOp::Operate(_, Operator::Truthy, _));
     (0..m.body.len())
-        .filter(|&i| matches!(m.body[i], MirOp::Operate(..)))
+        .filter(|&i| matches!(m.body[i], MirOp::Operate(..)) && !tests(&m.body[i]))
         .collect()
 }
 
@@ -172,28 +195,20 @@ fn reject() {
     }",
         &[
             ("swapped incoming arguments", |m| {
-                let [_, _, MirOp::Br(_, a), _, MirOp::Br(_, b), ..] = &mut m.body[..] else {
-                    panic!("missing conditional arms")
-                };
+                let [(_, a), (_, b)] = arms(m);
                 std::mem::swap(a, b);
             }),
             ("wrong guard", |m| {
-                let MirOp::CondBr(test, _, _) = &mut m.body[0] else {
-                    panic!("missing guard")
-                };
-                *test = m.args[1].id;
+                let other = m.args[1].id;
+                *branch(m).0 = other;
             }),
             ("swapped successors", |m| {
-                let MirOp::CondBr(_, a, b) = &mut m.body[0] else {
-                    panic!("missing conditional")
-                };
+                let (_, a, b) = branch(m);
                 std::mem::swap(a, b);
             }),
             ("wrong join edge", |m| {
-                let MirOp::Br(dst, _) = &mut m.body[2] else {
-                    panic!("missing branch")
-                };
-                *dst = m.entry;
+                let entry = m.entry;
+                *arms(m)[0].0 = entry;
             }),
             ("missing block argument", |m| join(m).clear()),
             ("wrong block argument type", |m| {
@@ -205,12 +220,8 @@ fn reject() {
         &mut v,
         CHOOSE,
         &[("non-dominating branch operand", |m| {
-            let mut arms = m.body.iter_mut().filter_map(|op| match op {
-                MirOp::Br(_, arg) => Some(arg),
-                _ => None,
-            });
-            let then_value = *arms.next().expect("missing first arm");
-            *arms.next().expect("missing second arm") = then_value;
+            let [(_, a), (_, b)] = arms(m);
+            *b = *a;
         })],
     );
     extracted(

@@ -9,14 +9,13 @@ use vstd::prelude::*;
 verus! {
 
 pub open spec fn agrees(h: Hir, m: Mir, inputs: Inputs, world: World) -> bool {
-    source::behavior(h, inputs, world) == target::behavior(m, inputs, world)
+    source::behavior(h, inputs, world) == target::behavior(m, h.params@, inputs, world)
 }
 
 pub open spec fn refines(h: Hir, m: Mir) -> bool {
     &&& source::supported(h)
-    &&& target::well_formed(m)
+    &&& target::well_formed(m, h.params@)
     &&& h.symbol == m.symbol
-    &&& h.params.len() == m.inputs.len()
     &&& forall|inputs: Inputs, world: World| #[trigger] agrees(h, m, inputs, world)
 }
 
@@ -72,10 +71,10 @@ pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
         verdict matches Verdict::ProvenExcept(list) ==> refines(*h, *m) && assumes(*h, list@),
 {
     let arity = h.params.len();
-    if h.symbol != m.symbol || arity != m.inputs.len() { return Verdict::Rejected; }
+    if h.symbol != m.symbol { return Verdict::Rejected; }
     let Some(s) = source::interpret_hir(h) else { return Verdict::Rejected; };
     let Some(i) = s.output() else { return Verdict::Rejected; };
-    let Some(t) = target::interpret_mir(m) else { return Verdict::Rejected; };
+    let Some(t) = target::interpret_mir(m, &h.params) else { return Verdict::Rejected; };
     let Pc::Returned(j) = t.pc else { return Verdict::Rejected; };
     if arity > usize::MAX - s.code.len() || arity > usize::MAX - t.code.len() || j >= t.code.len() {
         return Verdict::Rejected;
@@ -90,7 +89,7 @@ pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
         } by { assert(evaluate(s.code@, inputs, world) == source.run(arity as int, inputs, world)); }
         assert forall|inputs: Inputs, world: World| {
             let run = target.run(arity as int, inputs, world);
-            #[trigger] target::behavior(*m, inputs, world) == (run.calls, run.env[j as int])
+            #[trigger] target::behavior(*m, h.params@, inputs, world) == (run.calls, run.env[j as int])
         } by { assert(evaluate(t.code@, inputs, world) == target.run(arity as int, inputs, world)); }
         if refines(*h, *m) && quiet(*h) {
             let world: World = |calls| silent();

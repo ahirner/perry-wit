@@ -72,6 +72,8 @@ pub struct Def {
 
 pub struct Mir {
     pub symbol: usize,
+    // The source parameter that each argument holds.
+    pub parameters: Vec<usize>,
     pub inputs: Vec<Sort>,
     pub output: Sort,
     pub entry: usize,

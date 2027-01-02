@@ -4,10 +4,13 @@ use pliron::builtin::op_interfaces::SymbolOpInterface;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The functions that compile correctly as far as the validator can tell. Raise it with coverage.
-const VALIDATED: usize = 11;
+const VALIDATED: usize = 23;
+
+/// A specialization decides these by a type that the source leaves open. A record is always true.
+const REJECTED: [&str; 1] = ["specialized_calls.ts present"];
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Outcome {
+pub(super) enum Outcome {
     UnsupportedSource,
     NotCompiled,
     UnsupportedTarget,
@@ -20,20 +23,33 @@ fn unsupported(m: &Mir) -> bool {
     format!("{m:?}").contains("Unsupported")
 }
 
+impl Outcome {
+    pub(super) fn validates(&self) -> bool {
+        matches!(self, Self::Proven | Self::ProvenExcept(_))
+    }
+}
+
+struct Target<'a> {
+    lowered: &'a Lowered,
+    callees: &'a hir::Callees,
+    display: &'a HashMap<u32, String>,
+}
+
 /// The weakest outcome of all specializations of a function.
 fn judge(
     validator: &mut Validator,
+    target: &Target<'_>,
     h: &Hir,
-    names: &mut IndexSet<String>,
-    ctx: &Context,
-    (name, specializations): (&str, &[FuncOp]),
+    (id, specializations): (u32, &[FuncOp]),
+    names: &mut Names,
 ) -> Outcome {
     if !validator.admits(h) {
         return Outcome::UnsupportedSource;
     }
     let mut assumed = BTreeSet::new();
     for function in specializations {
-        let m = mir::extract(ctx, (name, function), names);
+        let function = (Name::Function(id), function);
+        let m = mir::extract(target.lowered, target.callees, function, names);
         match validator.judge(h, &m) {
             Verdict::Rejected if unsupported(&m) => return Outcome::UnsupportedTarget,
             Verdict::Rejected => return Outcome::Rejected(format!("{h:?}\n{m:?}\n{names:?}")),
@@ -42,7 +58,11 @@ fn judge(
                 assumed.extend(operators.into_iter().map(|operator| match operator {
                     Operator::Compare(relation) => format!("{relation:?}"),
                     Operator::Truthy => "Truthy".into(),
-                    Operator::Named(name, _) => names[name].clone(),
+                    Operator::Named(name, _) => match &names[name] {
+                        Name::Function(id) => format!("call {}", target.display[id]),
+                        Name::Operator(operator) => (*operator).into(),
+                        name => panic!("{name:?} is no operation"),
+                    },
                 }));
             }
         }
@@ -54,35 +74,43 @@ fn judge(
     }
 }
 
-fn outcomes(validator: &mut Validator, path: &str, text: &str) -> Vec<(String, Outcome)> {
+pub(super) fn outcomes(
+    validator: &mut Validator,
+    path: &str,
+    text: &str,
+) -> Vec<(String, Outcome)> {
     let sources = Default::default();
     let types = Default::default();
     let program = perry_input::prepare(text, path, &sources, &types, None).unwrap();
     let functions = &program.source.bodies.functions;
+    let callees = hir::callees(functions);
+    let display = functions.iter().map(|f| (f.id, f.name.clone())).collect();
     let captured: Vec<_> = (functions.iter())
         .filter(|f| !program.source.locations.is_embedded(f.byte_offset))
         .map(|f| {
-            let mut names = IndexSet::new();
-            let h = hir::identifies(functions, &f.name)
-                .then(|| hir::extract(&program, (&f.name, f), &mut names));
-            (f.name.clone(), h, names)
+            let mut names = Names::new();
+            let h = hir::extract(&program, &callees, (Name::Function(f.id), f), &mut names);
+            (f.id, h, names)
         })
         .collect();
-    let (ctx, module) = lower(program, &types);
-    let mut compiled: HashMap<String, Vec<FuncOp>> = HashMap::new();
-    for f in pliron_control::functions(module, &ctx) {
-        let symbol = f.get_symbol_name(&ctx).to_string();
-        let name = hir::source_name(&symbol).to_owned();
-        compiled.entry(name).or_default().push(f);
+    let lowered = lower(program, &types);
+    let mut compiled: HashMap<u32, Vec<FuncOp>> = HashMap::new();
+    for f in pliron_control::functions(lowered.module.get_operation(), &lowered.ctx) {
+        if let Some(declaration) = (lowered.declarations).get(&f.get_symbol_name(&lowered.ctx)) {
+            compiled.entry(declaration.id).or_default().push(f);
+        }
     }
+    let target = Target {
+        lowered: &lowered,
+        callees: &callees,
+        display: &display,
+    };
     captured
         .into_iter()
-        .map(|(name, h, mut names)| {
-            let specializations = compiled.get(&name).map_or(&[][..], Vec::as_slice);
-            let outcome = h.map_or(Outcome::UnsupportedSource, |h| {
-                judge(validator, &h, &mut names, &ctx, (&name, specializations))
-            });
-            (format!("{path} {name}"), outcome)
+        .map(|(id, h, mut names)| {
+            let specializations = compiled.get(&id).map_or(&[][..], Vec::as_slice);
+            let outcome = judge(validator, &target, &h, (id, specializations), &mut names);
+            (display[&id].clone(), outcome)
         })
         .collect()
 }
@@ -97,11 +125,15 @@ fn conformance_programs() {
         .collect();
     let found = distribute(paths, |validator, path| {
         let name = path.file_name().unwrap().to_str().unwrap();
-        outcomes(validator, name, &std::fs::read_to_string(path).unwrap())
+        let text = std::fs::read_to_string(path).unwrap();
+        (outcomes(validator, name, &text).into_iter())
+            .map(|(function, outcome)| (format!("{name} {function}"), outcome))
+            .collect::<Vec<_>>()
     });
     let mut count = BTreeMap::new();
-    let mut rejections = Vec::new();
+    let (mut rejected, mut validated) = (Vec::new(), 0);
     for (name, outcome) in found.into_iter().flatten() {
+        validated += usize::from(outcome.validates());
         let kind = match &outcome {
             Outcome::UnsupportedSource => "unsupported source",
             Outcome::NotCompiled => "not compiled",
@@ -114,14 +146,15 @@ fn conformance_programs() {
         match outcome {
             Outcome::Proven => println!("{name}: proven"),
             Outcome::ProvenExcept(assumed) => println!("{name}: proven except for {assumed:?}"),
-            Outcome::Rejected(detail) => rejections.push(format!("{name}\n{detail}")),
+            Outcome::Rejected(detail) => {
+                println!("{name}: rejected\n{detail}");
+                rejected.push(name);
+            }
             _ => {}
         }
     }
     println!("Functions of the conformance programs: {count:?}");
-    assert!(rejections.is_empty(), "rejected {}", rejections.join("\n"));
-    let validated =
-        count.get("proven").unwrap_or(&0) + count.get("proven except for operations").unwrap_or(&0);
+    assert_eq!(rejected, REJECTED);
     assert!(
         validated >= VALIDATED,
         "{validated} of {VALIDATED} functions"

@@ -60,7 +60,7 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-The source index owns expression IDs and declarations. The solver specializes each body against this shared index. Once inference finishes, the planner takes the index, the function ID allocator and the live call decisions. Lowering receives the finished plan.
+The source index owns expression IDs and declarations. The solver specializes each body against this shared index. Once inference finishes, the planner takes the index, the function ID allocator and the live call decisions. Lowering receives the finished plan and returns the source function behind each MIR symbol with the module.
 
 The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
 
@@ -174,7 +174,7 @@ The range of an index also classifies an array access. An index that dense stora
 
 Object references travel forward along value flow through MIR heap cells and the fulfillment slots of promises. Records and arrays keep the field and element types that the solver chose.
 
-MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
+MIR preparation promotes slots, expands source operators such as `!` and `+`, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. The optimizer requests `Specializations` with entry points for rewriting. Later passes and codegen request `Summaries`, which computes only generic facts.
 
 Inlining and effect analysis visit call graph components in callee order. Functions in a recursive component share transitive effects. A handler in the caller can stop a synchronous exception. The caller checks for collection before it calls an atomic constructor.
 

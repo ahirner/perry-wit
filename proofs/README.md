@@ -47,8 +47,8 @@ prove both outcomes and the corresponding validator decisions.
 The fragment admits scalar parameters and literals, immutable local
 bindings, closed records with distinct required fields, named projections,
 shape-compatible ternaries, returning branches, arithmetic, comparisons and
-direct calls. It excludes mutation of local state, accessors, optional fields,
-dynamic keys, exceptions and records as operands.
+direct calls. It excludes mutation of local state, closures, accessors, optional
+fields, dynamic keys, exceptions and records as operands.
 
 ### Operations
 
@@ -66,6 +66,22 @@ may decide `2 < 3` at different times and still agree.
 "Proven except for operations" assumes that an operation has the same meaning
 in source and target. The assumption covers each listed name, for example that
 the MIR instruction for `+` computes the JavaScript sum of its operands.
+
+### Calls of specialized functions
+
+A MIR symbol is only a display name. Lowering therefore returns the
+[declaration](../crates/perry-frontend/src/lower/mod.rs) behind each symbol: the
+ID of the source function and the source parameter that each MIR argument holds.
+Both captures name a callee by this ID. A call of a symbol without a declaration
+is unsupported.
+
+The source gives each argument and answer its kind, and the target chooses how to
+store it. In `function same<T>(x: T): T { return x; }` the parameter is opaque, even if
+one specialization stores it as a Boolean and another as a record. A branch on a stored
+Boolean tests the truth of the value, as the source does.
+
+The compiler omits a parameter that the body never reads. Such an argument is still
+evaluated, and it is no operand of the call.
 
 ### Interpretation
 
@@ -97,8 +113,12 @@ every path to it.
 
 The [census](refinement/extract/census.rs) validates every function of the
 [conformance programs](../crates/conformance/cases) and prints the number of
-functions per verdict. CI fails if it rejects a function that both captures can read or
-if fewer functions validate.
+functions per verdict. CI fails if fewer functions validate or if the rejected functions
+differ from the list in the census.
+
+A specialization can decide an operation by a type that the source leaves open. For
+`x ? 1 : 2` with a record `x` it returns 1 without a test. The validator has no type
+facts about arguments and rejects this. The list contains one such function.
 
 ### Obligations
 
@@ -107,7 +127,7 @@ if fewer functions validate.
 | P0 Admission | Proven | [`admit`](refinement/source.rs) decides `supported` using only the source view. |
 | P1 Source typing | Proven | [`type_safety`](refinement/source.rs) gives the returned K1 shape for every admitted input. |
 | P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
-| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [comparison](refinement/validator.rs) relates arguments by position. |
+| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [entry](refinement/target.rs) binds each MIR argument to the source parameter that it holds. |
 | P4 Allocation | Proven | [`initializer` and `operand`](refinement/correspondence.rs) give the value and insertion rank behind every source name and every physical slot. |
 | P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [K1 projection](model/structure.rs) gives the shape of the result. |
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
@@ -128,17 +148,18 @@ The following reads and transport steps are outside the proof.
   parameter annotations, binding IDs and expression order from
   `perry_input::prepare`. It recognizes Perry's generated literal
   constructors by their field assignments. It names each operation after
-  its JavaScript operator or its callee. Every function with a shared name is
-  unsupported.
+  its JavaScript operator or the ID of its callee. The reference collector of
+  Perry's HIR tells which parameters a body reads.
 * [MIR capture](refinement/extract/mir.rs) reads the exported symbol,
   signatures, identities, layouts, attributes, operands, block arguments
-  and successors after `build_module` and Pliron `mem2reg`. The traversal
+  and successors after `build_module` and Pliron `mem2reg`. It reads the
+  declaration behind each symbol from the result of `build_module`. The traversal
   must preserve all operations and distinct identities. The validator
   checks the serialized block order against the edges.
 * The [target interpreter](refinement/target.rs) gives each MIR operation its
   meaning. A `{}` without a record layout is an open object without
-  properties. Boxing a value preserves it. A specialized function keeps the name of
-  its source. Instructions that can throw or convert a value are unsupported.
+  properties. Boxing a value preserves it. Instructions that can throw or convert a
+  value are unsupported.
 * The [wire format](refinement/wire.rs) must transmit the views and
   return the correct decision. The witness harness checks round trips.
   The [mutations](refinement/extract/mutants.rs) exercise both live Pliron

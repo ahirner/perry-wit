@@ -1,4 +1,4 @@
-use crate::data::{Def, Literal, Mir, MirOp, Operator, Scalar, Slot, Sort};
+use crate::data::{Def, Literal, Mir, MirOp, Slot, Sort};
 use crate::env::*;
 use crate::layout;
 use crate::trace::{self, Call, Event, Inputs, World};
@@ -300,11 +300,10 @@ impl Frame {
                 Some(i) => self.define(d, Event::View(i)),
                 None => None,
             },
-            MirOp::Operate(d, operator, id) if d.ty.kind() == Some(trace::kind(operator)) =>
-                match resolve(self.live, id) {
-                    Some(i) => self.define(d, Event::Operate(self.guard, operator, i)),
-                    None => None,
-                },
+            MirOp::Operate(d, operator, id) => match resolve(self.live, id) {
+                Some(i) => self.define(d, Event::Operate(self.guard, operator, i)),
+                None => None,
+            },
             MirOp::FieldGet(d, id, name) =>
                 match self.project(m.layouts@, id, name, d.ty) {
                     Some(i) => self.define(d, Event::Project(i, name)),
@@ -388,11 +387,7 @@ impl State {
                 Some(i) => self.define(*d, Event::View(i)),
                 None => None,
             },
-            MirOp::Operate(d, operator, id) if matches!(
-                (d.ty, operator),
-                (Sort::Opaque, Operator::Named(_, Scalar::Opaque))
-                | (Sort::Bit, Operator::Named(_, Scalar::Bit) | Operator::Compare(_) | Operator::Truthy)
-            ) => match lookup(&self.live, *id) {
+            MirOp::Operate(d, operator, id) => match lookup(&self.live, *id) {
                 Some(i) => {
                     let operation = Event::Operate(self.guard, *operator, i);
                     self.define(*d, operation)
@@ -415,26 +410,33 @@ impl State {
     }
 }
 
-pub open spec fn entry(m: Mir, n: int) -> Option<Frame>
+// The source gives a value its kind and the target only chooses how to store it.
+pub open spec fn input(m: Mir, params: Seq<Def>, i: int) -> Option<Event> {
+    let k = m.parameters@[i];
+    if k < params.len() && m.inputs@[i] == m.args@[i].ty {
+        match params[k as int].ty.kind() { Some(kind) => Some(Event::Argument(k, kind)), None => None }
+    } else { None }
+}
+
+pub open spec fn entry(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
     decreases n
 {
-    if m.inputs.len() != m.args.len() { None }
+    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len() { None }
     else if n <= 0 {
         Some(Frame {
             pc: Pc::Running, guard: 0, forks: Seq::empty(), blocks: Seq::empty().push(m.entry), defined: Seq::empty(),
             live: Seq::empty(), types: Seq::empty(), code: Seq::empty(),
         })
     } else {
-        match (entry(m, n - 1), m.args@[n - 1].ty.kind()) {
-            (Some(s), Some(kind)) if m.inputs@[n - 1] == m.args@[n - 1].ty =>
-                s.define(m.args@[n - 1], Event::Argument((n - 1) as usize, kind)),
+        match (entry(m, params, n - 1), input(m, params, n - 1)) {
+            (Some(s), Some(argument)) => s.define(m.args@[n - 1], argument),
             _ => None,
         }
     }
 }
 
-pub open spec fn start(m: Mir) -> Option<Frame> {
-    match entry(m, m.args.len() as int) {
+pub open spec fn start(m: Mir, params: Seq<Def>) -> Option<Frame> {
+    match entry(m, params, m.args.len() as int) {
         Some(s) => Some(Frame {
             guard: s.code.len() as usize, types: s.types.push(Sort::Bit),
             code: s.code.push(Event::Literal(Literal::Bit(true))), ..s
@@ -443,10 +445,10 @@ pub open spec fn start(m: Mir) -> Option<Frame> {
     }
 }
 
-fn initial(m: &Mir) -> (out: Option<State>)
-    ensures view(out) == start(*m)
+fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
+    ensures view(out) == start(*m, params@)
 {
-    if m.inputs.len() != m.args.len() { return None; }
+    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len() { return None; }
     let mut blocks = Vec::new();
     blocks.push(m.entry);
     let mut state = Some(State {
@@ -456,13 +458,14 @@ fn initial(m: &Mir) -> (out: Option<State>)
     let mut i = 0;
     while i < m.args.len()
         invariant
-            i <= m.args.len() == m.inputs.len(),
-            view(state) == entry(*m, i as int),
+            i <= m.args.len() == m.inputs.len() == m.parameters.len(),
+            view(state) == entry(*m, params@, i as int),
         decreases m.args.len() - i
     {
+        let k = m.parameters[i];
         state = match state {
-            Some(s) if m.inputs[i].same(m.args[i].ty) => match m.args[i].ty.scalar() {
-                Some(kind) => s.define(m.args[i], Event::Argument(i, kind)),
+            Some(s) if k < params.len() && m.inputs[i].same(m.args[i].ty) => match params[k].ty.scalar() {
+                Some(kind) => s.define(m.args[i], Event::Argument(k, kind)),
                 None => None,
             },
             _ => None,
@@ -476,29 +479,29 @@ fn initial(m: &Mir) -> (out: Option<State>)
     Some(s)
 }
 
-pub open spec fn run(m: Mir, n: int) -> Option<Frame>
+pub open spec fn run(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
     decreases n
 {
-    if n <= 0 { start(m) }
+    if n <= 0 { start(m, params) }
     else {
-        match run(m, n - 1) {
+        match run(m, params, n - 1) {
             Some(s) => s.step(m, m.body@[n - 1]),
             None => None,
         }
     }
 }
 
-pub open spec fn interpret(m: Mir) -> Option<Frame> {
-    run(m, m.body.len() as int)
+pub open spec fn interpret(m: Mir, params: Seq<Def>) -> Option<Frame> {
+    run(m, params, m.body.len() as int)
 }
 
-pub fn interpret_mir(m: &Mir) -> (out: Option<State>)
-    ensures view(out) == interpret(*m)
+pub fn interpret_mir(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
+    ensures view(out) == interpret(*m, params@)
 {
-    let mut state = initial(m);
+    let mut state = initial(m, params);
     let mut i = 0;
     while i < m.body.len()
-        invariant i <= m.body.len(), view(state) == run(*m, i as int)
+        invariant i <= m.body.len(), view(state) == run(*m, params@, i as int)
         decreases m.body.len() - i
     {
         state = match state {
@@ -510,21 +513,21 @@ pub fn interpret_mir(m: &Mir) -> (out: Option<State>)
     state
 }
 
-pub open spec fn well_formed(m: Mir) -> bool {
-    match interpret(m) {
+pub open spec fn well_formed(m: Mir, params: Seq<Def>) -> bool {
+    match interpret(m, params) {
         Some(s) => match s.pc {
-            Pc::Returned(i) => i < s.code.len() && m.inputs.len() + s.code.len() <= usize::MAX
-                && trace::signature(s.code, m.inputs.len()) is Some,
+            Pc::Returned(i) => i < s.code.len() && params.len() + s.code.len() <= usize::MAX
+                && trace::signature(s.code, params.len() as usize) is Some,
             _ => false,
         },
         None => false,
     }
 }
 
-pub open spec fn behavior(m: Mir, inputs: Inputs, world: World) -> (Seq<Call>, Data)
-    recommends well_formed(m)
+pub open spec fn behavior(m: Mir, params: Seq<Def>, inputs: Inputs, world: World) -> (Seq<Call>, Data)
+    recommends well_formed(m, params)
 {
-    let target = interpret(m).unwrap();
+    let target = interpret(m, params).unwrap();
     let run = trace::evaluate(target.code, inputs, world);
     match target.pc {
         Pc::Returned(i) => (run.calls, run.env[i as int]),

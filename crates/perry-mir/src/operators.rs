@@ -41,6 +41,14 @@ op_schema! {
 }
 
 op_schema! {
+    /// ECMAScript `!` of a condition.
+    pub NotOp(condition) -> infallible;
+    name = "perry.not";
+    constructors { pub new(condition: Value) => infer(); }
+    result(ctx): Ty = Ty::Predicate;
+}
+
+op_schema! {
     /// ECMAScript unary `-` of a number or `bigint`.
     pub NegateOp(value) -> infallible;
     name = "perry.negate";
@@ -57,7 +65,7 @@ pub(crate) struct Expand;
 
 impl MatchRewrite for Expand {
     fn r#match(&mut self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        crate::is_any::<(TruthyOp, NegateOp)>(ctx, op) || joins_text(ctx, op)
+        crate::is_any::<(TruthyOp, NotOp, NegateOp)>(ctx, op) || joins_text(ctx, op)
     }
 
     fn rewrite(
@@ -69,6 +77,9 @@ impl MatchRewrite for Expand {
         let value = op.deref(ctx).get_operand(0);
         let expanded = if Operation::is_op::<TruthyOp>(op, ctx) {
             truthy(ctx, rewriter, value)
+        } else if Operation::is_op::<NotOp>(op, ctx) {
+            let no = zero(ctx, rewriter, 1);
+            CompareOp::new(ctx, CompareKind::Eq, value, no).get_operation()
         } else if Operation::is_op::<NegateOp>(op, ctx) {
             negate(ctx, rewriter, value).get_operation()
         } else {
@@ -86,6 +97,11 @@ fn emit(ctx: &mut Context, rewriter: &mut MatchRewriter, op: impl Op) -> Value {
     op.get_operation().deref(ctx).get_result(0)
 }
 
+fn zero(ctx: &mut Context, rewriter: &mut MatchRewriter, width: u32) -> Value {
+    let zero = integer_constant(ctx, width, 0);
+    emit(ctx, rewriter, zero)
+}
+
 fn truthy(ctx: &mut Context, rewriter: &mut MatchRewriter, value: Value) -> Ptr<Operation> {
     let ty = value.get_type(ctx);
     if Ty::Number.matches(ctx, ty) {
@@ -98,8 +114,7 @@ fn truthy(ctx: &mut Context, rewriter: &mut MatchRewriter, value: Value) -> Ptr<
     if Ty::String.matches(ctx, ty) {
         let length = StringLenOp::new(ctx, value);
         let length = emit(ctx, rewriter, length);
-        let zero = integer_constant(ctx, 32, 0);
-        let zero = emit(ctx, rewriter, zero);
+        let zero = zero(ctx, rewriter, 32);
         return CompareOp::new(ctx, CompareKind::Ne, length, zero).get_operation();
     }
     IntrinsicOp::new(ctx, Intrinsic::JsonTruthy, vec![value]).get_operation()

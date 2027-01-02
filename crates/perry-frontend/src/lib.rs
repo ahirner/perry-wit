@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 mod index;
 mod lower;
-pub use lower::{ExportTarget, LoweredProgram, MAIN};
+pub use lower::{Declaration, ExportTarget, LoweredProgram, MAIN};
 mod completion;
 pub(crate) mod engine;
 use perry_input::{hir_compat, source, wit};

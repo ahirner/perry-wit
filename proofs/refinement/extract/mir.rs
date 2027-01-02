@@ -1,24 +1,27 @@
 use super::{
+    Lowered, Name, Names,
     data::{Def, Literal, Mir, MirOp, Operator, Relation, Scalar, Slot, Sort},
-    hir::{call, source_name, string, unary},
+    hir::{Callees, unary},
 };
 use indexmap::IndexSet;
 use perry_hir::ir::UnaryOp;
 use perry_mir::{
     Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp,
-    FieldGetOp, Intrinsic, IsAbsentOp, JsonBoxOp, NegateOp, NeverType, RecordKind, RecordType,
-    ReturnOp, SignatureType, StringConstOp, TruthyOp, WrapOp, present_type, stored_absence,
+    FieldGetOp, Intrinsic, IsAbsentOp, JsonBoxOp, NegateOp, NeverType, NotOp, RecordKind,
+    RecordType, ReturnOp, SignatureType, StringConstOp, TruthyOp, WrapOp, present_type,
+    stored_absence,
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
         attributes::{FPDoubleAttr, IntegerAttr},
-        op_interfaces::OneRegionInterface,
+        op_interfaces::{OneRegionInterface, SymbolOpInterface},
         ops::{ConstantOp, FuncOp},
         type_interfaces::FunctionTypeInterface,
         types::{IntegerType, Signedness},
     },
     context::{Context, Ptr},
+    identifier::Identifier,
     linked_list::ContainsLinkedList,
     operation::Operation,
     r#type::{TypeHandle, Typed},
@@ -30,18 +33,20 @@ use pliron_control::schema::ResultType;
 #[derive(PartialEq, Eq, Hash)]
 enum Origin {
     Value(Value),
-    Step(Ptr<Operation>, usize),
+    Step(usize),
 }
 
 #[derive(PartialEq, Eq, Hash)]
 enum Layout {
     Record(TypeHandle),
-    Operands(Vec<TypeHandle>),
+    Operands(Vec<Sort>),
 }
 
 struct Capture<'a> {
     ctx: &'a Context,
-    names: &'a mut IndexSet<String>,
+    lowered: &'a Lowered,
+    callees: &'a Callees,
+    names: &'a mut Names,
     blocks: IndexSet<Ptr<BasicBlock>>,
     values: IndexSet<Origin>,
     layouts: IndexSet<Layout>,
@@ -81,23 +86,21 @@ impl Capture<'_> {
     fn slots(&mut self) -> Vec<Vec<Slot>> {
         let mut layouts = Vec::new();
         while let Some(layout) = self.layouts.get_index(layouts.len()) {
-            let fields: Vec<(usize, TypeHandle)> = match layout {
-                Layout::Record(ty) => {
+            let slots = match layout {
+                &Layout::Record(ty) => {
                     let t = ty.deref(self.ctx);
                     let record = t.downcast_ref::<RecordType>().unwrap();
-                    let fields = record.fields().unwrap();
-                    (fields.iter())
-                        .map(|(key, ty)| (self.names.insert_full(key.clone()).0, *ty))
+                    (record.fields().unwrap().iter())
+                        .map(|(key, ty)| Slot {
+                            name: self.property(key),
+                            ty: self.sort(*ty),
+                        })
                         .collect()
                 }
-                Layout::Operands(types) => types.iter().copied().enumerate().collect(),
+                Layout::Operands(sorts) => (sorts.iter().enumerate())
+                    .map(|(name, &ty)| Slot { name, ty })
+                    .collect(),
             };
-            let slots = (fields.into_iter())
-                .map(|(name, ty)| Slot {
-                    name,
-                    ty: self.sort(ty),
-                })
-                .collect();
             layouts.push(slots);
         }
         layouts
@@ -110,63 +113,72 @@ impl Capture<'_> {
         }
     }
 
-    fn step(&mut self, op: Ptr<Operation>, number: usize, ty: Sort) -> Def {
-        Def {
-            id: self.values.insert_full(Origin::Step(op, number)).0,
-            ty,
-        }
+    fn step(&mut self, ty: Sort) -> Def {
+        let id = self.values.len();
+        self.values.insert(Origin::Step(id));
+        Def { id, ty }
     }
 
-    fn name(&mut self, name: &str) -> usize {
-        self.names.insert_full(name.to_owned()).0
+    fn property(&mut self, key: &str) -> usize {
+        self.names.insert_full(Name::Property(key.to_owned())).0
     }
 
-    fn named(&mut self, name: &str, result: Scalar) -> Operator {
-        Operator::Named(self.name(name), result)
+    fn named(&mut self, name: Name, result: Scalar) -> Operator {
+        Operator::Named(self.names.insert_full(name).0, result)
     }
 
-    fn constant(&mut self, result: Def, name: &str) -> MirOp {
-        MirOp::Constant(result, Literal::Named(self.name(name)))
+    fn constant(&mut self, result: Def, name: Name) -> MirOp {
+        MirOp::Constant(result, Literal::Named(self.names.insert_full(name).0))
     }
 
     /// Pass the operands to an operation in one record by position.
-    fn operate(
-        &mut self,
-        op: Ptr<Operation>,
-        result: Def,
-        operator: Operator,
-        operands: Vec<Def>,
-        types: Vec<TypeHandle>,
-    ) -> MirOp {
-        let layout = self.layouts.insert_full(Layout::Operands(types)).0;
-        let record = self.step(op, 0, Sort::Record(layout));
+    fn operate(&mut self, result: Def, operator: Operator, operands: &[Def]) -> MirOp {
+        let sorts = operands.iter().map(|d| d.ty).collect();
+        let layout = self.layouts.insert_full(Layout::Operands(sorts)).0;
+        let record = self.step(Sort::Record(layout));
+        let args = operands.iter().map(|d| d.id).collect();
         let order = (0..operands.len()).collect();
-        let args = operands.into_iter().map(|d| d.id).collect();
         self.body.push(MirOp::Alloc(record, args, order));
         MirOp::Operate(result, operator, record.id)
     }
 
-    fn negate(&mut self, op: Ptr<Operation>, result: Def, value: Def, bit: TypeHandle) -> MirOp {
-        let never = self.step(op, 2, Sort::Bit);
+    /// The truth of a condition. The source tests it even if the target stores a Boolean.
+    fn truth(&mut self, condition: Def) -> Def {
+        let truth = self.step(Sort::Bit);
+        let operation = self.operate(truth, Operator::Truthy, &[condition]);
+        self.body.push(operation);
+        truth
+    }
+
+    fn negate(&mut self, result: Def, bit: Def) -> MirOp {
+        let never = self.step(Sort::Bit);
         self.body.push(MirOp::Constant(never, Literal::Bit(false)));
-        let layout = self.layouts.insert_full(Layout::Operands(vec![bit, bit])).0;
-        let record = self.step(op, 3, Sort::Record(layout));
-        self.body
-            .push(MirOp::Alloc(record, vec![value.id, never.id], vec![0, 1]));
-        MirOp::Operate(result, Operator::Compare(Relation::Equal), record.id)
+        self.operate(result, Operator::Compare(Relation::Equal), &[bit, never])
+    }
+
+    fn call(&mut self, symbol: &Identifier, result: Def, operands: &[Def]) -> Option<MirOp> {
+        let declaration = self.lowered.declarations.get(symbol)?;
+        let callee = self.callees.get(&declaration.id)?;
+        let mut arguments = Vec::new();
+        for (position, &read) in callee.reads.iter().enumerate() {
+            arguments.push(if read {
+                let held = declaration.parameters.iter().position(|&p| p == position)?;
+                *operands.get(held)?
+            } else {
+                let unread = self.step(Sort::Opaque);
+                let constant = self.constant(unread, Name::Unread);
+                self.body.push(constant);
+                unread
+            });
+        }
+        let operator = self.named(Name::Function(declaration.id), callee.answer);
+        Some(self.operate(result, operator, &arguments))
     }
 
     /// An operation whose meaning the validator does not know.
-    fn operation(&mut self, ptr: Ptr<Operation>, result: Def, operands: Vec<Def>) -> Option<MirOp> {
+    fn operation(&mut self, op: Ptr<Operation>, result: Def, operands: &[Def]) -> Option<MirOp> {
         let ctx = self.ctx;
-        let op = ptr.deref(ctx);
-        let types: Vec<_> = op.operands().map(|v| v.get_type(ctx)).collect();
-        let scalar = match result.ty {
-            Sort::Bit => Scalar::Bit,
-            Sort::Opaque => Scalar::Opaque,
-            _ => return None,
-        };
-        if let Some(binary) = Operation::get_op::<BinaryOp>(ptr, ctx) {
+        if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) {
             let name = match *binary.get_attr_perry_binary_kind(ctx)? {
                 BinaryKind::Add => "+",
                 BinaryKind::Sub => "-",
@@ -175,22 +187,24 @@ impl Capture<'_> {
                 BinaryKind::Rem => "%",
                 _ => return None,
             };
-            let operator = self.named(name, scalar);
-            return Some(self.operate(ptr, result, operator, operands, types));
+            let operator = self.named(Name::Operator(name), Scalar::Opaque);
+            return Some(self.operate(result, operator, operands));
         }
-        if Operation::is_op::<NegateOp>(ptr, ctx) {
-            let operator = self.named(unary(UnaryOp::Neg), scalar);
-            return Some(self.operate(ptr, result, operator, operands, types));
+        if Operation::is_op::<NegateOp>(op, ctx) {
+            let operator = self.named(Name::Operator(unary(UnaryOp::Neg)), Scalar::Opaque);
+            return Some(self.operate(result, operator, operands));
         }
-        if Operation::is_op::<TruthyOp>(ptr, ctx) {
-            return Some(self.operate(ptr, result, Operator::Truthy, operands, types));
+        if Operation::is_op::<TruthyOp>(op, ctx) {
+            return Some(self.operate(result, Operator::Truthy, operands));
         }
-        if let Some(call_op) = Operation::get_op::<CallOp>(ptr, ctx) {
-            let callee = call_op.get_attr_perry_callee(ctx)?.as_ref().to_string();
-            let operator = self.named(&call(source_name(&callee)), scalar);
-            return Some(self.operate(ptr, result, operator, operands, types));
+        if Operation::is_op::<NotOp>(op, ctx) {
+            let truth = self.truth(operands[0]);
+            return Some(self.negate(result, truth));
         }
-        if let Some(compare) = Operation::get_op::<CompareOp>(ptr, ctx) {
+        if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+            return self.call(call.get_attr_perry_callee(ctx)?.as_ref(), result, operands);
+        }
+        if let Some(compare) = Operation::get_op::<CompareOp>(op, ctx) {
             let (relation, holds) = match *compare.get_attr_perry_compare_kind(ctx)? {
                 CompareKind::Eq => (Relation::Equal, true),
                 CompareKind::Ne => (Relation::Equal, false),
@@ -201,25 +215,24 @@ impl Capture<'_> {
             };
             let operator = Operator::Compare(relation);
             if holds {
-                return Some(self.operate(ptr, result, operator, operands, types));
+                return Some(self.operate(result, operator, operands));
             }
-            let equal = self.step(ptr, 1, Sort::Bit);
-            let operation = self.operate(ptr, equal, operator, operands, types);
+            let equal = self.step(Sort::Bit);
+            let operation = self.operate(equal, operator, operands);
             self.body.push(operation);
-            return Some(self.negate(ptr, result, equal, op.get_result(0).get_type(ctx)));
+            return Some(self.negate(result, equal));
         }
-        if let Some(test) = Operation::get_op::<IsAbsentOp>(ptr, ctx) {
+        if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) {
             let name = match *test.get_attr_perry_absence(ctx)? {
-                Absence::Null => "null",
-                Absence::Undefined => "undefined",
+                Absence::Null => Name::Null,
+                Absence::Undefined => Name::Undefined,
                 Absence::Both => return None,
             };
-            let absent = self.step(ptr, 1, Sort::Opaque);
+            let absent = self.step(Sort::Opaque);
             let constant = self.constant(absent, name);
             self.body.push(constant);
-            let operands = vec![operands[0], absent];
             let equal = Operator::Compare(Relation::Equal);
-            return Some(self.operate(ptr, result, equal, operands, vec![types[0]; 2]));
+            return Some(self.operate(result, equal, &[operands[0], absent]));
         }
         None
     }
@@ -254,12 +267,12 @@ impl Capture<'_> {
             }
             ([d], [], []) if let Some(text) = Operation::get_op::<StringConstOp>(ptr, ctx) => {
                 if let Some(text) = text.get_attr_perry_string_value(ctx) {
-                    return self.constant(*d, &string(text.as_str()));
+                    return self.constant(*d, Name::Text(text.as_str().to_owned()));
                 }
             }
             ([d], [], []) if let Some(absent) = stored_absence(ctx, ptr) => match absent {
-                Absent::Null => return self.constant(*d, "null"),
-                Absent::Undefined => return self.constant(*d, "undefined"),
+                Absent::Null => return self.constant(*d, Name::Null),
+                Absent::Undefined => return self.constant(*d, Name::Undefined),
                 _ => {}
             },
             ([d], _, []) if let Some(alloc) = Operation::get_op::<AllocOp>(ptr, ctx) => {
@@ -281,11 +294,11 @@ impl Capture<'_> {
             }
             ([d], [receiver], []) if let Some(get) = Operation::get_op::<FieldGetOp>(ptr, ctx) => {
                 if let Some(field) = get.get_attr_perry_get_field(ctx) {
-                    return MirOp::FieldGet(*d, *receiver, self.name(field.as_str()));
+                    return MirOp::FieldGet(*d, *receiver, self.property(field.as_str()));
                 }
             }
-            ([], [c], [left, right]) if Operation::get_op::<CondBrOp>(ptr, ctx).is_some() => {
-                return MirOp::CondBr(*c, *left, *right);
+            ([], [_], [left, right]) if Operation::get_op::<CondBrOp>(ptr, ctx).is_some() => {
+                return MirOp::CondBr(self.truth(operands[0]).id, *left, *right);
             }
             ([], [v], [dst]) if Operation::get_op::<BrOp>(ptr, ctx).is_some() => {
                 return MirOp::Br(*dst, *v);
@@ -294,7 +307,7 @@ impl Capture<'_> {
                 return MirOp::Return(*v);
             }
             ([d], _, []) => {
-                return (self.operation(ptr, *d, operands)).unwrap_or(MirOp::Unsupported);
+                return (self.operation(ptr, *d, &operands)).unwrap_or(MirOp::Unsupported);
             }
             _ => {}
         }
@@ -320,23 +333,31 @@ fn postorder(
     order.push(block);
 }
 
-pub(super) fn exported(ctx: &Context, f: &FuncOp, names: &mut IndexSet<String>) -> Mir {
-    match perry_mir::export_names(ctx, f).as_slice() {
-        [name] => extract(ctx, (name.as_str(), f), names),
+pub(super) fn exported(lowered: &Lowered, callees: &Callees, f: &FuncOp, names: &mut Names) -> Mir {
+    match perry_mir::export_names(&lowered.ctx, f).as_slice() {
+        [name] => {
+            let name = Name::Export(name.as_str().to_owned());
+            extract(lowered, callees, (name, f), names)
+        }
         found => panic!("expected one export name, found {found:?}"),
     }
 }
 
 pub(super) fn extract(
-    ctx: &Context,
-    (name, f): (&str, &FuncOp),
-    names: &mut IndexSet<String>,
+    lowered: &Lowered,
+    callees: &Callees,
+    (name, f): (Name, &FuncOp),
+    names: &mut Names,
 ) -> Mir {
+    let ctx = &lowered.ctx;
     let blocks: IndexSet<_> = f.get_region(ctx).iter(ctx).collect();
     let mut order = Vec::new();
     postorder(ctx, blocks[0], &mut IndexSet::new(), &mut order);
+    let declaration = lowered.declarations.get(&f.get_symbol_name(ctx));
     let mut capture = Capture {
         ctx,
+        lowered,
+        callees,
         names,
         blocks,
         values: IndexSet::new(),
@@ -353,13 +374,13 @@ pub(super) fn extract(
         [ty] => capture.sort(*ty),
         _ => Sort::Unsupported,
     };
-    let symbol = capture.name(name);
+    let symbol = capture.names.insert_full(name).0;
     let args = capture.blocks[0]
         .deref(ctx)
         .arguments()
         .map(|v| capture.def(v))
         .collect();
-    if order.len() != capture.blocks.len() || perry_mir::is_async(ctx, f) {
+    if declaration.is_none() || order.len() != capture.blocks.len() || perry_mir::is_async(ctx, f) {
         capture.body.push(MirOp::Unsupported);
     }
     for block in order.into_iter().rev() {
@@ -376,6 +397,7 @@ pub(super) fn extract(
     }
     Mir {
         symbol,
+        parameters: declaration.map_or_else(Vec::new, |d| d.parameters.clone()),
         inputs,
         output,
         entry: 0,

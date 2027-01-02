@@ -24,7 +24,7 @@ use crate::{
         PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseValueOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
-    operators::{NegateOp, TruthyOp},
+    operators::{NegateOp, NotOp, TruthyOp},
     optional::{
         IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
         UnwrapOp, WrapOp,
@@ -126,7 +126,7 @@ primitive_semantics! { _ctx, _this;
         BigIntConstOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
         CallableEnvironmentOp, StringConstOp, ToStringOp, UndefOp => OperationKind::Unknown;
         VariantTagOp => OperationKind::VariantTag;
-        TruthyOp => OperationKind::Unknown;
+        TruthyOp, NotOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
         OptionalCastOp => OperationKind::Project(Projection::Cast);

@@ -3,20 +3,22 @@ use indexmap::IndexSet;
 use perry_input::Program;
 use perry_input::wit::WorldTypes;
 use pliron::{
-    builtin::ops::FuncOp,
-    context::{Context, Ptr},
+    builtin::ops::{FuncOp, ModuleOp},
+    context::Context,
+    identifier::Identifier,
     op::Op,
-    operation::{Operation, verify_operation},
+    operation::verify_operation,
     opts::mem2reg::mem2reg,
     pass::AnalysisManager,
 };
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdout, Command, Stdio},
 };
 
 macro_rules! verus {
-    ($($item:item)*) => { $(#[derive(Debug, PartialEq)] $item)* };
+    ($($item:item)*) => { $(#[derive(Debug, PartialEq, Eq, Hash)] $item)* };
 }
 
 pub(super) use verus;
@@ -33,8 +35,25 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
+use crate::Declaration;
 use data::{Def, Hir, HirOp, Mir, MirOp, Operator, Relation, Sort, Verdict};
 use wire::{Query, Wire};
+
+/// What a number of a captured program stands for. Both captures share the numbering.
+#[derive(PartialEq, Eq, Hash, Debug)]
+enum Name {
+    Export(String),
+    Function(u32),
+    Operator(&'static str),
+    Property(String),
+    Text(String),
+    Null,
+    Undefined,
+    /// An argument that the callee never reads.
+    Unread,
+}
+
+type Names = IndexSet<Name>;
 
 struct Validator {
     child: Child,
@@ -90,39 +109,60 @@ impl Validator {
 
 struct Compilation {
     h: Hir,
-    names: IndexSet<String>,
-    ctx: Context,
+    names: Names,
+    callees: hir::Callees,
+    lowered: Lowered,
     function: FuncOp,
 }
 
 impl Compilation {
-    fn check(&mut self, validator: &mut Validator, text: &str) -> Result<Mir, String> {
-        let m = mir::exported(&self.ctx, &self.function, &mut self.names);
-        if validator.accepts(&self.h, &m) {
-            return Ok(m);
-        }
-        let (h, names) = (&self.h, &self.names);
-        Err(format!("rejected {text}\n{h:?}\n{m:?}\n{names:?}"))
+    fn extract(&mut self) -> Mir {
+        mir::exported(
+            &self.lowered,
+            &self.callees,
+            &self.function,
+            &mut self.names,
+        )
     }
 
     fn validate(&mut self, validator: &mut Validator, text: &str) -> Mir {
-        self.check(validator, text)
-            .unwrap_or_else(|rejection| panic!("{rejection}"))
+        let m = self.extract();
+        let (h, names) = (&self.h, &self.names);
+        assert!(
+            validator.accepts(h, &m),
+            "rejected {text}\n{h:?}\n{m:?}\n{names:?}"
+        );
+        m
     }
 }
 
-fn lower(program: Program<'_, '_>, types: &WorldTypes) -> (Context, Ptr<Operation>) {
+/// A module after slot promotion.
+struct Lowered {
+    ctx: Context,
+    module: ModuleOp,
+    declarations: HashMap<Identifier, Declaration>,
+}
+
+fn lower(program: Program<'_, '_>, types: &WorldTypes) -> Lowered {
     let Program {
         mut source,
         exports,
     } = program;
     let mut ctx = Context::new();
     let plan = crate::engine::specialize(&ctx, &mut source, exports, types).unwrap();
-    let lowered = crate::lower::program::build_module(&mut ctx, plan).unwrap();
-    let module = lowered.module.get_operation();
-    mem2reg(module, &mut ctx, &mut AnalysisManager::default()).unwrap();
-    verify_operation(module, &ctx).unwrap();
-    (ctx, module)
+    let crate::LoweredProgram {
+        module,
+        declarations,
+        ..
+    } = crate::lower::program::build_module(&mut ctx, plan).unwrap();
+    let root = module.get_operation();
+    mem2reg(root, &mut ctx, &mut AnalysisManager::default()).unwrap();
+    verify_operation(root, &ctx).unwrap();
+    Lowered {
+        ctx,
+        module,
+        declarations,
+    }
 }
 
 /// Check every input on its own validator per thread.
@@ -155,19 +195,21 @@ fn compile(validator: &mut Validator, text: &str) -> Compilation {
     let sources = Default::default();
     let types = Default::default();
     let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
-    let mut names = IndexSet::new();
-    let h = hir::extract(&program, hir::exported(&program), &mut names);
+    let mut names = Names::new();
+    let callees = hir::callees(&program.source.bodies.functions);
+    let h = hir::extract(&program, &callees, hir::exported(&program), &mut names);
     assert!(validator.admits(&h), "admission failed for {text}\n{h:?}");
-    let (ctx, module) = lower(program, &types);
-    let mut exports = pliron_control::functions(module, &ctx)
+    let lowered = lower(program, &types);
+    let mut exports = pliron_control::functions(lowered.module.get_operation(), &lowered.ctx)
         .into_iter()
-        .filter(|f| perry_mir::is_exported(&ctx, f));
+        .filter(|f| perry_mir::is_exported(&lowered.ctx, f));
     let function = exports.next().expect("exported MIR function");
     assert!(exports.next().is_none(), "multiple exported MIR functions");
     Compilation {
         h,
         names,
-        ctx,
+        callees,
+        lowered,
         function,
     }
 }
@@ -321,7 +363,9 @@ fn witnesses() {
         let sources = Default::default();
         let types = Default::default();
         let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
-        let h = hir::extract(&program, hir::exported(&program), &mut IndexSet::new());
+        let callees = hir::callees(&program.source.bodies.functions);
+        let exported = hir::exported(&program);
+        let h = hir::extract(&program, &callees, exported, &mut Names::new());
         assert!(!validator.admits(&h), "admitted {text}\n{h:?}");
     }
     validator.finish();
@@ -331,19 +375,23 @@ fn witnesses() {
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn random_programs() {
     use random_records::{CALLEES, PROGRAMS, program};
-    let rejections: Vec<_> = distribute((0..PROGRAMS).collect(), |validator, seed| {
+    let failures: Vec<_> = distribute((0..PROGRAMS).collect(), |validator, seed| {
         let name = ["f", "$f", "café"][*seed as usize % 3];
         let text = format!("{CALLEES}\nexport {}", program(name, *seed));
-        compile(validator, &text).check(validator, &text).err()
+        let outcomes = census::outcomes(validator, "fixture.ts", &text);
+        let validates = |(f, outcome): &(String, census::Outcome)| f == name && outcome.validates();
+        let rejected = |(_, outcome): &(_, _)| matches!(outcome, census::Outcome::Rejected(_));
+        (!outcomes.iter().any(validates) || outcomes.iter().any(rejected))
+            .then(|| format!("{text}\n{outcomes:?}"))
     })
     .into_iter()
     .flatten()
     .collect();
-    let count = rejections.len();
-    let shortest = rejections.iter().min_by_key(|r| r.len());
+    let count = failures.len();
+    let shortest = failures.iter().min_by_key(|f| f.len());
     assert!(
-        rejections.is_empty(),
-        "{count} of {PROGRAMS} random programs were {}",
+        failures.is_empty(),
+        "{count} of {PROGRAMS} random programs failed {}",
         shortest.unwrap()
     );
 }
