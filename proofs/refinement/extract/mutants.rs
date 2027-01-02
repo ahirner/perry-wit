@@ -156,6 +156,24 @@ fn reject() {
 
     extracted(
         &mut v,
+        "export function positional(a: boolean, b: boolean, unread: boolean) {
+        return { left: a, right: b };
+    }",
+        &[
+            ("permuted exported parameters", |m| {
+                m.parameters.swap(0, 1);
+                m.args.swap(0, 1);
+            }),
+            ("dropped exported parameter", |m| {
+                m.parameters.pop();
+                m.inputs.pop();
+                m.args.pop();
+            }),
+        ],
+    );
+
+    extracted(
+        &mut v,
         SELECT,
         &[
             ("wrong export", |m| m.symbol = usize::MAX),
