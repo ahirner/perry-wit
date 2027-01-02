@@ -127,6 +127,7 @@ struct Locals<'a> {
     /// A generator repeats the declaration of a variable to assign it.
     repeated: HashSet<u32>,
     assigned: HashSet<u32>,
+    hoisted: HashSet<u32>,
     captured: HashSet<u32>,
     /// The variables that a closure captures before their declaration.
     early: HashSet<u32>,
@@ -142,6 +143,7 @@ impl<'a> Locals<'a> {
                     self.repeated.insert(*id);
                 }
             }
+            Stmt::PreallocateBoxes(ids) => self.hoisted.extend(ids),
             Stmt::PreallocateTdzBoxes(ids) => self.guarded.extend(ids),
             _ => {}
         }

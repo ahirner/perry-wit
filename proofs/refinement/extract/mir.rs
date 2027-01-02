@@ -36,6 +36,7 @@ use std::collections::{HashMap, HashSet};
 
 mod contracts;
 mod exceptions;
+mod loops;
 mod records;
 
 /// The properties of a cell. One that is always initialized lacks `READY`.
@@ -439,6 +440,13 @@ impl Capture<'_> {
                     _ => return None,
                 })
             }
+            [from] if Operation::is_op::<perry_mir::ToNumberOp>(op, ctx) => {
+                // Numeric coercion at the join of an optional cell read.
+                let input = self.id(from);
+                matches!(self.body.last(), Some(MirOp::Block(_, args)) if args.as_slice() == [input])
+                    .then_some(())?;
+                self.operator("ToNumber")
+            }
             [_] if Operation::is_op::<TruthyOp>(op, ctx) => Operator::Truthy,
             [_] if Operation::is_op::<NotOp>(op, ctx) => Operator::Not,
             _ => return None,
@@ -625,7 +633,7 @@ impl Capture<'_> {
     }
 }
 
-// Block order is a serialization hint. A jump to an earlier block never lands.
+// Reverse postorder keeps forward joins after their predecessors.
 fn postorder(
     ctx: &Context,
     block: Ptr<BasicBlock>,
@@ -678,10 +686,13 @@ pub(super) fn extract(
     let captures = interfaces
         .get(&instance.function)
         .map_or(0, |i| i.captures.len());
-    let (args, inputs) = capture.function_body(f, linkage).unwrap_or_else(|| {
-        capture.body = vec![MirOp::Unsupported];
-        Default::default()
-    });
+    let (args, inputs, carried) = capture
+        .function_body(f, linkage)
+        .and_then(|(args, inputs)| Some((args, inputs, capture.cut_loop()?)))
+        .unwrap_or_else(|| {
+            capture.body = vec![MirOp::Unsupported];
+            Default::default()
+        });
     use pliron::builtin::type_interfaces::FunctionTypeInterface;
     let result = match f.get_type(ctx).deref(ctx).res_types().as_slice() {
         [] => scalar(Some(Kind::Undefined)),
@@ -701,7 +712,7 @@ pub(super) fn extract(
         args,
         facts: Facts {
             inputs,
-            carried: Vec::new(),
+            carried,
             answers: results.chain(reads).collect(),
         },
         private: capture.created,

@@ -2,6 +2,8 @@
 use super::super::data::Handler;
 use super::*;
 
+mod loops;
+
 /// Whether an assignment repeats the object as its receiver. It evaluates the object once.
 fn same_place(target: &ir::Expr, receiver: &ir::Expr) -> bool {
     match (target, receiver) {
@@ -284,12 +286,48 @@ impl Capture<'_> {
         Some(bind(id, value, self.access(local, Expr::Local(id))))
     }
 
+    fn numeric(&mut self, id: u32) -> Expr {
+        let read = self.read(id);
+        if self.module.locals.hoisted.contains(&id) {
+            operate(
+                Operator::Named(self.name(Name::Operator("ToNumber"))),
+                [read],
+            )
+        } else {
+            read
+        }
+    }
+
     fn expr(&mut self, expr: &ir::Expr) -> Option<Expr> {
         if let Some((local, _, value)) = checked_local(expr) {
             return self.checked(local, value);
         }
         Some(match expr {
             ir::Expr::LocalGet(id) => self.read(*id),
+            ir::Expr::Update { id, op, prefix } => {
+                let name = match op {
+                    ir::UpdateOp::Increment => "+",
+                    ir::UpdateOp::Decrement => "-",
+                };
+                let old = self.temporary();
+                let operator = Operator::Named(self.name(Name::Operator(name)));
+                let one = Expr::Atom(Leaf::Number(1.0_f64.to_bits()));
+                let new = operate(operator, [Expr::Local(old), one]);
+                // The read already checked initialization of this same cell.
+                let write = if self.module.interfaces.cell(*id) {
+                    self.store(new, |value| {
+                        operate(Operator::Write, [Expr::Local(*id as usize), value])
+                    })
+                } else {
+                    self.assign(*id, new)
+                };
+                let result = if *prefix {
+                    write
+                } else {
+                    bind(self.temporary(), write, Expr::Local(old))
+                };
+                bind(old, self.numeric(*id), result)
+            }
             ir::Expr::LocalSet(id, value) => {
                 let value = self.expr(value)?;
                 self.assign(*id, value)
@@ -310,7 +348,14 @@ impl Capture<'_> {
             ir::Expr::Compare {
                 op, left, right, ..
             } => {
-                let (left, right) = (self.expr(left)?, self.expr(right)?);
+                let left = match (&**left, op) {
+                    (
+                        ir::Expr::LocalGet(id),
+                        CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge,
+                    ) => self.numeric(*id),
+                    _ => self.expr(left)?,
+                };
+                let right = self.expr(right)?;
                 self.compare(*op, left, right)
             }
             ir::Expr::Unary {
@@ -529,12 +574,21 @@ impl Capture<'_> {
             return None;
         }
         let end = Block::Return(Box::new(Expr::Atom(Leaf::Undefined)));
-        let body = self.block(code.body, end)?;
+        let body = self.structured(code, end)?;
+        Some(match body {
+            Block::Loop(entry, step) => {
+                Block::Loop(Box::new(self.parameter_cells(code, *entry)), step)
+            }
+            body => self.parameter_cells(code, body),
+        })
+    }
+
+    fn parameter_cells(&mut self, code: &Code<'_>, body: Block) -> Block {
         let cells = (code.params.iter()).filter(|p| self.module.interfaces.cell(p.id));
-        Some(cells.rev().fold(body, |body, p| {
+        cells.rev().fold(body, |body, p| {
             let cell = self.stored(p.id, Expr::Local(p.id as usize));
             Block::Let(p.id as usize, Box::new(cell), Box::new(body))
-        }))
+        })
     }
 }
 
