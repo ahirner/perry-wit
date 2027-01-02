@@ -132,6 +132,22 @@ whose closure captures the first value of `t` is Different.
 The [validator](refinement/verify.rs) starts with every cell as private and shares each one that it
 finds passed on. The theorem holds for any choice, so the search needs no proof.
 
+The heap behind a shared cell, including its contents on entry to a callee, remains a primitive
+contract. The call theorem passes the reference and does not propagate a heap.
+
+```ts
+let t = n;
+const indirect = () => read;
+const read = () => t;
+t = t + 1;
+return indirect()();
+```
+
+Here `indirect` loads a closure from the cell of `read`. The [link check](refinement/links.rs)
+compares the type of what that closure captures with the input contract of `read`. It takes this
+type from the cell's record type. Which cell the closure captures and what it holds belong to
+the heap contract.
+
 ### Values without storage
 
 A function that captures nothing has no storage at run time. Neither has the `undefined` of a
@@ -290,7 +306,8 @@ The following reads and transport steps are outside the proof.
   insertion order. Unknown instructions are unsupported, and so is a pending exception that
   the next instruction does not throw.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed
-  property holds data and has no accessor.
+  property holds data and has no accessor. The type of a property that holds a function also
+  tells what this function captures.
 * Both captures erase the representation of a value. `JsonBoxOp`, which boxes a value as
   JSON, and `WrapOp`, which makes a value optional, are the identity. The validator therefore
   cannot detect a value that the compiler stores or reads in the wrong representation.

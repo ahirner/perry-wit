@@ -91,47 +91,64 @@ fn sufficient(got: Option<Kind>, need: Option<Kind>) -> (ok: bool)
         (Some(Kind::Record(_)), Some(Kind::AnyRecord)))
 }
 
-fn capture(g: &Terms, env: Term, i: usize, need: Option<Kind>) -> (ok: bool)
+fn slot_fits(g: &Terms, env: Term, i: usize, need: Option<Kind>) -> (ok: bool)
     requires g.valid(), env < g.count()
     ensures ok ==> forall|c: Context| admits(g.facts, c) ==>
         fits(need, (#[trigger] g.value(env, c)).lookup(i as nat))
+    decreases env
 {
     if let Ok(value) = g.part(env, i) {
         return sufficient(g.kind(value), need);
     }
     proof { g.unfolds(env); }
     let Node::Environment(f) = g.nodes[env] else { return false; };
+    capture_fits(g, f, i, need)
+}
+
+fn capture_fits(g: &Terms, f: Term, i: usize, need: Option<Kind>) -> (ok: bool)
+    requires g.valid(), f < g.count()
+    ensures ok ==> forall|c: Context| admits(g.facts, c) ==>
+        fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat))
+    decreases f
+{
     proof { g.unfolds(f); }
+    if let Node::Result(Operator::Closure(_), env, _) = g.nodes[f] {
+        if !slot_fits(g, env, i, need) { return false; }
+        assert forall|c: Context| admits(g.facts, c) implies
+            fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat)) by {
+            reveal_with_fuel(Value::lookup, 3);
+            assert(environment(g.value(f, c)) == g.value(env, c));
+        }
+        return true;
+    }
     if let Node::Input(k) = g.nodes[f] {
         if k >= g.facts.inputs.len() { return false; }
         let kinds = &g.facts.inputs[k].captures;
         if i >= kinds.len() || !sufficient(kinds[i], need) { return false; }
         assert forall|c: Context| admits(g.facts, c) implies
-            fits(need, (#[trigger] g.value(env, c)).lookup(i as nat)) by {
+            fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat)) by {
             assert(satisfies(g.facts.inputs[k as int], (c.inputs)(k as int)));
             assert(fits(kinds[i as int], environment((c.inputs)(k as int)).lookup(i as nat)));
         }
         return true;
     }
-    let Node::Result(Operator::Call(code), x, h) = g.nodes[f] else { return false; };
-    let op = Operator::Call(code);
+    let Node::Result(op, x, h) = g.nodes[f] else { return false; };
+    if !matches!(op, Operator::Call(_) | Operator::Get(_) | Operator::Read) { return false; }
     for j in 0..g.facts.answers.len()
-        invariant g.valid(), env < g.count(), f < env, x < f,
-            g.nodes[env as int] == Node::Environment(f), g.nodes[f as int] == Node::Result(op, x, h),
-            op == Operator::Call(code)
+        invariant g.valid(), f < g.count(), x < f,
+            g.nodes[f as int] == Node::Result(op, x, h), op is Call || op is Get || op is Read
     {
         let a = &g.facts.answers[j];
         if i < a.captures.len() && sufficient(a.captures[i], need) && g.applies(a, op, x) {
             proof {
-                g.unfolds(env);
                 g.unfolds(f);
                 assert forall|c: Context| admits(g.facts, c) implies
-                    fits(need, (#[trigger] g.value(env, c)).lookup(i as nat)) by {
+                    fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat)) by {
                     let calls = g.at(h, c).calls().push(called(op, g.value(x, c)));
-                    assert(crate::facts::applies(*a, calls.last()));
+                    assert(applies(*a, calls.last()));
                     assert(matches_answer(*a, (c.world.answer)(calls)));
                     assert(g.value(f, c) == (c.world.answer)(calls));
-                    assert(fits(a.captures[i as int], g.value(env, c).lookup(i as nat)));
+                    assert(fits(a.captures[i as int], environment(g.value(f, c)).lookup(i as nat)));
                 }
             }
             return true;
@@ -145,19 +162,12 @@ fn check_value(g: &Terms, contract: &Contract, value: Term) -> (ok: bool)
     ensures ok ==> forall|c: Context| admits(g.facts, c) ==> satisfies(*contract, #[trigger] g.value(value, c))
 {
     if !sufficient(g.kind(value), contract.kind) { return false; }
-    if contract.captures.is_empty() { return true; }
-    proof { g.unfolds(value); }
-    let Node::Result(Operator::Closure(_), env, _) = g.nodes[value] else { return false; };
     for i in 0..contract.captures.len()
-        invariant g.valid(), env < g.count(),
+        invariant g.valid(), value < g.count(),
             forall|c: Context, k: int| admits(g.facts, c) && 0 <= k < i ==>
-                fits(#[trigger] contract.captures[k], (#[trigger] g.value(env, c)).lookup(k as nat))
+                fits(#[trigger] contract.captures[k], environment(#[trigger] g.value(value, c)).lookup(k as nat))
     {
-        if !capture(g, env, i, contract.captures[i]) { return false; }
-    }
-    assert forall|c: Context| admits(g.facts, c) implies satisfies(*contract, #[trigger] g.value(value, c)) by {
-        reveal_with_fuel(Value::lookup, 3);
-        assert(environment(g.value(value, c)) == g.value(env, c));
+        if !capture_fits(g, value, i, contract.captures[i]) { return false; }
     }
     true
 }
@@ -177,7 +187,7 @@ fn arguments(g: &Terms, m: &Mir, row: Term) -> (ok: bool)
             let Ok(env) = g.part(row, 0) else { return false; };
             if let Ok(value) = g.part(env, i) {
                 if !check_value(g, fact, value) { return false; }
-            } else if !fact.captures.is_empty() || !capture(g, env, i, fact.kind) { return false; }
+            } else if !fact.captures.is_empty() || !slot_fits(g, env, i, fact.kind) { return false; }
         } else {
             let Ok(value) = g.part(row, i - m.captures + 1) else { return false; };
             if !check_value(g, fact, value) { return false; }

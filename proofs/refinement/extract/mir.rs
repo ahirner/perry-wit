@@ -319,31 +319,39 @@ impl Capture<'_> {
 
     /// The type of a record tells what reading a property results in.
     fn reads(&mut self) -> Vec<Answer> {
-        let answer = |layout, operator, kind| Answer {
+        let answer = |layout, operator, kind, captures| Answer {
             operator,
             operands: vec![Operand {
                 name: 0,
                 kind: Kind::Record(layout),
             }],
-            captures: Vec::new(),
+            captures,
             kind,
         };
         let absent = self.absent.iter();
         let mut answers: Vec<_> = absent
-            .map(|&(layout, property)| answer(layout, Operator::Get(property), Kind::Undefined))
+            .map(|&(layout, property)| {
+                let get = Operator::Get(property);
+                answer(layout, get, Kind::Undefined, Vec::new())
+            })
             .collect();
         let mut layout = 0;
         while let Some(&ty) = self.layouts.get_index(layout) {
             let record = self.name(Name::Layout(ty));
             for (key, slot) in properties(self.ctx, ty).into_iter().flatten() {
-                let Some(kind) = self.kind(slot) else {
+                let Contract {
+                    kind: Some(kind),
+                    captures,
+                } = self.contract(slot)
+                else {
                     continue;
                 };
                 // The type does not tell a cell from an object.
                 let read = (key == CELL).then_some(Operator::Read);
                 let property = self.names.get_index_of(&Name::Property(key));
                 let reads = property.map(Operator::Get).into_iter().chain(read);
-                answers.extend(reads.map(|operator| answer(record, operator, kind)));
+                answers
+                    .extend(reads.map(|operator| answer(record, operator, kind, captures.clone())));
             }
             layout += 1;
         }

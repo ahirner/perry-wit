@@ -1,5 +1,14 @@
 //! Programs in the source fragment of the validator, and syntax outside of it.
 
+/// A closure that another closure loads from a cell.
+pub(super) const INDIRECT: &str = "export function run(n: number): number {
+    let t = n;
+    const indirect = () => read;
+    const read = () => t;
+    t = t + 1;
+    return indirect()();
+}";
+
 pub(super) const VALID: &[&str] = &[
     "export function empty(a: boolean) { return a ? {} : {}; }",
     "export function reordered(a: boolean, b: boolean) {
@@ -125,6 +134,11 @@ pub(super) const VALID: &[&str] = &[
         const read = () => t;
         let t;
         return read() === undefined ? n : 0;
+    }",
+    INDIRECT,
+    "export function recursive(n: number): number {
+        const count = (k: number): number => k < 1 ? 0 : 1 + count(k - 1);
+        return count(n);
     }",
 ];
 
