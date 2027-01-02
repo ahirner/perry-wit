@@ -9,7 +9,7 @@ use crate::{
     value::{promise, sentinel},
 };
 use perry_abi::layout::exception::{
-    TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
+    EXIT, TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
 };
 use perry_mir::{
     BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionReceiverOp, ExceptionType, ExitOp,
@@ -22,7 +22,7 @@ use pliron::{
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
 /// Return the non-zero status code for an exception `kind` (0 represents normal completion).
-pub(crate) fn status_code(kind: ErrorKind) -> i32 {
+fn status_code(kind: ErrorKind) -> i32 {
     match kind {
         ErrorKind::Any => 3,
         ErrorKind::TypeError => 1,
@@ -30,7 +30,7 @@ pub(crate) fn status_code(kind: ErrorKind) -> i32 {
         ErrorKind::ReferenceError => 6,
         ErrorKind::SyntaxError => 7,
         ErrorKind::Value => 4,
-        ErrorKind::Exit => 5,
+        ErrorKind::Exit => EXIT as i32,
     }
 }
 

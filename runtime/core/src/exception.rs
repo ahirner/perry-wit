@@ -16,12 +16,10 @@ use crate::region::current;
 use core::ptr;
 
 pub(crate) use crate::layout::exception::{
-    ERROR, RANGE_ERROR, TAG_BIGINT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING,
+    ERROR, EXIT, RANGE_ERROR, TAG_BIGINT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING,
     TAG_UNDEFINED, TYPE_ERROR,
 };
 use crate::layout::exception::{ERRORS, Exception, HAS_CAUSE, is};
-
-pub(crate) const EXIT: u32 = 5;
 
 /// A new exception object in the current task.
 #[unsafe(no_mangle)]

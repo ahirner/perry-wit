@@ -13,9 +13,6 @@ use core::{
     ptr::{self, NonNull},
 };
 
-#[cfg(any(feature = "ephemerons", test))]
-mod reach;
-
 const PAGE: usize = crate::layout::ALLOCATION_PAGE as usize;
 // Leave room for talc's boundary metadata before the next aligned page. A full aligned
 // payload would force the allocator to skip almost another page for every small page.
@@ -336,8 +333,6 @@ pub(crate) struct Collector {
     available: [Vec<NonNull<Page>>; CLASSES],
     vacant: Vec<usize>,
     work: Vec<*mut u8>,
-    #[cfg(any(feature = "ephemerons", test))]
-    marked: Marked,
     /// Allocated cell bytes, including headers and size-class padding.
     volume: usize,
     threshold: usize,
@@ -362,8 +357,6 @@ impl Collector {
             available: [const { Vec::new() }; CLASSES],
             vacant: Vec::new(),
             work: Vec::new(),
-            #[cfg(any(feature = "ephemerons", test))]
-            marked: Marked { live: 0, traced: 0 },
             volume: 0,
             threshold: MIN_THRESHOLD,
             pressure_threshold: 4096,
@@ -620,12 +613,37 @@ impl Collector {
         self.work.push(unsafe { payload.add(HEADER) });
     }
 
-    /// Mark what marked objects refer to, and list the weak entries among them.
+    /// Mark what is reachable, where the value of a weak entry is once its key is. Returns the
+    /// marked byte totals and the entries whose keys are unreachable.
     #[cfg(any(feature = "ephemerons", test))]
-    fn trace(&mut self, pending: &mut Vec<Weak>) {
-        let Marked { live, traced } = self.drain(pending);
-        self.marked.live += live;
-        self.marked.traced += traced;
+    fn reach(&mut self) -> (Marked, Vec<Weak>) {
+        let mut marked = Marked { live: 0, traced: 0 };
+        let mut pending = Vec::new();
+        loop {
+            let step = self.drain(&mut pending);
+            marked.live += step.live;
+            marked.traced += step.traced;
+            if !self.settle(&mut pending) {
+                return (marked, pending);
+            }
+        }
+    }
+
+    /// Mark the values of entries whose keys are alive, and forget those entries. Returns whether
+    /// there were any.
+    #[cfg(any(feature = "ephemerons", test))]
+    fn settle(&mut self, pending: &mut Vec<Weak>) -> bool {
+        let waiting = pending.len();
+        let mut at = 0;
+        while at < pending.len() {
+            if self.lives(pending[at].key()) {
+                self.mark(pending[at].value());
+                pending.swap_remove(at);
+            } else {
+                at += 1;
+            }
+        }
+        pending.len() < waiting
     }
 
     fn drain(
@@ -727,11 +745,11 @@ impl Collector {
         }
         #[cfg(any(feature = "ephemerons", test))]
         let Marked { live, traced } = {
-            self.marked = Marked { live: 0, traced: 0 };
-            for entry in reach::reach(self) {
+            let (marked, dead) = self.reach();
+            for entry in dead {
                 entry.clear();
             }
-            self.marked
+            marked
         };
         #[cfg(not(any(feature = "ephemerons", test)))]
         let Marked { live, traced } = self.drain();

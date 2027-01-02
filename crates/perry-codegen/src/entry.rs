@@ -1,3 +1,5 @@
+use pliron::value::Value;
+
 /// What runs when the host calls an export.
 #[derive(Clone, Copy)]
 pub(crate) struct EntryPoint<T> {
@@ -8,10 +10,10 @@ pub(crate) struct EntryPoint<T> {
 }
 
 /// What the host gets instead of a result once `process.exit` ran.
-pub(crate) enum Exit<S> {
+pub(crate) enum Exit {
     Trap,
     /// The status of the exit replaces this one.
-    Status(S),
+    Status(Value),
 }
 
 impl<T: Copy> EntryPoint<T> {
@@ -23,7 +25,7 @@ impl<T: Copy> EntryPoint<T> {
     }
 
     /// What the wrapper has to check before it returns to the host.
-    pub(crate) fn exit<S>(&self, status: Option<S>, exits: impl Fn(T) -> bool) -> Option<Exit<S>> {
+    pub(crate) fn exit(&self, status: Option<Value>, exits: impl Fn(T) -> bool) -> Option<Exit> {
         if !self.any(exits) {
             return None;
         }

@@ -3,7 +3,7 @@ use crate::json::tag;
 use core::ptr;
 use perry_rt_sys::{
     TYPE_ERROR, alloc_zeroed,
-    ephemeron::{self, Entry},
+    ephemeron::{Entry, Row, Storage},
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
         kind::{FUNCTION, OBJECT},
@@ -11,16 +11,22 @@ use perry_rt_sys::{
     },
     messages::{self, Message},
     object, raise_static,
-    rows::Storage,
 };
 
 /// The trace descriptor of entries that keep their keys alive.
 const STRONG_KEYS: &[u32] = &[size_of::<Entry>() as u32, 1, 0];
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Map,
+    Set,
+}
+
 #[repr(C)]
 pub(crate) struct Collection {
-    storage: Storage<1>,
-    pub(crate) is_set: bool,
+    storage: Storage<Entry>,
+    pub(crate) kind: Kind,
 }
 
 #[unsafe(no_mangle)]
@@ -71,20 +77,20 @@ pub(crate) extern "C" fn std_weak_ref_deref(reference: &Entry) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_weak_new() -> *mut Collection {
-    new_collection(false)
+    new_collection(Kind::Map)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_weak_set_new() -> *mut Collection {
-    new_collection(true)
+    new_collection(Kind::Set)
 }
 
-fn new_collection(is_set: bool) -> *mut Collection {
+fn new_collection(kind: Kind) -> *mut Collection {
     let result = object!(Collection; storage.entries, storage.links);
     unsafe {
         result.write(Collection {
             storage: Storage::EMPTY,
-            is_set,
+            kind,
         })
     };
     result
@@ -105,21 +111,17 @@ unsafe fn rooted_table(slot: *mut *mut u8) -> *mut Collection {
 ///
 /// # Safety
 /// `storage` owns its allocations, and `allocate` returns as many empty entries as asked.
-unsafe fn rebuild<const N: usize>(
-    storage: &mut Storage<N>,
-    allocate: impl FnOnce(usize) -> *mut Entry,
-) {
+unsafe fn rebuild<R: Row>(storage: &mut Storage<R>, allocate: impl FnOnce(usize) -> *mut Entry) {
     // SAFETY: both allocations have the sizes that a table of `capacity` rows needs, and no
     // collection happens before `storage` holds them.
     unsafe {
         let used = storage.used;
         let (_, used) = storage.table().rebuild(used, |capacity| {
-            *storage = Storage {
-                entries: allocate(capacity * N),
-                links: alloc_zeroed((2 * capacity * size_of::<u32>()) as u32, &[0, 0]).cast(),
+            *storage = Storage::new(
+                allocate(capacity * R::ENTRIES),
+                alloc_zeroed((2 * capacity * size_of::<u32>()) as u32, &[0, 0]).cast(),
                 capacity,
-                used: 0,
-            };
+            );
             storage.table()
         });
         storage.used = used;
@@ -132,8 +134,7 @@ impl Collection {
             return None;
         }
         // SAFETY: the collection owns its storage.
-        let (at, [entry]) = unsafe { self.storage.table() }.find(key)?;
-        Some((at, entry))
+        unsafe { self.storage.table() }.find(key)
     }
 
     fn get(&self, key: *mut u8) -> *mut u8 {
@@ -149,7 +150,7 @@ impl Collection {
             }
             self.storage
                 .table()
-                .put(self.storage.used, [Entry { key, value }]);
+                .put(self.storage.used, Entry { key, value });
         }
         self.storage.used += 1;
     }
@@ -318,10 +319,9 @@ pub(crate) extern "C" fn std_weak_set(
     value: *mut u8,
 ) -> *mut Collection {
     let Some(key) = identity(key) else {
-        if collection.is_set {
-            raise_static!(TYPE_ERROR, "Invalid value used in weak set");
-        } else {
-            raise_static!(TYPE_ERROR, "Invalid value used as weak map key");
+        match collection.kind {
+            Kind::Set => raise_static!(TYPE_ERROR, "Invalid value used in weak set"),
+            Kind::Map => raise_static!(TYPE_ERROR, "Invalid value used as weak map key"),
         }
         return collection;
     };
@@ -329,7 +329,7 @@ pub(crate) extern "C" fn std_weak_set(
         // SAFETY: the collection owns its storage.
         unsafe { collection.storage.table() }
             .rows
-            .set(at, [Entry { key, value }]);
+            .set(at, Entry { key, value });
     } else {
         collection.insert(key, value, perry_rt_sys::weak_entries);
     }
@@ -344,6 +344,6 @@ pub(crate) extern "C" fn std_weak_delete(collection: &mut Collection, key: *mut 
     // SAFETY: the collection owns its storage.
     unsafe { collection.storage.table() }
         .rows
-        .set(at, ephemeron::vacant());
+        .set(at, Entry::VACANT);
     true
 }

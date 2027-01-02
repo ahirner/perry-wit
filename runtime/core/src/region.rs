@@ -140,7 +140,7 @@ pub(crate) struct Runtime {
     #[cfg(feature = "collectible")]
     properties: *mut u8,
     #[cfg(feature = "ephemerons")]
-    finalizers: perry_abi::rows::Finalizers,
+    finalizers: perry_abi::ephemeron::Finalizers,
 }
 
 impl Runtime {
@@ -151,8 +151,8 @@ impl Runtime {
             #[cfg(feature = "collectible")]
             properties: ptr::null_mut(),
             #[cfg(feature = "ephemerons")]
-            finalizers: perry_abi::rows::Finalizers {
-                registrations: perry_abi::rows::Storage::EMPTY,
+            finalizers: perry_abi::ephemeron::Finalizers {
+                registrations: perry_abi::ephemeron::Storage::EMPTY,
                 rest: 0,
                 collected: false,
             },
@@ -643,13 +643,13 @@ pub extern "C" fn perry_kept_objects() -> *mut *mut u8 {
 }
 
 #[cfg(feature = "ephemerons")]
-pub(crate) fn finalizers() -> *mut perry_abi::rows::Finalizers {
+pub(crate) fn finalizers() -> *mut perry_abi::ephemeron::Finalizers {
     &raw mut runtime().finalizers
 }
 
 /// The instance's registrations while the current task can run their callbacks.
 #[unsafe(no_mangle)]
-pub extern "C" fn perry_finalizers() -> *mut perry_abi::rows::Finalizers {
+pub extern "C" fn perry_finalizers() -> *mut perry_abi::ephemeron::Finalizers {
     #[cfg(feature = "ephemerons")]
     if !current().has_ended() {
         return finalizers();

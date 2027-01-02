@@ -63,25 +63,23 @@ fn json_elements_retain_number_bits_and_use_the_destination_null_marker() {
 
 #[test]
 fn weak_table_rejects_access_at_capacity() {
-    use perry_abi::{
-        ephemeron::{Entry, vacant},
-        rows::Storage,
-    };
-    let mut entries = [vacant::<1>()[0]; 8];
+    use perry_abi::ephemeron::{Entry, Storage};
+    let mut entries = [Entry::VACANT; 8];
     let mut links = [0u32; 16];
-    let storage = Storage::<1> {
-        entries: entries.as_mut_ptr(),
-        links: links.as_mut_ptr(),
-        capacity: 8,
-        used: 0,
-    };
+    let storage = Storage::<Entry>::new(entries.as_mut_ptr(), links.as_mut_ptr(), 8);
     let mut key = 0u8;
-    let row = [Entry {
+    let row = Entry {
         key: &raw mut key,
         value: core::ptr::null_mut(),
-    }];
+    };
     // SAFETY: `entries` holds 8 rows and `links` holds 16 links for the test's lifetime.
     unsafe {
+        assert!(
+            std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                Storage::<Entry>::EMPTY.table().find(row.key);
+            }))
+            .is_err()
+        );
         for i in 0..storage.capacity {
             storage.table().put(i, row);
         }

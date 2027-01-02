@@ -31,7 +31,7 @@ mod imports {
         fn perry_property_table() -> *mut *mut u8;
         fn perry_ephemerons(count: u32) -> *mut crate::ephemeron::Entry;
         fn perry_kept_objects() -> *mut *mut u8;
-        fn perry_finalizers() -> *mut crate::rows::Finalizers;
+        fn perry_finalizers() -> *mut crate::ephemeron::Finalizers;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::descriptor;
         fn perry_json_lookup(table: *const u32, count: u32, data: *const u8, len: usize) -> u32;
@@ -413,7 +413,7 @@ pub fn kept_objects() -> *mut *mut u8 {
 }
 
 #[allow(unused_unsafe)]
-pub fn finalizers() -> *mut rows::Finalizers {
+pub fn finalizers() -> *mut ephemeron::Finalizers {
     // SAFETY: this service returns the active instance's queues or null for a bounded region.
     unsafe { imports::perry_finalizers() }
 }

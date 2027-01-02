@@ -260,9 +260,7 @@ pub(crate) fn initialize_module(body: &mut Body<'_, '_>, exit_payload: Option<&[
     if let Some(payload) = exit_payload
         && effects.is_some_and(|effects| effects.exits)
     {
-        let exit = body.i32_const(crate::value::exceptions::status_code(
-            perry_mir::ErrorKind::Exit,
-        ));
+        let exit = body.i32_const(perry_abi::layout::exception::EXIT as i32);
         let exited = body.num(NumOpcode::I32Eq, vec![status, exit]);
         let failed = body.enter_if(exited);
         let mut returned: Vec<_> = payload.iter().map(|&ty| body.zero(ty)).collect();

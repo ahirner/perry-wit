@@ -2,7 +2,10 @@ use super::{identity as weak_identity, rebuild};
 use crate::json::identity;
 use core::ptr;
 use perry_rt_sys::{
-    ephemeron::Entry, finalizers, json::object as array, object, rows::Storage, weak_entries,
+    ephemeron::{Entry, Registration, Storage},
+    finalizers,
+    json::object as array,
+    object, weak_entries,
 };
 
 #[repr(C)]
@@ -44,9 +47,14 @@ pub(super) extern "C" fn std_finalization_register(
             queue.rest = storage.table().live(queue.rest);
             rebuild(storage, weak_entries);
         }
-        storage
-            .table()
-            .put(storage.used, [holding, weak(identity(target)), token]);
+        storage.table().put(
+            storage.used,
+            Registration {
+                holding,
+                target: weak(identity(target)),
+                token,
+            },
+        );
         storage.used += 1;
     }
 }

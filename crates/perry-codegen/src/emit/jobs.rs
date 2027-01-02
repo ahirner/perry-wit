@@ -1,6 +1,5 @@
 //! Dispatch queued promise continuations.
 use crate::{
-    boundary::trap_if,
     emit::{Body, image::ModuleState, runtime, runtime::Runtime},
     entry::Exit,
     repr::i32_type,
@@ -104,7 +103,7 @@ pub(crate) fn report_exit(
     Ok(match exit {
         Exit::Status(status) => Some(body.select(ended, ended, status)),
         Exit::Trap => {
-            trap_if(body, ended);
+            body.trap_if(ended);
             None
         }
     })

@@ -23,10 +23,9 @@ fn brand(value: Json) -> &'static [u8] {
                 }
                 descriptor::JSON_WEAK_COLLECTION => {
                     let collection = &*pointer(value, 8).cast::<crate::weak::Collection>();
-                    return if collection.is_set {
-                        b"WeakSet"
-                    } else {
-                        b"WeakMap"
+                    return match collection.kind {
+                        crate::weak::Kind::Set => b"WeakSet",
+                        crate::weak::Kind::Map => b"WeakMap",
                     };
                 }
                 code => code,

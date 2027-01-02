@@ -12,7 +12,6 @@ pub mod json;
 pub mod layout;
 pub mod messages;
 pub mod number;
-pub mod rows;
 pub mod utf8;
 pub mod whitespace;
 pub use utf8::StaticText;
