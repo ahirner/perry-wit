@@ -85,8 +85,8 @@ impl Machine {
         match op {
             MirOp::Operate(_, operator, x, _) if self.values.contains_key(x) =>
                 operate(operator, self.values[x], s, world),
-            MirOp::Cell(id, x) if self.values.contains_key(x) =>
-                create(position(self.cells, Name::Cell(id)), self.values[x], s, world),
+            MirOp::Cell(_, id, x) if self.values.contains_key(x) =>
+                create(id, position(self.cells, Name::Cell(id)), self.values[x], s, world),
             _ => None,
         }
     }
@@ -102,7 +102,7 @@ impl Machine {
             },
             MirOp::Project(id, x, name) => self.derive(id, x, |x: Data| x.lookup(name as nat)),
             MirOp::Environment(id, x) => self.derive(id, x, |x: Data| environment(x)),
-            MirOp::Operate(id, _, _, _) | MirOp::Cell(id, _) => match self.effect(op, s, world) {
+            MirOp::Operate(id, _, _, _) | MirOp::Cell(id, _, _) => match self.effect(op, s, world) {
                 Some((s, result)) => self.go(At::Running(s)).define(id, result),
                 None => self.go(At::Stuck),
             },
@@ -425,14 +425,16 @@ impl Target {
         hide(operate);
         hide(create);
         let (id, x) = match op {
-            MirOp::Operate(id, _, x, _) | MirOp::Cell(id, x) => (*id, self.lookup(g, *x)?),
+            MirOp::Operate(id, _, x, _) | MirOp::Cell(id, _, x) => (*id, self.lookup(g, *x)?),
             _ => return Err(Stop::Unsupported),
         };
         proof { self.persists(*g, *old(g)); }
         let ghost (table, before) = (*g, *self);
         let v = match op {
             MirOp::Operate(_, operator, _, _) => self.here.operate(g, *operator, x)?,
-            _ => self.here.create(g, find(&self.cells, Name::Cell(id)), x)?,
+            MirOp::Cell(_, variable, _) =>
+                self.here.create(g, *variable, find(&self.cells, Name::Cell(*variable)), x)?,
+            _ => return Err(Stop::Unsupported),
         };
         proof { before.persists(*g, table); }
         let ghost middle = *self;
@@ -615,7 +617,7 @@ impl Target {
         hide(truth);
         hide(jump);
         match op {
-            MirOp::Operate(_, _, _, _) | MirOp::Cell(_, _) => self.effect(g, op),
+            MirOp::Operate(_, _, _, _) | MirOp::Cell(_, _, _) => self.effect(g, op),
             MirOp::CondBr(test, yes, no) => self.branch(g, *test, yes, no),
             MirOp::Br(edge) => self.follow(g, edge),
             MirOp::Return(x) => self.leave(g, Exit::Return, *x),

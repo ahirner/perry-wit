@@ -288,7 +288,14 @@ impl Target {
             },
             MirOp::Operate(_, Operator::Call(_) | Operator::Apply, _, _) => return Err(Stop::Unsupported),
             MirOp::Return(x) => {
-                let v = self.lookup(g, *x)?;
+                let held = self.lookup(g, *x)?;
+                let ghost table = *g;
+                let v = g.restrict(held, self.here.live)?;
+                assert forall|c: Context| #[trigger] self.here.reached(*old(g), c) implies
+                    g.value(v, c) == table.value(held, c) by {
+                    assert(table.holds(self.here.live, c));
+                    assert(g.at(v, c) == table.at(held, c));
+                }
                 if check_result && !check_value(g, &f.result, v) { return Err(Stop::Unsupported); }
             },
             _ => {},
@@ -302,6 +309,10 @@ impl Target {
 pub fn audit(module: &Vec<Mir>, f: &Mir, budget: usize) -> (out: Result<(), Stop>)
     ensures out is Ok ==> safe(module@, *f) && exists|c: Context| admits(&f.facts, c)
 {
+    hide(site);
+    hide(operate);
+    hide(create);
+    hide(leave);
     if !consistent(&f.facts) { return Err(Stop::Unsupported); }
     let check_result = called_in(module, f);
     let mut g = Terms::new(&f.facts, budget);

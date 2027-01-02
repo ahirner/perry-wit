@@ -315,7 +315,7 @@ pub open spec fn perform(operator: Operator, x: Data, history: History, world: W
         (None, Operator::Ready) => (history, bit((world.answer)(calls) == bit(true))),
         (None, _) if plain(operator, x) => (history, (world.answer)(calls)),
         (None, _) => (calls, match operator {
-            Operator::New(_) | Operator::Cell => reference((world.answer)(calls)),
+            Operator::New(_) | Operator::Cell(_) => reference((world.answer)(calls)),
             Operator::Equal | Operator::Compare(_) => bit((world.answer)(calls) == bit(true)),
             Operator::Closure(code) => function(code, reference((world.answer)(calls)), x),
             _ => (world.answer)(calls),
@@ -372,10 +372,12 @@ pub open spec fn reserved(private: Seq<usize>) -> Seq<Data> {
 }
 
 // The history records a cell only if other code can receive it.
-pub open spec fn create(slot: Option<int>, initial: Data, s: Store, world: World) -> Option<(Store, Data)> {
+pub open spec fn create(variable: usize, slot: Option<int>, initial: Data, s: Store, world: World)
+    -> Option<(Store, Data)>
+{
     match slot {
         Some(i) => if 0 <= i <= usize::MAX { Some((s.set(i, cell(initial)), private(i as usize))) } else { None },
-        None => operate(Operator::Cell, initial, s, world),
+        None => operate(Operator::Cell(variable), initial, s, world),
     }
 }
 

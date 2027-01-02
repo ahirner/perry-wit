@@ -424,7 +424,7 @@ impl Capture<'_> {
     }
 
     /// The value of an uninitialized cell is undefined, so its operand does not matter.
-    fn create_cell(&mut self, op: Ptr<Operation>, result: Value) -> Option<()> {
+    fn create_cell(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
         let ctx = self.ctx;
         let ty = result.get_type(ctx);
         let operands: Vec<_> = op.deref(ctx).operands().collect();
@@ -438,25 +438,26 @@ impl Capture<'_> {
             Some(&ready) => self.constant(ready)?,
             None => true,
         };
-        let id = self.id(result);
+        let Local(variable) = Local::of(ctx, alloc)?;
+        let (id, variable) = (self.id(result), variable as usize);
         let initial = initialized.then(|| self.input(0, value));
         let kind = self.kind(ty);
         let row = self.typed(
-            Operator::Cell,
+            Operator::Cell(variable),
             initial.into_iter().collect(),
             kind,
             Vec::new(),
         );
-        self.body.push(MirOp::Cell(id, row));
+        self.body.push(MirOp::Cell(id, variable, row));
         self.cells.insert(result);
-        self.created.push(id);
+        self.created.push(variable);
         Some(())
     }
 
     fn allocate(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
         let ctx = self.ctx;
         if alloc.get_attr_perry_capture_cell(ctx).is_some() {
-            return self.create_cell(op, result);
+            return self.create_cell(op, alloc, result);
         }
         let ty = result.get_type(ctx);
         let id = self.id(result);

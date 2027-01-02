@@ -486,16 +486,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    pub(super) fn new_cell(&mut self, layout: CellLayout, value: Value, ready: bool) -> Value {
+    fn new_cell(&mut self, id: LocalId, layout: CellLayout, value: Value, ready: bool) -> Value {
         let fields = if layout.guard.is_some() {
             vec![self.mir.boolean(self.ctx, ready), value]
         } else {
             vec![value]
         };
-        self.mir.emit_value(
-            AllocOp::capture_cell(self.ctx, layout.record, fields),
-            self.ctx,
-        )
+        let cell = AllocOp::capture_cell(self.ctx, layout.record, fields);
+        perry_mir::Local(id).attach(self.ctx, &cell);
+        self.mir.emit_value(cell, self.ctx)
     }
 
     pub(super) fn declare_cell(
@@ -506,7 +505,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ready: bool,
     ) -> Result<()> {
         let value = self.fit(value, payload)?;
-        let value = self.new_cell(cell, value, ready);
+        let value = self.new_cell(id, cell, value, ready);
         let ty = cell.record.into();
         let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(layout);
         let slot = self.declare_slot(id, layout)?;

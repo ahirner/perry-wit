@@ -70,7 +70,7 @@ proof fn expression(e: Expr, scope: Seq<Name>, s: Store, a: World, b: World)
         },
         Expr::Cell(id, fields) => {
             if let Completion::Next((before, x)) = row(*fields, scope, s, a) {
-                if position(scope, Name::Cell(id)) is None { effect(a, b, Operator::Cell, x, before); }
+                if position(scope, Name::Cell(id)) is None { effect(a, b, Operator::Cell(id), x, before); }
             }
             operands(*fields, scope, s, a, b);
         },

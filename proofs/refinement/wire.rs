@@ -224,7 +224,7 @@ cases!(Operator {
     9 => Apply,
     10 => Call(code),
     11 => Named(name),
-    12 => Cell,
+    12 => Cell(variable),
     13 => Ready,
     14 => Read,
     15 => Write,
@@ -271,7 +271,7 @@ cases!(MirOp {
     9 => Br(edge),
     10 => Return(value),
     11 => Throw(value),
-    12 => Cell(result, initial),
+    12 => Cell(result, variable, initial),
     13 => Unsupported,
 });
 

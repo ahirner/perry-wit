@@ -138,24 +138,53 @@ impl Generator {
         format!("v{}", self.locals)
     }
 
-    fn declaration(&mut self, scope: &mut Scope) -> String {
+    fn variable(name: &str, ty: &Type, scope: &mut Scope) {
+        scope.variables.push((name.to_owned(), ty.clone()));
+        scope.values.push((name.to_owned(), ty.clone()));
+    }
+
+    fn call(&mut self, closure: &str, scope: &Scope) -> String {
+        let argument = self.expression(&Type::Number, scope, 1);
+        format!("{closure}({argument}); ")
+    }
+
+    /// A closure that can capture a variable before its declaration.
+    fn closure(&mut self, scope: &mut Scope) -> String {
         let name = self.fresh();
-        if self.chance(15) {
-            let mut inner = scope.clone();
-            inner.values.push(("x".into(), Type::Number));
-            let write = if self.chance(50) {
-                self.write(&inner)
-            } else {
-                String::new()
-            };
-            let result = self.expression(&Type::Number, &inner, 1);
-            let argument = self.expression(&Type::Number, scope, 1);
-            scope.closures.push(name.clone());
-            return format!(
-                "const {name} = (x: number): number => {{ {write}return {result}; }}; \
-                 {name}({argument}); "
-            );
+        let mut inner = scope.clone();
+        inner.values.push(("x".into(), Type::Number));
+        let late = self.chance(40).then(|| self.fresh());
+        if let Some(late) = &late {
+            Self::variable(late, &Type::Number, &mut inner);
         }
+        let write = if self.chance(50) {
+            self.write(&inner)
+        } else {
+            String::new()
+        };
+        let result = self.expression(&Type::Number, &inner, 1);
+        let mut text =
+            format!("const {name} = (x: number): number => {{ {write}return {result}; }}; ");
+        if let Some(late) = late {
+            if self.chance(20) {
+                text += &self.call(&name, scope);
+            }
+            let value = self.expression(&Type::Number, scope, 1);
+            text += &format!("let {late}: number = {value}; ");
+            Self::variable(&late, &Type::Number, scope);
+        }
+        if self.chance(80) {
+            text += &self.call(&name, scope);
+            scope.closures.push(name);
+        }
+        text
+    }
+
+    fn declaration(&mut self, scope: &mut Scope) -> String {
+        if self.chance(20) {
+            return self.closure(scope);
+        }
+        let name = self.fresh();
         let ty = self.ty(2);
         let value = self.expression(&ty, scope, 2);
         let annotation = if self.chance(35) {
@@ -165,9 +194,10 @@ impl Generator {
         };
         let keyword = if self.chance(30) { "let" } else { "const" };
         if keyword == "let" {
-            scope.variables.push((name.clone(), ty.clone()));
+            Self::variable(&name, &ty, scope);
+        } else {
+            scope.values.push((name.clone(), ty));
         }
-        scope.values.push((name.clone(), ty));
         format!("{keyword} {name}{annotation} = {value}; ")
     }
 

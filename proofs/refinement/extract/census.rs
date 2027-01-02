@@ -114,7 +114,7 @@ fn describe(operator: Operator, names: &Names, display: &HashMap<u32, String>) -
     match operator {
         Operator::New(shape) => format!("new {}", name(shape)),
         Operator::Compare(relation) => format!("{relation:?}"),
-        Operator::Cell => "create a cell".into(),
+        Operator::Cell(_) => "create a cell".into(),
         Operator::Ready | Operator::Read => "read a cell".into(),
         Operator::Write | Operator::Initialize => "write a cell".into(),
         Operator::Get(property) => format!("get {}", name(property)),

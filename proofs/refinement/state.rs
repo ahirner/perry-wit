@@ -274,7 +274,8 @@ impl State {
         self.perform(g, operator, x)
     }
 
-    pub fn create(&mut self, g: &mut Terms, slot: Option<usize>, initial: Term) -> (out: Result<Term, Stop>)
+    pub fn create(&mut self, g: &mut Terms, variable: usize, slot: Option<usize>, initial: Term)
+        -> (out: Result<Term, Stop>)
         requires old(g).valid(), old(self).known(*old(g)), initial < old(g).count(),
             slot matches Some(i) ==> i < old(self).values.len()
         ensures
@@ -283,13 +284,13 @@ impl State {
             forall|c: Context| #[trigger] final(self).reached(*final(g), c) == old(self).reached(*old(g), c),
             out matches Ok(v) ==> final(self).known(*final(g)) && v < final(g).count()
                 && forall|c: Context| admits(old(g).facts, c) && old(self).reached(*old(g), c) ==>
-                    create(match slot { Some(i) => Some(i as int), None => None }, old(g).value(initial, c),
+                    create(variable, match slot { Some(i) => Some(i as int), None => None }, old(g).value(initial, c),
                         #[trigger] old(self).at(*old(g), c), c.world)
                         == Some((final(self).at(*final(g), c), final(g).value(v, c))),
     {
         hide(operate);
         broadcast use {State::lasts, State::keeps};
-        let Some(i) = slot else { return self.operate(g, Operator::Cell, initial); };
+        let Some(i) = slot else { return self.operate(g, Operator::Cell(variable), initial); };
         let (ready, value) = if initial == END { (FALSE, END) } else { (TRUE, g.part(initial, 0)?) };
         let content = g.pair(ready, value)?;
         self.set(i, content);

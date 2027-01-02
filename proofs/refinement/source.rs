@@ -51,7 +51,7 @@ pub open spec fn eval(e: Expr, scope: Seq<Name>, s: Store, world: World) -> Comp
             done => done,
         },
         Expr::Cell(id, fields) => match row(*fields, scope, s, world) {
-            Completion::Next((s, x)) => resume(create(position(scope, Name::Cell(id)), x, s, world)),
+            Completion::Next((s, x)) => resume(create(id, position(scope, Name::Cell(id)), x, s, world)),
             done => done,
         },
         Expr::Assign(id, e) => match (position(scope, Name::Local(id)), eval(*e, scope, s, world)) {
@@ -183,7 +183,7 @@ fn evaluate(e: &Expr, scope: &mut Vec<Name>, s: &mut State, left: &mut State, g:
         },
         Expr::Cell(id, fields) => {
             let x = operands(fields, scope, s, left, g)?;
-            s.create(g, find(scope, Name::Cell(*id)), x)
+            s.create(g, *id, find(scope, Name::Cell(*id)), x)
         },
         Expr::Assign(id, e) => {
             let i = find(scope, Name::Local(*id)).ok_or(Stop::Unsupported)?;

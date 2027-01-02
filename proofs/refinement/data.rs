@@ -56,7 +56,8 @@ pub enum Operator {
     Named(usize),
     // Create a cell, which holds a binding that closures share. An empty row leaves it
     // uninitialized.
-    Cell,
+    // Of a variable.
+    Cell(usize),
     Ready,
     Read,
     Write,
@@ -218,7 +219,7 @@ pub enum MirOp {
     Project(usize, usize, usize),
     Environment(usize, usize),
     Operate(usize, Operator, usize, Option<usize>),
-    Cell(usize, usize),
+    Cell(usize, usize, usize),
     CondBr(usize, Edge, Edge),
     Br(Edge),
     Return(usize),

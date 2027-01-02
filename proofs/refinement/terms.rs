@@ -383,7 +383,7 @@ impl<'a> Terms<'a> {
                     || operator is Ready)
         {
             let answer = &self.facts.answers[i];
-            let fitting = !matches!(operator, Operator::New(_) | Operator::Cell)
+            let fitting = !matches!(operator, Operator::New(_) | Operator::Cell(_))
                 || matches!(answer.kind, Kind::Record(_) | Kind::AnyRecord);
             if fitting && self.applies(answer, operator, x) {
                 proof {

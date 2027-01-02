@@ -151,7 +151,7 @@ proof fn step(f: Mir, c: Context, ms: Seq<Mir>, state: Machine, op: MirOp)
                     primitive(a, c.world, op, state.values[x], h);
                 }
             },
-            MirOp::Cell(_, x) => primitive(a, c.world, Operator::Cell, state.values[x], h),
+            MirOp::Cell(_, id, x) => primitive(a, c.world, Operator::Cell(id), state.values[x], h),
             MirOp::Return(x) => {
                 assert(callee(ms, f) ==> output(f, state.values[x]));
             },
