@@ -20,6 +20,7 @@ use crate::{
 use canonical::Canonical;
 pub(super) use exports::export;
 pub(super) use futures::emit_futures;
+pub(super) use integers::trap_if;
 use perry_abi::layout::{array as layout, string as strings};
 use perry_contract::types::{Integer, Scalar};
 use perry_mir::{ArrayType, RecordType};

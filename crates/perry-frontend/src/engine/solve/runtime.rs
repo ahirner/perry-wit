@@ -359,6 +359,15 @@ impl<'h> Solver<'h, '_> {
         args: &'h [Expr],
         arg_tys: &[Ty],
     ) -> Result<Ty> {
+        match op {
+            perry_mir::Intrinsic::FinalizationRegister => {
+                self.require_shared(Runtime::RunFinalizers)?;
+            }
+            perry_mir::Intrinsic::JsonReceiverLabel => {
+                self.facts.observe(Observation::ReceiverLabel);
+            }
+            _ => {}
+        }
         let mut operands = Vec::new();
         for (index, (arg, &ty)) in args.iter().zip(arg_tys).enumerate() {
             if op.takes_json(index) {

@@ -85,10 +85,11 @@ pub fn wit_signature(ctx: &Context, function: &FuncOp) -> Option<TypeHandle> {
         .map(|attr| attr.get_type(ctx))
 }
 
-/// Functions the host or the runtime enters: exports, the module initializer and `main`.
+/// Entry points the host or runtime can reach without an incoming MIR call.
 fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
     let name = function.get_symbol_name(ctx);
     crate::calls::is_exported(ctx, function)
+        || crate::calls::is_finalization_job(ctx, function)
         || name.as_ref() == crate::globals::INITIALIZER
         || name.as_ref() == "perry_main"
 }

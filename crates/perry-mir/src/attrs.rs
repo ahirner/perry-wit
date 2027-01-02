@@ -228,6 +228,7 @@ pub(crate) fn set_attribute(
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default, Hash)]
 pub(crate) struct FunctionMeta {
     pub(crate) exported: bool,
+    pub(crate) finalization_job: bool,
     pub(crate) asynchronous: bool,
     pub(crate) specialized_entry: bool,
     pub(crate) atomic_construction: bool,

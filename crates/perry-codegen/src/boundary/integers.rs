@@ -41,7 +41,7 @@ pub(super) fn check_integer_signedness(body: &mut Body<'_, '_>, raw: Value) {
 }
 
 /// Continue only when `condition` is false; otherwise trap.
-pub(super) fn trap_if(body: &mut Body<'_, '_>, condition: Value) {
+pub(crate) fn trap_if(body: &mut Body<'_, '_>, condition: Value) {
     let valid = body.enter_if(condition);
     body.trap();
     body.block = valid;

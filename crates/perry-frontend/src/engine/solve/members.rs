@@ -373,8 +373,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {
+        self.types
+            .alternatives(receiver)
+            .iter()
+            .any(|&ty| self.is_native_object(ty))
+    }
+
+    fn is_native_object(&self, ty: Ty) -> bool {
         use perry_mir::ValueKind::*;
-        let kind = self.types.kind(receiver);
+        let kind = self.types.kind(ty);
         kind.is_array()
             || self.iterable_record(kind).is_some()
             || kind.home().is_some_and(|home| {
@@ -382,7 +389,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     perry_mir::TypedArrayOps::of(kind).is_some()
                         || matches!(
                             kind,
-                            Date | ByteBuffer | DataView | Url | WeakCollection | WeakRef
+                            Date | ByteBuffer
+                                | DataView
+                                | Url
+                                | WeakCollection
+                                | WeakRef
+                                | FinalizationRegistry
                         )
                 })
             })

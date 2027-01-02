@@ -1,14 +1,25 @@
 //! Dispatch queued promise continuations.
-use crate::emit::{Body, image::ModuleState, runtime, runtime::Runtime};
+use crate::{
+    boundary::trap_if,
+    emit::{Body, image::ModuleState, runtime, runtime::Runtime},
+    entry::Exit,
+    repr::i32_type,
+};
 /// Frame header: dispatch kind, resume state, result promise, awaited promise.
 use perry_abi::layout::async_frame::KIND;
 use perry_abi::layout::promise as promises;
+use perry_wit_diagnostics::Result;
 use pliron::{
     builtin::{ops::FuncOp, types::FunctionType},
     context::Context,
     identifier::Identifier,
+    op::Op,
+    value::Value,
 };
-use pliron_wasm::attrs::{MemKind, NumOpcode};
+use pliron_wasm::{
+    attrs::{MemKind, NumOpcode},
+    ops::CallOp,
+};
 
 pub(crate) fn step_name(name: &Identifier) -> Identifier {
     pliron::ident!("step_") + name.clone()
@@ -56,19 +67,45 @@ pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
 pub(crate) fn drain_jobs(body: &mut Body<'_, '_>) {
     body.state.drains_jobs = true;
     body.call_void(DRAIN, vec![]);
+    if let Some(cleanup) = body.state.finalization_job.clone() {
+        // Caught throws still add a status result to a synchronous helper.
+        let results = body
+            .state
+            .may_throw(&cleanup)
+            .then(|| i32_type(body.ctx))
+            .into_iter()
+            .collect();
+        let call = CallOp::new(body.ctx, cleanup, vec![], results);
+        body.insert(call.get_operation());
+        body.call_void(DRAIN, vec![]);
+    }
 }
 
-pub(crate) fn finish_sync_jobs(body: &mut Body<'_, '_>, name: &Identifier) {
-    if [name, &Identifier::new(perry_mir::INITIALIZER)]
-        .into_iter()
-        .any(|id| {
-            body.state
-                .program_facts
-                .effects(id)
-                .is_some_and(|f| f.effects.may_suspend)
-        })
-    {
+pub(crate) fn finish_sync_jobs(body: &mut Body<'_, '_>, name: &Identifier) -> Result<()> {
+    let entry = body.state.entry_point(name)?;
+    if entry.cleanup.is_some() || entry.any(|effects| effects.may_suspend) {
         drain_jobs(body);
         body.runtime_void(Runtime::TaskCloseSet, vec![]);
     }
+    Ok(())
+}
+
+/// Report `process.exit` in `export` instead of `status`, or trap without one.
+pub(crate) fn report_exit(
+    body: &mut Body<'_, '_>,
+    export: &Identifier,
+    status: Option<Value>,
+) -> Result<Option<Value>> {
+    let entry = body.state.entry_point(export)?;
+    let Some(exit) = entry.exit(status, |effects| effects.exits) else {
+        return Ok(status);
+    };
+    let ended = body.runtime(Runtime::TaskEnded, vec![]);
+    Ok(match exit {
+        Exit::Status(status) => Some(body.select(ended, ended, status)),
+        Exit::Trap => {
+            trap_if(body, ended);
+            None
+        }
+    })
 }

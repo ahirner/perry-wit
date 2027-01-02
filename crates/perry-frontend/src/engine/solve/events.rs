@@ -14,6 +14,8 @@ pub(crate) enum Observation {
     Constructor,
     Prototype,
     ToStringTag,
+    /// Error messages name the class of a receiver.
+    ReceiverLabel,
     ThrownSymbol,
     GlobalThis,
     DynamicWrite,

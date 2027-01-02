@@ -31,6 +31,96 @@ export async function run(step: number): Promise<number> {
 }
 
 #[test]
+fn finalization_keeps_holdings_and_runs_once_after_the_last_strong_owner_disappears() {
+    let mut program = Program::checked(
+        r#"
+const owners = [{ id: 1 }];
+const reference = new WeakRef(owners[0]);
+let total = 0;
+const registry = new FinalizationRegistry<{ amount: number }>(function(this: unknown, held) {
+    if (this !== undefined || arguments.length !== 1) throw new Error("wrong callback arguments");
+    if (reference.deref() !== undefined) throw new Error("target still live");
+    total += held.amount;
+    queueMicrotask(() => { total++; });
+});
+export async function run(step: number): Promise<number> {
+    if (step === 0) {
+        const discarded = new FinalizationRegistry<number>(n => { total += n; });
+        discarded.register(owners[0], 100);
+        registry.register(owners[0], { amount: 41 }, discarded);
+    }
+    if (step === 1) owners.length = 0;
+    await 0;
+    return total;
+}
+"#,
+        "finalization.ts",
+    );
+    program.stress_collection(true);
+    for (step, expected) in [0.0, 0.0, 42.0, 42.0].into_iter().enumerate() {
+        assert_eq!(
+            program.throwing("run", step as f64),
+            (expected, 0),
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+fn finalization_can_cancel_pending_cells_and_defer_new_registrations_during_cleanup() {
+    let mut program = Program::checked(
+        r#"
+const token = Symbol("shared");
+let calls = 0;
+const registry = new FinalizationRegistry<number>(amount => {
+    calls += registry.unregister(token) ? amount : 100;
+    throw new Error("cleanup");
+});
+const other = new FinalizationRegistry<number>(amount => {
+    calls += amount;
+    if (amount === 2) {
+        const next = {};
+        other.register(next, 1, next);
+    }
+});
+export function run(step: number): number {
+    if (step === 0) {
+        const target = {};
+        registry.register(target, 40, token);
+        registry.register(target, 40, token);
+        other.register(target, 2, token);
+    }
+    return calls;
+}
+"#,
+        "unregister.ts",
+    );
+    program.stress_collection(true);
+    assert_eq!(program.throwing("run", 0.0), (0.0, 0));
+    assert_eq!(program.throwing("run", 1.0), (42.0, 0));
+    assert_eq!(program.throwing("run", 2.0), (43.0, 0));
+    assert_eq!(program.throwing("run", 3.0), (43.0, 0));
+
+    let mut program = Program::checked(
+        r#"
+const registry = new FinalizationRegistry<number>(() => { process.exit(0); });
+export function run(step: number): number {
+    if (step === 0) registry.register({}, step);
+    return step;
+}
+export async function later(step: number) {
+    queueMicrotask(() => { process.exit(0); });
+    return step;
+}
+"#,
+        "exit.ts",
+    );
+    program.stress_collection(true);
+    assert!((0..2).any(|step| program.throwing("run", f64::from(step)).1 == 5));
+    assert_eq!(program.throwing("later", 0.0).1, 5);
+}
+
+#[test]
 fn missing_destructured_fields_apply_defaults_on_closed_records() {
     let mut program = Program::new(
         "export function run(n: number) { const item = {n}; const {a = 3} = item; const {b = 5, ...rest} = item; return a + b + rest.n; }",

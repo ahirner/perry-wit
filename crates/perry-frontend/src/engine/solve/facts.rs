@@ -40,6 +40,11 @@ impl ProgramFlags {
     pub(crate) fn sparse_arrays(&self) -> bool {
         self.observes(Observation::SparseArrays)
     }
+    pub(crate) fn installs_to_string_tags(&self) -> bool {
+        self.observes(Observation::ToStringTag)
+            || (self.observes(Observation::ReceiverLabel)
+                && self.homes.intersects(Homes::of(Home::NAMESPACES)))
+    }
     pub(crate) fn error_views(&self) -> bool {
         self.homes.intersects(Homes::of(&[Home::ErrorPrototype]))
     }

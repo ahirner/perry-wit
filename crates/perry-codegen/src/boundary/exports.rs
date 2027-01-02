@@ -158,7 +158,8 @@ pub(crate) fn export(
         let normal = b.enter_if(status);
         if let Some(ty) = export.exception_result() {
             let exception = catch_exception(&mut b, status);
-            jobs::finish_sync_jobs(&mut b, &name);
+            jobs::finish_sync_jobs(&mut b, &name)?;
+            jobs::report_exit(&mut b, &name, None)?;
             resources::return_resources(&mut b);
             let returned = lower_exception(&mut b, ty, exception, indirect)?;
             b.ret(returned);
@@ -180,7 +181,8 @@ pub(crate) fn export(
     };
     // Jobs can collect and can still mutate the result. Keep the guest value
     // live until they finish, then build the canonical return area.
-    jobs::finish_sync_jobs(&mut b, &name);
+    jobs::finish_sync_jobs(&mut b, &name)?;
+    jobs::report_exit(&mut b, &name, None)?;
     resources::return_resources(&mut b);
     let effects = export
         .result
@@ -263,6 +265,11 @@ fn async_export(
             .first()
             .is_some_and(|ty| perry_mir::typed::<perry_mir::PromiseType>(ctx, *ty).is_some());
     let i32 = i32_type(ctx);
+    let exits = !command
+        && state
+            .entry_point(&function.get_symbol_name(ctx))?
+            .exit(None::<Value>, |effects| effects.exits)
+            .is_some();
 
     // finish_<export>() -> code
     let finish_name = identifier(&format!("finish_{}", export.core_name));
@@ -280,6 +287,16 @@ fn async_export(
             .as_deref()
             .is_some_and(|ty| ty.has_future() || ty.has_stream());
         let wait = b.new_block(vec![]);
+        if exits {
+            let ended = b.runtime(Runtime::TaskEnded, vec![]);
+            let active = b.enter_if(ended);
+            if uses_io {
+                b.runtime_void(Runtime::IoPump, vec![]);
+                flush_io(&mut b, wait);
+            }
+            b.trap();
+            b.block = active;
+        }
         let draining = has_outbound.then(|| b.new_block(vec![]));
         let exit_after_return = has_outbound.then(|| b.new_block(vec![]));
         if let (Some(draining), Some(exit_after_return)) = (draining, exit_after_return) {
@@ -588,9 +605,13 @@ fn async_export(
         if bare_future_direct && let Some(ty) = &export.result {
             let settled = b.load(MemKind::I32, promise, perry_abi::layout::promise::STATE);
             let rejected_state = b.i32_const(perry_abi::layout::promise::REJECTED as i32);
-            let is_rejected = b.num(NumOpcode::I32Eq, vec![settled, rejected_state]);
+            let mut fails = b.num(NumOpcode::I32Eq, vec![settled, rejected_state]);
+            if exits {
+                let ended = b.runtime(Runtime::TaskEnded, vec![]);
+                fails = b.num(NumOpcode::I32Or, vec![fails, ended]);
+            }
             let call_finish = b.new_block(vec![]);
-            b.br_if(is_rejected, (call_finish, vec![]));
+            b.br_if(fails, (call_finish, vec![]));
             resources::expire_call_borrows(&mut b);
             let inner_mir = mir_results
                 .first()

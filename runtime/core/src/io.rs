@@ -462,6 +462,12 @@ pub(crate) extern "C" fn perry_task_subtask_event(handle: u32, state: u32) {
     }
 }
 
+/// The status of a task that runs no more guest code, otherwise 0.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_task_ended() -> u32 {
+    if current().has_ended() { EXIT } else { 0 }
+}
+
 /// Drop the current task's waitable set, if it has one.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_task_close_set() {
@@ -529,11 +535,12 @@ pub(crate) extern "C" fn perry_command_result(external: u32) -> *mut u8 {
     root
 }
 
-/// `process.exit(code)`: record the code and return the exit status that unwinds to the
-/// export.
+/// `process.exit(code)`: end the task and return the exit status that unwinds to the export.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_exit(code: f64) -> i32 {
-    process().exit_code = exit_code(code);
+    let code = exit_code(code);
+    process().exit_code = code;
+    current().outcome = Some(u32::from(code != 0));
     EXIT as i32
 }
 

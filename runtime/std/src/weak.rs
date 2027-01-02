@@ -1,7 +1,8 @@
+mod finalization;
 use crate::json::tag;
-use core::{ptr, slice};
+use core::ptr;
 use perry_rt_sys::{
-    TYPE_ERROR, alloc_shaped, alloc_zeroed,
+    TYPE_ERROR, alloc_zeroed,
     ephemeron::{self, Entry},
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
@@ -10,21 +11,25 @@ use perry_rt_sys::{
     },
     messages::{self, Message},
     object, raise_static,
+    rows::Storage,
 };
 
-const POINTERS: &[u32] = &[size_of::<*mut Entry>() as u32, 1, 0];
+/// The trace descriptor of entries that keep their keys alive.
+const STRONG_KEYS: &[u32] = &[size_of::<Entry>() as u32, 1, 0];
 
 #[repr(C)]
 pub(crate) struct Collection {
-    buckets: *mut *mut Entry,
-    capacity: usize,
-    count: usize,
+    storage: Storage<1>,
     pub(crate) is_set: bool,
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_can_be_held_weakly(key: *mut u8) -> bool {
+    crate::json::is_object(key) || crate::json::unregistered_symbol(key)
+}
+
 pub(crate) fn identity(key: *mut u8) -> Option<*mut u8> {
-    (crate::json::is_object(key) || crate::json::unregistered_symbol(key))
-        .then(|| crate::json::identity(key))
+    std_can_be_held_weakly(key).then(|| crate::json::identity(key))
 }
 
 fn keep_alive(key: *mut u8) {
@@ -34,14 +39,10 @@ fn keep_alive(key: *mut u8) {
     }
     // SAFETY: only this task uses the slot. No guest code runs during insertion.
     let kept = unsafe { &mut *rooted_table(slot) };
-    if kept.entry(key).is_none() {
-        kept.insert(key, ptr::null_mut(), |entry| {
-            // SAFETY: every field of a kept entry is a strong pointer or null.
-            unsafe {
-                let link = alloc_shaped(size_of::<Entry>() as u32, POINTERS).cast::<Entry>();
-                link.write(entry);
-                link
-            }
+    if kept.find(key).is_none() {
+        kept.insert(key, ptr::null_mut(), |count| {
+            // SAFETY: the descriptor covers the key of every entry, and the values are null.
+            unsafe { alloc_zeroed((count * size_of::<Entry>()) as u32, STRONG_KEYS).cast() }
         });
     }
 }
@@ -54,11 +55,10 @@ pub(crate) extern "C" fn std_weak_ref_new(target: *mut u8, invalid_target: *mut 
     };
     keep_alive(key);
     // A native value can outlive the particular JSON view passed to the constructor.
-    perry_rt_sys::weak_entry(Entry {
-        key,
-        value: target,
-        next: ptr::null_mut(),
-    })
+    let reference = perry_rt_sys::weak_entries(1);
+    // SAFETY: the reference is a fresh entry.
+    unsafe { reference.write(Entry { key, value: target }) };
+    reference
 }
 
 #[unsafe(no_mangle)]
@@ -80,12 +80,10 @@ pub(crate) extern "C" fn std_weak_set_new() -> *mut Collection {
 }
 
 fn new_collection(is_set: bool) -> *mut Collection {
-    let result = object!(Collection; buckets);
+    let result = object!(Collection; storage.entries, storage.links);
     unsafe {
         result.write(Collection {
-            buckets: ptr::null_mut(),
-            capacity: 0,
-            count: 0,
+            storage: Storage::EMPTY,
             is_set,
         })
     };
@@ -103,87 +101,57 @@ unsafe fn rooted_table(slot: *mut *mut u8) -> *mut Collection {
     }
 }
 
-impl Collection {
-    fn bucket(&self, key: *mut u8) -> *mut *mut Entry {
-        let hash = (key.addr() >> 3).wrapping_mul(0x9e3779b1);
-        unsafe {
-            self.buckets
-                .add((hash ^ (hash >> 16)) & (self.capacity - 1))
-        }
+/// Move the live rows to new storage with room for as many again.
+///
+/// # Safety
+/// `storage` owns its allocations, and `allocate` returns as many empty entries as asked.
+unsafe fn rebuild<const N: usize>(
+    storage: &mut Storage<N>,
+    allocate: impl FnOnce(usize) -> *mut Entry,
+) {
+    // SAFETY: both allocations have the sizes that a table of `capacity` rows needs, and no
+    // collection happens before `storage` holds them.
+    unsafe {
+        let used = storage.used;
+        let (_, used) = storage.table().rebuild(used, |capacity| {
+            *storage = Storage {
+                entries: allocate(capacity * N),
+                links: alloc_zeroed((2 * capacity * size_of::<u32>()) as u32, &[0, 0]).cast(),
+                capacity,
+                used: 0,
+            };
+            storage.table()
+        });
+        storage.used = used;
     }
+}
 
-    fn entry(&self, key: *mut u8) -> Option<*mut *mut Entry> {
-        if self.capacity == 0 {
+impl Collection {
+    fn find(&self, key: *mut u8) -> Option<(usize, Entry)> {
+        if self.storage.capacity == 0 {
             return None;
         }
-        let mut link = self.bucket(key);
-        unsafe {
-            while let Some(entry) = (*link).as_mut() {
-                if entry.key == key {
-                    return Some(link);
-                }
-                link = &raw mut entry.next;
-            }
-        }
-        None
+        // SAFETY: the collection owns its storage.
+        let (at, [entry]) = unsafe { self.storage.table() }.find(key)?;
+        Some((at, entry))
     }
 
     fn get(&self, key: *mut u8) -> *mut u8 {
-        self.entry(key)
-            .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
+        self.find(key)
+            .map_or(ptr::null_mut(), |(_, entry)| entry.value)
     }
 
-    /// The entries that still have a key.
-    fn live(&self) -> impl Iterator<Item = &'static mut Entry> + use<> {
-        let heads: &[*mut Entry] = if self.capacity == 0 {
-            &[]
-        } else {
-            // SAFETY: the collector keeps `capacity` bucket heads alive with the table.
-            unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
-        };
-        heads
-            .iter()
-            .flat_map(|&head| {
-                let mut link = head;
-                core::iter::from_fn(move || {
-                    // SAFETY: a chain links live entries of this table.
-                    let entry = unsafe { link.as_mut() }?;
-                    link = entry.next;
-                    Some(entry)
-                })
-            })
-            .filter(|entry| !entry.key.is_null())
-    }
-
-    fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(Entry) -> *mut Entry) {
-        if self.count >= self.capacity {
-            self.rehash(ephemeron::buckets(self.live().count()));
-        }
-        let bucket = self.bucket(key);
+    fn insert(&mut self, key: *mut u8, value: *mut u8, allocate: impl FnOnce(usize) -> *mut Entry) {
+        // SAFETY: the collection owns its storage, and rebuilding leaves an unused row.
         unsafe {
-            *bucket = allocate(Entry {
-                key,
-                value,
-                next: *bucket,
-            });
-        }
-        self.count += 1;
-    }
-
-    fn rehash(&mut self, capacity: usize) {
-        let live = self.live();
-        let bytes = capacity * size_of::<*mut Entry>();
-        self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
-        self.capacity = capacity;
-        self.count = 0;
-        for entry in live {
-            let bucket = self.bucket(entry.key);
-            unsafe {
-                entry.next = *bucket;
-                *bucket = entry;
+            if self.storage.used == self.storage.capacity {
+                rebuild(&mut self.storage, allocate);
             }
-            self.count += 1;
+            self.storage
+                .table()
+                .put(self.storage.used, [Entry { key, value }]);
         }
+        self.storage.used += 1;
     }
 }
 
@@ -246,7 +214,7 @@ pub(crate) fn native_properties<const CREATE: bool>(key: *mut u8) -> *mut u8 {
     unsafe {
         let table = rooted_table(perry_rt_sys::property_table());
         let graph = new_node(OBJECT);
-        (*table).insert(key, graph, perry_rt_sys::weak_entry);
+        (*table).insert(key, graph, perry_rt_sys::weak_entries);
         graph
     }
 }
@@ -335,9 +303,7 @@ pub(crate) extern "C" fn std_check_mutable(object: *mut u8, overwrites: bool, re
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_weak_has(collection: &Collection, key: *mut u8) -> bool {
-    identity(key)
-        .and_then(|key| collection.entry(key))
-        .is_some()
+    identity(key).and_then(|key| collection.find(key)).is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -359,24 +325,25 @@ pub(crate) extern "C" fn std_weak_set(
         }
         return collection;
     };
-    if let Some(slot) = collection.entry(key) {
-        unsafe {
-            (**slot).value = value;
-        }
+    if let Some((at, _)) = collection.find(key) {
+        // SAFETY: the collection owns its storage.
+        unsafe { collection.storage.table() }
+            .rows
+            .set(at, [Entry { key, value }]);
     } else {
-        collection.insert(key, value, perry_rt_sys::weak_entry);
+        collection.insert(key, value, perry_rt_sys::weak_entries);
     }
     collection
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_weak_delete(collection: &mut Collection, key: *mut u8) -> bool {
-    let Some(slot) = identity(key).and_then(|key| collection.entry(key)) else {
+    let Some((at, _)) = identity(key).and_then(|key| collection.find(key)) else {
         return false;
     };
-    unsafe {
-        *slot = (**slot).next;
-    }
-    collection.count -= 1;
+    // SAFETY: the collection owns its storage.
+    unsafe { collection.storage.table() }
+        .rows
+        .set(at, ephemeron::vacant());
     true
 }

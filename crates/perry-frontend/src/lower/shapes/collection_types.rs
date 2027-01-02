@@ -2,7 +2,9 @@
 use super::*;
 use crate::engine::types::{Collection, Layout, TyKind, TypeListId};
 use crate::source::CollectionKind;
-use perry_mir::BuiltinHome::{WeakMapPrototype, WeakRefPrototype, WeakSetPrototype};
+use perry_mir::BuiltinHome::{
+    FinalizationRegistryPrototype, WeakMapPrototype, WeakRefPrototype, WeakSetPrototype,
+};
 use perry_mir::iteration::{IterableRecord, IteratorView, Yield};
 use perry_mir::present_type;
 
@@ -127,6 +129,9 @@ impl Shapes<'_, Preparing<'_>> {
                 (Collection::Native(WeakRefPrototype), [_]) => {
                     Ok(perry_mir::WeakRefType::get(ctx).into())
                 }
+                (Collection::Native(FinalizationRegistryPrototype), [_]) => {
+                    Ok(perry_mir::FinalizationRegistryType::get(ctx).into())
+                }
                 _ if (TyKind::Layout(Layout::Collection { class, slots }))
                     .dynamic_view()
                     .is_some() =>
@@ -175,7 +180,9 @@ impl Shapes<'_, Preparing<'_>> {
         let needed = match name {
             "Map" | "Record" if arguments != 2 => "key and value type arguments",
             "Set" | "Array" | "ReadonlyArray" if arguments != 1 => "one element type argument",
-            "WitInput" | "PromiseSettledResult" | "WeakRef" if arguments != 1 => {
+            "WitInput" | "PromiseSettledResult" | "WeakRef" | "FinalizationRegistry"
+                if arguments != 1 =>
+            {
                 "one type argument"
             }
             _ if arguments == 0 => return self.unsupported_name(name),

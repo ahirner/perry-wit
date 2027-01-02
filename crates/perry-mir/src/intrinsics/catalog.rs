@@ -129,6 +129,7 @@ macro_rules! intrinsic_catalog {
                 task_join (I32);
                 task_subtask_event (I32, I32);
                 task_close_set ();
+                task_ended () -> I32;
                 task_result () -> I32;
                 task_set_result (I32);
                 task_returned () -> I32;
@@ -198,10 +199,16 @@ macro_rules! intrinsic_catalog {
                 [std] weak_delete [(WeakCollection, Json) -> (Bool), Effectful, None];
                 [std] weak_ref_new [(Json, String) -> (WeakRef), Throws, Conservative];
                 [std] weak_ref_deref [(WeakRef) -> (Json), Effectful, Conservative];
+                [std] can_be_held_weakly [(Json) -> (Bool), Pure, None];
+                [std] finalization_new [(Json) -> (FinalizationRegistry), Effectful, Atomic];
+                [std] finalization_register [(FinalizationRegistry, Json, Json, Json) -> (), Effectful, Conservative];
+                [std] finalization_unregister [(FinalizationRegistry, Json) -> (Bool), Effectful, None];
+                [std] finalization_next [(Json) -> (Json), Effectful, Conservative];
                 [std] json_create [(Json) -> (Json), Throws, Conservative];
                 [std] json_create_with [(Json, Json) -> (Json), Throws, Conservative];
                 [std] json_define_properties [(Json, Json) -> (Json), Throws, Conservative];
                 [std] json_object_to_string [(Json) -> (String), Throws, None];
+                [std] json_receiver_label [(Json) -> (String), Effectful, Atomic];
                 [std] json_get_prototype [(Json) -> (Json), Throws, None];
                 [std] json_set_prototype [(Json, Json) -> (Json), Throws, None];
                 [std] json_link_prototype [(Json, Json) -> (), Throws, None];

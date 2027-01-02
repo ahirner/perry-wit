@@ -143,6 +143,7 @@ accounts separately for HIR and MIR coverage.
 | List elements | R3 | Sequence membership by actual length | The list query returns an element type exactly for arrays, tuples and sequences. It covers every position. | Open |
 | Property edits | R3 | Direct write provenance | Published edits wake affected readers. Each edit restricts the allowed tuple widths and dictionary layouts. An undeclared element rules out fixed width. | Witnessed D05, D28, D30 |
 | Receivers and throws | R2 | Cells and explicit throw continuations | Receiver sets include carried objects. A throw keeps the object’s identity unless a dynamic reader can receive it. | Open |
+| Receiver labels | R2 | — | An error message names the class in the nearest string data tag that cannot be replaced through an accessor, without invoking getters. | Open |
 | Lengths, keys and indices | R2 | Tuple positions | Backward bounds preserve index safety. A dense write requires room for every possible index. Array keys use canonical decimal spelling. | Witnessed D15 |
 
 ### JSON conversion
@@ -184,6 +185,15 @@ accounts separately for HIR and MIR coverage.
 | Subscriptions | R3 | Guard invalidation example | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. | Open |
 | MIR demand | R3 | Numeric observation demands | Changes reach registered dependents. Unfixed demands grow by least joins. Ordinary jobs precede deferred calls. | Open |
 | MIR revisits | R2 | — | A change can reschedule only dependent operations before the first-pass cursor. | Open |
+| Entry points | R2 | — | Export effect and `process.exit` checks cover the export, module initializer and `FinalizationRegistry` cleanup job, returning exit status where expected and trapping otherwise. | Open |
+
+### Weak references
+
+| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
+| --- | --- | --- | --- | --- |
+| Weak rows | R2 | — | Search returns a row matching the key or establishes absence. Rebuilding keeps exactly the live rows in insertion order. | Open |
+| Registrations | R2 | — | `unregister` clears every row of its registry and token, including rows remaining in the current checkpoint, and reports whether any matched. A checkpoint visits its initial rows once and yields every dead-target row whose registry survives. | Open |
+| Weak reachability | R2 | — | Marking yields the least set closed under roots, strong references and values of weak entries with reachable keys, and returns every dead-key entry of marked tables. | Open |
 
 ### Space complexity
 
@@ -192,7 +202,7 @@ accounts separately for HIR and MIR coverage.
 | MIR queue | R2 | — | At most one entry per pending job across both queues. | Open |
 | Effect summaries | R2 | — | Each summary caps distinct local writes. The cap excludes reentry and writes through parameters or the receiver. | Open |
 | Dense arrays | R2 | — | The new capacity covers the request and at least doubles the previous capacity when representable. | Witnessed D15 |
-| Weak tables | R2 | — | For `n ≤ usize::MAX / 8` live entries, the bucket count is at least `2n` and either eight or below `4n`. | Open |
+| Weak tables | R3 | — | For `n ≤ u32::MAX / 8` live rows, rebuilding allocates at least `2n` rows and either eight or below `4n` rows, shrinking when live rows drop. | Open |
 
 ### Time complexity
 
@@ -200,6 +210,7 @@ accounts separately for HIR and MIR coverage.
 | --- | --- | --- |
 | [JSON selection](../runtime/json/src/choice/graph.rs) | Open | At most one validation per union member, excluding subtree and path comparisons. |
 | [Field and case lookup](../runtime/abi/src/layout/schema.rs) | Open | Scan at most 15 rows or halve the remaining search interval on each miss, excluding key reads. |
+| [Token searches](../runtime/abi/src/ephemeron.rs) | Open | `unregister` inspects only the rows whose tokens share a bucket, and each of them once. |
 
 ## Defect audit
 
