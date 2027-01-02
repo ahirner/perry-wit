@@ -43,6 +43,7 @@ pub enum Operator {
     Nullish,
     Equal,
     Compare(Relation),
+    ToNumber,
     // Create an object from a literal of one shape.
     New(usize),
     Get(usize),
@@ -113,6 +114,11 @@ pub enum Block {
     Evaluate(Box<Expr>, Box<Block>),
     If(Box<Expr>, Box<Block>, Box<Block>, Box<Block>),
     Return(Box<Expr>),
+    // A block that `Break` leaves, and what follows it.
+    Labeled(usize, Box<Block>, Box<Block>),
+    // Run a block again and again. Only an exit ends the loop with this label.
+    Repeat(usize, Box<Block>),
+    Break(usize),
     Unsupported,
 }
 

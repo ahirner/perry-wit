@@ -1,5 +1,5 @@
-use crate::data::{Answer, Facts, Kind, Leaf, Operand, Operator};
-use crate::facts::{admits, applies};
+use crate::data::{Answer, Kind, Leaf, Operand, Operator};
+use crate::facts::{Premises, admits, applies, either};
 use crate::semantics::*;
 use crate::structure::Value;
 use std::collections::HashMap;
@@ -91,7 +91,7 @@ pub open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) ->
         Node::End => Meaning::Value(Value::End),
         Node::Field(name, x, rest) => Meaning::Value(field(name, at(x).value(), at(rest).value())),
         Node::Choose(t, a, b) => if at(t).holds() { at(a) } else { at(b) },
-        Node::Start => Meaning::History(Seq::empty()),
+        Node::Start => Meaning::History(c.before),
         Node::Raised(h) => Meaning::Value(bit(exception(c.world, at(h).calls()) is Some)),
         Node::Payload(h) => Meaning::Value(match exception(c.world, at(h).calls()) {
             Some(x) => x, None => Value::End,
@@ -159,11 +159,11 @@ spec fn is_restriction(nodes: Seq<Node>, i: Term, x: Term, given: Term) -> bool 
 }
 
 pub open spec fn decides(i: Meaning, node: Node, c: Context, at: spec_fn(Term) -> Meaning) -> bool {
-    node matches Node::Result(operator, x, _) && (decided(operator, at(x).value(), c.world) matches Some(b)
-        && i == Meaning::Value(bit(b)))
+    node matches Node::Result(operator, x, _) && (decided(operator, at(x).value(), c.world) matches Some(r)
+        && i == Meaning::Value(r))
 }
 
-spec fn is_decision(nodes: Seq<Node>, facts: &Facts, i: Term, r: Term) -> bool {
+spec fn is_decision(nodes: Seq<Node>, facts: Premises, i: Term, r: Term) -> bool {
     &&& i < nodes.len() && r < nodes.len()
     &&& forall|c: Context| admits(facts, c)
             ==> decides(#[trigger] meaning(nodes, i as int, c), nodes[r as int], c, reads(nodes, c))
@@ -178,7 +178,7 @@ proof fn all_stable(a: Seq<Node>, b: Seq<Node>)
             0 <= i < a.len() ==> meaning(a, i, c) == meaning(b, i, c),
         forall|i: Term, t: Term, x: Term, y: Term| is_choice(a, i, t, x, y) ==> #[trigger] is_choice(b, i, t, x, y),
         forall|i: Term, x: Term, given: Term| is_restriction(a, i, x, given) ==> #[trigger] is_restriction(b, i, x, given),
-        forall|facts: &Facts, i: Term, r: Term| is_decision(a, facts, i, r) ==> #[trigger] is_decision(b, facts, i, r),
+        forall|facts: Premises, i: Term, r: Term| is_decision(a, facts, i, r) ==> #[trigger] is_decision(b, facts, i, r),
 {
     assert forall|i: int, c: Context|
         #![trigger meaning(a, i, c)]
@@ -188,7 +188,7 @@ proof fn all_stable(a: Seq<Node>, b: Seq<Node>)
         #[trigger] is_choice(b, i, t, x, y) by {}
     assert forall|i: Term, x: Term, given: Term| is_restriction(a, i, x, given) implies
         #[trigger] is_restriction(b, i, x, given) by {}
-    assert forall|facts: &Facts, i: Term, r: Term| is_decision(a, facts, i, r) implies
+    assert forall|facts: Premises, i: Term, r: Term| is_decision(a, facts, i, r) implies
         #[trigger] is_decision(b, facts, i, r) by {
         assert(a[r as int].below(r as int));
         assert forall|c: Context| admits(facts, c) implies
@@ -205,7 +205,7 @@ pub struct Terms<'a> {
     pub kinds: Vec<Option<Kind>>,
     // A private cell to which the value can refer.
     pub mentions: Vec<Option<usize>>,
-    pub facts: &'a Facts,
+    pub facts: Premises<'a>,
     pub index: HashMap<Node, Term>,
     pub chosen: HashMap<(Term, Term, Term), Term>,
     pub restricted: HashMap<(Term, Term), Term>,
@@ -302,7 +302,7 @@ impl<'a> Terms<'a> {
             self.at(FALSE, c) == Meaning::Value(bit(false)),
             self.at(TRUE, c) == Meaning::Value(bit(true)),
             self.at(END, c) == Meaning::Value(Value::End),
-            self.at(START, c) == Meaning::History(Seq::empty()),
+            self.at(START, c) == Meaning::History(c.before),
     {
     }
 
@@ -428,11 +428,10 @@ impl<'a> Terms<'a> {
             Node::Result(Operator::Closure(code), _, _) => Some(Kind::Function(code)),
             Node::Result(Operator::Truthy | Operator::Not | Operator::Nullish | Operator::Equal | Operator::Compare(_)
                 | Operator::Ready, _, _) => Some(Kind::Boolean),
+            Node::Result(Operator::ToNumber, _, _) => None,
             Node::Result(operator, x, _) => self.answer(operator, x),
             Node::Choose(_, a, b) => match (self.kind(a), self.kind(b)) {
-                (Some(x), Some(y)) if x == y => Some(x),
-                (Some(Kind::Record(_) | Kind::AnyRecord), Some(Kind::Record(_) | Kind::AnyRecord)) =>
-                    Some(Kind::AnyRecord),
+                (Some(x), Some(y)) => either(x, y),
                 _ => None,
             },
             _ => None,
@@ -518,6 +517,49 @@ impl<'a> Terms<'a> {
         x == no && y == yes && matches!(self.nodes[yes], Node::Atom(Leaf::Undefined | Leaf::Null))
     }
 
+    // The value that is null or undefined if the test holds.
+    fn missing(&self, t: Term) -> (x: Option<Term>)
+        requires self.valid(), t < self.count()
+        ensures x matches Some(x) ==> x < self.count()
+            && forall|c: Context| #[trigger] self.holds(t, c) ==> nullish(self.value(x, c))
+    {
+        reveal_with_fuel(Value::lookup, 3);
+        proof { self.unfolds(t); }
+        let Node::Result(operator, row, _) = self.nodes[t] else { return None; };
+        proof { self.unfolds(row); }
+        let Node::Field(0, x, rest) = self.nodes[row] else { return None; };
+        if matches!(operator, Operator::Nullish) { return Some(x); }
+        proof { self.unfolds(rest); }
+        let Node::Field(1, y, _) = self.nodes[rest] else { return None; };
+        proof { self.unfolds(y); }
+        let constant = matches!(self.nodes[y], Node::Atom(Leaf::Undefined | Leaf::Null));
+        if matches!(operator, Operator::Equal) && constant { Some(x) } else { None }
+    }
+
+    // Whether `i` is a choice that gives `other` if `x` is not truthy.
+    fn defaults(&self, i: Term, x: Term, other: Term) -> (b: bool)
+        requires self.valid(), i < self.count(), other < self.count(), x < self.count()
+        ensures b ==> forall|c: Context| !truth(self.value(x, c), c.world) ==> #[trigger] self.at(i, c) == self.at(other, c)
+    {
+        reveal_with_fuel(Value::lookup, 3);
+        proof { self.unfolds(i); }
+        let Node::Choose(test, _, b) = self.nodes[i] else { return false; };
+        proof { self.unfolds(test); }
+        let Node::Result(Operator::Truthy, row, _) = self.nodes[test] else { return false; };
+        proof { self.unfolds(row); }
+        let Node::Field(0, tested, _) = self.nodes[row] else { return false; };
+        b == other && tested == x
+    }
+
+    // Whether `no` equals `yes` wherever the test holds.
+    fn redundant(&self, t: Term, yes: Term, no: Term) -> (b: bool)
+        requires self.valid(), t < self.count(), yes < self.count(), no < self.count()
+        ensures b ==> forall|c: Context| #[trigger] self.holds(t, c) ==> self.at(yes, c) == self.at(no, c)
+    {
+        yes == no || self.reveals(t, yes, no)
+            || if let Some(x) = self.missing(t) { self.defaults(no, x, yes) } else { false }
+    }
+
     pub fn test(&mut self, t: Term, yes: Term, no: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), t < old(self).count(), yes < old(self).count(), no < old(self).count()
         ensures
@@ -526,7 +568,7 @@ impl<'a> Terms<'a> {
                 == if old(self).holds(t, c) { old(self).at(yes, c) } else { old(self).at(no, c) },
     {
         broadcast use {Terms::keeps, Terms::same};
-        if yes == no || self.reveals(t, yes, no) { return Ok(no); }
+        if self.redundant(t, yes, no) { return Ok(no); }
         self.intern(Node::Choose(t, yes, no))
     }
 
@@ -625,7 +667,7 @@ impl<'a> Terms<'a> {
         Ok(i)
     }
 
-    pub fn new(facts: &'a Facts, budget: usize) -> (out: Self)
+    pub fn new(facts: Premises<'a>, budget: usize) -> (out: Self)
         ensures out.valid(), out.facts == facts
     {
         let mut out = Self {

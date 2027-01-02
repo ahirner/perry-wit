@@ -39,6 +39,9 @@ mod changes;
 mod data;
 mod hir;
 #[cfg(test)]
+#[path = "../../../tests/support/loops.rs"]
+mod loops;
+#[cfg(test)]
 mod measure;
 mod mir;
 #[cfg(test)]
@@ -382,7 +385,8 @@ fn check(programs: Vec<String>, accepts: impl Fn(&Report) -> bool + Sync) {
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn every_function_validates() {
-    let programs = programs::VALID.iter().map(ToString::to_string);
+    let loops = loops::LOOPS.iter().map(|(_, text)| text);
+    let programs = (programs::VALID.iter().chain(loops)).map(ToString::to_string);
     check(programs.chain(programs::large()).collect(), |report| {
         report.linked
     });

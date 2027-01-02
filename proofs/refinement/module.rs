@@ -2,7 +2,8 @@
 use crate::data::*;
 use crate::target::links::{audit, safe};
 use crate::facts::admits;
-use crate::validator::{Verdict, assumes, covers, includes, proven, refines, validate};
+use crate::cuts::Plan;
+use crate::validator::{Verdict, assumes, covers, includes, proven, refines, relies, trail, validate};
 use crate::semantics::Context;
 use crate::source;
 use vstd::prelude::*;
@@ -50,11 +51,12 @@ proof fn weaken(h: Hir, m: Mir, old: Scope, new: Scope, before: Seq<Operator>, a
     requires proves(h, m, old, before), old is Every || new is Typed, forall|op: Operator| #[trigger] before.contains(op) ==> after.contains(op)
     ensures proves(h, m, new, after)
 {
-    assert forall|c: Context, k: int| includes(new, m, c)
-        && (source::behavior(h, c) matches Some(s) && 0 <= k < s.history.len()) implies
-        covers(after, (#[trigger] source::behavior(h, c)->0.history[k]).operator) by {
-        let op = source::behavior(h, c)->0.history[k].operator;
-        assert(covers(before, op));
+    assert forall|c: Context, n: nat| includes(new, m, c) implies
+        relies(after, c.before, trail(#[trigger] source::turn(h, c, n))) by {
+        let calls = trail(source::turn(h, c, n));
+        assert(relies(before, c.before, calls));
+        assert forall|k: int| 0 <= k < calls.len() implies
+            covers(after, (#[trigger] calls[k]).operator) || k < c.before.len() && calls[k] == c.before[k] by {}
     }
 }
 
@@ -72,7 +74,8 @@ pub open spec fn checked(h: Hir, targets: Seq<Mir>, outcome: Judgment) -> bool {
     }
 }
 
-fn judge(h: &Hir, targets: &Vec<Mir>, budget: usize) -> (out: Judgment)
+fn judge(h: &Hir, targets: &Vec<Mir>, plans: &Vec<Plan>, budget: usize) -> (out: Judgment)
+    requires plans.len() == targets.len()
     ensures checked(*h, targets@, out)
 {
     if !complete(h, targets) { return Judgment::NotExported; }
@@ -83,7 +86,7 @@ fn judge(h: &Hir, targets: &Vec<Mir>, budget: usize) -> (out: Judgment)
     let mut operations = Vec::new();
     for i in 0..targets.len()
         invariant
-            exported(*h, targets@),
+            plans.len() == targets.len(), exported(*h, targets@),
             found == (exists|k: int| 0 <= k < i && (#[trigger] targets[k]).symbol == h.symbol),
             failure matches Some(v) ==> v is UnsupportedTarget || v is OutOfBudget,
             failure is None ==> forall|k: int| 0 <= k < i && (#[trigger] targets[k]).symbol == h.symbol ==>
@@ -92,7 +95,7 @@ fn judge(h: &Hir, targets: &Vec<Mir>, budget: usize) -> (out: Judgment)
         let m = &targets[i];
         if m.symbol != h.symbol { continue; }
         found = true;
-        let (current, mut more) = match validate(h, m, budget) {
+        let (current, mut more) = match validate(h, m, &plans[i], budget) {
             Verdict::Different => return Judgment::Different(m.instance),
             Verdict::Unsupported => { failure = Some(Judgment::UnsupportedTarget); continue; },
             Verdict::OutOfBudget => { failure = Some(Judgment::OutOfBudget); continue; },
@@ -202,14 +205,14 @@ pub open spec fn linked(sources: Seq<Hir>, targets: Seq<Mir>) -> bool {
     &&& forall|i: int| 0 <= i < targets.len() ==> {
         let m = #[trigger] targets[i];
         &&& safe(targets, m)
-        &&& exists|c: Context| admits(&m.facts, c)
+        &&& exists|c: Context| admits(m.facts.premises(), c)
         &&& exists|j: int| 0 <= j < sources.len() && signature(#[trigger] sources[j], m)
             && refines(sources[j], m, Scope::Typed)
     }
 }
 
-fn link(sources: &Vec<Hir>, targets: &Vec<Mir>, outcomes: &Vec<Judgment>, budget: usize) -> (ok: bool)
-    requires outcomes.len() == sources.len(),
+fn link(sources: &Vec<Hir>, targets: &Vec<Mir>, plans: &Vec<Plan>, outcomes: &Vec<Judgment>, budget: usize) -> (ok: bool)
+    requires plans.len() == targets.len(), outcomes.len() == sources.len(),
         forall|i: int| 0 <= i < sources.len() ==> checked(sources[i], targets@, #[trigger] outcomes[i])
     ensures ok ==> linked(sources@, targets@)
 {
@@ -232,7 +235,7 @@ fn link(sources: &Vec<Hir>, targets: &Vec<Mir>, outcomes: &Vec<Judgment>, budget
     }
     for i in 0..targets.len()
         invariant
-            outcomes.len() == sources.len(),
+            plans.len() == targets.len(), outcomes.len() == sources.len(),
             forall|k: int| 0 <= k < sources.len() ==> checked(sources[k], targets@, #[trigger] outcomes[k])
                 && (outcomes[k] is Proven || outcomes[k] is NotCompiled),
             forall|a: int, b: int| 0 <= b < a < i ==>
@@ -240,7 +243,7 @@ fn link(sources: &Vec<Hir>, targets: &Vec<Mir>, outcomes: &Vec<Judgment>, budget
             forall|k: int| 0 <= k < i ==> {
                 let m = #[trigger] targets[k];
                 &&& safe(targets@, m)
-                &&& exists|c: Context| admits(&m.facts, c)
+                &&& exists|c: Context| admits(m.facts.premises(), c)
                 &&& exists|j: int| 0 <= j < sources.len() && signature(#[trigger] sources[j], m)
                     && refines(sources[j], m, Scope::Typed)
             },
@@ -251,7 +254,7 @@ fn link(sources: &Vec<Hir>, targets: &Vec<Mir>, outcomes: &Vec<Judgment>, budget
         {
             if !separate(m, &targets[j]) { return false; }
         }
-        if !declared(sources, m) || audit(targets, m, budget).is_err() { return false; }
+        if !declared(sources, m) || audit(targets, m, &plans[i].calls, budget).is_err() { return false; }
         proof {
             let j = choose|j: int| 0 <= j < sources.len() && signature(#[trigger] sources[j], *m);
             assert(checked(sources[j], targets@, outcomes[j]));
@@ -293,7 +296,8 @@ fn bindings(h: &SourceModule, m: &TargetModule) -> (ok: bool)
     true
 }
 
-pub fn validate_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (report: Report)
+pub fn validate_module(h: &SourceModule, m: &TargetModule, plans: &Vec<Plan>, budget: usize) -> (report: Report)
+    requires plans.len() == m.functions.len()
     ensures report.outcomes.len() == h.functions.len(),
         forall|i: int| 0 <= i < h.functions.len() ==>
             checked(h.functions[i], m.functions@, #[trigger] report.outcomes[i]),
@@ -303,12 +307,12 @@ pub fn validate_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (re
     let (sources, targets) = (&h.functions, &m.functions);
     let mut outcomes = Vec::new();
     for i in 0..sources.len()
-        invariant outcomes.len() == i,
+        invariant plans.len() == targets.len(), outcomes.len() == i,
             forall|k: int| 0 <= k < i ==> checked(sources[k], targets@, #[trigger] outcomes[k])
     {
-        outcomes.push(judge(&sources[i], targets, budget));
+        outcomes.push(judge(&sources[i], targets, plans, budget));
     }
-    let linked = bindings(h, m) && link(sources, targets, &outcomes, budget);
+    let linked = bindings(h, m) && link(sources, targets, plans, &outcomes, budget);
     proof { if linked { crate::composition::exports(sources@, targets@); } }
     Report { outcomes, linked }
 }

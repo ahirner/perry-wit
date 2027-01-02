@@ -230,6 +230,7 @@ cases!(Operator {
     14 => Read,
     15 => Write,
     16 => Initialize,
+    17 => ToNumber,
 });
 
 cases!(Block {
@@ -239,6 +240,9 @@ cases!(Block {
     3 => If(test, then, other, rest),
     4 => Return(value),
     5 => Unsupported,
+    6 => Labeled(name, body, rest),
+    7 => Repeat(name, body),
+    8 => Break(name),
 });
 
 cases!(Expr {

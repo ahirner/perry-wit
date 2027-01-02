@@ -18,8 +18,8 @@ claim. Work and space bounds need separate evidence.
 | Endpoint | Status | Scope |
 | --- | --- | --- |
 | [Structural specialization](model/README.md) | Modeled | Typed specialization preserves values, shapes and membership in logical types. |
-| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order and returns or throws the same value for every input in the scope of its verdict. |
-| [Module validation](refinement/module.rs) | Proven | A linked module supplies every export. Each finite execution in the [call model](refinement/composition.rs) agrees with the source at the export and every internal invocation. |
+| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order for every input in the scope of its verdict. After any number of loop iterations either both are still running or both have returned or thrown the same value. |
+| [Module validation](refinement/module.rs) | Proven | A linked module supplies every export. Each execution in the [call model](refinement/composition.rs) agrees with the source at the export and every internal invocation, up to any number of loop iterations. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
@@ -40,7 +40,7 @@ The validator tries Every first. [`validate_module`](refinement/module.rs) repor
 
 | Verdict | Meaning |
 | --- | --- |
-| Proven | Within the scope both functions return or throw the same value. No execution performs an operation. |
+| Proven | Within the scope both functions return or throw the same value, or neither ever does. No execution performs an operation. |
 | Proven except for operations | Within the scope both also perform the same operations on the same operands in the same order. The verdict lists the operations. |
 | Different | The validator found no proof. The compilation can still be correct. |
 | Unsupported | One of the programs uses a construct without a semantics, or the types of the target contradict each other. |
@@ -90,6 +90,52 @@ creation of the closure inside the enclosing function.
 A function that captures nothing is a constant. The result of comparing two closures without
 captures is an unknown answer, because the compiler can share them while the source creates
 new ones.
+
+### Loops
+
+An execution is a sequence of rounds. A round starts at the entry or at a loop that runs again. It
+ends when the function returns or throws, or when the next loop runs again. In MIR that is a jump to
+an earlier block.
+
+| | Loops |
+| --- | --- |
+| Law | [`refines`](refinement/validator.rs): after every number of rounds both programs have left with the same value and the same history, or both run a loop again with the same history. |
+| Nontermination | A program that never leaves runs a loop again after every number of rounds. So if one side never leaves, neither does the other, and every finite part of their histories agrees. The law does not tell which programs terminate. |
+| Proof | A [cut](refinement/cuts.rs) describes what both programs hold when a loop runs again. The entry and every cut start a round that leaves with the same result or meets a cut. The law follows by induction over the rounds. |
+| Search | [`plan`](refinement/plans.rs) guesses the cuts by joining the values of successive rounds. It is unverified Rust. The validator checks each round against the cuts, so a wrong guess only loses the proof. |
+| Scope | `while`, `do`, `for`, labels, `break`, `continue`, and `return`, `throw` and internal calls in the body. |
+| First unchecked connection | [The loop capture](refinement/extract/hir/loops.rs) gives each loop and each target of a jump its own label. |
+| Witness | [Loops](../tests/support/loops.rs) that link and [agree with Node](../tests/integration/command_test/loops.rs). `spins` in the [small programs](refinement/extract/programs.rs) links although it never returns. |
+
+A cut lists values that can differ from round to round, each with the kind that is known
+of it, and how the variables of the source, the block arguments and the earlier values of the
+target are made of them. In `for (let i = 0; i < n; i++) s = s + i` both programs carry `i` and
+`s`. A target that passes the old `s` to the next iteration carries a value that the source does
+not have, and the verdict is Different.
+
+Each iteration of `for (let …)` has its own variable, but `var` and a variable declared outside
+have one for the whole loop:
+
+```ts
+let f: (() => number) | undefined;
+for (let i = 0; i < n; i++) { if (i === 2) f = () => i; i = i + 1; }
+return f ? f() : -1;
+```
+
+HIR spells out the copies between iterations. The declaration of `i` creates a cell in every
+iteration, and each creation extends the history, so its answer is another cell. With `n = 9` the
+result is 3. A target that creates the cell once and writes it in every iteration returns 9 and is
+Different. With `let i = 0` before the loop the closure returns 9, and a target that gives it a copy
+of `i` is Different.
+
+A private cell has one place in the state. If its declaration runs again, the validator
+shares the cell. So no proof confuses the cells of two iterations, even if a closure keeps an
+earlier one.
+
+[Mutations](refinement/extract/changes/loops.rs) run a loop once more, invert its condition, omit
+the update of the loop variable, pass the sum of the previous iteration on, reuse one cell for all
+iterations, copy a cell that the iterations share, lose a captured write before the next iteration
+(D20) and drop a call from the body.
 
 ### Captured variables
 
@@ -234,7 +280,8 @@ Two calls to the same declaration can use different answers when their operands
 exclude each other's conditions.
 
 The [composition theorem](refinement/composition.rs) starts with converted host inputs
-and a finite tree of MIR invocations. Each child receives the caller's actual
+and a finite tree of MIR invocations. A frame covers any number of rounds of one invocation,
+and each call in them has returned or thrown. Each child receives the caller's actual
 environment and arguments. Induction over the tree discharges the input contracts
 and, on normal return, the answer contracts. A [replay lemma](refinement/replay.rs)
 shows why completing the answer table at unobserved histories leaves the source
@@ -245,7 +292,8 @@ child's public operations, recursively and in order. At either outcome the new p
 history is the caller's prefix followed by the child's history. A normal return defines
 the result and resumes the caller. A throw leaves that result undefined and propagates
 the exact payload or passes it to the catch block. The theorem compares the outcome
-and history at the root and every reached invocation. It makes no termination claim.
+and history at the root and every reached invocation. It makes no termination claim. If a
+call never returns, the theorem covers the earlier rounds of its caller and no later instruction.
 
 The [witnesses](refinement/extract/programs.rs) include a call to `read` before
 `let t = n`, a callee that calls `mark(n)` before throwing, and handlers that
@@ -276,15 +324,21 @@ and [generated programs](../tests/support/random_records.rs) require module vali
 [Mutations](refinement/extract/changes.rs) exchange specialization IDs and corrupt
 argument, capture and answer contracts while keeping the local verdicts unchanged.
 
-The verdict Different also covers correct compilations. Known cases are a branch on a captured
-variable with a literal type and a comparison of functions that the compiler decides by their
-types.
+The verdict Different also covers correct compilations. Known cases are:
 
-The source capture covers declarations, accesses before initialization, assignments, `if`,
-`return`, `throw`, conditional and logical expressions, object literals with fixed keys,
-property access by name, direct and indirect calls and closures. Loops, other `try` forms, `switch`,
-method calls, arrays, classes, async functions, generators, `typeof`, templates, `x++` and
-default or rest parameters are unsupported. So are functions above a fixed number of
+* a branch on a captured variable with a literal type
+* a comparison of functions or a test for `undefined` that the compiler decides by the types
+* a test of an optional object, because the facts have no kind for a record that can be `undefined`
+* a known function that the compiler reads from a global
+* a loop that declares a captured variable, if the compiler drops the closure and with it the cell
+
+The source capture covers declarations, accesses before initialization, assignments, `x++`, `if`,
+loops, `return`, `throw`, conditional and logical expressions, object literals with fixed keys,
+property access by name, direct and indirect calls and closures. `for…of`, `for…in`, other `try`
+forms, `switch`, method calls, arrays, classes, async functions, generators, `typeof`, templates,
+`o.x++` and default or rest parameters are unsupported. A loop over a captured `var` is an
+unsupported target, because MIR converts the possibly `undefined` variable before it compares it
+and the facts cannot tell its type. So are functions above a fixed number of
 statements, because transport and validation recurse over them.
 
 ### Build-path measurement
@@ -320,51 +374,51 @@ link without covering any entry point.
 
 On an arm64 Mac without an external corpus, **conformance covered 0 of 1,395
 exports**. Only one of its nine linked modules contained a source declaration.
-**Integration covered 71 of 1,132 exports** across 59 modules. Of its 86 linked
-modules, 82 contained a source declaration.
+**Integration covered 103 of 1,132 exports** across 75 modules. Of its 103 linked
+modules, 99 contained a source declaration.
 
 | Builds | Conformance | Integration |
 | --- | ---: | ---: |
-| Attempts | 1,484 | 887 |
+| Attempts | 1,484 | 888 |
 | Unreadable | 0 | 0 |
 | Frontend rejections | 1 | 96 |
-| Validated modules | 1,483 | 791 |
-| Linked | 9 | 86 |
-| Unlinked, local Different | 0 | 1 |
-| Unlinked, export mismatch | 477 | 42 |
+| Validated modules | 1,483 | 792 |
+| Linked | 9 | 103 |
+| Unlinked, local Different | 0 | 5 |
+| Unlinked, export mismatch | 477 | 41 |
 | Unlinked, over budget | 0 | 0 |
-| Unlinked, unsupported | 961 | 644 |
-| Unlinked, link check alone | 36 | 18 |
+| Unlinked, unsupported | 961 | 624 |
+| Unlinked, link check alone | 36 | 19 |
 
 | Entry points (covered / total) | Conformance | Integration |
 | --- | ---: | ---: |
-| Exports | 0 / 1,395 | 71 / 1,132 |
-| Command bodies | 0 / 88 | 0 / 99 |
+| Exports | 0 / 1,395 | 103 / 1,132 |
+| Command bodies | 0 / 88 | 0 / 100 |
 | Initializers | 0 / 1,064 | 0 / 253 |
 | Command stubs | 0 / 1,064 | 0 / 253 |
 
-The validator proved 975 declarations in conformance and 4,383 in integration.
-All 477 conformance export mismatches involved unbound exports. The only local
-`Different` verdict was for `run` in integration.
+The validator proved 1,011 declarations in conformance and 4,467 in integration.
+All 477 conformance export mismatches involved unbound exports. The five local
+`Different` verdicts in integration are correct compilations of the [known cases](#coverage).
 
 | Local verdict | Conformance | Integration |
 | --- | ---: | ---: |
-| Proven, Every | 548 | 1,016 |
-| Proven except for operations, Every | 405 | 3,231 |
+| Proven, Every | 549 | 1,018 |
+| Proven except for operations, Every | 408 | 3,258 |
 | Proven, Typed | 1 | 0 |
-| Proven except for operations, Typed | 21 | 136 |
-| Unsupported source | 6,945 | 1,694 |
-| Unsupported target | 240 | 261 |
-| NotCompiled | 1,370 | 325 |
+| Proven except for operations, Typed | 53 | 191 |
+| Unsupported source | 6,910 | 1,609 |
+| Unsupported target | 238 | 270 |
+| NotCompiled | 1,371 | 327 |
 | NotExported | 477 | 64 |
-| Different | 0 | 1 |
+| Different | 0 | 5 |
 | OutOfBudget | 0 | 0 |
-| **Total** | **10,007** | **6,728** |
+| **Total** | **10,007** | **6,742** |
 
-Building, running and capturing took 75.53 s for conformance and 117.46 s for
-integration. Replaying the captures took 2.867 s, including 0.323 s for conformance
-queries and 2.480 s for integration queries. Query times include wire transport.
-Peak RSS for the validator alone was 41.19 MiB. Timings depend on build caches
+Building, running and capturing took 72.29 s for conformance and 102.26 s for
+integration. Replaying the captures took 3.062 s, including 0.469 s for conformance
+queries and 2.529 s for integration queries. Query times include wire transport.
+Peak RSS for the validator alone was 40.33 MiB. Timings depend on build caches
 and machine load.
 
 ### Obligations
@@ -372,14 +426,16 @@ and machine load.
 | Obligation | Status | Endpoint |
 | --- | --- | --- |
 | Source semantics | Proven | [`execute`](refinement/source.rs) computes the behavior of the source for every admitted context. |
-| Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges, and a jump backwards is unsupported. |
+| Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges. A round ends at a jump backwards. |
+| Loops | Proven | [`rounds`](refinement/validator.rs) lifts the checked rounds to every number of them. [`patrol`](refinement/links.rs) does the same for the calls of a module. |
 | Private cells | Proven | [`operate`](refinement/semantics.rs) stops before it passes a private cell on. [`State::operate`](refinement/state.rs) follows it on every path. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
 | Internal inputs, returns and throws | Proven | [`exports_refine`](refinement/composition.rs) discharges internal contracts over finite call trees. [Delivery](refinement/composition.rs) preserves the child’s effects and routes its return value or exception. |
 | Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must return normally and respect their answer contracts. |
 | Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
-| Termination | Proven | Verus checks the executable validator. |
+| Termination of the validator | Proven | Verus checks it. The unverified search for cuts makes a fixed number of passes. |
+| Termination of the programs | Open | A target that runs forever in place of a source that leaves is rejected. No verdict tells whether the source leaves. |
 | Bounded work | Open | Every new term and every new choice spends from a fixed budget. The cost of a step has no proven bound. |
 | Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) captures the source before specialization and the target after slot promotion. |
 | Compiler completeness | Witnessed | The validator accepts [random programs](../tests/support/random_records.rs) with writes, closures and early returns. Their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. |
@@ -397,6 +453,8 @@ The following reads and transport steps are outside the proof.
   has no writes to it. A `let` that binds a declared function also allows assignments that
   directly name the same function. This assumes initialization completed before entry.
   The proof does not cover execution of the module initializer.
+  The `undefined` declarations at the start of a body are its `var` variables, and a later declaration
+  of one assigns it.
   The capture recognizes Perry's generated literal constructors by their
   field assignments and names each operation after its JavaScript operator. It decides which
   variables need a cell. Perry's HIR lists the variables whose accesses need a test for
@@ -408,7 +466,8 @@ The following reads and transport steps are outside the proof.
   An access to a cell counts as one only if the record type has the field. An uninitialized
   cell must hold `UndefOp` or `undefined`. Only a write to a cell may skip the update of the
   insertion order. Unknown instructions are unsupported, and so is a pending exception that
-  the next instruction does not throw.
+  the next instruction does not throw. `UnwrapOp` throws on an absent value. The capture puts an
+  unsupported instruction on that path, so a proof has to show that no execution takes it.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed
   property holds data and has no accessor. The type of a property that holds a function also
   tells what this function captures.
@@ -537,7 +596,7 @@ open even when a test catches the defect.
 | D12 | Witnessed | [`wide_integers_cross_boundaries_and_helpers`](../tests/integration/optimization_test/integers.rs) prefers a number to a conversion in both member orders. |
 | D13 | Witnessed | [Nested conversion paths](../runtime/json/src/choice.rs) compare a sibling after a common prefix. |
 | D14–15, D18–19, D31 | Witnessed | [ABI layout tests](../runtime/abi/tests/layout.rs) distinguish payloads from node addresses, lengths from indices, a boundary comparison from a constant, mask bounds and Boolean null markers. |
-| D20–22 | Witnessed | [`loop_let_boxes_nullable_functions_typeof_and_wide_objects`](../tests/integration/command_test/inference.rs) captures body writes and generator iterations with a destructuring update. |
+| D20–22 | Witnessed | [`loop_let_boxes_nullable_functions_typeof_and_wide_objects`](../tests/integration/command_test/inference.rs) captures body writes and generator iterations with a destructuring update. [Translation validation](#loops) proves `fresh` and `distinct`, whose closures keep the variable of one iteration, and `sharedVar` and `sharedLet`, whose iterations share one. Its mutations restore D20 and a single cell for all iterations. D21 and D22 concern generators, which it does not support. |
 | D23 | Witnessed | [`callable_instances_preserve_arguments_identity_captures_and_exceptions`](../tests/integration/command_test/inference.rs) reads an enclosing activation. |
 | D25 | Witnessed | [`operators_convert_objects_to_any_primitive`](../tests/integration/command_test/inference.rs) returns a BigInt from `valueOf`. |
 | D26 | Witnessed | [`structured_clone_shares_storage_only_within_the_copy`](../tests/integration/collection_test.rs) writes through a direct `ArrayBuffer` clone and observes the original buffer unchanged. |

@@ -1,8 +1,10 @@
-use crate::data::{Argument, Edge, Facts, Held, Leaf, Linkage, Mir, MirOp, Operator, Slot};
+use crate::cuts::{Cut, Guess, drawn, fill, fills, listed, stays_drawn};
+use crate::data::{Argument, Edge, Held, Leaf, Linkage, Mir, MirOp, Operator, Slot};
+use crate::facts::admits;
+use crate::machine::*;
 use crate::semantics::*;
 use crate::state::State;
 use crate::structure::Value;
-use crate::facts::admits;
 use crate::terms::*;
 use std::collections::HashMap;
 use vstd::prelude::*;
@@ -12,235 +14,24 @@ verus! {
 
 broadcast use {
     group_hash_axioms, Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants,
-    State::lasts, State::keeps,
+    State::lasts, State::keeps, Guess::lasts,
 };
 
-pub type Values = Map<usize, Data>;
-
-pub enum At {
-    // The store holds the private cells.
-    Running(Store),
-    // Control is on its way to the block with this label. Its arguments follow the cells.
-    Jump(usize, Store),
-    Left(Store),
-    Stuck,
-}
-
-pub struct Machine {
-    pub cells: Seq<Name>,
-    pub values: Values,
-    pub at: At,
-}
-
-pub open spec fn all(ids: Seq<usize>, values: Values) -> Option<Seq<Data>> {
-    if forall|i: int| 0 <= i < ids.len() ==> values.contains_key(#[trigger] ids[i]) {
-        Some(ids.map_values(|id: usize| values[id]))
-    } else { None }
-}
-
-pub open spec fn jump(edge: Edge, values: Values, s: Store) -> At {
-    match all(edge.args@, values) {
-        Some(args) => At::Jump(edge.label, Store { values: s.values + args, ..s }),
-        None => At::Stuck,
-    }
-}
-
-// The fields from position `i` on.
-pub open spec fn slots(slots: Seq<Slot>, i: int, values: Values) -> Option<Data>
-    decreases slots.len() - i
-{
-    if i >= slots.len() { Some(Value::End) }
-    else if !values.contains_key(slots[i].value) { None }
-    else {
-        match self::slots(slots, i + 1, values) {
-            Some(rest) => Some(field(slots[i].name, values[slots[i].value], rest)),
-            None => None,
-        }
-    }
-}
-
-// The step checks that there is an argument for every parameter.
-pub open spec fn bind(values: Values, params: Seq<usize>, args: Seq<Data>) -> Values
-    decreases params.len()
-{
-    if params.len() == 0 { values }
-    else { bind(values, params.drop_last(), args).insert(params.last(), args[params.len() - 1]) }
-}
-
-pub open spec fn unwind(handler: Option<usize>, s: Store, error: Data) -> At {
-    match handler {
-        Some(label) => At::Jump(label, s.push(error)),
-        None => match leave(Exit::Throw, error, s.history) {
-            Some(exit) => At::Left(exit),
-            None => At::Stuck,
-        },
-    }
-}
-
-impl Machine {
-    pub open spec fn define(self, id: usize, x: Data) -> Self {
-        Self { values: self.values.insert(id, x), ..self }
-    }
-
-    pub open spec fn go(self, at: At) -> Self {
-        Self { at, ..self }
-    }
-
-    // `f` computes a value from the one with this name.
-    pub open spec fn derive(self, id: usize, from: usize, f: spec_fn(Data) -> Data) -> Self {
-        if self.values.contains_key(from) { self.define(id, f(self.values[from])) } else { self.go(At::Stuck) }
-    }
-
-    pub open spec fn effect(self, op: MirOp, s: Store, world: World) -> Option<(Store, Data)> {
-        match op {
-            MirOp::Operate(_, operator, x) if self.values.contains_key(x) =>
-                operate(operator, self.values[x], s, world),
-            MirOp::Cell(_, id, x) if self.values.contains_key(x) =>
-                create(id, position(self.cells, Name::Cell(id)), self.values[x], s, world),
-            _ => None,
-        }
-    }
-
-    pub open spec fn instruction(self, op: MirOp, s: Store, world: World) -> Self {
-        match op {
-            MirOp::Atom(id, leaf) => self.define(id, Value::Atom(leaf)),
-            MirOp::Function(id, code) => self.define(id, bare(code, Leaf::Function(code))),
-            MirOp::Copy(id, x) => self.derive(id, x, |x: Data| x),
-            MirOp::Row(id, fields) => match slots(fields@, 0, self.values) {
-                Some(row) => self.define(id, row),
-                None => self.go(At::Stuck),
-            },
-            MirOp::Project(id, x, name) => self.derive(id, x, |x: Data| x.lookup(name as nat)),
-            MirOp::Environment(id, x) => self.derive(id, x, |x: Data| environment(x)),
-            MirOp::Operate(id, _, _) | MirOp::Cell(id, _, _) => match self.effect(op, s, world) {
-                Some((s, result)) => self.go(At::Running(s)).define(id, result),
-                None => self.go(At::Stuck),
-            },
-            MirOp::Invoke(id, code, x, _, handler) => self.call(id, code, x, handler, world),
-            MirOp::CondBr(test, yes, no) => self.go(if !self.values.contains_key(test) { At::Stuck }
-                else if truth(self.values[test], world) { jump(yes, self.values, s) }
-                else { jump(no, self.values, s) }),
-            MirOp::Br(edge) => self.go(jump(edge, self.values, s)),
-            MirOp::Return(x) => self.leave(Exit::Return, x, s),
-            MirOp::Throw(x) => self.leave(Exit::Throw, x, s),
-            MirOp::Block(_, _) | MirOp::Unsupported => self.go(At::Stuck),
-        }
-    }
-
-    pub open spec fn call(self, id: usize, code: usize, x: usize, handler: Option<usize>, w: World) -> Self {
-        match self.at {
-            At::Running(s) if self.values.contains_key(x) =>
-                self.resume(id, handler, dispatch(Operator::Call(code), self.values[x], s, w)),
-            At::Running(_) => self.go(At::Stuck),
-            _ => self,
-        }
-    }
-
-    pub open spec fn resume(self, id: usize, handler: Option<usize>, result: Option<(Store, Result<Data, Data>)>) -> Self {
-        match result {
-            Some((s, Ok(value))) => self.go(At::Running(s)).define(id, value),
-            Some((s, Err(error))) => self.go(unwind(handler, s, error)),
-            None => self.go(At::Stuck),
-        }
-    }
-
-    pub open spec fn leave(self, exit: Exit, x: usize, s: Store) -> Self {
-        match leave(exit, self.values[x], s.history) {
-            Some(s) if self.values.contains_key(x) => self.go(At::Left(s)),
-            _ => self.go(At::Stuck),
-        }
-    }
-
-    // Bind these parameters when control is on its way to the block.
-    pub open spec fn entering(self, label: usize, params: Seq<usize>) -> Self {
-        match self.at {
-            At::Jump(to, s) if to == label => Self {
-                values: bind(self.values, params, s.values.skip(self.cells.len() as int)),
-                at: At::Running(Store { values: s.values.take(self.cells.len() as int), ..s }),
-                ..self
-            },
-            At::Running(_) => self.go(At::Stuck),
-            _ => self,
-        }
-    }
-
-    proof fn enters(self, label: usize, params: Seq<usize>, i: int)
-        requires 0 <= i < params.len()
-        ensures self.entering(label, params.take(i + 1)) == match self.at {
-            At::Jump(to, s) if to == label => self.entering(label, params.take(i))
-                .define(params[i], s.values.skip(self.cells.len() as int)[i]),
-            _ => self.entering(label, params.take(i)),
-        }
-    {
-        assert(params.take(i + 1).drop_last() =~= params.take(i));
-    }
-
-    // Blocks are in topological order, so a jump skips everything before its target.
-    pub open spec fn step(self, op: MirOp, world: World) -> Self {
-        match (self.at, op) {
-            (At::Running(s), _) => self.instruction(op, s, world),
-            (At::Jump(to, s), MirOp::Block(label, params)) => if to != label
-                || self.cells.len() + params.len() == s.values.len() {
-                self.entering(label, params@)
-            } else { self.entering(label, params@).go(At::Stuck) },
-            _ => self,
-        }
-    }
-}
-
-// The environment of a function holds its captured values by position.
-pub open spec fn captured(i: int, captures: int, c: Context) -> Data
-    decreases captures - i
-{
-    if i >= captures { Value::End } else { field(i as usize, (c.inputs)(i), captured(i + 1, captures, c)) }
-}
-
-pub open spec fn held(held: Held, captures: int, c: Context) -> Data {
-    match held {
-        Held::Environment => captured(0, captures, c),
-        Held::Parameter(p) => (c.inputs)(captures + p),
-    }
-}
-
-pub open spec fn entry(args: Seq<Argument>, captures: int, c: Context) -> Values
-    decreases args.len()
-{
-    if args.len() == 0 { Map::empty() }
-    else { entry(args.drop_last(), captures, c).insert(args.last().id, held(args.last().held, captures, c)) }
-}
-
-// An export holds every source parameter at its own position.
-pub open spec fn bound(m: Mir, arity: int) -> bool {
-    &&& forall|i: int| 0 <= i < m.args.len() ==> ((#[trigger] m.args@[i]).held matches Held::Parameter(p) ==> p < arity)
-    &&& m.linkage is Export ==> m.args.len() == arity
-        && forall|i: int| 0 <= i < arity ==> (#[trigger] m.args@[i]).held == Held::Parameter(i as usize)
-}
-
-pub open spec fn run(body: Seq<MirOp>, start: Machine, world: World) -> Machine
-    decreases body.len()
-{
-    if body.len() == 0 { start } else { run(body.drop_last(), start, world).step(body.last(), world) }
-}
-
-pub open spec fn begin(args: Seq<Argument>, private: Seq<usize>, captures: int, c: Context) -> Machine {
-    let s = Store { values: reserved(private), history: Seq::empty() };
-    Machine { cells: cells(private), values: entry(args, captures, c), at: At::Running(s) }
-}
-
-pub open spec fn behavior(m: Mir, captures: int, arity: int, c: Context) -> Option<Store> {
-    match run(m.body@, begin(m.args@, m.private@, captures, c), c.world).at {
-        At::Left(s) if bound(m, arity) => Some(s),
-        _ => None,
-    }
-}
-
 // A value is defined on the paths where its condition holds.
-struct Definition {
+pub struct Definition {
     on: Term,
     value: Term,
 }
 
-struct Target {
+// Whether the values that a jump carries satisfy the contracts of a cut and make up what the
+// machine holds, and the source too.
+pub open spec fn landed(cut: Cut, source: Option<&State>, g: Terms, m: Machine, c: Context) -> bool {
+    exists|next: Context| #[trigger] cut.lands(m.cells, m, next) && next.world == c.world
+        && admits(cut.premises(g.facts.answers), next)
+        && (source matches Some(s) ==> s.at(g, c) == fills(cut.store@, next))
+}
+
+pub struct Target {
     cells: Vec<Name>,
     here: State,
     defined: HashMap<usize, Definition>,
@@ -249,7 +40,7 @@ struct Target {
 }
 
 impl Target {
-    spec fn known(self, g: Terms) -> bool {
+    pub closed spec fn known(self, g: Terms) -> bool {
         &&& g.valid() && hash_map_wf(&self.defined)
         &&& self.here.known(g) && self.here.values.len() == self.cells.len()
         &&& self.left.known(g) && self.left.values.len() == 2
@@ -259,7 +50,7 @@ impl Target {
     }
 
     // The symbolic state describes the machine on every path that it claims to know.
-    spec fn tracks(self, g: Terms, m: Machine, c: Context) -> bool {
+    pub closed spec fn tracks(self, g: Terms, m: Machine, c: Context) -> bool {
         &&& m.cells == self.cells@
         &&& self.here.reached(g, c) ==> m.at == At::Running(self.here.at(g, c))
         &&& self.left.reached(g, c) ==> m.at == At::Left(self.left.at(g, c))
@@ -269,12 +60,26 @@ impl Target {
             m.values.contains_key(id) && m.values[id] == g.value(self.defined@[id].value, c)
     }
 
-    proof fn persists(self, g: Terms, old: Terms)
+    pub proof fn persists(self, g: Terms, old: Terms)
         requires g.extends(old), self.known(old)
         ensures
             self.known(g),
             forall|m: Machine, c: Context| #[trigger] self.tracks(old, m, c) ==> self.tracks(g, m, c),
     {
+    }
+
+    // The value with this name on the paths where a condition holds.
+    pub fn find(&self, g: &mut Terms, id: usize, live: Term) -> (out: Result<Term, Stop>)
+        requires self.known(*old(g)), live < old(g).count()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(v) ==> v < final(g).count() && forall|m: Machine, c: Context|
+                #[trigger] self.tracks(*old(g), m, c) && old(g).holds(live, c) ==>
+                    m.values.contains_key(id) && m.values[id] == final(g).value(v, c),
+    {
+        let Some(found) = self.defined.get(&id) else { return Err(Stop::Unsupported); };
+        if !g.implies(live, found.on)? { return Err(Stop::Unsupported); }
+        Ok(found.value)
     }
 
     fn lookup(&self, g: &mut Terms, id: usize) -> (out: Result<Term, Stop>)
@@ -285,15 +90,7 @@ impl Target {
                 #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) ==>
                     m.values.contains_key(id) && m.values[id] == final(g).value(v, c),
     {
-        let Some(found) = self.defined.get(&id) else { return Err(Stop::Unsupported); };
-        if found.on != self.here.live {
-            let covers = g.choose(self.here.live, found.on, TRUE)?;
-            if covers != TRUE { return Err(Stop::Unsupported); }
-            assert forall|c: Context| #[trigger] self.here.reached(*old(g), c) implies old(g).holds(found.on, c) by {
-                assert(g.at(covers, c) == g.at(TRUE, c));
-            }
-        }
-        Ok(found.value)
+        self.find(g, id, self.here.live)
     }
 
     // Where control does not reach this point, only values defined elsewhere matter.
@@ -422,6 +219,7 @@ impl Target {
             },
             MirOp::Environment(id, x) => {
                 let x = self.lookup(g, *x)?;
+                let x = g.restrict(x, self.here.live)?;
                 (*id, g.environment(x)?)
             },
             _ => return Err(Stop::Unsupported),
@@ -724,6 +522,7 @@ impl Target {
             MirOp::Return(x) => self.leave(g, Exit::Return, *x),
             MirOp::Throw(x) => self.leave(g, Exit::Throw, *x),
             MirOp::Block(label, params) => self.enter(g, *label, params),
+            MirOp::Unsupported if self.here.live == FALSE => Ok(()),
             _ => self.compute(g, op),
         }
     }
@@ -781,9 +580,231 @@ impl Target {
         proof { assert(args@.take(args.len() as int) =~= args@); }
         Ok(s)
     }
+
+    // What the machine holds when a loop runs again.
+    fn resume(g: &mut Terms, cut: &Cut, private: &Vec<usize>) -> (out: Result<Self, Stop>)
+        requires old(g).valid()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(s) ==> s.known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] cut.lands(cells(private@), m, c) ==> s.tracks(*final(g), m, c),
+    {
+        broadcast use stays_drawn;
+        let row = g.carried(cut.carried.len())?;
+        let (names, _) = State::enter(g, private)?;
+        let ghost table = *g;
+        let arrived = State::fill(g, &cut.args, &row)?;
+        let width = names.len();
+        let mut s = Self {
+            cells: names, here: State::nowhere(width), defined: HashMap::new(), jumps: vec![(cut.block, arrived)],
+            left: State::nowhere(2),
+        };
+        assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] cut.lands(cells(private@), m, c) implies
+            s.tracks(*g, m, c) by { assert(drawn(table, row@, c, c)); }
+        for i in 0..cut.live.len()
+            invariant
+                s.known(*g), g.extends(table), table.extends(*old(g)), listed(table, row@), s.cells@ == cells(private@),
+                forall|c: Context| #[trigger] admits(old(g).facts, c) ==> drawn(table, row@, c, c),
+                forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] cut.lands(cells(private@), m, c) ==>
+                    s.tracks(*g, m, c),
+        {
+            let ghost (before, earlier) = (s, *g);
+            let x = g.fill(&cut.live[i].value, &row)?;
+            proof { s.persists(*g, earlier); }
+            s.defined.insert(cut.live[i].id, Definition { on: TRUE, value: x });
+            assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] cut.lands(cells(private@), m, c) implies
+                s.tracks(*g, m, c) by {
+                assert(before.tracks(*g, m, c));
+                assert(drawn(table, row@, c, c));
+                assert(drawn(earlier, row@, c, c));
+                assert(m.values.contains_key(cut.live@[i as int].id));
+            }
+        }
+        Ok(s)
+    }
+
+    fn open(m: &Mir, from: Option<&Cut>, captures: usize, g: &mut Terms) -> (out: Result<Self, Stop>)
+        requires old(g).valid()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(s) ==> s.known(*final(g)) && forall|start: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] opens(*m, from, captures as int, start, c) ==> s.tracks(*final(g), start, c),
+    {
+        match from {
+            Some(cut) => Self::resume(g, cut, &m.private),
+            None => Self::start(g, &m.args, &m.private, captures),
+        }
+    }
+
+    // Whether the machine meets a cut wherever this condition holds.
+    fn meets(&self, g: &mut Terms, cut: &Cut, arrived: &State, row: &Vec<Term>, live: Term) -> (out: Result<bool, Stop>)
+        requires
+            self.known(*old(g)), arrived.known(*old(g)), listed(*old(g), row@), live < old(g).count(),
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(yes) && yes ==> forall|m: Machine, c: Context, next: Context|
+                #![trigger self.tracks(*old(g), m, c), drawn(*old(g), row@, c, next)]
+                self.tracks(*old(g), m, c) && old(g).holds(live, c) && drawn(*old(g), row@, c, next)
+                    && (arrived.reached(*old(g), c) ==> m.at == At::Jump(cut.block, arrived.at(*old(g), c)))
+                    && next.before == arrived.at(*old(g), c).history ==> cut.lands(self.cells@, m, next),
+    {
+        broadcast use stays_drawn;
+        if !g.implies(live, arrived.live)? || !arrived.meets(g, &cut.args, row, live)? { return Ok(false); }
+        for i in 0..cut.live.len()
+            invariant
+                self.known(*old(g)), g.extends(*old(g)), listed(*old(g), row@), live < old(g).count(),
+                forall|k: int, m: Machine, c: Context, next: Context| 0 <= k < i
+                    && #[trigger] self.tracks(*old(g), m, c) && old(g).holds(live, c) && #[trigger] drawn(*old(g), row@, c, next) ==>
+                        m.values.contains_key((#[trigger] cut.live@[k]).id)
+                            && m.values[cut.live@[k].id] == fill(cut.live@[k].value, next.inputs),
+        {
+            let ghost earlier = *g;
+            proof { self.persists(*g, *old(g)); }
+            let held = self.find(g, cut.live[i].id, live)?;
+            let ghost middle = *g;
+            let wanted = g.fill(&cut.live[i].value, row)?;
+            let ghost table = *g;
+            if !g.agree(held, wanted, live)? { return Ok(false); }
+            assert forall|m: Machine, c: Context, next: Context|
+                #[trigger] self.tracks(*old(g), m, c) && old(g).holds(live, c) && #[trigger] drawn(*old(g), row@, c, next) implies
+                    m.values.contains_key(cut.live@[i as int].id)
+                        && m.values[cut.live@[i as int].id] == fill(cut.live@[i as int].value, next.inputs) by {
+                assert(self.tracks(earlier, m, c) && earlier.holds(live, c));
+                assert(drawn(middle, row@, c, next));
+                assert(table.holds(live, c));
+                assert(table.at(held, c) == table.at(wanted, c));
+            }
+        }
+        Ok(true)
+    }
+
+    // Check the paths that jump back to a loop against its cut, on the paths where the source
+    // does the same. Without a source, every path that arrives is checked.
+    pub fn land(&mut self, g: &mut Terms, cut: &Cut, source: Option<&State>) -> (out: Result<Option<Term>, Stop>)
+        requires old(self).known(*old(g)), source matches Some(s) ==> s.known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(Some(live)) ==> {
+                &&& final(self).known(*final(g)) && live < final(g).count()
+                &&& source matches Some(s) ==> live == s.live
+                &&& forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==> {
+                    &&& final(self).tracks(*final(g), m, c)
+                    &&& final(g).holds(live, c) ==> landed(*cut, source, *old(g), m, c)
+                }
+            },
+    {
+        hide(landed);
+        let arrived = self.arrive(g, cut.block, cut.args.len())?;
+        let ghost table = *g;
+        let (live, history) = match source { Some(s) => (s.live, s.history), None => (arrived.live, arrived.history) };
+        if live == FALSE { return Ok(Some(FALSE)); }
+        let row = self.guess(g, cut, source, &arrived, live)?;
+        proof { self.persists(*g, table); }
+        let ghost middle = *g;
+        if !self.checks(g, cut, source, &arrived, &row, live, history)? { return Ok(None); }
+        proof { self.persists(*g, middle); }
+        assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c)
+            && g.holds(live, c) implies landed(*cut, source, *old(g), m, c) by {
+            assert(self.tracks(table, m, c));
+            assert(self.tracks(middle, m, c));
+            assert(landed(*cut, source, middle, m, c));
+            reveal(landed);
+        }
+        Ok(Some(live))
+    }
+
+    fn guess(&self, g: &mut Terms, cut: &Cut, source: Option<&State>, arrived: &State, live: Term)
+        -> (out: Result<Vec<Term>, Stop>)
+        requires
+            self.known(*old(g)), arrived.known(*old(g)), live < old(g).count(),
+            source matches Some(s) ==> s.known(*old(g)),
+        ensures final(g).extends(*old(g)), out matches Ok(row) ==> listed(*final(g), row@)
+    {
+        let mut guess = Guess::new(cut.carried.len());
+        if let Some(s) = source { guess.draw(g, &cut.store, &s.values, live)?; }
+        guess.draw(g, &cut.args, &arrived.values, live)?;
+        for i in 0..cut.live.len()
+            invariant self.known(*old(g)), g.extends(*old(g)), live < old(g).count(), guess.listed(*g),
+        {
+            proof { self.persists(*g, *old(g)); }
+            let x = self.find(g, cut.live[i].id, live)?;
+            guess.take(g, &cut.live[i].value, x, live)?;
+        }
+        guess.complete(g, &cut.carried)
+    }
+
+    fn checks(&self, g: &mut Terms, cut: &Cut, source: Option<&State>, arrived: &State, row: &Vec<Term>, live: Term,
+        history: Term) -> (out: Result<bool, Stop>)
+        requires
+            self.known(*old(g)), arrived.known(*old(g)), listed(*old(g), row@),
+            live < old(g).count(), history < old(g).count(),
+            source matches Some(s) ==> s.known(*old(g)) && s.live == live && s.history == history,
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(yes) && yes ==> forall|m: Machine, c: Context| admits(old(g).facts, c)
+                && #[trigger] self.tracks(*old(g), m, c) && old(g).holds(live, c)
+                && (arrived.reached(*old(g), c) ==> m.at == At::Jump(cut.block, arrived.at(*old(g), c))) ==>
+                    landed(*cut, source, *old(g), m, c),
+    {
+        broadcast use stays_drawn;
+        if let Some(s) = source {
+            if !s.meets(g, &cut.store, row, live)? { return Ok(false); }
+        }
+        let ghost first = *g;
+        if !g.agree(arrived.history, history, live)? { return Ok(false); }
+        let ghost second = *g;
+        proof { self.persists(second, *old(g)); }
+        if !self.meets(g, cut, arrived, row, live)? || !g.supplies(&cut.carried, row)? { return Ok(false); }
+        assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] self.tracks(*old(g), m, c)
+            && old(g).holds(live, c) && (arrived.reached(*old(g), c) ==> m.at == At::Jump(cut.block, arrived.at(*old(g), c)))
+            implies landed(*cut, source, *old(g), m, c) by {
+            let next = Context {
+                inputs: |k: int| if 0 <= k < row.len() { old(g).value(row[k], c) } else { Value::End },
+                before: old(g).at(history, c).calls(),
+                world: c.world,
+            };
+            assert(drawn(*old(g), row@, c, next));
+            assert(drawn(second, row@, c, next));
+            assert(drawn(*g, row@, c, next));
+            assert(self.tracks(second, m, c));
+            assert(first.holds(live, c) && second.holds(live, c));
+            assert(first.at(arrived.history, c) == first.at(history, c));
+            assert(cut.lands(self.cells@, m, next));
+            if let Some(s) = source { assert(s.at(*old(g), c) == fills(cut.store@, next)); }
+        }
+        Ok(true)
+    }
+
+    // Whether the function leaves like the source on these paths.
+    pub fn leaves(&self, g: &mut Terms, source: &State) -> (out: Result<bool, Stop>)
+        requires self.known(*old(g)), source.known(*old(g)), source.values.len() == 2
+        ensures
+            final(g).extends(*old(g)), self.known(*final(g)),
+            forall|m: Machine, c: Context| #[trigger] self.tracks(*old(g), m, c) ==> self.tracks(*final(g), m, c),
+            out matches Ok(same) && same ==> forall|m: Machine, c: Context|
+                #[trigger] self.tracks(*old(g), m, c) && source.reached(*old(g), c) ==> m.at == At::Left(source.at(*old(g), c)),
+    {
+        let live = source.live;
+        let same = g.implies(live, self.left.live)? && g.agree(source.history, self.left.history, live)?
+            && g.agree(source.values[0], self.left.values[0], live)? && g.agree(source.values[1], self.left.values[1], live)?;
+        proof { self.persists(*g, *old(g)); }
+        assert forall|m: Machine, c: Context| same && #[trigger] self.tracks(*old(g), m, c) && source.reached(*old(g), c) implies
+            m.at == At::Left(source.at(*old(g), c)) by {
+            assert(source.at(*old(g), c).values =~= self.left.at(*old(g), c).values);
+        }
+        Ok(same)
+    }
+
+    pub fn left(&self) -> (live: Term)
+        ensures
+            forall|g: Terms| #[trigger] self.known(g) ==> live < g.count(),
+            forall|g: Terms, m: Machine, c: Context| #[trigger] self.tracks(g, m, c) && g.holds(live, c) ==> m.at is Left,
+    {
+        self.left.live
+    }
 }
 
-fn binds(m: &Mir, arity: usize) -> (b: bool)
+pub fn binds(m: &Mir, arity: usize) -> (b: bool)
     ensures b == bound(*m, arity as int)
 {
     let exports = matches!(m.linkage, Linkage::Export);
@@ -802,23 +823,51 @@ fn binds(m: &Mir, arity: usize) -> (b: bool)
     true
 }
 
-pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: Result<State, Stop>)
+// Whether a round can start with this machine, either at the entry or at a loop.
+pub open spec fn opens(m: Mir, from: Option<&Cut>, captures: int, start: Machine, c: Context) -> bool {
+    match from {
+        Some(cut) => cut.lands(cells(m.private@), start, c),
+        None => start == begin(m.args@, m.private@, captures, c),
+    }
+}
+
+// Where a round that starts at a loop finds its first instruction.
+fn first(m: &Mir, from: Option<&Cut>) -> (first: usize)
+    ensures
+        first <= m.body.len(),
+        forall|captures: int, start: Machine, c: Context| #[trigger] opens(*m, from, captures, start, c) ==>
+            waits(m.body@, start, c.world, first as int),
+{
+    let Some(cut) = from else { return 0; };
+    let mut i = 0;
+    while i < m.body.len() && !matches!(&m.body[i], MirOp::Block(label, _) if *label == cut.block)
+        invariant
+            i <= m.body.len(), from == Some(cut),
+            forall|captures: int, start: Machine, c: Context| #[trigger] opens(*m, from, captures, start, c) ==>
+                waits(m.body@, start, c.world, i as int),
+        decreases m.body.len() - i
+    {
+        assert(m.body@.take(i + 1).drop_last() =~= m.body@.take(i as int));
+        i += 1;
+    }
+    i
+}
+
+// The machine after one pass over the body.
+pub fn execute(m: &Mir, from: Option<&Cut>, captures: usize, g: &mut Terms) -> (out: Result<Target, Stop>)
     requires old(g).valid()
     ensures
         final(g).extends(*old(g)),
-        out matches Ok(left) ==> {
-            &&& left.known(*final(g)) && left.values.len() == 2
-            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*final(g), c) ==>
-                behavior(*m, captures as int, arity as int, c) == Some(left.at(*final(g), c))
-        },
+        out matches Ok(s) ==> s.known(*final(g)) && forall|start: Machine, c: Context|
+            admits(old(g).facts, c) && #[trigger] opens(*m, from, captures as int, start, c) ==>
+                s.tracks(*final(g), run(m.body@, start, c.world), c),
 {
-    if !binds(m, arity) { return Err(Stop::Unsupported); }
-    let mut s = Target::start(g, &m.args, &m.private, captures)?;
-    for i in 0..m.body.len()
+    let mut s = Target::open(m, from, captures, g)?;
+    for i in first(m, from)..m.body.len()
         invariant
             s.known(*g), g.extends(*old(g)),
-            forall|c: Context| #[trigger] admits(old(g).facts, c) ==> s.tracks(*g,
-                run(m.body@.take(i as int), begin(m.args@, m.private@, captures as int, c), c.world), c),
+            forall|start: Machine, c: Context| admits(old(g).facts, c) && #[trigger] opens(*m, from, captures as int, start, c) ==>
+                s.tracks(*g, run(m.body@.take(i as int), start, c.world), c),
     {
         s.step(g, &m.body[i])?;
         proof {
@@ -827,19 +876,19 @@ pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: R
         }
     }
     proof { assert(m.body@.take(m.body.len() as int) =~= m.body@); }
-    Ok(s.left)
+    Ok(s)
 }
 
-// The slot of a cell that cannot be private.
-pub fn shared(m: &Mir, budget: usize) -> Option<usize> {
-    let none = Facts { inputs: Vec::new(), answers: Vec::new() };
-    let arity = m.facts.inputs.len().saturating_sub(m.captures);
-    match execute(m, m.captures, arity, &mut Terms::new(&none, budget)) {
-        Err(Stop::Shared(slot)) => Some(slot),
-        _ => None,
+}
+
+impl Target {
+    // Take all jumps to one block. Only the unverified search for cuts asks for this.
+    pub fn next_arrival(&mut self, g: &mut Terms) -> Result<Option<(usize, State)>, Stop> {
+        let Some((block, width)) = self.jumps.last().map(|(block, state)| (*block, state.values.len())) else {
+            return Ok(None);
+        };
+        Ok(Some((block, self.arrive(g, block, width)?)))
     }
-}
-
 }
 
 #[path = "links.rs"]

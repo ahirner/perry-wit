@@ -11,7 +11,7 @@ broadcast use {Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::
 
 // Whether an operation depends on nothing but its operands and results in `x`.
 spec fn outcome(operator: Operator, a: Data, b: Data, x: Meaning, world: World) -> bool {
-    decided(operator, pair(a, b), world) matches Some(r) && x == Meaning::Value(bit(r))
+    decided(operator, pair(a, b), world) matches Some(r) && x == Meaning::Value(r)
 }
 
 impl Terms<'_> {
@@ -241,6 +241,10 @@ impl Terms<'_> {
             Operator::Equal => self.equal(a, b),
             Operator::Nullish => self.nullish(a),
             Operator::Compare(relation) => self.compare(relation, a, b),
+            Operator::ToNumber => match self.kind(a) {
+                Some(Kind::Number) => Ok(Some(a)),
+                _ => Ok(None),
+            },
             _ => Ok(None),
         }
     }
@@ -365,7 +369,7 @@ impl Terms<'_> {
                         == perform(operator, old(self).value(x, c), old(self).at(history, c).calls(), c.world),
     {
         let operands = match operator {
-            Operator::Truthy | Operator::Not | Operator::Nullish => Some((self.part(x, 0)?, END)),
+            Operator::Truthy | Operator::Not | Operator::Nullish | Operator::ToNumber => Some((self.part(x, 0)?, END)),
             Operator::Equal | Operator::Compare(_) => Some((self.part(x, 0)?, self.part(x, 1)?)),
             _ => None,
         };

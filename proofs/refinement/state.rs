@@ -70,7 +70,7 @@ impl State {
             out matches Ok((scope, s)) ==> {
                 &&& scope@ == cells(private@) && s.known(*final(g)) && s.values.len() == private.len() && s.live == TRUE
                 &&& forall|c: Context| #[trigger] s.at(*final(g), c)
-                    == (Store { values: reserved(private@), history: Seq::empty() })
+                    == (Store { values: reserved(private@), history: c.before })
             },
     {
         let mut scope: Vec<Name> = Vec::new();
@@ -87,7 +87,7 @@ impl State {
         }
         assert(private@.take(private.len() as int) =~= private@);
         assert forall|c: Context| #[trigger] s.at(*g, c)
-            == (Store { values: reserved(private@), history: Seq::empty() }) by {
+            == (Store { values: reserved(private@), history: c.before }) by {
             assert(s.at(*g, c).values =~= reserved(private@));
         }
         Ok((scope, s))
@@ -202,6 +202,27 @@ impl State {
         Ok(result)
     }
 
+    // A part of the value in a slot, as far as this path observes it.
+    fn held(&self, g: &mut Terms, slot: usize, name: usize) -> (out: Result<Term, Stop>)
+        requires old(g).valid(), self.known(*old(g)), slot < self.values.len()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(x) ==> x < final(g).count() && forall|c: Context| self.reached(*old(g), c) ==>
+                (#[trigger] self.at(*old(g), c)).values[slot as int].lookup(name as nat) == final(g).value(x, c),
+    {
+        let whole = g.restrict(self.values[slot], self.live)?;
+        let part = g.part(whole, name)?;
+        let ghost table = *g;
+        let x = g.restrict(part, self.live)?;
+        assert forall|c: Context| self.reached(*old(g), c) implies
+            (#[trigger] self.at(*old(g), c)).values[slot as int].lookup(name as nat) == g.value(x, c) by {
+            assert(old(g).holds(self.live, c) && table.holds(self.live, c));
+            assert(table.at(whole, c) == old(g).at(self.values[slot as int], c));
+            assert(g.at(x, c) == table.at(part, c));
+        }
+        Ok(x)
+    }
+
     fn access(&mut self, g: &mut Terms, operator: Operator, slot: usize, x: Term) -> (out: Result<Term, Stop>)
         requires old(g).valid(), old(self).known(*old(g)), x < old(g).count()
         ensures
@@ -214,32 +235,20 @@ impl State {
     {
         broadcast use {State::lasts, State::keeps};
         if slot >= self.values.len() { return Err(Stop::Unsupported); }
-        let held = self.values[slot];
-        let (ready, written) = (g.part(held, 0)?, g.part(held, 1)?);
+        let ready = self.held(g, slot, 0)?;
+        let ghost table = *g;
+        let written = self.held(g, slot, 1)?;
         proof {
-            assert forall|c: Context| true implies {
-                let s = #[trigger] self.at(*old(g), c);
-                &&& s.values.len() == self.values.len()
-                &&& s.values[slot as int].lookup(0) == g.value(ready, c)
-                &&& s.values[slot as int].lookup(1) == g.value(written, c)
-            } by { assert(self.at(*old(g), c).values[slot as int] == g.value(held, c)); }
+            assert forall|c: Context| self.reached(*old(g), c) implies {
+                let held = (#[trigger] self.at(*old(g), c)).values[slot as int];
+                held.lookup(0) == g.value(ready, c) && held.lookup(1) == g.value(written, c)
+            } by { assert(self.at(table, c) == self.at(*old(g), c)); }
         }
         let cell = match operator {
             Operator::Ready => return Ok(ready),
             Operator::Read => {
-                let initialized = g.restrict(ready, self.live)?;
-                if initialized != TRUE { return Err(Stop::Unsupported); }
-                let row = g.restrict(written, self.live)?;
-                let value = g.part(row, 0)?;
-                assert forall|c: Context| self.reached(*old(g), c) implies {
-                    let held = (#[trigger] self.at(*old(g), c)).values[slot as int];
-                    held.lookup(0) == bit(true) && held.lookup(1) == g.value(row, c)
-                } by {
-                    assert(old(g).holds(self.live, c));
-                    assert(g.at(initialized, c) == old(g).at(ready, c));
-                    assert(g.at(row, c) == old(g).at(written, c));
-                }
-                return Ok(value);
+                if ready != TRUE { return Err(Stop::Unsupported); }
+                return g.part(written, 0);
             },
             Operator::Write => {
                 let x = g.part(x, 1)?;
@@ -247,14 +256,8 @@ impl State {
                 g.pair(ready, row)?
             },
             Operator::Initialize => {
-                let row = g.restrict(written, self.live)?;
-                g.part(row, 0)?;
-                assert forall|c: Context| self.reached(*old(g), c) implies
-                    (#[trigger] self.at(*old(g), c)).values[slot as int].lookup(1) == g.value(row, c) by {
-                    assert(old(g).holds(self.live, c));
-                    assert(g.at(row, c) == old(g).at(written, c));
-                }
-                g.pair(TRUE, row)?
+                g.part(written, 0)?;
+                g.pair(TRUE, written)?
             },
             _ => return Err(Stop::Shared(slot)),
         };
