@@ -1,9 +1,9 @@
 use crate::data::{Def, Hir, HirOp, Literal};
 use crate::env::*;
 use crate::records::{Data, Field, Row};
-use crate::normal::normalize;
 use crate::trace::{self, Call, Event, Inputs, World};
 use crate::structure::Shape;
+use crate::types::typed;
 use vstd::prelude::*;
 
 verus! {
@@ -399,7 +399,7 @@ pub fn admit(h: &Hir) -> (ok: bool)
 {
     match interpret_hir(h) {
         Some(s) => s.output().is_some() && h.params.len() <= usize::MAX - s.code.len()
-            && normalize(&s.code, h.params.len()).is_some(),
+            && typed(&s.code, h.params.len()),
         None => false,
     }
 }

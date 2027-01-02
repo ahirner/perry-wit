@@ -113,7 +113,7 @@ if fewer functions validate.
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
 | P7 Exactness | Proven | An accepted pair agrees on every input in every [world](refinement/trace.rs). [`validate`](refinement/validator.rs) accepts every well-formed pair that agrees and performs no operation. |
 | P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
-| P9 Bounded work | Open | Admission infers shapes in linear work. Normalization stops at a fixed budget, and its verdict distinguishes an exhausted budget from a rejection. |
+| P9 Bounded work | Open | [Admission](refinement/types.rs) visits every operation once and compares types by index. Normalization stops at a fixed budget, and its verdict distinguishes an exhausted budget from a rejection. |
 | P10 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
 | Universal compiler admissibility | Witnessed | The validator accepts [2,000 random programs](../tests/support/random_records.rs), and their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. A proof for all admitted programs is open. |
 

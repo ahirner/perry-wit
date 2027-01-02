@@ -12,6 +12,7 @@ mod decision;
 mod normal;
 mod trace;
 mod env;
+mod types;
 mod source;
 mod layout;
 mod target;
