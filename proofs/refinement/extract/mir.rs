@@ -8,7 +8,7 @@ use pliron::{
     basic_block::BasicBlock,
     builtin::{
         attributes::IntegerAttr,
-        op_interfaces::{OneRegionInterface, SymbolOpInterface},
+        op_interfaces::OneRegionInterface,
         ops::{ConstantOp, FuncOp},
         type_interfaces::FunctionTypeInterface,
         types::{IntegerType, Signedness},
@@ -173,10 +173,11 @@ pub(super) fn extract(ctx: &Context, f: &FuncOp, names: &mut IndexSet<String>) -
         [ty] => capture.sort(*ty),
         _ => Sort::Unsupported,
     };
-    let symbol = capture
-        .names
-        .insert_full(f.get_symbol_name(ctx).to_string())
-        .0;
+    let export = match perry_mir::export_names(ctx, f).as_slice() {
+        [name] => name.as_str().to_owned(),
+        names => panic!("expected one export name, found {names:?}"),
+    };
+    let symbol = capture.names.insert_full(export).0;
     let args = capture.blocks[0]
         .deref(ctx)
         .arguments()

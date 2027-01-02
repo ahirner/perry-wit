@@ -187,6 +187,9 @@ fn witnesses() {
         "export function reorder(a: boolean, b: boolean) {
             return a ? { first: b, second: a } : { second: b, first: a };
         }",
+        "export function $f(x: boolean) { const r = {x}; return r.x; }",
+        "export function café(x: boolean) { const r = {x}; return r.x; }",
+        "function inner(x: boolean) { return x; } export { inner as $outer };",
     ] {
         let mut input = compile(&mut validator, text);
         let m = input.validate(&mut validator, text);
@@ -233,7 +236,8 @@ fn random_programs() {
                     let rejections: Vec<_> = (first..PROGRAMS)
                         .step_by(threads as usize)
                         .filter_map(|seed| {
-                            let text = format!("export {}", random_records::program("f", seed));
+                            let name = ["f", "$f", "café"][seed as usize % 3];
+                            let text = format!("export {}", random_records::program(name, seed));
                             compile(&mut validator, &text)
                                 .check(&mut validator, &text)
                                 .err()

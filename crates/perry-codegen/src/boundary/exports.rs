@@ -203,7 +203,7 @@ pub(crate) fn export(
     resources::finish_resources(&mut b);
     b.ret(returned);
     let state = b.state;
-    export::append_export(b.ctx, state, &glue, lowered, &export.core_name);
+    export::append_export(b.ctx, state, &glue, lowered, [export.core_name.as_str()]);
 
     let Some(post_results) = post_results else {
         return Ok(());

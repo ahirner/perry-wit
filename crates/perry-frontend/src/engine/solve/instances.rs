@@ -60,7 +60,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
         let InstanceReq {
-            witness,
+            is_witness,
             template,
             receiver,
             capture_owner,
@@ -135,9 +135,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .enumerate()
             .map(|(i, &ty)| {
-                if witness.is_none()
-                    && let Some(param) = view.params.get(i)
-                {
+                if !is_witness && let Some(param) = view.params.get(i) {
                     use crate::engine::boundary::ParameterUse;
                     match index.parameter_use(template, param) {
                         ParameterUse::Unused => return Ty::DYNAMIC,
@@ -214,9 +212,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut type_bindings: Vec<(&'h str, Ty)> =
             Vec::with_capacity(arguments.len() + outer.len());
         for (slot, parameter) in arguments.iter_mut().zip(view.type_params) {
-            let fallback = match witness {
-                Some(_) => (parameter.constraint.as_deref()).or(parameter.default.as_deref()),
-                None => parameter.default.as_deref(),
+            let default = parameter.default.as_deref();
+            let fallback = if is_witness {
+                parameter.constraint.as_deref().or(default)
+            } else {
+                default
             };
             if *slot == Ty::OPEN
                 && let Some(default) = fallback
@@ -256,7 +256,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 self.types.connect(actual, original);
             }
-            if witness.is_some() && !std::mem::replace(&mut self.instances[id].is_witness, true) {
+            if is_witness && !std::mem::replace(&mut self.instances[id].is_witness, true) {
                 self.enqueue(id);
             }
             if caller.is_none() {
@@ -391,12 +391,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.alloc(initial)
             };
 
-        let original = (witness.is_some() || matches!(view.kind, TemplateKind::Function))
-            .then_some(view.func_id);
+        let original =
+            (is_witness || matches!(view.kind, TemplateKind::Function)).then_some(view.func_id);
         let emitted_func_id = self.function_ids.assign(original)?;
-        let emitted_name = if let Some(Export::Source(name)) = witness {
-            name.to_owned()
-        } else if !pliron::identifier::Identifier::is_valid(&view.name)
+        let emitted_name = if !pliron::identifier::Identifier::is_valid(&view.name)
             || view.kind.is_class_member()
             || view.kind.constructs_instance()
         {
@@ -408,7 +406,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let inst_id = self.instances.push(Instance {
             activation,
-            is_witness: witness.is_some(),
+            is_witness,
             detached: false,
             template,
             receiver,

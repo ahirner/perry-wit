@@ -17,6 +17,15 @@ pub enum ExportDeclaration<'r> {
     Destructor(String),
 }
 
+impl ExportDeclaration<'_> {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Function(entry, _) => entry.core_name(),
+            Self::Source(name) | Self::Destructor(name) => name.clone(),
+        }
+    }
+}
+
 pub type SourceWitness<'r> = Witness<'r, Target<FuncId>>;
 pub type Witnesses<'r, T> = Vec<Witness<'r, T>>;
 
@@ -525,11 +534,7 @@ impl<'r> Roots<'r> {
                         .get(&(span.lo.0, span.hi.0))
                         .copied()
                         .ok_or_else(|| {
-                            let name = match decl {
-                                ExportDeclaration::Function(entry, _) => entry.core_name(),
-                                ExportDeclaration::Source(name)
-                                | ExportDeclaration::Destructor(name) => name.clone(),
-                            };
+                            let name = decl.name();
                             Diagnostic::internal(format!("no HIR declaration for export '{name}'"))
                         })
                 })?;

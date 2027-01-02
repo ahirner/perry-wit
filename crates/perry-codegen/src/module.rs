@@ -16,7 +16,7 @@ use crate::{
     repr::{i32_type, is_traced, slot_kind, wasm_type},
     value::numeric,
 };
-use perry_mir::{PlironResultExt as _, RecordType, is_exported};
+use perry_mir::{PlironResultExt as _, RecordType, export_names, is_exported};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, codes, diag, ensure_unsupported};
 use pliron::{
     builtin::{
@@ -203,11 +203,19 @@ pub(crate) fn lower(
                 .with_internal_context(format!("lowering {phase} {symbol} to wasm"));
             perry_mir::attach_caller_notes(ctx, &function, err)
         };
+        let raw_exports = if raw {
+            export_names(ctx, &function)
+        } else {
+            Vec::new()
+        };
         let wasm = if let Some(kind) = state.async_functions.iter().position(|f| *f == symbol) {
             let ramp = async_split::lower_async(ctx, &mut state, &function, kind as i32)
                 .map_err(|err| wrap_err(ctx, err, "async function"))?;
-            if raw && is_exported(ctx, &function) {
+            if !raw_exports.is_empty() {
                 let wrapper = async_export_wrapper(ctx, &mut state, &function, &symbol)?;
+                for name in &raw_exports {
+                    set_export(ctx, &wrapper, name.as_str());
+                }
                 state.wasm.append_operation(ctx, wrapper.get_operation(), 0);
             }
             ramp
@@ -215,9 +223,10 @@ pub(crate) fn lower(
             let lowered = crate::function::lower(ctx, &mut state, &function)
                 .map_err(|err| wrap_err(ctx, err, "function"))?;
             state.wasm.append_operation(ctx, lowered.get_operation(), 0);
-            if raw && is_exported(ctx, &function) {
+            if !raw_exports.is_empty() {
                 let wrapper = export_wrapper(ctx, &mut state, &lowered, &symbol)?;
-                append_export(ctx, &mut state, &wrapper, &lowered, symbol.as_ref());
+                let names = raw_exports.iter().map(|name| name.as_str());
+                append_export(ctx, &mut state, &wrapper, &lowered, names);
             }
             lowered
         };
@@ -507,7 +516,7 @@ fn bind_exports(
     Ok(())
 }
 
-/// `export_<name>`, exported as `<name>`: runs the function as one task.
+/// `export_<name>` runs the function as one task.
 fn export_wrapper(
     ctx: &mut Context,
     state: &mut ModuleState<'_>,
@@ -517,7 +526,6 @@ fn export_wrapper(
     let ty = inner.get_type(ctx);
     let (params, results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
-    set_export(ctx, &wrapper, name.as_ref());
     let mut b = Body::new(state, ctx, wrapper);
     let args = numeric::host_parameters(&mut b);
     let scope = boundary::Scope::for_function(b.state, name);
@@ -562,7 +570,6 @@ fn async_export_wrapper(
     let i32 = i32_type(ctx);
     let fn_ty = FunctionType::get(ctx, wasm_params, vec![value_wasm, i32]);
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), fn_ty);
-    set_export(ctx, &wrapper, name.as_ref());
     let mut b = Body::new(state, ctx, wrapper);
     let args = numeric::host_parameters(&mut b);
     crate::boundary::resources::task_enter(&mut b);
