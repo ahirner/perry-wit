@@ -256,8 +256,12 @@ impl Builtin {
     /// The class whose instances alone the method accepts, where its script does not test that.
     pub fn receiver(&self) -> Option<Home> {
         let untested = match self.home {
-            MapPrototype | SetPrototype | WeakMapPrototype | WeakSetPrototype
-            | WeakRefPrototype => true,
+            MapPrototype
+            | SetPrototype
+            | WeakMapPrototype
+            | WeakSetPrototype
+            | WeakRefPrototype
+            | FinalizationRegistryPrototype => true,
             TypedArrayPrototype => BUILTINS
                 .iter()
                 .any(|row| row.home == ArrayPrototype && row.action == self.action),
@@ -776,6 +780,7 @@ builtins! {
     Global {
         Class(DataViewPrototype), 1 => dataViewNew, call "dataViewCall";
         Class(WeakRefPrototype), 1 => weakRefNew, call "weakRefCall";
+        Class(FinalizationRegistryPrototype), 1 => finalizationRegistryNew, call "finalizationRegistryCall";
         Class(URLPrototype), 1 => urlNew, call "urlCall";
         eval, 1 => indirectEval;
         atob, 1 => decodeBase64;
@@ -1132,6 +1137,10 @@ builtins! {
     }
     WeakRefPrototype {
         deref, 0 => weakRefDeref;
+    }
+    FinalizationRegistryPrototype {
+        register, 2 => finalizationRegister;
+        unregister, 1 => finalizationUnregister;
     }
     MapPrototype {
         Getter("size"), 0 => mapSize;

@@ -80,6 +80,8 @@ pub struct Effects {
     pub may_reenter: bool,
     /// A host operation can remain pending when the source function returns.
     pub host_work: bool,
+    /// The function can run `process.exit`.
+    pub exits: bool,
     pub writes_record: bool,
     pub writes_state: bool,
     pub(crate) shrinks_arrays: bool,
@@ -146,6 +148,7 @@ impl Effects {
             may_suspend: self.may_suspend | callee.may_suspend,
             may_reenter: self.may_reenter | callee.may_reenter,
             host_work: self.host_work | callee.host_work,
+            exits: self.exits | callee.exits,
             writes_record: self.writes_record | callee.writes_record,
             writes_state: self.writes_state | callee.writes_state,
             retention: self.retention.max(callee.retention),
@@ -472,6 +475,7 @@ pub(crate) fn prepare(
                         .deref(ctx)
                         .is::<crate::types::PromiseType>()
                 });
+            effects.exits |= Operation::is_op::<crate::ExitOp>(op, ctx);
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| {
                     i.policy().allocation == Allocation::Conservative
@@ -485,6 +489,7 @@ pub(crate) fn prepare(
                     may_suspend: true,
                     may_reenter: true,
                     host_work: true,
+                    exits: true,
                     writes_record: true,
                     writes_state: true,
                     shrinks_arrays: true,

@@ -265,6 +265,7 @@ const GLOBALS = [
   ['Collections', 'WeakMap', 'new WeakMap<object, number>()'],
   ['Collections', 'WeakSet', 'new WeakSet<object>()'],
   ['Collections', 'WeakRef', 'new WeakRef({})'],
+  ['Collections', 'FinalizationRegistry', 'new FinalizationRegistry<number>(() => {})'],
   ['Number', 'BigInt', 'BigInt(1)'],
   ['Number', 'BigInt.asIntN', 'BigInt.asIntN(8, 255n)'],
   ['Number', 'BigInt.asUintN', 'BigInt.asUintN(8, 256n)'],

@@ -34,8 +34,10 @@ impl<'s> Callee<'s> {
         use crate::expressions::MemberKey::Named;
         if super::constructors::by_value(types) {
             if let Some(name) = crate::expressions::global_name(expr)
-                && (matches!(name, "URL" | "DataView" | "WeakRef")
-                    || perry_hir::ir::typed_array_kind_for_name(name).is_some())
+                && (matches!(
+                    name,
+                    "URL" | "DataView" | "WeakRef" | "FinalizationRegistry"
+                ) || perry_hir::ir::typed_array_kind_for_name(name).is_some())
                 && let Some(function) = crate::builtin::script_member(
                     &[crate::builtin::Home::Global],
                     crate::builtin::BuiltinKey::Name(name),

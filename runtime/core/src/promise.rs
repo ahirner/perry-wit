@@ -336,7 +336,11 @@ pub(crate) extern "C" fn perry_promise_event(event: u32, handle: u32) -> u32 {
 pub(crate) extern "C" fn perry_promise_next() -> *mut Observer {
     // SAFETY: task registration roots both frame and promise up to dispatch.
     unsafe {
-        let queue = &mut current().observers;
+        let task = current();
+        if task.has_ended() {
+            return ptr::null_mut();
+        }
+        let queue = &mut task.observers;
         let observer = queue.ready;
         if !observer.is_null() {
             queue.ready = (*observer).promise_next;

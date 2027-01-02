@@ -317,7 +317,7 @@ pub(super) fn read_native_payload(
     let value = slots::load_slot_value(body, value, offset, field)?;
     if payload.mir != field {
         let absent = sentinel::absence_test(body, value, field, Absence::Both)?;
-        integers::trap_if(body, absent);
+        body.trap_if(absent);
     }
     Ok((payload.mir, value))
 }

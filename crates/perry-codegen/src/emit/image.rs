@@ -6,10 +6,11 @@ use crate::{
         host::Host,
         runtime::{Helper, ThrownNumber},
     },
+    entry::EntryPoint,
     records::RecordLayouts,
 };
-use perry_mir::{RecordType, RegexLiteral};
-use perry_wit_diagnostics::{Diagnostic, Result, codes, ensure_diag};
+use perry_mir::{Effects, RecordType, RegexLiteral};
+use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, codes, ensure_diag};
 use pliron::{
     builtin::ops::ModuleOp,
     context::{Context, Ptr},
@@ -184,6 +185,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) foreign_transfers: Vec<&'e abi::Import>,
     /// Async functions in dispatch-kind order.
     pub(crate) async_functions: Vec<Identifier>,
+    pub(crate) finalization_job: Option<Identifier>,
     pub(crate) drains_jobs: bool,
     /// Whether any function writes console output (finish and callbacks then drive it).
     pub(crate) uses_io: bool,
@@ -312,6 +314,29 @@ impl ModuleState<'_> {
         self.program_facts
             .effects(function)
             .is_none_or(|summary| summary.effects.failure.throws())
+    }
+
+    pub(crate) fn effects(&self, function: &Identifier) -> Result<&Effects> {
+        match self.program_facts.effects(function) {
+            Some(summary) => Ok(&summary.effects),
+            None => bail_internal!("{function} has no effects"),
+        }
+    }
+
+    /// The effects of what runs when the host calls `export`.
+    pub(crate) fn entry_point(&self, export: &Identifier) -> Result<EntryPoint<&Effects>> {
+        Ok(EntryPoint {
+            export: self.effects(export)?,
+            initializer: self
+                .initializer
+                .map(|_| self.effects(&INITIALIZER))
+                .transpose()?,
+            cleanup: self
+                .finalization_job
+                .as_ref()
+                .map(|job| self.effects(job))
+                .transpose()?,
+        })
     }
 
     /// Whether the WIT world imports `interface` (always, without a world).
