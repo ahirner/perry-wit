@@ -80,6 +80,47 @@ pub(super) const VALID: &[&str] = &[
         t = t + 1;
         return t;
     }",
+    "export function early(n: number): number {
+        const read = (): number => t;
+        let t = n;
+        return read();
+    }",
+    "export function uninitialized(n: number): number {
+        const read = (): number => t;
+        const r = read();
+        let t = n;
+        return r;
+    }",
+    "export function either(a: boolean, n: number): number {
+        const read = (): number => t;
+        if (a) { return read(); }
+        let t = n;
+        t = t + 1;
+        return read();
+    }",
+    "export function undefinedIsInitialized(n: number): boolean {
+        const read = (): number | undefined => t;
+        let t: number | undefined;
+        const r = read() === undefined;
+        t = n;
+        return r;
+    }",
+    "export function unusedEarly(n: number): number {
+        const unused = (): number => t;
+        let t = n;
+        t = t + 1;
+        return t;
+    }",
+    "export function distinct(n: number): number {
+        let t = n;
+        let u = n * 2;
+        const unused = (): number => t;
+        const live = (): number => u;
+        t = t + 1;
+        u = u + t;
+        return live() - t;
+    }",
+    "export function itself(n: number): number { const r = t; let t = n; return r + t; }",
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.
