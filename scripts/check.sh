@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/check.sh [model|refinement|witnesses|suites|upstream]...
+# scripts/check.sh [model|refinement|witnesses|measure|suites|upstream]...
 # Runs the named stages, or the ones that CI runs from the fastest to the slowest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -29,12 +29,21 @@ refinement() {
   nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 -D warnings --crate-type lib proofs/refinement/verify.rs
 }
 
-witnesses() {
+build_validator() {
   local verus validator=$PWD/target/refinement/validate
   verus=$(nix build --no-link --print-out-paths .#verus)
   mkdir -p "$(dirname "$validator")"
   nix develop -c "$verus/bin/rust_verify" --no-cheating --rlimit 30 --edition=2024 -D warnings --compile proofs/refinement/verify.rs -o "$validator"
-  PERRY_VALIDATOR=$validator nix develop -c cargo test --locked -p perry-frontend --lib translation -- --ignored --nocapture
+}
+
+witnesses() {
+  build_validator
+  PERRY_VALIDATOR=$PWD/target/refinement/validate nix develop -c cargo test --locked -p perry-frontend --lib translation -- --ignored --nocapture
+}
+
+measure() {
+  build_validator
+  nix develop -c python3 proofs/refinement/extract/measure.py
 }
 
 suites() {
@@ -64,7 +73,7 @@ UPSTREAM
 if (( $# == 0 )); then set -- model refinement witnesses suites upstream; fi
 for stage; do
   case "$stage" in
-    model|refinement|witnesses|suites|upstream) "$stage" ;;
+    model|refinement|witnesses|measure|suites|upstream) "$stage" ;;
     *) echo "Unknown check stage $stage" >&2; exit 2 ;;
   esac
 done

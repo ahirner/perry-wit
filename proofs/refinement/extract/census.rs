@@ -6,7 +6,7 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The functions that compile correctly as far as the validator can tell. Raise it with coverage.
-const VALIDATED: usize = 295;
+const VALIDATED: usize = 296;
 
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
@@ -63,20 +63,7 @@ fn conformance_programs() {
     let (mut wrong, mut validated) = (Vec::new(), 0);
     for (name, outcome, detail) in found.into_iter().flat_map(|(functions, _)| functions) {
         validated += usize::from(matches!(outcome, Judgment::Proven(..)));
-        let kind = match &outcome {
-            Judgment::UnsupportedSource => "unsupported source",
-            Judgment::NotCompiled => "not compiled",
-            Judgment::NotExported => "not exported",
-            Judgment::UnsupportedTarget => "unsupported target",
-            Judgment::OutOfBudget => "out of budget",
-            Judgment::Different(_) => "different",
-            Judgment::Proven(scope, operations) => match (scope, operations.is_empty()) {
-                (Scope::Every, true) => "proven",
-                (Scope::Every, false) => "proven except for operations",
-                (Scope::Typed, true) => "proven for typed inputs",
-                (Scope::Typed, false) => "proven for typed inputs except for operations",
-            },
-        };
+        let kind = outcome.kind();
         *count.entry(kind).or_insert(0) += 1;
         match outcome {
             Judgment::Proven(..) => println!("{name}: {kind} {detail}"),
@@ -123,5 +110,24 @@ fn describe(operator: Operator, names: &Names, display: &HashMap<u32, String>) -
         Operator::Call(code) => format!("call {}", name(code)),
         Operator::Named(operator) => name(operator),
         operator => format!("{operator:?}"),
+    }
+}
+
+impl Judgment {
+    pub(super) fn kind(&self) -> &'static str {
+        match self {
+            Judgment::UnsupportedSource => "unsupported source",
+            Judgment::NotCompiled => "not compiled",
+            Judgment::NotExported => "not exported",
+            Judgment::UnsupportedTarget => "unsupported target",
+            Judgment::OutOfBudget => "out of budget",
+            Judgment::Different(_) => "different",
+            Judgment::Proven(scope, operations) => match (scope, operations.is_empty()) {
+                (Scope::Every, true) => "proven",
+                (Scope::Every, false) => "proven except for operations",
+                (Scope::Typed, true) => "proven for typed inputs",
+                (Scope::Typed, false) => "proven for typed inputs except for operations",
+            },
+        }
     }
 }

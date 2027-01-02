@@ -36,7 +36,7 @@ them it covers.
 | Every | All of them. |
 | Typed | Those that respect the [type facts](#type-facts). Module validation checks internal callers and results. |
 
-The validator tries Every first. [`validate_module`](refinement/module.rs) reports one local verdict for each source declaration and a separate `linked` flag. Only `linked` certifies the whole module. Local verdicts remain useful when another function is unsupported or an internal contract fails.
+The validator tries Every first. [`validate_module`](refinement/module.rs) reports one local verdict for each source declaration and a separate `linked` flag. Only `linked` certifies the extracted module. The theorem starts at a function export and excludes command bodies and module initialization. Local verdicts remain useful when another function is unsupported or an internal contract fails.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -281,6 +281,75 @@ method calls, arrays, classes, async functions, generators, `typeof`, templates,
 default or rest parameters are unsupported. So are functions above a fixed number of
 statements, because transport and validation recurse over them.
 
+### Build-path measurement
+
+Run `scripts/check.sh measure` for the default conformance campaign and the integration
+test executable. [The driver](refinement/extract/measure.py) instruments a disposable
+copy of the frontend and builds it under `target/capture`. Each call to `lower_world`
+triggers a separate capture with the same source files, world and types. The extractor
+snapshots HIR before specialization, promotes MIR with `mem2reg` and records a
+validator request. This includes generated programs and WIT bindings.
+Repeated builds count separately. Cache hits and diagnostics that
+prevent entry into the frontend produce no request.
+
+[The ignored test](refinement/extract/measure.rs) sends those requests to one verified
+validator. Under `scripts/check.sh witnesses` it measures just the checked-in
+conformance fixtures. Set `PERRY_VALIDATE_CORPUS` to an optional directory of
+standalone JavaScript or TypeScript programs. The test visits subdirectories, loads
+local imports and skips declaration files. For Test262 this measures the individual
+files without a runtime harness or test oracle.
+
+A frontend rejection produces no MIR to validate. Each remaining build contributes
+one module. An unlinked module counts once, in order of precedence, by a local
+mismatch (`Different` or `NotExported`), budget exhaustion, unsupported source
+or target, or failure of linking alone. A local `NotCompiled` can denote an unused
+declaration. A mismatch warrants investigation and does not establish a compiler bug.
+
+Only named function exports of linked modules count as covered. Resource adapters
+without a matching source function prevent linking. A top-level `perry_main` without
+an initializer is a command body. With an initializer it is a separate command stub.
+The theorem covers none of these bodies. A module with no extracted functions can
+link without covering any entry point.
+
+On an arm64 Mac, the default campaign and integration suite yielded the following
+counts without an external corpus. Of the 95 linked modules, 83 contained a source
+declaration and 59 had at least one covered export.
+
+| Builds | Attempts | Rejected | Validated | Linked | Mismatch | Over budget | Unsupported | Link only |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Conformance | 1,484 | 1 | 1,483 | 9 | 477 | 0 | 961 | 36 |
+| Integration | 887 | 96 | 791 | 86 | 43 | 0 | 644 | 18 |
+| Total | 2,371 | 97 | 2,274 | 95 | 520 | 0 | 1,605 | 54 |
+
+| Entry points | Covered | Uncovered |
+| --- | ---: | ---: |
+| Exports | 71 | 2,456 |
+| Command bodies | 0 | 187 |
+| Initializers | 0 | 1,317 |
+| Command stubs | 0 | 1,317 |
+
+Of 16,735 local verdicts, 5,358 were Proven. All 477 mismatched conformance
+modules had a missing export match.
+
+| Local verdict | Conformance | Integration | Total |
+| --- | ---: | ---: | ---: |
+| Proven, Every | 548 | 1,016 | 1,564 |
+| Proven except for operations, Every | 405 | 3,231 | 3,636 |
+| Proven, Typed | 1 | 0 | 1 |
+| Proven except for operations, Typed | 21 | 136 | 157 |
+| Unsupported source | 6,945 | 1,694 | 8,639 |
+| Unsupported target | 240 | 261 | 501 |
+| NotCompiled | 1,370 | 325 | 1,695 |
+| NotExported | 477 | 64 | 541 |
+| Different | 0 | 1 | 1 |
+| OutOfBudget | 0 | 0 | 0 |
+
+Replaying the captured builds took 2.800 s of wall time, including 2.739 s in
+validator queries and wire transport. Peak RSS for the validator alone was
+40.69 MiB. Building, running and capturing the suites took another 187.50 s for
+conformance and 145.02 s for integration. These timings depend on build caches
+and machine load.
+
 ### Obligations
 
 | Obligation | Status | Endpoint |
@@ -290,7 +359,7 @@ statements, because transport and validation recurse over them.
 | Private cells | Proven | [`operate`](refinement/semantics.rs) stops before it passes a private cell on. [`State::operate`](refinement/state.rs) follows it on every path. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
-| Internal inputs and answers | Proven | [`exports_refine`](refinement/composition.rs) quantifies over finite call trees without assuming the internal facts of a Typed proof. |
+| Internal inputs, returns and throws | Proven | [`exports_refine`](refinement/composition.rs) discharges internal contracts over finite call trees. [Delivery](refinement/composition.rs) preserves the child’s effects and routes its return value or exception. |
 | Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must respect their answer contracts. |
 | Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
 | Termination | Proven | Verus checks the executable validator. |
