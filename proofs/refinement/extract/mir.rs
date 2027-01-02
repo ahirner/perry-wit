@@ -34,6 +34,9 @@ use pliron::{
 use pliron_control::schema::ResultType;
 use std::collections::{HashMap, HashSet};
 
+mod contracts;
+mod records;
+
 /// The properties of a cell. One that is always initialized lacks `READY`.
 const CELL: &str = "v";
 const READY: &str = "ready";
@@ -112,13 +115,6 @@ fn properties(ctx: &Context, ty: TypeHandle) -> Option<Vec<(String, TypeHandle)>
 
 fn pair<A, B>(a: Vec<A>, b: Vec<B>) -> Option<impl Iterator<Item = (A, B)>> {
     (a.len() == b.len()).then(|| a.into_iter().zip(b))
-}
-
-/// Whether a value holds nothing that an uninitialized cell would lose.
-fn vacant(ctx: &Context, value: Value) -> bool {
-    value.defining_op().is_some_and(|op| {
-        Operation::is_op::<UndefOp>(op, ctx) || stored_absence(ctx, op) == Some(Absent::Undefined)
-    })
 }
 
 /// Whether a value of this type is a source value and no machine integer or address.
@@ -241,306 +237,6 @@ impl Capture<'_> {
         self.operate(result, operator, slots);
     }
 
-    fn payload(&self, ty: TypeHandle) -> Option<TypeHandle> {
-        record(self.ctx, ty, |r| {
-            let fields = r.fields().ok()?;
-            let [(_, environment)] = fields else {
-                return None;
-            };
-            (r.kind() == RecordKind::Callable).then_some(*environment)
-        })?
-    }
-
-    fn closure(&self, ty: TypeHandle) -> Option<u32> {
-        record(self.ctx, self.payload(ty)?, |r| {
-            r.closure().map(|closure| closure.id)
-        })?
-    }
-
-    fn capture_types(&self, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
-        let environment = self.environment(ty)?;
-        let mut types = vec![None; environment.slots.iter().flatten().count()];
-        for (position, (_, slot)) in pair(environment.slots, properties(self.ctx, ty)?)? {
-            if let Some(position) = position {
-                *types.get_mut(position)? = Some(slot);
-            }
-        }
-        types.into_iter().collect()
-    }
-
-    fn contract(&mut self, ty: TypeHandle) -> Contract {
-        let kind = self.kind(ty);
-        let captures = self
-            .payload(ty)
-            .and_then(|env| self.capture_types(env))
-            .into_iter()
-            .flatten()
-            .map(|slot| self.kind(slot))
-            .collect();
-        Contract { kind, captures }
-    }
-
-    fn kind(&mut self, ty: TypeHandle) -> Option<Kind> {
-        use SignatureType::{BigInt, Number, String};
-        let ctx = self.ctx;
-        if bit(ctx, ty) {
-            return Some(Kind::Boolean);
-        }
-        if let Some(absence) = absence(ctx, ty) {
-            return match absence {
-                _ if !present_type(ctx, ty).deref(ctx).is::<NeverType>() => None,
-                Absence::Null => Some(Kind::Null),
-                Absence::Undefined => Some(Kind::Undefined),
-                Absence::Both => None,
-            };
-        }
-        if let Some(ty) = perry_mir::typed::<StaticFunctionType>(ctx, ty) {
-            return self.bare(ty.deref(ctx).function());
-        }
-        if let Some(code) = self.closure(ty) {
-            return if self.interfaces.get(&code)?.captures.is_empty() {
-                self.bare(code)
-            } else {
-                Some(Kind::Function(self.function(code)))
-            };
-        }
-        if record(ctx, ty, |r| r.kind() == RecordKind::Object) == Some(true) {
-            self.layouts.insert(ty);
-            return Some(Kind::Record(self.name(Name::Layout(ty))));
-        }
-        [
-            (Number, Kind::Number),
-            (String, Kind::Text),
-            (BigInt, Kind::BigInt),
-        ]
-        .into_iter()
-        .find_map(|(signature, kind)| signature.matches(ctx, ty).then_some(kind))
-    }
-
-    /// The type of a record tells what reading a property results in.
-    fn reads(&mut self) -> Vec<Answer> {
-        let answer = |layout, operator, kind, captures| Answer {
-            operator,
-            operands: vec![Operand {
-                name: 0,
-                kind: Kind::Record(layout),
-            }],
-            captures,
-            kind,
-        };
-        let absent = self.absent.iter();
-        let mut answers: Vec<_> = absent
-            .map(|&(layout, property)| {
-                let get = Operator::Get(property);
-                answer(layout, get, Kind::Undefined, Vec::new())
-            })
-            .collect();
-        let mut layout = 0;
-        while let Some(&ty) = self.layouts.get_index(layout) {
-            let record = self.name(Name::Layout(ty));
-            for (key, slot) in properties(self.ctx, ty).into_iter().flatten() {
-                let Contract {
-                    kind: Some(kind),
-                    captures,
-                } = self.contract(slot)
-                else {
-                    continue;
-                };
-                // The type does not tell a cell from an object.
-                let read = (key == CELL).then_some(Operator::Read);
-                let property = self.names.get_index_of(&Name::Property(key));
-                let reads = property.map(Operator::Get).into_iter().chain(read);
-                answers
-                    .extend(reads.map(|operator| answer(record, operator, kind, captures.clone())));
-            }
-            layout += 1;
-        }
-        answers
-    }
-
-    fn environment(&self, ty: TypeHandle) -> Option<Environment> {
-        let record = perry_mir::typed::<RecordType>(self.ctx, ty)?;
-        let record = record.deref(self.ctx);
-        let closure = record.closure()?;
-        let source = &self.interfaces.get(&closure.id)?.captures;
-        // A static function is no cell that contains it.
-        for (binding, (_, ty)) in closure.captures.iter().zip(record.properties().ok()?) {
-            if binding.is_some_and(|id| self.interfaces.cell(id))
-                && StaticFunctionType::is(self.ctx, *ty)
-            {
-                return None;
-            }
-        }
-        let position = |id: &u32| source.iter().position(|other| other == id);
-        let slots: Vec<_> = (closure.captures.iter())
-            .map(|captured| match captured {
-                Some(id) => position(id).map(Some),
-                None => Some(None),
-            })
-            .collect::<Option<_>>()?;
-        let held: HashSet<_> = slots.iter().flatten().collect();
-        let complete = held.len() == source.len() && slots.iter().flatten().count() == held.len();
-        let cells = source.iter().enumerate();
-        let cells = cells.filter(|(_, id)| self.interfaces.cell(**id));
-        complete.then(|| Environment {
-            cells: cells.map(|(position, _)| position).collect(),
-            slots,
-        })
-    }
-
-    /// Operands in insertion order. An omitted property is absent from the object.
-    fn fields(
-        &mut self,
-        op: Ptr<Operation>,
-        alloc: &AllocOp,
-        ty: TypeHandle,
-    ) -> Option<Vec<Input>> {
-        let ctx = self.ctx;
-        let names = properties(ctx, ty)?;
-        let operands: Vec<_> = op.deref(ctx).operands().collect();
-        let order: Vec<usize> = match alloc.get_attr_perry_field_order(ctx) {
-            Some(order) => order.0.iter().map(|&i| i as usize).collect(),
-            None if names.len() <= 1 => (0..names.len()).collect(),
-            None => return None,
-        };
-        let omitted = |value: &Value| {
-            let origin = value.defining_op();
-            origin.is_some_and(|op| stored_absence(ctx, op) == Some(Absent::Omitted))
-        };
-        let mut remaining: HashMap<_, _> = pair(names, operands)?.enumerate().collect();
-        let mut inputs = Vec::new();
-        for slot in order {
-            let ((name, _), operand) = remaining.remove(&slot)?;
-            if !omitted(&operand) {
-                let property = self.property(&name);
-                inputs.push(self.input(property, operand));
-            }
-        }
-        let mut unnamed = remaining.values();
-        unnamed
-            .all(|(_, operand)| omitted(operand))
-            .then_some(inputs)
-    }
-
-    /// The constant that a value holds.
-    fn constant(&self, value: Value) -> Option<bool> {
-        let constant = Operation::get_op::<ConstantOp>(value.defining_op()?, self.ctx)?;
-        let attr = constant.get_attr_builtin_constant_value(self.ctx)?;
-        Some(!attr.downcast_ref::<IntegerAttr>()?.value().is_zero())
-    }
-
-    /// What a field of a cell holds if the record type has it.
-    fn content(&self, cell: Value, field: &str) -> Option<Content> {
-        let ctx = self.ctx;
-        let property = record(ctx, cell.get_type(ctx), |r| r.property(field))??;
-        match field {
-            _ if !self.cells.contains(&cell) => None,
-            CELL => Some(Content::Value),
-            READY if bit(ctx, property.ty) => Some(Content::Ready),
-            _ => None,
-        }
-    }
-
-    fn create_cell(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
-        let ctx = self.ctx;
-        let ty = result.get_type(ctx);
-        let operands: Vec<_> = op.deref(ctx).operands().collect();
-        let held: HashMap<_, _> = pair(properties(ctx, ty)?, operands)?
-            .map(|((key, _), operand)| (key, operand))
-            .collect();
-        let value = *held.get(CELL)?;
-        // A static function has no value to store.
-        (!StaticFunctionType::is(ctx, value.get_type(ctx))).then_some(())?;
-        let initialized = match held.get(READY) {
-            Some(&ready) if bit(ctx, ready.get_type(ctx)) => self.constant(ready)?,
-            Some(_) => return None,
-            None => true,
-        };
-        (initialized || vacant(ctx, value)).then_some(())?;
-        let Local(variable) = Local::of(ctx, alloc)?;
-        let (id, variable) = (self.id(result), variable as usize);
-        let initial = initialized.then(|| self.input(0, value));
-        let kind = self.kind(ty);
-        let row = self.typed(
-            Operator::Cell(variable),
-            initial.into_iter().collect(),
-            kind,
-            Vec::new(),
-        );
-        self.body.push(MirOp::Cell(id, variable, row));
-        self.cells.insert(result);
-        self.created.push(variable);
-        Some(())
-    }
-
-    fn allocate(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
-        let ctx = self.ctx;
-        if alloc.get_attr_perry_capture_cell(ctx).is_some() {
-            return self.create_cell(op, alloc, result);
-        }
-        let ty = result.get_type(ctx);
-        let id = self.id(result);
-        if let Some(environment) = self.environment(ty) {
-            let operands: Vec<_> = op.deref(ctx).operands().collect();
-            let mut slots = Vec::new();
-            for (name, value) in pair(environment.slots, operands)? {
-                let value = self.id(value);
-                slots.extend(name.map(|name| Slot { name, value }));
-            }
-            // A function expects the captured variables in source order.
-            slots.sort_by_key(|slot| slot.name);
-            self.body.push(MirOp::Row(id, slots));
-            return Some(());
-        }
-        if let Some(closure) = self.closure(ty) {
-            let create = Operator::Closure(self.function(closure));
-            let environment = self.id(op.deref(ctx).get_operand(0));
-            self.body
-                .push(MirOp::Operate(id, create, environment, None));
-            return Some(());
-        }
-        (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;
-        let inputs = self.fields(op, alloc, ty)?;
-        let kind = self.kind(ty);
-        self.create(id, inputs, kind);
-        Some(())
-    }
-
-    fn read(&mut self, get: &FieldGetOp, receiver: Value, result: Value) -> Option<()> {
-        let ctx = self.ctx;
-        let (ty, field) = (receiver.get_type(ctx), get.get_attr_perry_get_field(ctx)?);
-        let (id, from) = (self.id(result), self.id(receiver));
-        if self.closure(ty).is_some() {
-            self.body.push(MirOp::Environment(id, from));
-            return Some(());
-        }
-        if let Some(environment) = self.environment(ty) {
-            let slot = record(ctx, ty, |r| r.property(field.as_str()))??;
-            let name = (*environment.slots.get(slot.index)?)?;
-            if environment.cells.contains(&name) {
-                self.cells.insert(result);
-            }
-            self.body.push(MirOp::Project(id, from, name));
-            return Some(());
-        }
-        if let Some(content) = self.content(receiver, field.as_str()) {
-            let read = match content {
-                Content::Value => Operator::Read,
-                Content::Ready => Operator::Ready,
-            };
-            self.positional(id, read, &[from]);
-            return Some(());
-        }
-        (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;
-        let property = self.property(field.as_str());
-        if record(ctx, ty, |r| r.property(field.as_str()).is_none())? {
-            let layout = self.name(Name::Layout(ty));
-            self.absent.insert((layout, property));
-        }
-        self.positional(id, Operator::Get(property), &[from]);
-        Some(())
-    }
-
     /// The source variable that a module cell holds.
     fn variable(&mut self, slot: Value) -> Option<usize> {
         let Local(id) = Local::of(self.ctx, &GlobalOp::of(self.ctx, slot)?)?;
@@ -559,16 +255,6 @@ impl Capture<'_> {
                 .as_str()
                 .to_owned(),
         )
-    }
-
-    /// The kind of a function that captures nothing.
-    fn bare(&mut self, id: u32) -> Option<Kind> {
-        let code = self.function(id);
-        let identity = match self.interfaces.get(&id)?.origin {
-            Origin::Closure => Leaf::Anonymous,
-            Origin::Declared | Origin::Operation(_) => Leaf::Function(code),
-        };
-        Some(Kind::Bare(code, identity))
     }
 
     fn operation(&mut self, operation: Runtime, result: Value, operands: &[Value]) -> Option<()> {
@@ -677,7 +363,7 @@ impl Capture<'_> {
             [] if let Some(constant) = Operation::get_op::<ConstantOp>(op, ctx) => {
                 let attr = constant.get_attr_builtin_constant_value(ctx)?;
                 let leaf = if let Some(n) = attr.downcast_ref::<FPDoubleAttr>() {
-                    Leaf::Number(f64::from(n.clone()).to_bits())
+                    Leaf::Number(pliron::utils::apfloat::double_to_f64(n.0).to_bits())
                 } else {
                     Leaf::Bit(!attr.downcast_ref::<IntegerAttr>()?.value().is_zero())
                 };
@@ -835,21 +521,6 @@ impl Capture<'_> {
         Some(())
     }
 
-    fn write_cell(&mut self, cell: Value, content: Content, value: Value) -> Option<()> {
-        let (result, cell) = (self.step(), self.id(cell));
-        match content {
-            Content::Value => {
-                let value = self.id(value);
-                self.positional(result, Operator::Write, &[cell, value]);
-            }
-            Content::Ready => {
-                self.constant(value)?.then_some(())?;
-                self.positional(result, Operator::Initialize, &[cell]);
-            }
-        }
-        Some(())
-    }
-
     fn parameter(&mut self, value: Value) -> Option<usize> {
         readable(self.ctx, value.get_type(self.ctx)).then(|| self.id(value))
     }
@@ -969,52 +640,6 @@ impl Capture<'_> {
     }
 }
 
-/// What the result types of an operation agree on. If they differ, the operands tell which one
-/// applies. All answers then name the same operands, whose kinds differ.
-fn answers(operator: Operator, performed: Vec<Performed>) -> Vec<Answer> {
-    let mut kinds = performed.iter().map(|p| p.kind);
-    let first = kinds.next();
-    let differ = kinds.any(|kind| Some(kind) != first);
-    let common: HashSet<_> = (performed.first().into_iter())
-        .flat_map(|p| p.operands.iter().map(|operand| operand.name))
-        .filter(|name| {
-            let names = |p: &Performed| p.operands.iter().any(|operand| operand.name == *name);
-            differ && performed.iter().all(names)
-        })
-        .collect();
-    let mut answers = IndexMap::new();
-    for Performed {
-        mut operands,
-        kind,
-        captures,
-    } in performed
-    {
-        operands.retain(|operand| common.contains(&operand.name));
-        let (agreed, held) = answers
-            .entry(operands)
-            .or_insert_with(|| (kind, captures.clone()));
-        if *held != captures {
-            held.clear();
-        }
-        *agreed = match (*agreed, kind) {
-            (a, b) if a == b => a,
-            (Some(Kind::Record(_) | Kind::AnyRecord), Some(Kind::Record(_))) => {
-                Some(Kind::AnyRecord)
-            }
-            _ => None,
-        };
-    }
-    let answer = |(operands, (kind, captures)): (_, (Option<_>, _))| {
-        Some(Answer {
-            operator,
-            operands,
-            kind: kind?,
-            captures,
-        })
-    };
-    answers.into_iter().filter_map(answer).collect()
-}
-
 // Block order is a serialization hint. A jump to an earlier block never lands.
 fn postorder(
     ctx: &Context,
@@ -1080,7 +705,7 @@ pub(super) fn extract(
     };
     let reads = capture.reads();
     let performed = capture.performed.into_iter();
-    let results = performed.flat_map(|(operator, all)| answers(operator, all));
+    let results = performed.flat_map(|(operator, all)| contracts::answers(operator, all));
     Mir {
         instance: instance.specialization as usize,
         captures,
