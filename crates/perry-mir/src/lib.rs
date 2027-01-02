@@ -32,6 +32,7 @@ mod lifetimes;
 mod literals;
 mod locals;
 mod normalize_copy;
+mod operators;
 mod optional;
 mod outline;
 mod parse_stringify;
@@ -93,7 +94,7 @@ pub use attrs::{
     Tier, integer_literal,
 };
 pub use calls::{
-    AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, add_export_name, export_names, is_async,
+    AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, add_export, export_names, is_async,
     is_exported, is_finalization_job, set_async, set_exported, set_finalization_job,
 };
 pub use collections::{
@@ -131,6 +132,7 @@ pub use intrinsics::{
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
+pub use operators::{NegateOp, NotOp, TruthyOp};
 pub use optional::{
     IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
     WrapOp, new_absent, stored_absence,

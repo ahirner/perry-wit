@@ -54,7 +54,7 @@ It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT
 | Stage | Checks |
 | :--- | :--- |
 | `model` | Mathematical model and syntax inventory |
-| `refinement` | Independent Verus proof of [translation validation](proofs/README.md#immutable-records) |
+| `refinement` | Independent Verus proof of [translation validation](proofs/README.md#translation-validation) |
 | `witnesses` | Validation of emitted Pliron MIR for chosen and random programs |
 | `mutants` | Semantic defects in MIR, lowering and the validator |
 | `suites` | Clippy, compiler and runtime tests, benchmark record and conformance contracts |

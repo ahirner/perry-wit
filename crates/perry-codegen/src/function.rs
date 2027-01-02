@@ -49,7 +49,6 @@ pub(crate) fn lower(ctx: &mut Context, state: &mut ModuleState, mir: &FuncOp) ->
     let mut lowering = Body::new(state, ctx, function);
     let entry = lowering.block;
     lowering.exits.throws = throws;
-    lowering.storage.atomic = effects.atomic_construction;
     lowering.exits.results = results;
     map_blocks(&mut lowering, mir, entry)?;
     memory::enter_roots(&mut lowering, mir)?;

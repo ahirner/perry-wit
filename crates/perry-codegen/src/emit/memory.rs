@@ -226,9 +226,7 @@ pub(crate) fn prepare_record_storage(
     if bytes != 0 {
         let frame = if body.state.collectible {
             let frame = managed_record(body, bytes, 0);
-            if !body.storage.atomic {
-                publish_root(body, frame);
-            }
+            publish_root(body, frame);
             frame
         } else {
             let size = body.i32_const(bytes as i32);
@@ -562,7 +560,6 @@ pub(crate) fn leave_roots(body: &mut Body<'_, '_>) {
 /// Whether and how `op` can collect. References live before it are rooted either way.
 fn collection(body: &Body<'_, '_>, op: Ptr<Operation>) -> Collection {
     if !body.state.collectible
-        || body.storage.atomic
         || matches!(
             body.storage.slots.get(&op),
             Some(RecordStorage::Interior { .. })
@@ -580,10 +577,7 @@ fn collection(body: &Body<'_, '_>, op: Ptr<Operation>) -> Collection {
     };
     match body.state.program_facts.effects(&call.callee(body.ctx)) {
         None => Collection::Check,
-        Some(effect) if !(effect.effects.may_collect() || effect.effects.allocates) => {
-            Collection::None
-        }
-        Some(effect) if effect.effects.atomic_construction => Collection::Check,
+        Some(effect) if !effect.effects.may_collect() => Collection::None,
         Some(_) => Collection::Callee,
     }
 }

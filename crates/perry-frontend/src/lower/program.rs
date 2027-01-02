@@ -33,6 +33,26 @@ fn direct_export(
     .then_some(id)
 }
 
+fn declaration(
+    signature: &Signature<'_>,
+    specialization: &crate::engine::Specialization,
+) -> Option<Declaration> {
+    let Body::Source(function) = signature.body else {
+        return None;
+    };
+    let template = &specialization.templates[function.template];
+    if !matches!(template.kind, TemplateKind::Function) {
+        return None;
+    }
+    let source = |param: &ParamSig<'_>| {
+        matches!(param.origin, Parameter::Source(_)).then_some(param.position)
+    };
+    Some(Declaration {
+        id: template.func_id,
+        parameters: signature.params.iter().map(source).collect::<Option<_>>()?,
+    })
+}
+
 pub(crate) fn build_module<'r>(
     ctx: &mut Context,
     plan: crate::engine::Planned<'_, 'r>,
@@ -305,6 +325,7 @@ pub(crate) fn build_module<'r>(
         .target(None, None, perry_input::services::Runtime::RunFinalizers)
         .map(|target| specialization.instances.targets.instance(target))
         .transpose()?;
+    let mut declarations = HashMap::new();
     for (&id, signature) in &signatures {
         let name = signature.name.as_ref();
         if matches!(signature.body, Body::Inline(_)) {
@@ -336,14 +357,16 @@ pub(crate) fn build_module<'r>(
             perry_mir::constrain_signature(ctx, &func, params, results);
         }
         if let Some(names) = export_names.get(&id) {
-            perry_mir::set_exported(ctx, &func);
             for name in names {
-                perry_mir::add_export_name(ctx, &func, name);
+                perry_mir::add_export(ctx, &func, name);
             }
             functions.insert(id, func);
         }
         if finalization_job == Some(id) {
             perry_mir::set_finalization_job(ctx, &func);
+        }
+        if let Some(declaration) = declaration(signature, specialization) {
+            declarations.insert(signature.name.clone(), declaration);
         }
         module.append_operation(ctx, func.get_operation(), 0);
     }
@@ -390,7 +413,11 @@ pub(crate) fn build_module<'r>(
             ))
         })
         .collect::<Result<_>>()?;
-    Ok(LoweredProgram { module, exports })
+    Ok(LoweredProgram {
+        module,
+        exports,
+        declarations,
+    })
 }
 
 fn module_name(name: &str) -> String {

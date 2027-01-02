@@ -34,7 +34,7 @@ mod variants;
 mod wrappers;
 
 use crate::engine::BodyOwner;
-use crate::engine::boundary::ArgumentsUse;
+use crate::engine::boundary::{ArgumentsUse, TemplateKind};
 use crate::engine::program::InstanceFunction as Function;
 use crate::engine::statics::Adoption;
 use crate::hir_compat;
@@ -51,13 +51,13 @@ use perry_mir::{
     ArrayTruncateOp, ArrayType, AsyncCallOp, AwaitOp, BigIntType, BinaryKind,
     BinaryOp as MirBinary, BrOp, BytesType, CallOp, CatchOp, CompareKind, CompareOp as MirCompare,
     ConcatOp, CondBrOp, ErrorKind, ErrorNewOp, ExceptionType, ExitOp, FieldGetOp, FieldPresentOp,
-    FieldSetOp, IsAbsentOp, JsonStringifyOp, JsonType, LoadOp, NeverType, NumericCastOp, OmittedOp,
-    OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
-    PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp, RecordKind, RecordType, RethrowOp,
-    ReturnOp, StoreOp, StringLenOp, StringType, TimerOp, ToNumberOp, ToStringOp, UndefOp,
-    UndefinedOp, UnwrapOp, ValueIntrinsic as Intrinsic, VoidIntrinsic, WrapOp, absence,
-    admits_undefined, may_throw, optional_parts, optional_value, present_type,
-    property_flags::ENUMERABLE, set_async,
+    FieldSetOp, IsAbsentOp, JsonStringifyOp, JsonType, LoadOp, NegateOp, NeverType, NotOp,
+    NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp,
+    PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp,
+    RecordKind, RecordType, RethrowOp, ReturnOp, StoreOp, StringLenOp, StringType, TimerOp,
+    ToNumberOp, ToStringOp, TruthyOp, UndefOp, UndefinedOp, UnwrapOp, ValueIntrinsic as Intrinsic,
+    VoidIntrinsic, WrapOp, absence, admits_undefined, may_throw, optional_parts, optional_value,
+    present_type, property_flags::ENUMERABLE, set_async,
 };
 use perry_wit_diagnostics::{
     Diagnostic, Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag,
@@ -145,9 +145,18 @@ pub enum ExportTarget<'r> {
     Command(FuncOp, perry_contract::WorldFunction<'r>),
 }
 
+/// The source function that a MIR function specializes.
+pub struct Declaration {
+    pub id: FuncId,
+    /// The source parameter that each MIR argument holds. Lowering omits unused parameters.
+    pub parameters: Vec<usize>,
+}
+
 pub struct LoweredProgram<'r> {
     pub module: ModuleOp,
     pub exports: Vec<ExportTarget<'r>>,
+    /// MIR symbols are display names, so only this map tells which function a call reaches.
+    pub declarations: HashMap<Identifier, Declaration>,
 }
 
 #[cfg(test)]

@@ -7,6 +7,11 @@ verus! {
 pub enum Leaf {
     Bit(bool),
     Rank(usize),
+    Number(u64),
+    Constant(usize),
+    Input(usize),
+    // The answer of an operation that never ran.
+    Nothing,
 }
 
 pub type Data = Value<Leaf>;

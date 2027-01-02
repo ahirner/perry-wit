@@ -1,7 +1,7 @@
 use super::execute;
 use crate::{
     node_oracle,
-    random_records::{PROGRAMS, program},
+    random_records::{CALLEES, PROGRAMS, program},
 };
 use anyhow::Result;
 use std::fmt::Write;
@@ -32,15 +32,16 @@ async fn random_immutable_records_agree_with_node_on_every_input() -> Result<()>
 }
 
 fn script(seeds: std::ops::Range<u64>) -> Result<String> {
-    let mut script = String::new();
+    let mut script = format!("{CALLEES}\n");
     for seed in seeds {
         let text = program(&format!("f{seed}"), seed);
         writeln!(
             script,
             "{text}
 for (let m = 0; m < 8; m++) {{
-    const result = f{seed}((m & 1) !== 0, (m & 2) !== 0, (m & 4) !== 0);
-    console.log({seed}, m, JSON.stringify(result));
+    trace = 0;
+    const result = f{seed}((m & 1) !== 0, (m & 2) !== 0, (m & 4) !== 0, m - 3);
+    console.log({seed}, m, JSON.stringify(result), trace);
 }}"
         )?;
     }

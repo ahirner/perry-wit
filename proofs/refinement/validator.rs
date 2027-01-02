@@ -1,45 +1,107 @@
-use crate::data::{Hir, Mir};
-use crate::normal::{normalize, values};
+use crate::data::{Hir, Mir, Operator, Verdict};
+use crate::normal::{Request, normalize, requested};
 use crate::source;
 use crate::target::{self, Pc};
-use crate::trace;
+use crate::trace::{Inputs, World, evaluate};
+use crate::types::typed;
 use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn agrees(h: Hir, m: Mir, input: Seq<bool>) -> bool {
-    source::result(h, input) == target::result(m, input)
+pub open spec fn agrees(h: Hir, m: Mir, inputs: Inputs, world: World) -> bool {
+    source::behavior(h, inputs, world) == target::behavior(m, h.params@, inputs, world)
 }
 
 pub open spec fn refines(h: Hir, m: Mir) -> bool {
     &&& source::supported(h)
-    &&& target::well_formed(m)
+    &&& target::well_formed(m, h.params@)
     &&& h.symbol == m.symbol
-    &&& h.params.len() == m.inputs.len()
-    &&& forall|input: Seq<bool>| input.len() == h.params.len() ==> #[trigger] agrees(h, m, input)
+    &&& forall|inputs: Inputs, world: World| #[trigger] agrees(h, m, inputs, world)
 }
 
-pub fn validate(h: &Hir, m: &Mir) -> (ok: bool)
-    ensures ok == refines(*h, *m)
+// No execution performs an operation.
+pub open spec fn quiet(h: Hir) -> bool {
+    forall|inputs: Inputs, world: World| (#[trigger] source::behavior(h, inputs, world)).0.len() == 0
+}
+
+// Every operation that an execution performs is in the list.
+pub open spec fn assumes(h: Hir, operators: Seq<Operator>) -> bool {
+    forall|inputs: Inputs, world: World, k: int|
+        0 <= k < source::behavior(h, inputs, world).0.len() ==>
+            operators.contains(#[trigger] source::behavior(h, inputs, world).0[k].operator)
+}
+
+fn matched(a: &Vec<Request>, b: &Vec<Request>) -> (same: bool)
+    ensures same == (a@ == b@)
+{
+    if a.len() != b.len() { return false; }
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len() == b.len(), a@.take(i as int) == b@.take(i as int)
+        decreases a.len() - i
+    {
+        if !a[i].same(&b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    assert(a@.take(i as int) =~= a@ && b@.take(i as int) =~= b@);
+    true
+}
+
+fn operators(requests: &Vec<Request>) -> (list: Vec<Operator>)
+    ensures
+        list.len() == requests.len(),
+        forall|i: int| 0 <= i < list.len() ==> #[trigger] list[i] == requests[i].operator,
+{
+    let mut list = Vec::new();
+    for i in 0..requests.len()
+        invariant
+            list.len() == i,
+            forall|k: int| 0 <= k < i ==> #[trigger] list[k] == requests[k].operator,
+    {
+        list.push(requests[i].operator);
+    }
+    list
+}
+
+pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
+    ensures
+        verdict is Proven ==> refines(*h, *m) && quiet(*h),
+        verdict matches Verdict::ProvenExcept(list) ==> refines(*h, *m) && assumes(*h, list@),
 {
     let arity = h.params.len();
-    if h.symbol != m.symbol || arity != m.inputs.len() { return false; }
-    let Some(s) = source::interpret_hir(h) else { return false; };
-    let Some(i) = s.output() else { return false; };
-    let Some(source) = normalize(&s.code, arity) else { return false; };
-    let Some(t) = target::interpret_mir(m) else { return false; };
-    let Pc::Returned(j) = t.pc else { return false; };
-    let Some(target) = normalize(&t.code, arity) else { return false; };
-    if j >= target.len() { return false; }
+    if h.symbol != m.symbol { return Verdict::Rejected; }
+    let Some(s) = source::interpret_hir(h) else { return Verdict::Rejected; };
+    let Some(i) = s.output() else { return Verdict::Rejected; };
+    let Some(t) = target::interpret_mir(m, &h.params) else { return Verdict::Rejected; };
+    let Pc::Returned(j) = t.pc else { return Verdict::Rejected; };
+    if arity > usize::MAX - s.code.len() || arity > usize::MAX - t.code.len() || j >= t.code.len()
+        || !typed(&s.code, arity) || !typed(&t.code, arity) {
+        return Verdict::Rejected;
+    }
+    let Some(source) = normalize(&s.code, arity) else { return Verdict::Rejected; };
+    let Some(target) = normalize(&t.code, arity) else { return Verdict::Rejected; };
+    if !source.forms[i].same(&target.forms[j]) || !matched(&source.requests, &target.requests) {
+        return Verdict::Rejected;
+    }
+    let list = operators(&source.requests);
     proof {
-        let (a, b) = (source@[i as int], target@[j as int]);
-        if refines(*h, *m) {
-            assert forall|input: Seq<bool>| input.len() == arity implies
-                #[trigger] a.eval(input) == b.eval(input) by { assert(agrees(*h, *m, input)); }
-            a.unique(&b, arity as int);
+        assert forall|inputs: Inputs, world: World| {
+            let run = source.run(arity as int, inputs, world);
+            #[trigger] source::behavior(*h, inputs, world) == (run.calls, run.env[i as int])
+        } by { assert(evaluate(s.code@, inputs, world) == source.run(arity as int, inputs, world)); }
+        assert forall|inputs: Inputs, world: World, k: int|
+            0 <= k < source::behavior(*h, inputs, world).0.len() implies
+                list@.contains(#[trigger] source::behavior(*h, inputs, world).0[k].operator) by {
+            requested(source.requests@, arity as int, inputs, world, k);
+            let i = choose|i: int| 0 <= i < source.requests.len()
+                && #[trigger] source.requests@[i].operator
+                    == source::behavior(*h, inputs, world).0[k].operator;
+            assert(list@[i] == source.requests@[i].operator);
         }
     }
-    source[i].same(&target[j])
+    if list.len() == 0 { Verdict::Proven } else { Verdict::ProvenExcept(list) }
 }
 
 }

@@ -4,7 +4,7 @@ mod optimization;
 
 use crate::{
     attrs::{BinaryKind, CompareKind},
-    calls::{AwaitOp, set_async, set_atomic_construction, set_exported},
+    calls::{AwaitOp, set_async, set_exported},
     collections::{ArrayExtendOp, ArrayGetOp, ArrayLenOp, ArrayNewOp},
     control::ReturnOp,
     effects::Failure,

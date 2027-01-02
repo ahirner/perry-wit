@@ -165,6 +165,10 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     });
     let mut preparation = Passes::default();
     preparation.add_pass(Mem2RegPass);
+    preparation.add_pass(PassWrapper::new(
+        "expand-operators",
+        crate::operators::Expand,
+    ));
     preparation.add_pass(pass("prove-initialized", crate::globals::prove_initialized));
     preparation.run(root, ctx, &mut analyses)?;
 

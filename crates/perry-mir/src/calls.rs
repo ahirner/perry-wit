@@ -3,14 +3,14 @@
 //! Every MIR callee is a static module symbol, keeping interprocedural escape summaries and
 //! inlining exact.
 use crate::{
-    attrs::{attribute, set_attribute},
+    attrs::{ExportNames, attribute, set_attribute},
     rows::Rows,
     signatures::{OutputContract, ResultType, Signature, Ty},
     types::PromiseType,
 };
 use pliron::{
     builtin::{
-        attributes::{IdentifierAttr, StringAttr},
+        attributes::{IdentifierAttr, StringAttr, UnitAttr},
         op_interfaces::SymbolOpInterface,
         ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
@@ -158,89 +158,65 @@ op_schema! {
     result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
 }
 
-pliron::dict_key!(FUNCTION_META, "perry_function_meta");
+pliron::dict_key!(EXPORTS, "perry_exports");
 
-fn update_meta(
-    ctx: &mut Context,
-    function: &FuncOp,
-    update: impl FnOnce(&mut crate::attrs::FunctionMeta),
-) {
-    let mut meta = function_meta(ctx, function);
-    update(&mut meta);
-    set_attribute(ctx, function.get_operation(), &FUNCTION_META, meta);
-}
-
-/// Read the function's [crate::attrs::FunctionMeta] flags.
-pub(crate) fn function_meta(ctx: &Context, function: &FuncOp) -> crate::attrs::FunctionMeta {
-    attribute(ctx, function.get_operation(), &FUNCTION_META).unwrap_or_default()
-}
-
-/// Mark `function` as exported from the component so each invocation runs as a component task.
+/// Mark `function` as entered from outside the module, so each invocation runs as a component
+/// task.
 pub fn set_exported(ctx: &mut Context, function: &FuncOp) {
-    update_meta(ctx, function, |m| m.exported = true);
+    let names = exports(ctx, function).unwrap_or_default();
+    set_exports(ctx, function, names);
 }
 
-/// Whether `function` is exported from the component.
+/// Export `function` under `name` as the source spells it, which need not be an identifier.
+pub fn add_export(ctx: &mut Context, function: &FuncOp, name: &str) {
+    let mut names = exports(ctx, function).unwrap_or_default();
+    names.0.push(StringAttr::new(name.to_owned()));
+    set_exports(ctx, function, names);
+}
+
+pub(crate) fn set_exports(ctx: &mut Context, function: &FuncOp, names: ExportNames) {
+    set_attribute(ctx, function.get_operation(), &EXPORTS, names);
+}
+
+pub(crate) fn exports(ctx: &Context, function: &FuncOp) -> Option<ExportNames> {
+    attribute(ctx, function.get_operation(), &EXPORTS)
+}
+
 pub fn is_exported(ctx: &Context, function: &FuncOp) -> bool {
-    function_meta(ctx, function).exported
+    exports(ctx, function).is_some()
 }
 
-pliron::dict_key!(EXPORT_NAMES, "perry_export_names");
-
-/// Name an export of `function` as the source spells it, which need not be an identifier.
-/// Specialized copies share the original's export and carry no names.
-pub fn add_export_name(ctx: &mut Context, function: &FuncOp, name: &str) {
-    let mut names = export_names(ctx, function);
-    names.push(StringAttr::new(name.to_owned()));
-    let names = crate::attrs::ExportNames(names);
-    set_attribute(ctx, function.get_operation(), &EXPORT_NAMES, names);
-}
-
+/// A specialized copy shares the exports of its original and names none.
 pub fn export_names(ctx: &Context, function: &FuncOp) -> Vec<StringAttr> {
-    attribute::<crate::attrs::ExportNames>(ctx, function.get_operation(), &EXPORT_NAMES)
-        .unwrap_or_default()
-        .0
+    exports(ctx, function).unwrap_or_default().0
 }
+
+pliron::dict_key!(FINALIZATION_JOB, "perry_finalization_job");
 
 /// Called by the host at a job boundary, even without an explicit call in guest code.
 pub fn set_finalization_job(ctx: &mut Context, function: &FuncOp) {
-    update_meta(ctx, function, |m| m.finalization_job = true);
+    set_attribute(
+        ctx,
+        function.get_operation(),
+        &FINALIZATION_JOB,
+        UnitAttr::new(),
+    );
 }
 
 pub fn is_finalization_job(ctx: &Context, function: &FuncOp) -> bool {
-    function_meta(ctx, function).finalization_job
+    attribute::<UnitAttr>(ctx, function.get_operation(), &FINALIZATION_JOB).is_some()
 }
 
-/// Mark `function` as a specialized implementation entry created by ProgramFacts.
-pub(crate) fn set_specialized_entry(ctx: &mut Context, function: &FuncOp) {
-    update_meta(ctx, function, |m| m.specialized_entry = true);
-}
-
-/// Whether `function` is a specialized implementation entry.
-pub(crate) fn is_specialized_entry(ctx: &Context, function: &FuncOp) -> bool {
-    function_meta(ctx, function).specialized_entry
-}
-
-/// Request one uninterrupted construction scope. ProgramFacts verifies the closed
-/// synchronous call group and each operation before codegen omits internal safe points.
-#[cfg(test)]
-pub(crate) fn set_atomic_construction(ctx: &mut Context, function: &FuncOp) {
-    update_meta(ctx, function, |m| m.atomic_construction = true);
-}
-
-/// Whether `function` requested an uninterrupted construction scope.
-pub(crate) fn is_atomic_construction(ctx: &Context, function: &FuncOp) -> bool {
-    function_meta(ctx, function).atomic_construction
-}
+pliron::dict_key!(ASYNC, "perry_async");
 
 /// Mark `function` as an `async` function. Its body may use `perry.await`, callers start it
 /// with `perry.async_call`, and codegen splits it into a ramp and a state machine.
 pub fn set_async(ctx: &mut Context, function: &FuncOp) {
-    update_meta(ctx, function, |m| m.asynchronous = true);
+    set_attribute(ctx, function.get_operation(), &ASYNC, UnitAttr::new());
 }
 
 pub fn is_async(ctx: &Context, function: &FuncOp) -> bool {
-    function_meta(ctx, function).asynchronous
+    attribute::<UnitAttr>(ctx, function.get_operation(), &ASYNC).is_some()
 }
 
 op_schema! {

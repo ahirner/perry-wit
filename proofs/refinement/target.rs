@@ -1,7 +1,7 @@
-use crate::data::{Def, Mir, MirOp, Slot, Sort};
+use crate::data::{Def, Linkage, Literal, Mir, MirOp, Slot, Sort};
 use crate::env::*;
 use crate::layout;
-use crate::trace::{self, Event};
+use crate::trace::{self, Call, Event, Inputs, World};
 use crate::records::{Data, Row};
 use crate::structure::Value;
 use vstd::prelude::*;
@@ -26,12 +26,14 @@ pub enum Path {
 #[derive(Clone, Copy)]
 pub struct Fork {
     pub test: usize,
+    pub guard: usize,
     pub depth: usize,
     pub path: Path,
 }
 
 pub struct State {
     pub pc: Pc,
+    pub guard: usize,
     pub forks: Vec<Fork>,
     pub blocks: Vec<usize>,
     pub defined: Vec<usize>,
@@ -42,6 +44,7 @@ pub struct State {
 
 pub struct Frame {
     pub pc: Pc,
+    pub guard: usize,
     pub forks: Seq<Fork>,
     pub blocks: Seq<usize>,
     pub defined: Seq<usize>,
@@ -54,19 +57,35 @@ impl View for State {
     type V = Frame;
     open spec fn view(&self) -> Frame {
         Frame {
-            pc: self.pc, forks: self.forks@, blocks: self.blocks@,
+            pc: self.pc, guard: self.guard, forks: self.forks@, blocks: self.blocks@,
             defined: self.defined@, live: self.live@, types: self.types@, code: self.code@,
         }
     }
 }
 
-pub open spec fn view(result: Option<State>) -> Option<Frame> {
+spec fn view(result: Option<State>) -> Option<Frame> {
     match result { None => None, Some(s) => Some(s@) }
 }
 
 impl Frame {
     pub open spec fn has(self, index: usize, ty: Sort) -> bool {
         index < self.types.len() && self.types[index as int] == ty
+    }
+
+    // Enter the next arm of a fork.
+    pub open spec fn reach(self, fork: Fork) -> Self {
+        let never = self.code.len() as usize;
+        let arm = match fork.path {
+            Path::Then(_) => Event::Join(fork.test, fork.guard, never),
+            _ => Event::Join(fork.test, never, fork.guard),
+        };
+        Self {
+            forks: self.forks.push(fork),
+            guard: (never + 1) as usize,
+            types: self.types.push(Sort::Bit).push(Sort::Bit),
+            code: self.code.push(Event::Literal(Literal::Bit(false))).push(arm),
+            ..self
+        }
     }
 
     pub open spec fn define(self, def: Def, op: Event) -> Option<Self> {
@@ -98,13 +117,9 @@ impl Frame {
 
     pub open spec fn fork(self, id: usize, left: usize, right: usize) -> Option<Self> {
         match resolve(self.live, id) {
-            Some(test) if self.has(test, Sort::Bit) => Some(Self {
-                pc: Pc::Arm(left),
-                forks: self.forks.push(Fork {
-                    test, depth: self.live.len() as usize, path: Path::Then(right),
-                }),
-                ..self
-            }),
+            Some(test) if self.has(test, Sort::Bit) => Some(Self { pc: Pc::Arm(left), ..self }.reach(
+                Fork { test, guard: self.guard, depth: self.live.len() as usize, path: Path::Then(right) },
+            )),
             _ => None,
         }
     }
@@ -120,13 +135,10 @@ impl Frame {
             };
             match resolve(self.live, id) {
                 Some(value) if fork.depth <= self.live.len() => match fork.path {
-                    Path::Then(right) => Some(Self {
-                        pc: Pc::Arm(right),
-                        forks: base.forks.push(Fork { path: Path::Else(dst, value), ..fork }),
-                        ..base
-                    }),
+                    Path::Then(right) => Some(Self { pc: Pc::Arm(right), ..base }
+                        .reach(Fork { path: Path::Else(dst, value), ..fork })),
                     Path::Else(join, first) if join == dst => Some(Self {
-                        pc: Pc::Join(join, fork.test, first, value), ..base
+                        pc: Pc::Join(join, fork.test, first, value), guard: fork.guard, ..base
                     }),
                     _ => None,
                 },
@@ -141,6 +153,21 @@ impl State {
         ensures b == self@.has(index, ty)
     {
         index < self.types.len() && self.types[index].same(ty)
+    }
+
+    fn reach(&mut self, fork: Fork)
+        ensures final(self)@ == old(self)@.reach(fork)
+    {
+        let never = self.code.len();
+        self.types.push(Sort::Bit);
+        self.types.push(Sort::Bit);
+        self.code.push(Event::Literal(Literal::Bit(false)));
+        self.guard = self.code.len();
+        self.code.push(match fork.path {
+            Path::Then(_) => Event::Join(fork.test, fork.guard, never),
+            _ => Event::Join(fork.test, never, fork.guard),
+        });
+        self.forks.push(fork);
     }
 
     fn define(mut self, def: Def, op: Event) -> (out: Option<State>)
@@ -178,7 +205,8 @@ impl State {
         match lookup(&self.live, id) {
             Some(test) if self.has(test, Sort::Bit) => {
                 self.pc = Pc::Arm(left);
-                self.forks.push(Fork { test, depth: self.live.len(), path: Path::Then(right) });
+                let (guard, depth) = (self.guard, self.live.len());
+                self.reach(Fork { test, guard, depth, path: Path::Then(right) });
                 Some(self)
             },
             _ => None,
@@ -196,10 +224,13 @@ impl State {
         self.live.truncate(fork.depth);
         self.pc = match fork.path {
             Path::Then(right) => {
-                self.forks.push(Fork { path: Path::Else(dst, value), ..fork });
+                self.reach(Fork { path: Path::Else(dst, value), ..fork });
                 Pc::Arm(right)
             },
-            Path::Else(join, first) if join == dst => Pc::Join(join, fork.test, first, value),
+            Path::Else(join, first) if join == dst => {
+                self.guard = fork.guard;
+                Pc::Join(join, fork.test, first, value)
+            },
             _ => return None,
         };
         Some(self)
@@ -221,12 +252,10 @@ impl Frame {
                     ..self
                 };
                 match fork.path {
-                    Path::Then(other) => Some(Self {
-                        pc: Pc::Arm(other),
-                        forks: base.forks.push(Fork { path: Path::Return(value), ..fork }),
-                        ..base
-                    }),
+                    Path::Then(other) => Some(Self { pc: Pc::Arm(other), ..base }
+                        .reach(Fork { path: Path::Return(value), ..fork })),
                     Path::Return(first) => Self {
+                        guard: fork.guard,
                         types: self.types.push(ty),
                         code: self.code.push(Event::Join(fork.test, first, value)),
                         ..base
@@ -254,7 +283,8 @@ impl Frame {
         match op {
             MirOp::Block(label, args) => self.enter(label, args@),
             _ if !(self.pc is Running) => None,
-            MirOp::Constant(d, b) if d.ty == Sort::Bit => self.define(d, Event::Literal(b)),
+            MirOp::Constant(d, x) if d.ty.kind() == Some(trace::literal_kind(x)) =>
+                self.define(d, Event::Literal(x)),
             MirOp::Alloc(d, args, order) => match d.ty {
                 Sort::Record(r) if r < m.layouts.len() => {
                     let fields = m.layouts@[r as int]@;
@@ -265,11 +295,14 @@ impl Frame {
                 },
                 _ => None,
             },
-            MirOp::Open(d) if d.ty == Sort::Open => self.define(d, Event::Allocate(Row::End)),
-            MirOp::Box(d, id) if d.ty == Sort::Open => match resolve(self.live, id) {
-                Some(i) if i < self.types.len() && self.types[i as int] is Record =>
-                    self.define(d, Event::View(i)),
-                _ => None,
+            MirOp::Open(d) if d.ty == Sort::Opaque => self.define(d, Event::Allocate(Row::End)),
+            MirOp::View(d, id) if d.ty == Sort::Opaque => match resolve(self.live, id) {
+                Some(i) => self.define(d, Event::View(i)),
+                None => None,
+            },
+            MirOp::Operate(d, operator, id) => match resolve(self.live, id) {
+                Some(i) => self.define(d, Event::Operate(self.guard, operator, i)),
+                None => None,
             },
             MirOp::FieldGet(d, id, name) =>
                 match self.project(m.layouts@, id, name, d.ty) {
@@ -301,12 +334,13 @@ impl State {
         self.live.truncate(fork.depth);
         match fork.path {
             Path::Then(other) => {
-                self.forks.push(Fork { path: Path::Return(value), ..fork });
+                self.reach(Fork { path: Path::Return(value), ..fork });
                 self.pc = Pc::Arm(other);
                 Some(self)
             },
             Path::Return(first) => {
                 let result = self.code.len();
+                self.guard = fork.guard;
                 self.types.push(ty);
                 self.code.push(Event::Join(fork.test, first, value));
                 self.finish(result, ty)
@@ -335,7 +369,9 @@ impl State {
         match op {
             MirOp::Block(label, args) => self.enter(*label, args),
             _ if !matches!(self.pc, Pc::Running) => None,
-            MirOp::Constant(d, b) if matches!(d.ty, Sort::Bit) => self.define(*d, Event::Literal(*b)),
+            MirOp::Constant(d, x) if matches!(
+                (d.ty, x), (Sort::Bit, Literal::Bit(_)) | (Sort::Opaque, Literal::Number(_) | Literal::Named(_))
+            ) => self.define(*d, Event::Literal(*x)),
             MirOp::Alloc(d, args, order) => match d.ty {
                 Sort::Record(r) if r < m.layouts.len() => {
                     let fields = &m.layouts[r];
@@ -346,11 +382,17 @@ impl State {
                 },
                 _ => None,
             },
-            MirOp::Open(d) if matches!(d.ty, Sort::Open) => self.define(*d, Event::Allocate(Row::End)),
-            MirOp::Box(d, id) if matches!(d.ty, Sort::Open) => match lookup(&self.live, *id) {
-                Some(i) if i < self.types.len() && matches!(self.types[i], Sort::Record(_)) =>
-                    self.define(*d, Event::View(i)),
-                _ => None,
+            MirOp::Open(d) if matches!(d.ty, Sort::Opaque) => self.define(*d, Event::Allocate(Row::End)),
+            MirOp::View(d, id) if matches!(d.ty, Sort::Opaque) => match lookup(&self.live, *id) {
+                Some(i) => self.define(*d, Event::View(i)),
+                None => None,
+            },
+            MirOp::Operate(d, operator, id) => match lookup(&self.live, *id) {
+                Some(i) => {
+                    let operation = Event::Operate(self.guard, *operator, i);
+                    self.define(*d, operation)
+                },
+                None => None,
             },
             MirOp::FieldGet(d, id, name) =>
                 match self.project(&m.layouts, *id, *name, d.ty) {
@@ -368,102 +410,138 @@ impl State {
     }
 }
 
-pub open spec fn entry(m: Mir, n: int) -> Option<Frame>
+pub open spec fn positional(parameters: Seq<usize>, arity: nat) -> bool {
+    parameters.len() == arity && forall|i: int| 0 <= i < arity ==> #[trigger] parameters[i] == i
+}
+
+fn in_order(parameters: &Vec<usize>, arity: usize) -> (ok: bool)
+    ensures ok == positional(parameters@, arity as nat)
+{
+    if parameters.len() != arity { return false; }
+    for i in 0..arity
+        invariant
+            parameters.len() == arity,
+            forall|k: int| 0 <= k < i ==> #[trigger] parameters@[k] == k,
+    {
+        if parameters[i] != i { return false; }
+    }
+    true
+}
+
+// Each argument holds a source parameter, which for an export is the one at its position.
+pub open spec fn bound(m: Mir, arity: nat) -> bool {
+    &&& m.inputs.len() == m.args.len() && m.parameters.len() == m.args.len()
+    &&& m.linkage is Export ==> positional(m.parameters@, arity)
+}
+
+// The source gives a value its kind and the target only chooses how to store it.
+pub open spec fn input(m: Mir, params: Seq<Def>, i: int) -> Option<Event> {
+    let k = m.parameters@[i];
+    if k < params.len() && m.inputs@[i] == m.args@[i].ty {
+        match params[k as int].ty.kind() { Some(kind) => Some(Event::Argument(k, kind)), None => None }
+    } else { None }
+}
+
+pub open spec fn entry(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
     decreases n
 {
-    if m.inputs.len() != m.args.len() { None }
+    if !bound(m, params.len()) { None }
     else if n <= 0 {
         Some(Frame {
-            pc: Pc::Running, forks: Seq::empty(), blocks: Seq::empty().push(m.entry), defined: Seq::empty(),
+            pc: Pc::Running, guard: 0, forks: Seq::empty(), blocks: Seq::empty().push(m.entry), defined: Seq::empty(),
             live: Seq::empty(), types: Seq::empty(), code: Seq::empty(),
         })
     } else {
-        match entry(m, n - 1) {
-            Some(s) if m.inputs@[n - 1] == Sort::Bit && m.args@[n - 1].ty == Sort::Bit =>
-                s.define(m.args@[n - 1], Event::Argument((n - 1) as usize)),
+        match (entry(m, params, n - 1), input(m, params, n - 1)) {
+            (Some(s), Some(argument)) => s.define(m.args@[n - 1], argument),
             _ => None,
         }
     }
 }
 
-fn initial(m: &Mir) -> (out: Option<State>)
-    ensures view(out) == entry(*m, m.args.len() as int)
-{
-    if m.inputs.len() != m.args.len() { return None; }
-    let mut blocks = Vec::new();
-    blocks.push(m.entry);
-    let mut state = Some(State {
-        pc: Pc::Running, forks: Vec::new(), blocks, defined: Vec::new(),
-        live: Vec::new(), types: Vec::new(), code: Vec::new(),
-    });
-    let mut i = 0;
-    while i < m.args.len()
-        invariant
-            i <= m.args.len() == m.inputs.len(),
-            view(state) == entry(*m, i as int),
-        decreases m.args.len() - i
-    {
-        state = match state {
-            Some(s) if matches!(m.inputs[i], Sort::Bit) && matches!(m.args[i].ty, Sort::Bit) =>
-                s.define(m.args[i], Event::Argument(i)),
-            _ => None,
-        };
-        i += 1;
+pub open spec fn start(m: Mir, params: Seq<Def>) -> Option<Frame> {
+    match entry(m, params, m.args.len() as int) {
+        Some(s) => Some(Frame {
+            guard: s.code.len() as usize, types: s.types.push(Sort::Bit),
+            code: s.code.push(Event::Literal(Literal::Bit(true))), ..s
+        }),
+        None => None,
     }
-    state
 }
 
-pub open spec fn run(m: Mir, n: int) -> Option<Frame>
+fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
+    ensures out matches Some(s) ==> start(*m, params@) == Some(s@)
+{
+    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len()
+        || matches!(m.linkage, Linkage::Export) && !in_order(&m.parameters, params.len()) {
+        return None;
+    }
+    let mut blocks = Vec::new();
+    blocks.push(m.entry);
+    let mut state = State {
+        pc: Pc::Running, guard: 0, forks: Vec::new(), blocks, defined: Vec::new(),
+        live: Vec::new(), types: Vec::new(), code: Vec::new(),
+    };
+    for i in 0..m.args.len()
+        invariant bound(*m, params@.len()), entry(*m, params@, i as int) == Some(state@)
+    {
+        let (k, arg) = (m.parameters[i], m.args[i]);
+        if k >= params.len() || !m.inputs[i].same(arg.ty) { return None; }
+        state = state.define(arg, Event::Argument(k, params[k].ty.scalar()?))?;
+    }
+    state.guard = state.code.len();
+    state.types.push(Sort::Bit);
+    state.code.push(Event::Literal(Literal::Bit(true)));
+    Some(state)
+}
+
+pub open spec fn run(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
     decreases n
 {
-    if n <= 0 { entry(m, m.args.len() as int) }
+    if n <= 0 { start(m, params) }
     else {
-        match run(m, n - 1) {
+        match run(m, params, n - 1) {
             Some(s) => s.step(m, m.body@[n - 1]),
             None => None,
         }
     }
 }
 
-pub open spec fn interpret(m: Mir) -> Option<Frame> {
-    run(m, m.body.len() as int)
+pub open spec fn interpret(m: Mir, params: Seq<Def>) -> Option<Frame> {
+    run(m, params, m.body.len() as int)
 }
 
-pub fn interpret_mir(m: &Mir) -> (out: Option<State>)
-    ensures view(out) == interpret(*m)
+pub fn interpret_mir(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
+    ensures out matches Some(s) ==> interpret(*m, params@) == Some(s@)
 {
-    let mut state = initial(m);
-    let mut i = 0;
-    while i < m.body.len()
-        invariant i <= m.body.len(), view(state) == run(*m, i as int)
-        decreases m.body.len() - i
+    let mut state = initial(m, params)?;
+    for i in 0..m.body.len()
+        invariant run(*m, params@, i as int) == Some(state@)
     {
-        state = match state {
-            Some(s) => s.step(m, &m.body[i]),
-            None => None,
-        };
-        i += 1;
+        state = state.step(m, &m.body[i])?;
     }
-    state
+    Some(state)
 }
 
-pub open spec fn well_formed(m: Mir) -> bool {
-    match interpret(m) {
+pub open spec fn well_formed(m: Mir, params: Seq<Def>) -> bool {
+    match interpret(m, params) {
         Some(s) => match s.pc {
-            Pc::Returned(i) => i < s.code.len() && trace::signature(s.code, m.inputs.len()) is Some,
+            Pc::Returned(i) => i < s.code.len() && params.len() + s.code.len() <= usize::MAX
+                && trace::signature(s.code, params.len() as usize) is Some,
             _ => false,
         },
         None => false,
     }
 }
 
-pub open spec fn result(m: Mir, input: Seq<bool>) -> Data
-    recommends well_formed(m), input.len() == m.inputs.len()
+pub open spec fn behavior(m: Mir, params: Seq<Def>, inputs: Inputs, world: World) -> (Seq<Call>, Data)
+    recommends well_formed(m, params)
 {
-    let target = interpret(m).unwrap();
+    let target = interpret(m, params).unwrap();
+    let run = trace::evaluate(target.code, inputs, world);
     match target.pc {
-        Pc::Returned(i) => trace::evaluate(target.code, input)[i as int],
-        _ => Value::End,
+        Pc::Returned(i) => (run.calls, run.env[i as int]),
+        _ => (run.calls, Value::End),
     }
 }
 

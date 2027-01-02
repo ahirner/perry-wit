@@ -4,7 +4,7 @@ use super::{
     Specializations, WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
-    attrs::set_attribute,
+    attrs::{ExportNames, set_attribute},
     contracts::OperationKind,
     diagnostics::internal,
     optional::UnwrapOp,
@@ -243,15 +243,15 @@ fn rewrite(
             && analysis.unreferenced_entry(&original, id, &reachable)
         {
             let orig_name = original.get_symbol_name(ctx);
-            let exports = crate::calls::export_names(ctx, &original);
+            let exports = crate::calls::exports(ctx, &original);
             Operation::erase(original.get_operation(), ctx);
             implementation.function.set_symbol_name(ctx, orig_name);
-            for name in exports {
-                crate::calls::add_export_name(ctx, &implementation.function, name.as_str());
+            if let Some(exports) = exports {
+                crate::calls::set_exports(ctx, &implementation.function, exports);
             }
             continue;
         }
-        crate::calls::set_specialized_entry(ctx, &implementation.function);
+        crate::calls::set_exported(ctx, &implementation.function);
         let name = implementation.function.get_symbol_name(ctx);
         let name = IdentifierAttr::new(name);
         set_attribute(ctx, original.get_operation(), &SPECIALIZATION, name);
@@ -353,8 +353,9 @@ fn clone_implementation(
         name = Legaliser::default().legalise(&format!("_{name}"));
     }
     function.set_symbol_name(ctx, name);
-    for key in [&WIT_SIGNATURE, &crate::calls::EXPORT_NAMES] {
-        cloned.deref_mut(ctx).attributes.0.remove(key);
+    cloned.deref_mut(ctx).attributes.0.remove(&WIT_SIGNATURE);
+    if crate::calls::is_exported(ctx, &body.function) {
+        crate::calls::set_exports(ctx, &function, ExportNames::default());
     }
     cloned.insert_after(ctx, body.function.get_operation());
     implementation.function = function;

@@ -19,28 +19,76 @@ claim. Work and space bounds need separate evidence.
 | --- | --- | --- |
 | [Module histories](model/optimal.rs) | Modeled | An eligible connector preserves observable behavior for all legal histories. The [examples](model/examples.rs) exercise a storage connector. |
 | [Structural specialization](model/structure.rs) | Modeled | Typed named projections agree with positional loads on K1 values. |
-| [Immutable records](#immutable-records) | Proven | The validator accepts a well-formed pair of extracted programs exactly when both return the same K1 value for every admitted input. |
+| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted programs performs the same operations in the same order and returns the same K1 value for every admitted input. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
 
-## Immutable records
+## Translation validation
 
-The [executable validator](refinement/validator.rs) checks one exported
-function at a time. Its theorem quantifies over every Boolean input vector
-of the declared arity. It accepts exactly when the HIR is supported, the
-MIR is well formed, and both return the same value for every input.
+The [executable validator](refinement/validator.rs) compares one source
+function with one compiled function. Its theorem quantifies over every input
+vector of the declared arity and over every possible behavior of the operations
+that the functions perform. The verdict has three cases.
+
+| Verdict | Meaning |
+| --- | --- |
+| Proven | The HIR is supported, the MIR is well formed, both return the same value for every input, and no execution performs an operation. |
+| Proven except for operations | Both perform the same operations on the same operands in the same order, and both return the same value. The verdict lists the operations. |
+| Rejected | The validator has no proof. The compilation can still be correct. |
+
 A value includes the insertion order of each record. The order of its
 physical slots is invisible.
 For example, with `a = true` and `b = false`, projecting `left` from
 `{ right: b, left: a }` returns `true`. Reading `right` instead preserves
 the type and changes the answer. The [examples](refinement/examples.rs)
-prove both outcomes and the corresponding validator decisions.
+prove that the validator rejects it.
 
-The fragment admits Boolean parameters and literals, immutable local
+The fragment admits scalar parameters and literals, immutable local
 bindings, closed records with distinct required fields, named projections,
-shape-compatible ternaries and returning branches. It excludes mutation,
-coercions, accessors, optional fields, dynamic keys and exceptions.
+shape-compatible ternaries, returning branches, arithmetic, comparisons and
+direct calls. It excludes mutation of local state, closures, accessors, optional
+fields, dynamic keys, exceptions and records as operands.
+
+### Operations
+
+An operation is a name applied to a record of scalar operands, such as `+` or
+`call f`. Its answer is an unknown value that may depend on every earlier
+operation. In `const x = f(n); const y = g(n); return x;` the validator
+therefore rejects a compilation that swaps the calls, drops the call of `g` or
+repeats the call of `f`. An operation in an arm happens only if control
+reaches that arm.
+
+Booleans and numeric literals have an [exact meaning](refinement/known.rs) under
+comparison and truthiness, including NaN and signed zero. Both programs
+may decide `2 < 3` at different times and still agree.
+
+"Proven except for operations" assumes that an operation has the same meaning
+in source and target. The assumption covers each listed name, for example that
+the MIR instruction for `+` computes the JavaScript sum of its operands.
+
+### Calls of specialized functions
+
+A MIR symbol is only a display name. Lowering therefore returns the
+[declaration](../crates/perry-frontend/src/lower/mod.rs) behind each symbol: the
+ID of the source function and the source parameter that each MIR argument holds.
+Both captures name a callee by this ID. A call of a symbol without a declaration
+is unsupported.
+
+The source gives each argument and answer its kind, and the target chooses how to
+store it. In `function same<T>(x: T): T { return x; }` the parameter is opaque, even if
+one specialization stores it as a Boolean and another as a record. A branch on a stored
+Boolean tests the truth of the value, as the source does.
+
+The compiler omits a parameter that the body never reads. Such an argument is still
+evaluated, and it is no operand of the call.
+
+The host passes the arguments of an export by position. An export therefore holds every
+source parameter at its own position, and the [entry](refinement/target.rs) rejects an
+export that omits or permutes one.
+
+### Interpretation
+
 The [source interpreter](refinement/source.rs) resolves lexical identities
 and records both the name and insertion rank of each initializer.
 The [target interpreter](refinement/target.rs) resolves actual SSA operands
@@ -50,13 +98,14 @@ to the block argument. Two returning arms select a result directly.
 
 Both interpretations build [symbolic terms](refinement/trace.rs) in
 evaluation order. A reference names an earlier term, so a change of receiver
-is visible even when the layouts coincide. All admitted operations are pure
-and total.
+is visible even when the layouts coincide.
 
 The validator compares [normal forms](refinement/normal.rs). Every atom of
-a value becomes a [decision tree](refinement/decision.rs) over the inputs that
-tests them in ascending order and omits redundant tests. Two such trees are equal exactly when they
-denote the same function. The compiler can therefore fold a condition, drop
+a value becomes a [decision tree](refinement/decision.rs) over the inputs and
+answers that tests them in ascending order and omits redundant tests. Equal trees
+denote the same function. Each operation
+becomes a request with its operands and the tree of the condition that
+reaches it. The compiler can therefore fold a condition, drop
 an arm or remove an unused record, and the validator still accepts the
 result. In `const on = true; return on ? a : b;` both sides normalize to `a`.
 Keeping `b` instead fails validation. A tree can grow exponentially with
@@ -64,18 +113,31 @@ the number of inputs it depends on, as the parity of many flags does.
 A join of two different records visits a part that they share once for
 every path to it.
 
+### Coverage
+
+The [census](refinement/extract/census.rs) validates every function of the
+[conformance programs](../crates/conformance/cases) and prints the number of
+functions per verdict. CI fails if fewer functions validate or if the rejected functions
+differ from the list in the census.
+
+A specialization can decide an operation by a type that the source leaves open. For
+`x ? 1 : 2` with a record `x` it returns 1 without a test. The validator has no type
+facts about arguments and rejects this. The list contains one such function.
+
+### Obligations
+
 | Obligation | Status | Endpoint |
 | --- | --- | --- |
-| P0 Admission | Proven | [`admit`](refinement/source.rs) decides `supported` using only the source view. |
+| P0 Admission | Proven | [`admit`](refinement/source.rs) uses only the source view, and every function that it admits is supported. |
 | P1 Source typing | Proven | [`type_safety`](refinement/source.rs) gives the returned K1 shape for every admitted input. |
 | P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
-| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [comparison](refinement/validator.rs) relates arguments by position. |
+| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [entry](refinement/target.rs) binds each MIR argument to the source parameter that it holds. |
 | P4 Allocation | Proven | [`initializer` and `operand`](refinement/correspondence.rs) give the value and insertion rank behind every source name and every physical slot. |
 | P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [K1 projection](model/structure.rs) gives the shape of the result. |
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
-| P7 Exactness | Proven | [`validate`](refinement/validator.rs) decides `refines`. An accepted pair agrees on every input, and every well-formed pair that agrees is accepted. |
+| P7 Soundness | Proven | A pair that [`validate`](refinement/validator.rs) accepts agrees on every input in every [world](refinement/trace.rs), and its verdict lists every operation that an execution performs. |
 | P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
-| P9 Bounded work | Open | A copy of a value and a join of a value with itself take one step. Joins and comparisons of different values have no bound yet. |
+| P9 Bounded work | Open | [Admission](refinement/types.rs) visits every operation once and compares types by index. Normalization stops at a fixed budget, and its verdict distinguishes an exhausted budget from a rejection. |
 | P10 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
 | Universal compiler admissibility | Witnessed | The validator accepts [2,000 random programs](../tests/support/random_records.rs), and their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. A proof for all admitted programs is open. |
 
@@ -89,16 +151,23 @@ The following reads and transport steps are outside the proof.
 * [HIR capture](refinement/extract/hir.rs) reads the source export,
   parameter annotations, binding IDs and expression order from
   `perry_input::prepare`. It recognizes Perry's generated literal
-  constructors by their field assignments. It interns source names in
-  lexical order before the same program reaches `engine::specialize`.
+  constructors by their field assignments. It names each operation after
+  its JavaScript operator or the ID of its callee. The reference collector of
+  Perry's HIR tells which parameters a body reads.
 * [MIR capture](refinement/extract/mir.rs) reads the exported symbol,
   signatures, identities, layouts, attributes, operands, block arguments
-  and successors after `build_module` and Pliron `mem2reg`. The traversal
+  and successors after `build_module` and Pliron `mem2reg`. It reads the
+  declaration behind each symbol from the result of `build_module`. The traversal
   must preserve all operations and distinct identities. The validator
   checks the serialized block order against the edges.
 * The [target interpreter](refinement/target.rs) gives each MIR operation its
   meaning. A `{}` without a record layout is an open object without
-  properties. Boxing a record gives the same object a dynamic type.
+  properties. Instructions that can throw or convert a value are unsupported.
+* Both captures erase the representation of a value. Numbers, strings, BigInts, JSON
+  values, the empty type and optional forms of these all have the sort `Opaque`.
+  `JsonBoxOp`, which boxes a value as JSON, and `WrapOp`, which makes a value optional,
+  are the identity. The validator therefore cannot detect a value that the compiler
+  stores or reads in the wrong representation.
 * The [wire format](refinement/wire.rs) must transmit the views and
   return the correct decision. The witness harness checks round trips.
   The [mutations](refinement/extract/mutants.rs) exercise both live Pliron
@@ -145,7 +214,6 @@ accounts separately for HIR and MIR coverage.
 | List elements | R3 | Sequence membership by actual length | The list query returns an element type exactly for arrays, tuples and sequences. It covers every position. | Open |
 | Property edits | R3 | Direct write provenance | Published edits wake affected readers. Each edit restricts the allowed tuple widths and dictionary layouts. An undeclared element rules out fixed width. | Witnessed D05, D28, D30 |
 | Receivers and throws | R2 | Cells and explicit throw continuations | Receiver sets include carried objects. A throw keeps the object’s identity unless a dynamic reader can receive it. | Open |
-| Receiver labels | R2 | — | An error message names the class in the nearest string data tag that cannot be replaced through an accessor, without invoking getters. | Open |
 | Lengths, keys and indices | R2 | Tuple positions | Backward bounds preserve index safety. A dense write requires room for every possible index. Array keys use canonical decimal spelling. | Witnessed D15 |
 
 ### JSON conversion
@@ -187,15 +255,6 @@ accounts separately for HIR and MIR coverage.
 | Subscriptions | R3 | Guard invalidation example | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. | Open |
 | MIR demand | R3 | Numeric observation demands | Changes reach registered dependents. Unfixed demands grow by least joins. Ordinary jobs precede deferred calls. | Open |
 | MIR revisits | R2 | — | A change can reschedule only dependent operations before the first-pass cursor. | Open |
-| Entry points | R2 | — | Export effect and `process.exit` checks cover the export, module initializer and `FinalizationRegistry` cleanup job, returning exit status where expected and trapping otherwise. | Open |
-
-### Weak references
-
-| Decision | Endpoint | Modeled at R1 | Production obligation | Status |
-| --- | --- | --- | --- | --- |
-| Weak rows | R2 | — | Search returns a row matching the key or establishes absence. Rebuilding keeps exactly the live rows in insertion order. | Open |
-| Registrations | R2 | — | `unregister` clears every row of its registry and token, including rows remaining in the current checkpoint, and reports whether any matched. A checkpoint visits its initial rows once and yields every dead-target row whose registry survives. | Open |
-| Weak reachability | R2 | — | Marking yields the least set closed under roots, strong references and values of weak entries with reachable keys, and returns every dead-key entry of marked tables. | Open |
 
 ### Space complexity
 
@@ -204,7 +263,7 @@ accounts separately for HIR and MIR coverage.
 | MIR queue | R2 | — | At most one entry per pending job across both queues. | Open |
 | Effect summaries | R2 | — | Each summary caps distinct local writes. The cap excludes reentry and writes through parameters or the receiver. | Open |
 | Dense arrays | R2 | — | The new capacity covers the request and at least doubles the previous capacity when representable. | Witnessed D15 |
-| Weak tables | R3 | — | For `n ≤ u32::MAX / 8` live rows, rebuilding allocates at least `2n` rows and either eight or below `4n` rows, shrinking when live rows drop. | Open |
+| Weak tables | R2 | — | For `n ≤ usize::MAX / 8` live entries, the bucket count is at least `2n` and either eight or below `4n`. | Open |
 
 ### Time complexity
 
@@ -212,7 +271,6 @@ accounts separately for HIR and MIR coverage.
 | --- | --- | --- |
 | [JSON selection](../runtime/json/src/choice/graph.rs) | Open | At most one validation per union member, excluding subtree and path comparisons. |
 | [Field and case lookup](../runtime/abi/src/layout/schema.rs) | Open | Scan at most 15 rows or halve the remaining search interval on each miss, excluding key reads. |
-| [Token searches](../runtime/abi/src/ephemeron.rs) | Open | `unregister` inspects only the rows whose tokens share a bucket, and each of them once. |
 
 ## Defect audit
 

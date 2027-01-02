@@ -12,6 +12,7 @@ ROOT = HERE.parents[1]
 FLAGS = ['--edition=2024', '--no-cheating', '--rlimit', '30']
 WITNESSES = 'lower::tests::translation::witnesses'
 RANDOM = 'lower::tests::translation::random_programs'
+CENSUS = 'lower::tests::translation::census::conformance_programs'
 MUTANTS = 'lower::tests::translation::mutants::reject'
 
 
@@ -60,7 +61,7 @@ def validator_controls(verus, scratch):
     start = text.index('\n{', text.index('pub fn validate(')) + 2
     end = text.index('\n}', start)
 
-    path.write_text(text[:start] + '\n    true' + text[end:])
+    path.write_text(text[:start] + '\n    Verdict::Proven' + text[end:])
     result = subprocess.run(
         [verus, *FLAGS, '--multiple-errors', '5', '--crate-type', 'lib', source / 'verify.rs'],
         check=False,
@@ -78,9 +79,8 @@ def validator_controls(verus, scratch):
         raise SystemExit('Always accept must fail the universal agreement postcondition')
     print('Always accept failed the soundness proof', flush=True)
 
-    # Exactness also rules out always rejecting. Execute the broken body in
-    # isolation to check that a real witness independently detects the defect.
-    path.write_text(text[:start] + '\n    false' + text[end:])
+    # A validator that always rejects is sound. Only a real witness detects it.
+    path.write_text(text[:start] + '\n    Verdict::Rejected' + text[end:])
     reject = scratch / 'reject'
     subprocess.run(
         [verus, '--edition=2024', '--compile', '--no-verify', source / 'verify.rs', '-o', reject],
@@ -128,7 +128,7 @@ def main():
             check=True,
         )
         if args.stage == 'witnesses':
-            tests(validator, WITNESSES, RANDOM)
+            tests(validator, WITNESSES, RANDOM, CENSUS)
         else:
             tests(validator, MUTANTS)
             validator_controls(args.verus, scratch)

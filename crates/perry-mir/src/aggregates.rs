@@ -78,7 +78,7 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::edits::Edits)
             };
             if specialized
                 || size > budget
-                || size > SMALL && (target.calls != 1 || !private(ctx, &functions[to]))
+                || size > SMALL && (target.calls != 1 || is_exported(ctx, &functions[to]))
             {
                 continue;
             }
@@ -100,14 +100,10 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::edits::Edits)
         targets[from].leaf = ctx.summary(function).leaf;
     }
     for (target, function) in targets.into_iter().zip(functions) {
-        if target.inlined != 0 && target.inlined == target.calls && private(ctx, &function) {
+        if target.inlined != 0 && target.inlined == target.calls && !is_exported(ctx, &function) {
             ctx.erase(function);
         }
     }
-}
-
-fn private(ctx: &Context, function: &FuncOp) -> bool {
-    !is_exported(ctx, function) && !crate::calls::is_specialized_entry(ctx, function)
 }
 
 /// Build the exceptional edge for an inlined call. Promoted caller locals travel with
@@ -284,7 +280,7 @@ pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut crate::edits::Ed
     })?;
     for ((&function, effects), row) in functions.values().zip(effects).zip(sites) {
         let Some(calls) = row else { continue };
-        if !private(ctx, &function) || effects.may_change(crate::effects::Observed::Fields) {
+        if is_exported(ctx, &function) || effects.may_change(crate::effects::Observed::Fields) {
             continue;
         }
         let entry = function.get_entry_block(ctx);

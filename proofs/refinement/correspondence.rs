@@ -9,7 +9,7 @@ use vstd::prelude::*;
 verus! {
 
 impl Row {
-    pub open spec fn ordered(self, low: int) -> bool
+    spec fn ordered(self, low: int) -> bool
         decreases self
     {
         match self {
