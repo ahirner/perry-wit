@@ -22,8 +22,19 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
     ) -> Result<FuncOp> {
         let ty = FunctionType::get(
             ctx,
-            signature.params.iter().map(|p| p.binding.carrier).collect(),
-            signature.carrier_results(),
+            signature
+                .params
+                .iter()
+                .map(|p| p.binding.carrier)
+                .chain(
+                    signature
+                        .references
+                        .parameters
+                        .iter()
+                        .map(|&(_, id)| perry_mir::FuncRefType::get(ctx, id).into()),
+                )
+                .collect(),
+            signature.results(ctx),
         );
         let func = FuncOp::new(ctx, signature.name.clone(), ty);
         if signature.is_async {
@@ -40,6 +51,12 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         );
         builder.lower(signature)?;
         builder.mir.finish(builder.ctx);
+        if let Some(instance) = signature.instance(definitions.plan) {
+            instance.attach(builder.ctx, &func);
+            if let Some(parameters) = signature.arguments() {
+                parameters.attach(builder.ctx, &func);
+            }
+        }
         Ok(func)
     }
 
@@ -165,10 +182,20 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         Ok(())
     }
 
+    pub(super) fn emit_return(&mut self, mut values: Vec<Value>) {
+        if let Some(function) = self.mir.reference_result {
+            values.push(
+                self.mir
+                    .emit_value(perry_mir::FuncRefOp::new(self.ctx, function), self.ctx),
+            );
+        }
+        self.mir.emit(ReturnOp::new(self.ctx, values), self.ctx);
+    }
+
     pub(super) fn implicit_return(&mut self) {
         if !self.mir.terminated(self.ctx) {
             let values = self.implicit_results();
-            self.mir.emit(ReturnOp::new(self.ctx, values), self.ctx);
+            self.emit_return(values);
         }
     }
 

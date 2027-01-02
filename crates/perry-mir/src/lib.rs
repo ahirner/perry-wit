@@ -24,6 +24,10 @@ mod fold;
 mod foreign;
 mod globals;
 mod heap;
+mod identity;
+pub use identity::{
+    Argument, FuncRefOp, FuncRefType, Instance, Local, Parameters, SourceAttribute,
+};
 mod integers;
 mod intrinsics;
 mod json_copy;

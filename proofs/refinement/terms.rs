@@ -299,7 +299,7 @@ impl<'a> Terms<'a> {
         self.kinds[x]
     }
 
-    fn applies(&self, answer: &Answer, operator: Operator, x: Term) -> (b: bool)
+    pub fn applies(&self, answer: &Answer, operator: Operator, x: Term) -> (b: bool)
         requires self.valid(), x < self.count(), !(operator is Apply)
         ensures b ==> forall|c: Context| admits(self.facts, c) ==>
             applies(*answer, called(operator, (#[trigger] self.at(x, c)).value()))
@@ -379,7 +379,7 @@ impl<'a> Terms<'a> {
                 Leaf::Record(layout, _) => Some(Kind::Record(layout)),
                 _ => None,
             },
-            Node::Input(k) if k < self.facts.inputs.len() => self.facts.inputs[k],
+            Node::Input(k) if k < self.facts.inputs.len() => self.facts.inputs[k].kind,
             Node::Bare(code, identity) => Some(Kind::Bare(code, identity)),
             Node::Result(Operator::Closure(code), _, _) => Some(Kind::Function(code)),
             Node::Result(Operator::Truthy | Operator::Not | Operator::Nullish | Operator::Equal | Operator::Compare(_), _, _) =>

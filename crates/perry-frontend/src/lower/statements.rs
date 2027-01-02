@@ -118,11 +118,18 @@ impl<'s> FunctionBuilder<'s, '_> {
             Stmt::Let { id, init, .. } => {
                 let init = locals.initializer(*id, init.as_ref());
                 let storage = self.local_storage(*id);
-                if matches!(storage, Some(Storage::ErasedFunction { .. })) {
+                if let Some(Storage::ErasedFunction { identity, .. }) = storage {
                     if let Some(expr) = init {
                         self.discard_function_operand(expr)?;
                     }
                     let local = self.definitions.plan.instances.local(*id)?;
+                    if local.global()
+                        && let Some(function) = self.definitions.plan.singleton(identity)
+                    {
+                        let reference = perry_mir::FuncRefOp::new(self.ctx, function);
+                        perry_mir::Local(*id).attach(self.ctx, &reference);
+                        self.mir.emit(reference, self.ctx);
+                    }
                     if local.sharing.guard().is_some() {
                         if local.global() {
                             let ready = self.mir.boolean(self.ctx, true);
@@ -267,7 +274,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     codes::TYPE_MISMATCH,
                     "return value type differs from the declared result"
                 );
-                self.mir.emit(ReturnOp::new(self.ctx, values), self.ctx);
+                self.emit_return(values);
                 self.mir.after_terminator(self.ctx);
             }
             Stmt::If {

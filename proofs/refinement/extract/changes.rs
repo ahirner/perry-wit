@@ -72,11 +72,11 @@ enum Rejection {
 }
 
 impl Rejection {
-    fn matches(self, outcome: &Outcome) -> bool {
+    fn matches(self, outcome: &Judgment) -> bool {
         match self {
-            Self::Different => matches!(outcome, Outcome::Different(_)),
-            Self::Unsupported => *outcome == Outcome::UnsupportedTarget,
-            Self::NotExported => *outcome == Outcome::NotExported,
+            Self::Different => matches!(outcome, Judgment::Different(_)),
+            Self::Unsupported => *outcome == Judgment::UnsupportedTarget,
+            Self::NotExported => *outcome == Judgment::NotExported,
         }
     }
 }
@@ -149,6 +149,7 @@ const CHANGES: &[Change] = &[
             let calls = operations::<CallOp>(ctx, f);
             let other = calls[0].get_attr_perry_callee(ctx).unwrap().clone();
             calls[1].set_attr_perry_callee(ctx, other);
+            Instance::of(ctx, &calls[0]).unwrap().attach(ctx, &calls[1]);
         },
     },
     Change {
@@ -205,27 +206,23 @@ const CHANGES: &[Change] = &[
         name: "exported parameters in another order",
         text: "export function f(a: boolean, b: boolean) { return { left: a, right: b }; }",
         rejection: Rejection::Unsupported,
-        apply: |Lowered {
-                    ctx, declarations, ..
-                },
-                f| {
+        apply: |Lowered { ctx, .. }, f| {
             swap_operands(ctx, operations::<AllocOp>(ctx, f)[0].get_operation());
-            let declaration = declarations.get_mut(&f.get_symbol_name(ctx)).unwrap();
-            declaration.arguments.swap(0, 1);
+            let mut params = Parameters::of(ctx, f).unwrap();
+            params.0.swap(0, 1);
+            params.attach(ctx, f);
         },
     },
     Change {
         name: "export without an unread parameter",
         text: "export function f(a: boolean, unread: boolean) { return a; }",
         rejection: Rejection::Unsupported,
-        apply: |Lowered {
-                    ctx, declarations, ..
-                },
-                f| {
+        apply: |Lowered { ctx, .. }, f| {
             BasicBlock::pop_argument(entry(ctx, f), ctx);
             redeclare(ctx, f);
-            let declaration = declarations.get_mut(&f.get_symbol_name(ctx)).unwrap();
-            declaration.arguments.pop();
+            let mut params = Parameters::of(ctx, f).unwrap();
+            params.0.pop();
+            params.attach(ctx, f);
         },
     },
     Change {
@@ -242,11 +239,16 @@ const CHANGES: &[Change] = &[
         name: "export without its declaration",
         text: "export function f(a: boolean) { return a; }",
         rejection: Rejection::NotExported,
-        apply: |Lowered {
-                    ctx, declarations, ..
-                },
-                f| {
-            declarations.remove(&f.get_symbol_name(ctx)).unwrap();
+        apply: |Lowered { ctx, .. }, f| {
+            let key = Identifier::try_from("perry_instance").unwrap();
+            assert!(
+                f.get_operation()
+                    .deref_mut(ctx)
+                    .attributes
+                    .0
+                    .remove(&key)
+                    .is_some()
+            );
         },
     },
     Change {
@@ -367,8 +369,11 @@ fn changes_are_rejected() {
     for change in CHANGES {
         let Change { name, text, .. } = change;
         let mut compilation = compile("fixture.ts", text);
-        let before = compilation.outcomes(&mut validator);
-        let validates = before.iter().all(|(_, outcome)| outcome.validates());
+        let before = compilation.report(&mut validator);
+        let validates = before
+            .outcomes
+            .iter()
+            .all(|o| matches!(o, Judgment::Proven(..)));
         assert!(validates, "{name}\n{before:?}");
         let lowered = &mut compilation.lowered;
         let exported = (lowered.functions())
@@ -377,14 +382,277 @@ fn changes_are_rejected() {
         (change.apply)(lowered, &exported);
         verify_operation(lowered.module.get_operation(), &lowered.ctx)
             .unwrap_or_else(|_| panic!("Pliron rejects {name}"));
-        let after = compilation.outcomes(&mut validator);
-        if !after
-            .iter()
-            .any(|(_, outcome)| change.rejection.matches(outcome))
+        let after = compilation.report(&mut validator);
+        if after.linked
+            || !after
+                .outcomes
+                .iter()
+                .any(|outcome| change.rejection.matches(outcome))
         {
             survivors.push((name, after));
         }
     }
     validator.finish();
     assert!(survivors.is_empty(), "{survivors:#?}");
+}
+
+#[test]
+fn function_identity_survives_until_preparation() {
+    use perry_mir::{FuncRefOp, FuncRefType};
+
+    let mut lowered = compile(
+        "reference.ts",
+        "function twice(n: number) { return n * 2; }
+        function pick() { return twice; }
+        function invoke(f, n: number) { return f(n); }
+        export function run(n: number) { return invoke(pick(), n); }",
+    )
+    .lowered;
+    let ctx = &lowered.ctx;
+    let code = |v: pliron::value::Value| {
+        Some(
+            perry_mir::typed::<FuncRefType>(ctx, v.get_type(ctx))?
+                .deref(ctx)
+                .function(),
+        )
+    };
+    let returned = lowered
+        .functions()
+        .flat_map(|f| operations::<ReturnOp>(ctx, &f))
+        .find_map(|ret| {
+            let value = ret.get_operation().deref(ctx).operands().next()?;
+            Operation::get_op::<FuncRefOp>(value.defining_op()?, ctx)?;
+            code(value)
+        })
+        .expect("return a reference to twice");
+    let calls = || {
+        lowered
+            .functions()
+            .flat_map(|f| operations::<CallOp>(ctx, &f))
+    };
+    assert!(calls().any(|op| {
+        op.get_operation()
+            .deref(ctx)
+            .results()
+            .any(|v| code(v) == Some(returned))
+    }));
+    assert!(calls().any(|op| {
+        op.get_operation()
+            .deref(ctx)
+            .operands()
+            .any(|v| code(v) == Some(returned))
+    }));
+    assert!(lowered.functions().any(|f| {
+        f.get_entry_block(ctx)
+            .deref(ctx)
+            .arguments()
+            .any(|v| code(v) == Some(returned))
+    }));
+
+    let root = lowered.module.get_operation();
+    perry_mir::canonicalize(root, &mut lowered.ctx).unwrap();
+    let ctx = &lowered.ctx;
+    verify_operation(root, ctx).unwrap();
+    for f in lowered.functions() {
+        let values = perry_mir::function_values(ctx, &f);
+        let types = values
+            .into_iter()
+            .map(|v| v.get_type(ctx))
+            .chain(f.get_type(ctx).deref(ctx).res_types());
+        assert!(!perry_mir::nested_types(ctx, types).any(|ty| ty.deref(ctx).is::<FuncRefType>()));
+    }
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn named_initializer_cannot_shadow_an_export() -> Result<(), &'static str> {
+    let mut validator = Validator::start();
+    let mut c = compile(
+        "module.ts",
+        "let g = 1; export function run(x: number): number { return x + g; }",
+    );
+    let before = c.report(&mut validator);
+    assert!(before.linked);
+    let init = c.lowered.initializer().ok_or("missing initializer")?;
+    perry_mir::add_export(&mut c.lowered.ctx, &init, "run");
+    verify_operation(c.lowered.module.get_operation(), &c.lowered.ctx)
+        .map_err(|_| "Pliron rejected the duplicate export")?;
+    let after = c.report(&mut validator);
+    validator.finish();
+    assert!(!after.linked, "{after:?}");
+    assert_eq!(before.outcomes, after.outcomes);
+    Ok(())
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn initializer_cannot_justify_a_wrong_call() -> Result<(), &'static str> {
+    use perry_mir::{FuncRefOp, FuncRefType};
+
+    let mut validator = Validator::start();
+    let mut c = compile(
+        "module.ts",
+        "function twice(n: number): number { return n * 2; }
+        function half(n: number): number { return n / 2; }
+        const g = twice;
+        export function run(n: number): number { return g(n) - half(n); }",
+    );
+    let mut original = c.targets();
+    let before = validator.validate(&c.sources, &original);
+    assert!(before.linked);
+    let lowered = &c.lowered;
+    let ctx = &lowered.ctx;
+    let run = lowered
+        .functions()
+        .find(|f| !perry_mir::export_names(ctx, f).is_empty())
+        .ok_or("missing export")?;
+    let calls = operations::<CallOp>(ctx, &run);
+    let [first, second] = calls.as_slice() else {
+        return Err("expected two calls");
+    };
+    let half = Instance::of(ctx, second).ok_or("missing instance")?;
+    first.set_attr_perry_callee(
+        ctx,
+        second
+            .get_attr_perry_callee(ctx)
+            .ok_or("missing callee")?
+            .clone(),
+    );
+    half.attach(ctx, first);
+    let root = lowered.module.get_operation();
+    verify_operation(root, ctx).map_err(|_| "Pliron rejected the redirected call")?;
+    assert!(!c.report(&mut validator).linked);
+
+    let init = c.lowered.initializer().ok_or("missing initializer")?;
+    let ctx = &mut c.lowered.ctx;
+    let refs = operations::<FuncRefOp>(ctx, &init);
+    let [reference] = refs.as_slice() else {
+        return Err("expected one initializer reference");
+    };
+    let wrong = FuncRefType::get(ctx, half.function);
+    reference.get_result(ctx).set_type(ctx, wrong.into());
+    verify_operation(root, ctx).map_err(|_| "Pliron rejected the changed initializer")?;
+    let both = c.targets();
+    let after = validator.validate(&c.sources, &both);
+    assert!(!after.linked, "{after:?}");
+    assert!(
+        after
+            .outcomes
+            .iter()
+            .any(|o| matches!(o, Judgment::Different(_)))
+    );
+
+    // Isolate the initializer check while keeping every original body.
+    original.constants = both.constants;
+    let initializer_only = validator.validate(&c.sources, &original);
+    validator.finish();
+    assert!(!initializer_only.linked, "{initializer_only:?}");
+    assert_eq!(before.outcomes, initializer_only.outcomes);
+    Ok(())
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn module_contracts() {
+    use data::{Kind, Linkage, MirOp, Operator};
+    let mut validator = Validator::start();
+    let mut c = compile(
+        "module.ts",
+        "function choose(x): number { return x ? 1 : 2; }
+        export function run(a: boolean): number { return choose({ k: a }) + choose(3); }",
+    );
+    let targets = c.targets();
+    let report = validator.validate(&c.sources, &targets);
+    assert!(report.linked, "{report:?} {targets:?}");
+    assert!(
+        report
+            .outcomes
+            .iter()
+            .any(|o| matches!(o, Judgment::Proven(data::Scope::Typed, _)))
+    );
+    let mut duplicate = c
+        .targets()
+        .functions
+        .into_iter()
+        .find(|f| f.linkage == Linkage::Export)
+        .unwrap();
+    duplicate.instance = usize::MAX;
+    let mut ambiguous = c.targets();
+    ambiguous.functions.push(duplicate);
+    assert!(!validator.validate(&c.sources, &ambiguous).linked);
+
+    let mut altered = c.targets();
+    let caller = altered
+        .functions
+        .iter_mut()
+        .find(|m| m.linkage == Linkage::Export)
+        .unwrap();
+    let mut calls = caller.body.iter_mut().filter_map(|op| match op {
+        MirOp::Operate(_, Operator::Call(_), _, Some(id)) => Some(id),
+        _ => None,
+    });
+    let (a, b) = (calls.next().unwrap(), calls.next().unwrap());
+    assert_ne!(*a, *b);
+    std::mem::swap(a, b);
+    let swapped = validator.validate(&c.sources, &altered);
+    assert!(!swapped.linked);
+    assert_eq!(report.outcomes, swapped.outcomes);
+
+    let mut c = compile(
+        "capture.ts",
+        "export function run(n: number) {
+        const add = (x: number) => n + x; return add(2);
+    }",
+    );
+    let targets = c.targets();
+    let report = validator.validate(&c.sources, &targets);
+    assert!(report.linked, "{report:?} {targets:?}");
+    let mut reject = |targets: &TargetModule| {
+        let after = validator.validate(&c.sources, targets);
+        assert!(!after.linked, "{targets:?}");
+        assert_eq!(report.outcomes, after.outcomes);
+    };
+    let mut targets = targets;
+    let closure = targets
+        .functions
+        .iter()
+        .position(|m| m.captures == 1)
+        .unwrap();
+    for position in 0..2 {
+        let old = targets.functions[closure].facts.inputs[position]
+            .kind
+            .replace(Kind::Boolean);
+        reject(&targets);
+        targets.functions[closure].facts.inputs[position].kind = old;
+    }
+    let answer = targets
+        .functions
+        .iter_mut()
+        .flat_map(|m| &mut m.facts.answers)
+        .find(|a| matches!(a.operator, Operator::Call(_)))
+        .unwrap();
+    answer.kind = Kind::Boolean;
+    reject(&targets);
+    // Even agreeing declarations cannot override the value returned by the body.
+    targets.functions[closure].result.kind = Some(Kind::Boolean);
+    reject(&targets);
+
+    let mut factory = compile(
+        "factory.ts",
+        "function adder(n: number) { return (x: number) => x + n; }
+        export function run(n: number) { return adder(n)(1); }",
+    );
+    let mut targets = factory.targets();
+    let before = validator.validate(&factory.sources, &targets);
+    assert!(before.linked);
+    let add = targets
+        .functions
+        .iter_mut()
+        .find(|f| f.captures == 1)
+        .unwrap();
+    add.facts.inputs[0].kind = Some(Kind::Boolean);
+    let after = validator.validate(&factory.sources, &targets);
+    assert!(!after.linked);
+    assert_eq!(before.outcomes, after.outcomes);
+    validator.finish();
 }

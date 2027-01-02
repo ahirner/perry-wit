@@ -22,22 +22,25 @@ mod state;
 mod source;
 mod target;
 mod validator;
+mod module;
+mod replay;
+mod composition;
 mod wire;
 
 const BUDGET: usize = 1_000_000;
 
 fn main() {
-    use data::{Hir, Mir};
+    use data::{SourceModule, TargetModule};
     use wire::Wire;
 
     for line in std::io::stdin().lines() {
         let line = line.expect("validator input");
         let mut words = line.split_whitespace().map(|n| n.parse::<usize>().expect("integer"));
-        let h = Hir::read(&mut words);
-        let m = Mir::read(&mut words);
+        let h = SourceModule::read(&mut words);
+        let m = TargetModule::read(&mut words);
         assert!(words.next().is_none(), "trailing data");
         let mut reply = Vec::new();
-        validator::validate(&h, &m, BUDGET).write(&mut reply);
+        module::validate_module(&h, &m, BUDGET).write(&mut reply);
         println!("{}", wire::line(&reply));
     }
 }

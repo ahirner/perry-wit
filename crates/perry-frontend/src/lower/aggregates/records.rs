@@ -181,6 +181,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(self.fit(value, ty)?);
         }
+        for &(_, reference) in &layout.functions {
+            let code = self.definitions.plan.templates[reference.template].func_id;
+            values.push(
+                self.mir
+                    .emit_value(perry_mir::FuncRefOp::new(self.ctx, code), self.ctx),
+            );
+        }
         let order = (0..values.len() as u32).collect();
         Ok(self
             .mir

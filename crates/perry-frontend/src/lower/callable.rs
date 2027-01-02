@@ -721,7 +721,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 values.push(value);
             }
-            let result = self.emit_signature_call(signature, values, None)?;
+            let result = self.call_dispatched(signature, values)?;
             if !self.mir.terminated(self.ctx) {
                 let result = match result {
                     Some(value) => self.box_json(value)?,
@@ -828,7 +828,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             let signature = self.definitions.solved.instance(arm.target)?;
             let values = self.bind_arguments(signature, 0, inputs, [], Some(forwarded))?;
-            let value = self.emit_signature_call(signature, values, None)?;
+            let value = self.call_dispatched(signature, values)?;
             let result = value.map(|value| self.adopt(value)).transpose()?;
             let values = match (self.result, result) {
                 (Some(binding), Some(value)) => vec![self.fit_binding(value, binding)?],
@@ -840,6 +840,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The callers of a dispatcher do not know which function its callee returns.
+    fn call_dispatched(
+        &mut self,
+        signature: &'s Signature<'s>,
+        values: Vec<Value>,
+    ) -> Result<Option<Value>> {
+        let value = self.emit_signature_call(signature, values, None)?;
+        match signature.source().map(|source| source.result) {
+            Some(crate::engine::InstanceResult::ErasedFunction(identity))
+                if !signature.is_async =>
+            {
+                self.function_value(identity, None, None).map(Some)
+            }
+            _ => Ok(value),
+        }
     }
 
     pub(super) fn raise_non_callable(&mut self) -> Value {

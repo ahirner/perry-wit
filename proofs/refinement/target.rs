@@ -90,7 +90,7 @@ impl Machine {
             },
             MirOp::Project(id, x, name) => self.derive(id, x, |x: Data| x.lookup(name as nat)),
             MirOp::Environment(id, x) => self.derive(id, x, |x: Data| environment(x)),
-            MirOp::Operate(id, operator, x) => if self.values.contains_key(x) {
+            MirOp::Operate(id, operator, x, _) => if self.values.contains_key(x) {
                 let (history, result) = perform(operator, self.values[x], history, world);
                 self.go(At::Running(history)).define(id, result)
             } else { self.go(At::Stuck) },
@@ -386,13 +386,13 @@ impl Target {
         Ok(())
     }
 
-    fn operate(&mut self, g: &mut Terms, id: usize, operator: Operator, x: usize) -> (out: Result<(), Stop>)
+    fn operate(&mut self, g: &mut Terms, id: usize, operator: Operator, x: usize, instance: Option<usize>) -> (out: Result<(), Stop>)
         requires old(self).known(*old(g))
         ensures
             final(g).extends(*old(g)),
             out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
                 admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==>
-                    final(self).tracks(*final(g), m.step(MirOp::Operate(id, operator, x), c.world), c),
+                    final(self).tracks(*final(g), m.step(MirOp::Operate(id, operator, x, instance), c.world), c),
     {
         hide(perform);
         let ghost named = x;
@@ -405,7 +405,7 @@ impl Target {
         self.define(Ghost(*g), id, v);
         proof {
             assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c)
-                implies self.tracks(*g, m.step(MirOp::Operate(id, operator, named), c.world), c) by {
+                implies self.tracks(*g, m.step(MirOp::Operate(id, operator, named, instance), c.world), c) by {
                 assert(before.tracks(table, m, c));
                 assert(before.tracks(*g, m, c));
                 if !before.here.reached(*g, c) { assert(middle.tracks(*g, m, c)); }
@@ -567,7 +567,7 @@ impl Target {
         hide(truth);
         hide(jump);
         match op {
-            MirOp::Operate(id, operator, x) => self.operate(g, *id, *operator, *x),
+            MirOp::Operate(id, operator, x, instance) => self.operate(g, *id, *operator, *x, *instance),
             MirOp::CondBr(test, yes, no) => self.branch(g, *test, yes, no),
             MirOp::Br(edge) => self.follow(g, edge),
             MirOp::Return(x) => self.leave(g, Exit::Return, *x),
@@ -680,3 +680,6 @@ pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: R
 }
 
 }
+
+#[path = "links.rs"]
+pub mod links;

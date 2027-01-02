@@ -1,8 +1,8 @@
 use super::{
-    Lowered, Name, Names,
+    Argument as Formal, Instance, Local, Lowered, Name, Names, Parameters, SourceAttribute,
     data::{
-        Answer, Argument, Edge, Facts, Held, Kind, Leaf, Linkage, Mir, MirOp, Operand, Operator,
-        Relation, Slot,
+        Answer, Argument, Contract, Edge, Facts, Held, Kind, Leaf, Linkage, Mir, MirOp, Operand,
+        Operator, Relation, Slot,
     },
     hir::{Interfaces, Origin, unary},
 };
@@ -50,13 +50,12 @@ struct Input {
 struct Environment {
     /// The position that each slot of the environment record holds, unless it is unused.
     slots: Vec<Option<usize>>,
-    /// Capture-free functions without a slot.
-    functions: Vec<(usize, u32)>,
 }
 
 /// What the types of one operation tell.
 struct Performed {
     operands: Vec<Operand>,
+    captures: Vec<Option<Kind>>,
     kind: Option<Kind>,
 }
 
@@ -70,9 +69,15 @@ struct Capture<'a> {
     performed: IndexMap<Operator, Vec<Performed>>,
     /// The record types.
     layouts: IndexSet<TypeHandle>,
-    /// The function that the target omits as its result.
-    result: Option<u32>,
+
     body: Vec<MirOp>,
+}
+
+fn scalar(kind: Option<Kind>) -> Contract {
+    Contract {
+        kind,
+        captures: Vec::new(),
+    }
 }
 
 fn bit(ctx: &Context, ty: TypeHandle) -> bool {
@@ -135,7 +140,7 @@ impl Capture<'_> {
 
     fn operate(&mut self, result: usize, operator: Operator, slots: Vec<Slot>) {
         let row = self.row(slots);
-        self.body.push(MirOp::Operate(result, operator, row));
+        self.body.push(MirOp::Operate(result, operator, row, None));
     }
 
     fn input(&mut self, name: usize, value: Value) -> Input {
@@ -162,6 +167,7 @@ impl Capture<'_> {
         operator: Operator,
         inputs: Vec<Input>,
         kind: Option<Kind>,
+        call: Option<(usize, Vec<Option<Kind>>)>,
     ) {
         let operand = |input: &Input| {
             Some(Operand {
@@ -171,18 +177,24 @@ impl Capture<'_> {
         };
         let operands = inputs.iter().filter_map(operand).collect();
         let performed = self.performed.entry(operator).or_default();
-        performed.push(Performed { operands, kind });
-        self.operate(
-            result,
-            operator,
-            inputs.into_iter().map(|input| input.slot).collect(),
-        );
+        let (instance, captures) = match call {
+            Some((id, captures)) => (Some(id), captures),
+            None => (None, Vec::new()),
+        };
+        performed.push(Performed {
+            operands,
+            kind,
+            captures,
+        });
+        let row = self.row(inputs.into_iter().map(|input| input.slot).collect());
+        self.body
+            .push(MirOp::Operate(result, operator, row, instance));
     }
 
     fn create(&mut self, result: usize, inputs: Vec<Input>, kind: Option<Kind>) {
         let shape = inputs.iter().map(|input| input.slot.name).collect();
         let new = Operator::New(self.name(Name::Object(shape)));
-        self.perform(result, new, inputs, kind);
+        self.perform(result, new, inputs, kind, None);
     }
 
     /// Pass the operands to an operation by position.
@@ -192,16 +204,44 @@ impl Capture<'_> {
         self.operate(result, operator, slots);
     }
 
-    /// The closure that a callable value of this type can be.
-    fn closure(&self, ty: TypeHandle) -> Option<&crate::Closure> {
-        let environment = record(self.ctx, ty, |r| {
+    fn payload(&self, ty: TypeHandle) -> Option<TypeHandle> {
+        record(self.ctx, ty, |r| {
             let fields = r.fields().ok()?;
             let [(_, environment)] = fields else {
                 return None;
             };
             (r.kind() == RecordKind::Callable).then_some(*environment)
-        })??;
-        self.lowered.closures.get(&environment)
+        })?
+    }
+
+    fn closure(&self, ty: TypeHandle) -> Option<u32> {
+        record(self.ctx, self.payload(ty)?, |r| {
+            r.closure().map(|closure| closure.id)
+        })?
+    }
+
+    fn capture_types(&self, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+        let environment = self.environment(ty)?;
+        let mut types = vec![None; environment.slots.iter().flatten().count()];
+        let fields = record(self.ctx, ty, |r| r.fields().map(<[_]>::to_vec))?.ok()?;
+        for (position, (_, slot)) in pair(environment.slots, fields)? {
+            if let Some(position) = position {
+                *types.get_mut(position)? = Some(slot);
+            }
+        }
+        types.into_iter().collect()
+    }
+
+    fn contract(&mut self, ty: TypeHandle) -> Contract {
+        let kind = self.kind(ty);
+        let captures = self
+            .payload(ty)
+            .and_then(|env| self.capture_types(env))
+            .into_iter()
+            .flatten()
+            .map(|slot| self.kind(slot))
+            .collect();
+        Contract { kind, captures }
     }
 
     fn kind(&mut self, ty: TypeHandle) -> Option<Kind> {
@@ -218,15 +258,19 @@ impl Capture<'_> {
                 Absence::Both => None,
             };
         }
-        if let Some(closure) = self.closure(ty) {
-            return if self.interfaces.get(&closure.id)?.captures.is_empty() {
-                self.bare(closure.id)
+        if let Some(ty) = perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty) {
+            return self.bare(ty.deref(ctx).function());
+        }
+        if let Some(code) = self.closure(ty) {
+            return if self.interfaces.get(&code)?.captures.is_empty() {
+                self.bare(code)
             } else {
-                Some(Kind::Function(self.function(closure.id)))
+                Some(Kind::Function(self.function(code)))
             };
         }
         if record(ctx, ty, |r| r.kind() == RecordKind::Object) == Some(true) {
-            return Some(Kind::Record(self.layouts.insert_full(ty).0));
+            self.layouts.insert(ty);
+            return Some(Kind::Record(self.name(Name::Layout(ty))));
         }
         [
             (Number, Kind::Number),
@@ -237,24 +281,13 @@ impl Capture<'_> {
         .find_map(|(signature, kind)| signature.matches(ctx, ty).then_some(kind))
     }
 
-    /// The type of a slot tells what reading its property results in. MIR omits a module
-    /// variable that can only hold one capture-free function.
+    /// A property read uses the field type.
     fn reads(&mut self) -> Vec<Answer> {
         let (mut answers, mut layout) = (Vec::new(), 0);
-        for (&variable, &function) in &self.lowered.functions {
-            let variable = self.names.get_index_of(&Name::Variable(variable));
-            if let (Some(variable), Some(kind)) = (variable, self.bare(function)) {
-                answers.push(Answer {
-                    operator: Operator::Get(variable),
-                    operands: Vec::new(),
-                    kind,
-                });
-            }
-        }
         while let Some(&ty) = self.layouts.get_index(layout) {
             let receiver = Operand {
                 name: 0,
-                kind: Kind::Record(layout),
+                kind: Kind::Record(self.name(Name::Layout(ty))),
             };
             let fields = record(self.ctx, ty, |r| r.fields().map(<[_]>::to_vec));
             for (key, slot) in fields.into_iter().flatten().flatten() {
@@ -263,6 +296,7 @@ impl Capture<'_> {
                     answers.push(Answer {
                         operator: Operator::Get(property),
                         operands: vec![receiver],
+                        captures: Vec::new(),
                         kind,
                     });
                 }
@@ -272,8 +306,19 @@ impl Capture<'_> {
         answers
     }
 
-    fn environment(&self, closure: &crate::Closure) -> Option<Environment> {
+    fn environment(&self, ty: TypeHandle) -> Option<Environment> {
+        let record = perry_mir::typed::<RecordType>(self.ctx, ty)?;
+        let record = record.deref(self.ctx);
+        let closure = record.closure()?;
         let source = &self.interfaces.get(&closure.id)?.captures;
+        // A singleton describes a function, not the mutable cell that contains it.
+        for (binding, (_, ty)) in closure.captures.iter().zip(record.fields().ok()?) {
+            if binding.is_some_and(|id| self.interfaces.cell(id))
+                && ty.deref(self.ctx).is::<perry_mir::FuncRefType>()
+            {
+                return None;
+            }
+        }
         let position = |id: &u32| source.iter().position(|other| other == id);
         let slots: Vec<_> = (closure.captures.iter())
             .map(|captured| match captured {
@@ -281,12 +326,9 @@ impl Capture<'_> {
                 None => Some(None),
             })
             .collect::<Option<_>>()?;
-        let functions: Vec<_> = (closure.functions.iter())
-            .filter(|(id, _)| !self.interfaces.cell(**id))
-            .map(|(id, &function)| Some((position(id)?, function)))
-            .collect::<Option<_>>()?;
-        let held = slots.iter().flatten().count();
-        (held + functions.len() == source.len()).then_some(Environment { slots, functions })
+        let held: HashSet<_> = slots.iter().flatten().collect();
+        (held.len() == source.len() && slots.iter().flatten().count() == held.len())
+            .then_some(Environment { slots })
     }
 
     /// Operands in insertion order. An omitted property is absent from the object.
@@ -330,17 +372,12 @@ impl Capture<'_> {
         let ctx = self.ctx;
         let ty = result.get_type(ctx);
         let id = self.id(result);
-        if let Some(closure) = self.lowered.closures.get(&ty) {
-            let environment = self.environment(closure)?;
+        if let Some(environment) = self.environment(ty) {
             let operands: Vec<_> = op.deref(ctx).operands().collect();
             let mut slots = Vec::new();
             for (name, value) in pair(environment.slots, operands)? {
                 let value = self.id(value);
                 slots.extend(name.map(|name| Slot { name, value }));
-            }
-            for (name, function) in environment.functions {
-                let (value, _) = self.function_value(function)?;
-                slots.push(Slot { name, value });
             }
             // A function expects the captured variables in source order.
             slots.sort_by_key(|slot| slot.name);
@@ -348,9 +385,10 @@ impl Capture<'_> {
             return Some(());
         }
         if let Some(closure) = self.closure(ty) {
-            let create = Operator::Closure(self.function(closure.id));
+            let create = Operator::Closure(self.function(closure));
             let environment = self.id(op.deref(ctx).get_operand(0));
-            self.body.push(MirOp::Operate(id, create, environment));
+            self.body
+                .push(MirOp::Operate(id, create, environment, None));
             return Some(());
         }
         (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;
@@ -368,12 +406,12 @@ impl Capture<'_> {
             self.body.push(MirOp::Environment(id, from));
             return Some(());
         }
-        if let Some(closure) = self.lowered.closures.get(&ty) {
+        if let Some(environment) = self.environment(ty) {
             let slot = record(ctx, ty, |r| {
                 let fields = r.fields().ok()?;
                 fields.iter().position(|(name, _)| *name == field.as_str())
             })??;
-            let name = (*self.environment(closure)?.slots.get(slot)?)?;
+            let name = (*environment.slots.get(slot)?)?;
             self.body.push(MirOp::Project(id, from, name));
             return Some(());
         }
@@ -385,9 +423,7 @@ impl Capture<'_> {
 
     /// The source variable that a module cell holds.
     fn variable(&mut self, slot: Value) -> Option<usize> {
-        let name = GlobalOp::of(self.ctx, slot)?.get_attr_perry_global(self.ctx)?;
-        let name: &str = name.as_ref().as_ref();
-        let id = name.strip_prefix("global_")?.parse().ok()?;
+        let Local(id) = Local::of(self.ctx, &GlobalOp::of(self.ctx, slot)?)?;
         Some(self.name(Name::Variable(id)))
     }
 
@@ -415,18 +451,6 @@ impl Capture<'_> {
         Some(Kind::Bare(code, identity))
     }
 
-    fn function_value(&mut self, id: u32) -> Option<(usize, Kind)> {
-        let code = self.function(id);
-        let value = self.step();
-        if self.interfaces.get(&id)?.origin == Origin::Closure {
-            let environment = self.row(Vec::new());
-            (self.body).push(MirOp::Operate(value, Operator::Closure(code), environment));
-        } else {
-            self.body.push(MirOp::Function(value, code));
-        }
-        Some((value, self.bare(id)?))
-    }
-
     fn operation(&mut self, operation: Runtime, result: Value, operands: &[Value]) -> Option<()> {
         let (operator, operands) = match (operation, operands) {
             (Runtime::LooseEqual, &[a, b]) => (self.operator("=="), vec![a, b]),
@@ -441,24 +465,27 @@ impl Capture<'_> {
             _ => return None,
         };
         let (result, inputs) = (self.id(result), self.inputs(&operands));
-        self.perform(result, operator, inputs, None);
+        self.perform(result, operator, inputs, None, None);
         Some(())
     }
 
     fn call(&mut self, call: &CallOp, result: Option<Value>, operands: &[Value]) -> Option<()> {
-        use crate::Argument::{Environment, Parameter};
+        use Formal::{Environment, Parameter};
         let ctx = self.ctx;
-        let symbol = call.get_attr_perry_callee(ctx)?;
-        let declaration = self.lowered.declarations.get(symbol.as_ref())?;
-        (operands.len() == declaration.arguments.len()).then_some(())?;
-        let interface = self.interfaces.get(&declaration.id)?;
-        let held = |wanted: crate::Argument| {
-            let held = (declaration.arguments.iter()).position(|argument| *argument == wanted);
-            operands.get(held?).copied()
+        let function = self.lowered.resolve(call)?;
+        let instance = Instance::of(ctx, call)?;
+        (Some(instance) == Instance::of(ctx, &function)).then_some(())?;
+        let Parameters(params) = Parameters::of(ctx, &function)?;
+        (operands.len() == params.len()).then_some(())?;
+        let interface = self.interfaces.get(&instance.function)?;
+        let held = |wanted: Formal| {
+            operands
+                .get(params.iter().position(|p| *p == wanted)?)
+                .copied()
         };
         let reads = interface.reads.as_ref()?;
         if let Origin::Operation(operation) = interface.origin {
-            let operands = (0..reads.len()).map(|position| held(Parameter(position)));
+            let operands = (0..reads.len()).map(|position| held(Parameter(position as u32)));
             return self.operation(operation, result?, &operands.collect::<Option<Vec<_>>>()?);
         }
         let environment = match held(Environment) {
@@ -473,33 +500,20 @@ impl Capture<'_> {
             kind: None,
         }];
         for (position, _) in reads.iter().enumerate().filter(|(_, read)| **read) {
-            inputs.push(match declaration.functions.get(&position) {
-                Some(function) => {
-                    let (value, kind) = self.function_value(*function)?;
-                    let slot = Slot {
-                        name: position + 1,
-                        value,
-                    };
-                    Input {
-                        slot,
-                        kind: Some(kind),
-                    }
-                }
-                None => self.input(position + 1, held(Parameter(position))?),
-            });
+            inputs.push(self.input(position + 1, held(Parameter(position as u32))?));
         }
-        let (result, kind) = match result {
-            Some(result) => (self.id(result), self.kind(result.get_type(ctx))),
-            None => {
-                let kind = match declaration.result {
-                    Some(function) => self.bare(function),
-                    None => Some(Kind::Undefined),
-                };
-                (self.step(), kind)
-            }
+        let (result, Contract { kind, captures }) = match result {
+            Some(result) => (self.id(result), self.contract(result.get_type(ctx))),
+            None => (self.step(), scalar(Some(Kind::Undefined))),
         };
-        let operator = Operator::Call(self.function(declaration.id));
-        self.perform(result, operator, inputs, kind);
+        let operator = Operator::Call(self.function(instance.function));
+        self.perform(
+            result,
+            operator,
+            inputs,
+            kind,
+            Some((instance.specialization as usize, captures)),
+        );
         Some(())
     }
 
@@ -525,95 +539,107 @@ impl Capture<'_> {
     fn compute(&mut self, op: Ptr<Operation>, result: Value, operands: &[Value]) -> Option<()> {
         let ctx = self.ctx;
         let id = self.id(result);
-        if let Some(constant) = Operation::get_op::<ConstantOp>(op, ctx) {
-            let attr = constant.get_attr_builtin_constant_value(ctx)?;
-            let leaf = if let Some(n) = attr.downcast_ref::<FPDoubleAttr>() {
-                Leaf::Number(f64::from(n.clone()).to_bits())
-            } else {
-                Leaf::Bit(!attr.downcast_ref::<IntegerAttr>()?.value().is_zero())
-            };
-            self.body.push(MirOp::Atom(id, leaf));
-            return Some(());
-        }
-        if let Some(text) = Operation::get_op::<StringConstOp>(op, ctx) {
-            let text = text.get_attr_perry_string_value(ctx)?.as_str().to_owned();
-            let text = Leaf::Text(self.name(Name::Text(text)));
-            self.body.push(MirOp::Atom(id, text));
-            return Some(());
-        }
-        if let Some(absent) = stored_absence(ctx, op) {
-            self.body.push(match absent {
-                Absent::Null => MirOp::Atom(id, Leaf::Null),
-                Absent::Undefined => MirOp::Atom(id, Leaf::Undefined),
-                // Only an allocation can use it.
-                Absent::Omitted => return Some(()),
-            });
-            return Some(());
-        }
-        if perry_mir::intrinsic_of(ctx, op) == Some(perry_mir::Intrinsic::JsonObject) {
-            let kind = self.kind(result.get_type(ctx));
-            self.create(id, Vec::new(), kind);
-            return Some(());
-        }
-        if let Some(alloc) = Operation::get_op::<AllocOp>(op, ctx) {
-            return self.allocate(op, &alloc, result);
-        }
-        let &first = operands.first()?;
-        if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
-            return self.read(&get, first, result);
-        }
-        if Operation::is_op::<GlobalLoadOp>(op, ctx) {
-            let get = Operator::Get(self.variable(first)?);
-            let kind = self.kind(result.get_type(ctx));
-            self.perform(id, get, Vec::new(), kind);
-            return Some(());
-        }
-        let values = operands;
-        let operands: Vec<_> = operands.iter().map(|&v| self.id(v)).collect();
-        if Operation::is_op::<JsonBoxOp>(op, ctx) || Operation::is_op::<WrapOp>(op, ctx) {
-            let from = self.id(first);
-            self.body.push(MirOp::Copy(id, from));
-            return Some(());
-        }
-        if let Some(compare) = Operation::get_op::<CompareOp>(op, ctx) {
-            return self.compare(&compare, id, &operands);
-        }
-        if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) {
-            let absent = match *test.get_attr_perry_absence(ctx)? {
-                Absence::Null => self.atom(Leaf::Null),
-                Absence::Undefined => self.atom(Leaf::Undefined),
-                Absence::Both => {
-                    self.positional(id, Operator::Nullish, &operands);
-                    return Some(());
+        let ty = result.get_type(ctx);
+        let operator = match *operands {
+            [] if Operation::is_op::<perry_mir::FuncRefOp>(op, ctx) => {
+                let code = perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty)?
+                    .deref(ctx)
+                    .function();
+                let symbol = self.function(code);
+                match self.interfaces.get(&code)?.origin {
+                    Origin::Closure => self.operate(id, Operator::Closure(symbol), Vec::new()),
+                    Origin::Declared | Origin::Operation(_) => {
+                        self.body.push(MirOp::Function(id, symbol))
+                    }
                 }
-            };
-            let value = self.id(first);
-            self.positional(id, Operator::Equal, &[value, absent]);
-            return Some(());
-        }
-        let operator = if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) {
-            self.operator(match *binary.get_attr_perry_binary_kind(ctx)? {
-                BinaryKind::Add => "+",
-                BinaryKind::Sub => "-",
-                BinaryKind::Mul => "*",
-                BinaryKind::Div => "/",
-                BinaryKind::Rem => "%",
-                _ => return None,
-            })
-        } else if Operation::is_op::<NegateOp>(op, ctx) {
-            self.operator(unary(UnaryOp::Neg))
-        } else if let Some(error) = Operation::get_op::<ErrorNewOp>(op, ctx) {
-            (*error.get_attr_perry_error_kind(ctx)? == ErrorKind::Any).then_some(())?;
-            self.operator("new Error")
-        } else if Operation::is_op::<TruthyOp>(op, ctx) {
-            Operator::Truthy
-        } else if Operation::is_op::<NotOp>(op, ctx) {
-            Operator::Not
-        } else {
-            return None;
+                return Some(());
+            }
+            [] if let Some(constant) = Operation::get_op::<ConstantOp>(op, ctx) => {
+                let attr = constant.get_attr_builtin_constant_value(ctx)?;
+                let leaf = if let Some(n) = attr.downcast_ref::<FPDoubleAttr>() {
+                    Leaf::Number(f64::from(n.clone()).to_bits())
+                } else {
+                    Leaf::Bit(!attr.downcast_ref::<IntegerAttr>()?.value().is_zero())
+                };
+                self.body.push(MirOp::Atom(id, leaf));
+                return Some(());
+            }
+            [] if let Some(text) = Operation::get_op::<StringConstOp>(op, ctx) => {
+                let text = text.get_attr_perry_string_value(ctx)?.as_str().to_owned();
+                let leaf = Leaf::Text(self.name(Name::Text(text)));
+                self.body.push(MirOp::Atom(id, leaf));
+                return Some(());
+            }
+            [] if let Some(absent) = stored_absence(ctx, op) => {
+                self.body.push(match absent {
+                    Absent::Null => MirOp::Atom(id, Leaf::Null),
+                    Absent::Undefined => MirOp::Atom(id, Leaf::Undefined),
+                    Absent::Omitted => return Some(()),
+                });
+                return Some(());
+            }
+            [] if perry_mir::intrinsic_of(ctx, op) == Some(perry_mir::Intrinsic::JsonObject) => {
+                let kind = self.kind(ty);
+                self.create(id, Vec::new(), kind);
+                return Some(());
+            }
+            _ if let Some(alloc) = Operation::get_op::<AllocOp>(op, ctx) => {
+                return self.allocate(op, &alloc, result);
+            }
+            [from] if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) => {
+                return self.read(&get, from, result);
+            }
+            [slot] if Operation::is_op::<GlobalLoadOp>(op, ctx) => {
+                let get = Operator::Get(self.variable(slot)?);
+                let kind = self.kind(ty);
+                self.perform(id, get, Vec::new(), kind, None);
+                return Some(());
+            }
+            [from] if perry_mir::is_any::<(JsonBoxOp, WrapOp)>(ctx, op) => {
+                let from = self.id(from);
+                self.body.push(MirOp::Copy(id, from));
+                return Some(());
+            }
+            [x, y] if let Some(compare) = Operation::get_op::<CompareOp>(op, ctx) => {
+                let pair = [self.id(x), self.id(y)];
+                return self.compare(&compare, id, &pair);
+            }
+            [x] if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) => {
+                let value = self.id(x);
+                match *test.get_attr_perry_absence(ctx)? {
+                    Absence::Both => self.positional(id, Operator::Nullish, &[value]),
+                    absence => {
+                        let absent = self.atom(if absence == Absence::Null {
+                            Leaf::Null
+                        } else {
+                            Leaf::Undefined
+                        });
+                        self.positional(id, Operator::Equal, &[value, absent]);
+                    }
+                }
+                return Some(());
+            }
+            [_, _] if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) => {
+                self.operator(match *binary.get_attr_perry_binary_kind(ctx)? {
+                    BinaryKind::Add => "+",
+                    BinaryKind::Sub => "-",
+                    BinaryKind::Mul => "*",
+                    BinaryKind::Div => "/",
+                    BinaryKind::Rem => "%",
+                    _ => return None,
+                })
+            }
+            [_] if Operation::is_op::<NegateOp>(op, ctx) => self.operator(unary(UnaryOp::Neg)),
+            _ if let Some(error) = Operation::get_op::<ErrorNewOp>(op, ctx) => {
+                (*error.get_attr_perry_error_kind(ctx)? == ErrorKind::Any).then_some(())?;
+                self.operator("new Error")
+            }
+            [_] if Operation::is_op::<TruthyOp>(op, ctx) => Operator::Truthy,
+            [_] if Operation::is_op::<NotOp>(op, ctx) => Operator::Not,
+            _ => return None,
         };
-        let (inputs, kind) = (self.inputs(values), self.kind(result.get_type(ctx)));
-        self.perform(id, operator, inputs, kind);
+        let (inputs, kind) = (self.inputs(operands), self.kind(ty));
+        self.perform(id, operator, inputs, kind, None);
         Some(())
     }
 
@@ -640,61 +666,43 @@ impl Capture<'_> {
 
     fn effect(&mut self, op: Ptr<Operation>, operands: &[Value]) -> Option<()> {
         let ctx = self.ctx;
-        if let Some(set) = Operation::get_op::<FieldSetOp>(op, ctx) {
-            let [receiver, value] = *operands else {
-                return None;
-            };
-            let object = record(ctx, receiver.get_type(ctx), |r| r.kind());
-            (object == Some(RecordKind::Object)).then_some(())?;
-            let field = set.get_attr_perry_set_field(ctx)?;
-            let set = Operator::Set(self.property(field.as_str()));
-            let (result, operands) = (self.step(), [self.id(receiver), self.id(value)]);
-            self.positional(result, set, &operands);
-            return Some(());
-        }
-        if Operation::is_op::<StoreOp>(op, ctx) {
-            let &[cell, value] = operands else {
-                return None;
-            };
-            let set = Operator::Set(self.variable(cell)?);
-            let (result, value) = (self.step(), self.id(value));
-            self.positional(result, set, &[value]);
-            return Some(());
-        }
-        if Operation::is_op::<CondBrOp>(op, ctx) {
-            let (test, passed) = operands.split_first()?;
-            let test = self.id(*test);
-            let edges: [Edge; 2] = self.edges(op, passed)?.try_into().ok()?;
-            let [then, other] = edges;
-            self.body.push(MirOp::CondBr(test, then, other));
-            return Some(());
-        }
-        if Operation::is_op::<BrOp>(op, ctx) {
-            let [edge]: [Edge; 1] = self.edges(op, operands)?.try_into().ok()?;
-            self.body.push(MirOp::Br(edge));
-            return Some(());
-        }
-        if Operation::is_op::<ReturnOp>(op, ctx) {
-            let value = match operands {
-                [] => match self.result {
-                    Some(function) => self.function_value(function)?.0,
-                    None => self.atom(Leaf::Undefined),
-                },
-                [value] => self.id(*value),
-                _ => return None,
-            };
-            self.body.push(MirOp::Return(value));
-            return Some(());
-        }
-        if Operation::is_op::<RethrowOp>(op, ctx) {
-            let raise = operands.first()?.defining_op()?;
-            Operation::is_op::<RaiseOp>(raise, ctx).then_some(())?;
-            let thrown = raise.deref(ctx).get_operand(0);
-            let thrown = self.id(thrown);
-            self.body.push(MirOp::Throw(thrown));
-            return Some(());
-        }
-        None
+        let instruction = match *operands {
+            [receiver, value] if let Some(set) = Operation::get_op::<FieldSetOp>(op, ctx) => {
+                let object = record(ctx, receiver.get_type(ctx), |r| r.kind());
+                (object == Some(RecordKind::Object)).then_some(())?;
+                let field = set.get_attr_perry_set_field(ctx)?;
+                let set = Operator::Set(self.property(field.as_str()));
+                let (result, operands) = (self.step(), [self.id(receiver), self.id(value)]);
+                self.positional(result, set, &operands);
+                return Some(());
+            }
+            [cell, value] if Operation::is_op::<StoreOp>(op, ctx) => {
+                let set = Operator::Set(self.variable(cell)?);
+                let (result, value) = (self.step(), self.id(value));
+                self.positional(result, set, &[value]);
+                return Some(());
+            }
+            [test, ref passed @ ..] if Operation::is_op::<CondBrOp>(op, ctx) => {
+                let [then, other]: [Edge; 2] = self.edges(op, passed)?.try_into().ok()?;
+                MirOp::CondBr(self.id(test), then, other)
+            }
+            _ if Operation::is_op::<BrOp>(op, ctx) => {
+                let [edge]: [Edge; 1] = self.edges(op, operands)?.try_into().ok()?;
+                MirOp::Br(edge)
+            }
+            [] if Operation::is_op::<ReturnOp>(op, ctx) => {
+                MirOp::Return(self.atom(Leaf::Undefined))
+            }
+            [value] if Operation::is_op::<ReturnOp>(op, ctx) => MirOp::Return(self.id(value)),
+            [status] if Operation::is_op::<RethrowOp>(op, ctx) => {
+                let raise = status.defining_op()?;
+                Operation::is_op::<RaiseOp>(raise, ctx).then_some(())?;
+                MirOp::Throw(self.id(raise.deref(ctx).get_operand(0)))
+            }
+            _ => return None,
+        };
+        self.body.push(instruction);
+        Some(())
     }
 
     fn parameter(&mut self, value: Value) -> Option<usize> {
@@ -702,23 +710,18 @@ impl Capture<'_> {
     }
 
     /// What each argument holds, and what is known about the inputs of the source.
-    fn entry(
-        &mut self,
-        f: &FuncOp,
-        linkage: Linkage,
-    ) -> Option<(Vec<Argument>, Vec<Option<Kind>>)> {
+    fn entry(&mut self, f: &FuncOp, linkage: Linkage) -> Option<(Vec<Argument>, Vec<Contract>)> {
         let ctx = self.ctx;
-        let declaration = self.lowered.declaration(f)?;
-        let interface = self.interfaces.get(&declaration.id)?;
+        let declaration = Instance::of(ctx, f)?;
+        let Parameters(parameters) = Parameters::of(ctx, f)?;
+        let interface = self.interfaces.get(&declaration.function)?;
         let captures = interface.captures.len();
-        let mut facts = vec![None; captures + interface.reads.as_ref()?.len()];
-        for (&position, &function) in &declaration.functions {
-            *facts.get_mut(captures + position)? = self.bare(function);
-        }
+        let count = captures + interface.reads.as_ref()?.len();
+        let mut facts: Vec<_> = (0..count).map(|_| scalar(None)).collect();
         let values: Vec<_> = self.blocks.first()?.deref(ctx).arguments().collect();
-        (values.len() == declaration.arguments.len()).then_some(())?;
+        (values.len() == parameters.len()).then_some(())?;
         let mut args = Vec::new();
-        for (argument, value) in declaration.arguments.iter().zip(values) {
+        for (argument, value) in parameters.iter().zip(values) {
             let ty = value.get_type(ctx);
             // Nothing can call this specialization.
             if ty.deref(ctx).is::<NeverType>() {
@@ -726,50 +729,36 @@ impl Capture<'_> {
             }
             let id = self.parameter(value)?;
             let held = match *argument {
-                crate::Argument::Environment => {
-                    let environment = self.environment(self.lowered.closures.get(&ty)?)?;
-                    let fields = record(ctx, ty, |r| r.fields().map(<[_]>::to_vec))?.ok()?;
-                    for (position, (_, slot)) in pair(environment.slots, fields)? {
-                        if let Some(position) = position {
-                            *facts.get_mut(position)? = self.kind(slot);
-                        }
+                Formal::Environment => {
+                    let slots = self.capture_types(ty)?;
+                    if slots.len() != captures {
+                        return None;
                     }
-                    for (position, function) in environment.functions {
-                        *facts.get_mut(position)? = self.bare(function);
+                    for (fact, slot) in facts.iter_mut().zip(slots) {
+                        *fact = self.contract(slot);
                     }
                     Held::Environment
                 }
-                crate::Argument::Parameter(position) => {
-                    *facts.get_mut(captures + position)? = self.kind(ty);
-                    Held::Parameter(position)
+                Formal::Parameter(position) => {
+                    *facts.get_mut(captures + position as usize)? = self.contract(ty);
+                    Held::Parameter(position as usize)
                 }
             };
             args.push(Argument { id, held });
         }
         // The host knows only the signature in the source.
         let facts = match linkage {
-            Linkage::Export => interface.converted.clone(),
+            Linkage::Export => interface.converted.iter().copied().map(scalar).collect(),
             Linkage::Internal => facts,
         };
         Some((args, facts))
-    }
-
-    fn symbol(&mut self, f: &FuncOp, linkage: Linkage) -> Option<usize> {
-        let name = match linkage {
-            Linkage::Internal => Name::Function(self.lowered.declaration(f)?.id),
-            Linkage::Export => match perry_mir::export_names(self.ctx, f).as_slice() {
-                [name] => Name::Export(name.as_str().to_owned()),
-                _ => return None,
-            },
-        };
-        Some(self.name(name))
     }
 
     fn function_body(
         &mut self,
         f: &FuncOp,
         linkage: Linkage,
-    ) -> Option<(Vec<Argument>, Vec<Option<Kind>>)> {
+    ) -> Option<(Vec<Argument>, Vec<Contract>)> {
         let ctx = self.ctx;
         (!perry_mir::is_async(ctx, f)).then_some(())?;
         let entry = self.entry(f, linkage)?;
@@ -848,10 +837,20 @@ fn answers(operator: Operator, performed: Vec<Performed>) -> Vec<Answer> {
             differ && performed.iter().all(names)
         })
         .collect();
-    let mut answers: IndexMap<Vec<Operand>, Option<Kind>> = IndexMap::new();
-    for Performed { mut operands, kind } in performed {
+    let mut answers = IndexMap::new();
+    for Performed {
+        mut operands,
+        kind,
+        captures,
+    } in performed
+    {
         operands.retain(|operand| common.contains(&operand.name));
-        let agreed = answers.entry(operands).or_insert(kind);
+        let (agreed, held) = answers
+            .entry(operands)
+            .or_insert_with(|| (kind, captures.clone()));
+        if *held != captures {
+            held.clear();
+        }
         *agreed = match (*agreed, kind) {
             (a, b) if a == b => a,
             (Some(Kind::Record(_) | Kind::AnyRecord), Some(Kind::Record(_))) => {
@@ -860,11 +859,12 @@ fn answers(operator: Operator, performed: Vec<Performed>) -> Vec<Answer> {
             _ => None,
         };
     }
-    let answer = |(operands, kind): (_, Option<_>)| {
+    let answer = |(operands, (kind, captures)): (_, (Option<_>, _))| {
         Some(Answer {
             operator,
             operands,
             kind: kind?,
+            captures,
         })
     };
     answers.into_iter().filter_map(answer).collect()
@@ -892,6 +892,7 @@ pub(super) fn extract(
     lowered: &Lowered,
     interfaces: &Interfaces,
     f: &FuncOp,
+    instance: Instance,
     names: &mut Names,
 ) -> Mir {
     let ctx = &lowered.ctx;
@@ -904,7 +905,7 @@ pub(super) fn extract(
         values: IndexSet::new(),
         performed: IndexMap::new(),
         layouts: IndexSet::new(),
-        result: lowered.declaration(f).and_then(|d| d.result),
+
         body: Vec::new(),
     };
     let linkage = if perry_mir::is_exported(ctx, f) {
@@ -912,16 +913,32 @@ pub(super) fn extract(
     } else {
         Linkage::Internal
     };
-    let extracted = (capture.symbol(f, linkage))
-        .and_then(|symbol| Some((symbol, capture.function_body(f, linkage)?)));
-    let (symbol, (args, inputs)) = extracted.unwrap_or_else(|| {
+    let symbol = capture.function(instance.function);
+    let exports = perry_mir::export_names(ctx, f)
+        .into_iter()
+        .map(|name| capture.name(Name::Export(name.as_str().to_owned())))
+        .collect();
+    let captures = interfaces
+        .get(&instance.function)
+        .map_or(0, |i| i.captures.len());
+    let (args, inputs) = capture.function_body(f, linkage).unwrap_or_else(|| {
         capture.body = vec![MirOp::Unsupported];
         Default::default()
     });
+    use pliron::builtin::type_interfaces::FunctionTypeInterface;
+    let result = match f.get_type(ctx).deref(ctx).res_types().as_slice() {
+        [] => scalar(Some(Kind::Undefined)),
+        [ty] => capture.contract(*ty),
+        _ => scalar(None),
+    };
     let reads = capture.reads();
     let performed = capture.performed.into_iter();
     let results = performed.flat_map(|(operator, all)| answers(operator, all));
     Mir {
+        instance: instance.specialization as usize,
+        captures,
+        exports,
+        result,
         symbol,
         linkage,
         args,
