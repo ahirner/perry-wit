@@ -7,6 +7,7 @@ use vstd::prelude::verus;
 mod structure;
 mod data;
 mod records;
+mod known;
 mod decision;
 mod normal;
 mod trace;
@@ -29,11 +30,12 @@ fn main() {
         let mut words = line.split_whitespace().map(|n| n.parse::<usize>().expect("integer"));
         let query = Query::read(&mut words);
         let h = Hir::read(&mut words);
-        let accepted = match query {
-            Query::Admit => source::admit(&h),
-            Query::Validate => validator::validate(&h, &Mir::read(&mut words)),
-        };
+        let mut reply = Vec::new();
+        match query {
+            Query::Admit => source::admit(&h).write(&mut reply),
+            Query::Validate => validator::validate(&h, &Mir::read(&mut words)).write(&mut reply),
+        }
         assert!(words.next().is_none(), "trailing data");
-        println!("{accepted}");
+        println!("{}", wire::line(&reply));
     }
 }

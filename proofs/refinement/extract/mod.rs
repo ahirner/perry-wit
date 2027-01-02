@@ -1,9 +1,14 @@
 //! Actual pre-specialization HIR and post-promotion MIR in a frontend test.
 use indexmap::IndexSet;
 use perry_input::Program;
+use perry_input::wit::WorldTypes;
 use pliron::{
-    builtin::ops::FuncOp, context::Context, op::Op, operation::verify_operation,
-    opts::mem2reg::mem2reg, pass::AnalysisManager,
+    builtin::ops::FuncOp,
+    context::{Context, Ptr},
+    op::Op,
+    operation::{Operation, verify_operation},
+    opts::mem2reg::mem2reg,
+    pass::AnalysisManager,
 };
 use std::{
     io::{BufRead, BufReader, Write},
@@ -16,6 +21,7 @@ macro_rules! verus {
 
 pub(super) use verus;
 
+mod census;
 #[allow(unreachable_pub)]
 #[path = "../data.rs"]
 mod data;
@@ -27,7 +33,7 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Hir, Mir, MirOp};
+use data::{Hir, Mir, MirOp, Verdict};
 use wire::{Query, Wire};
 
 struct Validator {
@@ -53,7 +59,7 @@ impl Validator {
         self.ask(&words)
     }
 
-    fn accepts(&mut self, h: &Hir, m: &Mir) -> bool {
+    fn judge(&mut self, h: &Hir, m: &Mir) -> Verdict {
         let mut words = Vec::new();
         Query::Validate.write(&mut words);
         h.write(&mut words);
@@ -61,16 +67,20 @@ impl Validator {
         self.ask(&words)
     }
 
-    fn ask(&mut self, words: &[usize]) -> bool {
-        let line = words
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").expect("send query");
+    fn accepts(&mut self, h: &Hir, m: &Mir) -> bool {
+        self.judge(h, m) != Verdict::Rejected
+    }
+
+    fn ask<R: Wire>(&mut self, words: &[usize]) -> R {
+        let request = wire::line(words);
+        writeln!(self.child.stdin.as_mut().unwrap(), "{request}").expect("send query");
         let mut reply = String::new();
         self.replies.read_line(&mut reply).unwrap();
-        reply.trim().parse().expect("expected a Boolean reply")
+        R::read(
+            &mut reply
+                .split_whitespace()
+                .map(|n| n.parse().expect("integer")),
+        )
     }
 
     fn finish(mut self) {
@@ -101,22 +111,54 @@ impl Compilation {
     }
 }
 
-fn compile(validator: &mut Validator, text: &str) -> Compilation {
-    let sources = Default::default();
-    let types = Default::default();
-    let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
-    let (h, names) = hir::extract(&program);
-    assert!(validator.admits(&h), "admission failed for {text}\n{h:?}");
+fn lower(program: Program<'_, '_>, types: &WorldTypes) -> (Context, Ptr<Operation>) {
     let Program {
         mut source,
         exports,
     } = program;
     let mut ctx = Context::new();
-    let plan = crate::engine::specialize(&ctx, &mut source, exports, &types).unwrap();
+    let plan = crate::engine::specialize(&ctx, &mut source, exports, types).unwrap();
     let lowered = crate::lower::program::build_module(&mut ctx, plan).unwrap();
     let module = lowered.module.get_operation();
     mem2reg(module, &mut ctx, &mut AnalysisManager::default()).unwrap();
     verify_operation(module, &ctx).unwrap();
+    (ctx, module)
+}
+
+/// Check every input on its own validator per thread.
+fn distribute<T: Send + Sync, R: Send>(
+    inputs: Vec<T>,
+    check: impl Fn(&mut Validator, &T) -> R + Sync,
+) -> Vec<R> {
+    let threads = std::thread::available_parallelism().unwrap().get();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|first| {
+                let (inputs, check) = (&inputs, &check);
+                scope.spawn(move || {
+                    let mut validator = Validator::start();
+                    let results: Vec<_> = (inputs.iter().skip(first).step_by(threads))
+                        .map(|input| check(&mut validator, input))
+                        .collect();
+                    validator.finish();
+                    results
+                })
+            })
+            .collect();
+        (workers.into_iter())
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    })
+}
+
+fn compile(validator: &mut Validator, text: &str) -> Compilation {
+    let sources = Default::default();
+    let types = Default::default();
+    let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
+    let mut names = IndexSet::new();
+    let h = hir::extract(&program, hir::exported(&program), &mut names);
+    assert!(validator.admits(&h), "admission failed for {text}\n{h:?}");
+    let (ctx, module) = lower(program, &types);
     let mut exports = pliron_control::functions(module, &ctx)
         .into_iter()
         .filter(|f| perry_mir::is_exported(&ctx, f));
@@ -138,6 +180,15 @@ const SELECT: &str = "export function select(a: boolean, b: boolean) {
 const CHOOSE: &str = "export function choose(a: boolean, b: boolean, c: boolean) {
     const r = c ? { right: { value: a }, left: b } : { right: { value: b }, left: false };
     return c ? r.left : r.right.value;
+}";
+
+const CALLS: &str = "let trace = 0;
+function first(n: number): number { trace = trace * 3 + n; return trace; }
+function second(n: number): number { trace = trace * 5 + n; return trace; }
+export function calls(a: boolean, n: number) {
+    const unused = first(n);
+    const x = second(n);
+    return a ? first(x) : n;
 }";
 
 /// Code generation chooses the slot of a field, and no program can observe it.
@@ -187,9 +238,21 @@ fn witnesses() {
         "export function reorder(a: boolean, b: boolean) {
             return a ? { first: b, second: a } : { second: b, first: a };
         }",
+        "export function folded(a: boolean) { return 2 < 3 ? a : 0 === -0; }",
+        CALLS,
+        "export function arithmetic(a: number, b: number) { return { sum: a + b, less: a < b }; }",
     ] {
         let mut input = compile(&mut validator, text);
         let m = input.validate(&mut validator, text);
+        let assumes = matches!(
+            validator.judge(&input.h, &m),
+            Verdict::ProvenExcept(operators) if !operators.is_empty()
+        );
+        let operates = ["calls", "arithmetic"];
+        let expected = operates
+            .iter()
+            .any(|name| text.contains(&format!("function {name}(")));
+        assert_eq!(assumes, expected, "wrong assumptions for {text}");
         let mut encoded = Vec::new();
         input.h.write(&mut encoded);
         m.write(&mut encoded);
@@ -208,13 +271,14 @@ fn witnesses() {
         "export function missing(a: boolean) { return { x: a }.y; }",
         "export function nullable(a: boolean) { const r: { x?: boolean } = { x: a }; return r.x; }",
         "export function throws(a: boolean) { if (a) throw a; return false; }",
-        "export function coercion(a: number) { return !!a; }",
+        "export function identical(a: boolean) { const r = { x: a }; return r === r; }",
+        "async function f() { return 1; } export function pending() { return f(); }",
         "export function incompatible(a: boolean) { return a ? { x: a } : { y: a }; }",
     ] {
         let sources = Default::default();
         let types = Default::default();
         let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
-        let (h, _) = hir::extract(&program);
+        let h = hir::extract(&program, hir::exported(&program), &mut IndexSet::new());
         assert!(!validator.admits(&h), "admitted {text}\n{h:?}");
     }
     validator.finish();
@@ -223,32 +287,14 @@ fn witnesses() {
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn random_programs() {
-    use random_records::PROGRAMS;
-    let threads = std::thread::available_parallelism().unwrap().get() as u64;
-    let rejections: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|first| {
-                scope.spawn(move || {
-                    let mut validator = Validator::start();
-                    let rejections: Vec<_> = (first..PROGRAMS)
-                        .step_by(threads as usize)
-                        .filter_map(|seed| {
-                            let text = format!("export {}", random_records::program("f", seed));
-                            compile(&mut validator, &text)
-                                .check(&mut validator, &text)
-                                .err()
-                        })
-                        .collect();
-                    validator.finish();
-                    rejections
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect()
-    });
+    use random_records::{CALLEES, PROGRAMS, program};
+    let rejections: Vec<_> = distribute((0..PROGRAMS).collect(), |validator, seed| {
+        let text = format!("{CALLEES}\nexport {}", program("f", *seed));
+        compile(validator, &text).check(validator, &text).err()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     let count = rejections.len();
     let shortest = rejections.iter().min_by_key(|r| r.len());
     assert!(

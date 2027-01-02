@@ -1,8 +1,8 @@
-use crate::data::{Def, Hir, HirOp, Sort};
+use crate::data::{Def, Hir, HirOp, Literal};
 use crate::env::*;
 use crate::records::{Data, Field, Row};
 use crate::normal::normalize;
-use crate::trace::{self, Event};
+use crate::trace::{self, Call, Event, Inputs, World};
 use crate::structure::Shape;
 use vstd::prelude::*;
 
@@ -40,7 +40,6 @@ fn object(names: &Vec<usize>, stack: &Vec<usize>, base: usize) -> (row: Option<R
         decreases names.len() - i
     {
         assert(names@.take(i + 1).drop_last() =~= names@.take(i as int));
-        assert(names@.take(i + 1).last() == names@[i as int]);
         row = match row {
             None => None,
             Some(r) => r.put(Field { name: names[i], value: stack[base + i], rank: i }),
@@ -51,17 +50,34 @@ fn object(names: &Vec<usize>, stack: &Vec<usize>, base: usize) -> (row: Option<R
     row
 }
 
+#[derive(Clone, Copy)]
+pub enum Branch {
+    Then,
+    Else(usize),
+}
+
+#[derive(Clone, Copy)]
+pub struct Arm {
+    pub test: usize,
+    pub guard: usize,
+    pub scope: usize,
+    pub stack: usize,
+    pub branch: Branch,
+}
+
 pub struct State {
     pub scope: Bindings,
     pub stack: Vec<usize>,
-    pub scopes: Vec<(usize, usize)>,
+    pub arms: Vec<Arm>,
+    pub guard: usize,
     pub code: Vec<Event>,
 }
 
 pub struct Frame {
     pub scope: Seq<(usize, usize)>,
     pub stack: Seq<usize>,
-    pub scopes: Seq<(usize, usize)>,
+    pub arms: Seq<Arm>,
+    pub guard: usize,
     pub code: Seq<Event>,
 }
 
@@ -69,7 +85,7 @@ impl View for State {
     type V = Frame;
     open spec fn view(&self) -> Frame {
         Frame {
-            scope: self.scope@, stack: self.stack@, scopes: self.scopes@,
+            scope: self.scope@, stack: self.stack@, arms: self.arms@, guard: self.guard,
             code: self.code@,
         }
     }
@@ -80,40 +96,68 @@ pub open spec fn view(result: Option<State>) -> Option<Frame> {
 }
 
 impl Frame {
-    pub open spec fn emit(self, count: int, op: Event) -> Option<Self> {
-        Some(Self {
+    pub open spec fn emit(self, count: int, op: Event) -> Self {
+        Self {
             stack: self.stack.take(self.stack.len() - count).push(self.code.len() as usize),
             code: self.code.push(op),
             ..self
-        })
+        }
+    }
+
+    pub open spec fn enter(self, arm: Arm) -> Self {
+        let never = self.code.len() as usize;
+        let guard = match arm.branch {
+            Branch::Then => Event::Join(arm.test, arm.guard, never),
+            Branch::Else(_) => Event::Join(arm.test, never, arm.guard),
+        };
+        Self {
+            scope: self.scope.take(arm.scope as int),
+            stack: self.stack.drop_last(),
+            arms: self.arms.push(arm),
+            guard: (never + 1) as usize,
+            code: self.code.push(Event::Literal(Literal::Bit(false))).push(guard),
+        }
     }
 
     pub open spec fn step(self, op: HirOp) -> Option<Self> {
         let stack = self.stack;
         let n = stack.len();
-        let base = if self.scopes.len() == 0 { 0 } else { self.scopes.last().1 as int };
+        let base = if self.arms.len() == 0 { 0 } else { self.arms.last().stack as int };
         match op {
             HirOp::Use(id) => match resolve(self.scope, id) {
                 Some(i) => Some(Self { stack: stack.push(i), ..self }),
                 None => None,
             },
-            HirOp::Literal(b) => self.emit(0, Event::Literal(b)),
+            HirOp::Literal(x) => Some(self.emit(0, Event::Literal(x))),
             HirOp::Object(names) if base + names.len() <= n =>
                 match fields(names@, stack, n - names.len()) {
-                    Some(r) => self.emit(names.len() as int, Event::Allocate(r)),
+                    Some(r) => Some(self.emit(names.len() as int, Event::Allocate(r))),
                     None => None,
                 },
-            HirOp::Get(name) if n > base => self.emit(1, Event::Project(stack.last(), name)),
-            HirOp::Conditional if n >= base + 3 =>
-                self.emit(3, Event::Join(stack[n - 3], stack[n - 2], stack.last())),
-            HirOp::OpenScope => Some(Self {
-                scopes: self.scopes.push((self.scope.len() as usize, n as usize)), ..self
-            }),
-            HirOp::CloseScope if self.scopes.len() > 0 && n == base + 1
-                && self.scopes.last().0 <= self.scope.len() => Some(Self {
-                    scope: self.scope.take(self.scopes.last().0 as int),
-                    scopes: self.scopes.drop_last(), ..self
-                }),
+            HirOp::Get(name) if n > base => Some(self.emit(1, Event::Project(stack.last(), name))),
+            HirOp::Operate(operator) if n > base =>
+                Some(self.emit(1, Event::Operate(self.guard, operator, stack.last()))),
+            HirOp::Then if n > base => Some(self.enter(Arm {
+                test: stack.last(), guard: self.guard, scope: self.scope.len() as usize,
+                stack: (n - 1) as usize, branch: Branch::Then,
+            })),
+            HirOp::Else if self.arms.len() > 0 && n == base + 1 => {
+                let arm = self.arms.last();
+                if arm.branch is Then && arm.scope <= self.scope.len() {
+                    Some(Self { arms: self.arms.drop_last(), ..self }
+                        .enter(Arm { branch: Branch::Else(stack.last()), ..arm }))
+                } else { None }
+            },
+            HirOp::Conditional if self.arms.len() > 0 && n == base + 1 => {
+                let arm = self.arms.last();
+                match arm.branch {
+                    Branch::Else(first) if arm.scope <= self.scope.len() => Some(Self {
+                        scope: self.scope.take(arm.scope as int),
+                        arms: self.arms.drop_last(), guard: arm.guard, ..self
+                    }.emit(1, Event::Join(arm.test, first, stack.last()))),
+                    _ => None,
+                }
+            },
             HirOp::Bind(id) if n == base + 1 && resolve(self.scope, id) is None => Some(Self {
                 scope: self.scope.push((id, stack.last())), stack: stack.drop_last(), ..self
             }),
@@ -121,9 +165,9 @@ impl Frame {
         }
     }
 
-    // The one value left on the stack once every scope is closed.
+    // The one value left on the stack once every arm is closed.
     pub open spec fn output(self) -> Option<usize> {
-        if self.stack.len() == 1 && self.scopes.len() == 0 && self.stack[0] < self.code.len() {
+        if self.stack.len() == 1 && self.arms.len() == 0 && self.stack[0] < self.code.len() {
             Some(self.stack[0])
         } else { None }
     }
@@ -133,26 +177,43 @@ impl State {
     pub fn output(&self) -> (out: Option<usize>)
         ensures out == self@.output()
     {
-        if self.stack.len() == 1 && self.scopes.len() == 0 && self.stack[0] < self.code.len() {
+        if self.stack.len() == 1 && self.arms.len() == 0 && self.stack[0] < self.code.len() {
             Some(self.stack[0])
         } else { None }
     }
 
-    fn emit(mut self, count: usize, op: Event) -> (out: Option<State>)
+    fn emit(mut self, count: usize, op: Event) -> (out: State)
         requires count <= self.stack.len()
-        ensures view(out) == self@.emit(count as int, op)
+        ensures out@ == self@.emit(count as int, op)
     {
         self.stack.truncate(self.stack.len() - count);
         self.stack.push(self.code.len());
         self.code.push(op);
-        Some(self)
+        self
+    }
+
+    fn enter(mut self, arm: Arm) -> (out: State)
+        requires self.stack.len() > 0, arm.scope <= self.scope.len()
+        ensures out@ == self@.enter(arm)
+    {
+        let never = self.code.len();
+        self.scope.truncate(arm.scope);
+        self.stack.truncate(self.stack.len() - 1);
+        self.arms.push(arm);
+        self.code.push(Event::Literal(Literal::Bit(false)));
+        self.guard = self.code.len();
+        self.code.push(match arm.branch {
+            Branch::Then => Event::Join(arm.test, arm.guard, never),
+            Branch::Else(_) => Event::Join(arm.test, never, arm.guard),
+        });
+        self
     }
 
     fn step(mut self, op: &HirOp) -> (out: Option<State>)
         ensures view(out) == self@.step(*op)
     {
         let n = self.stack.len();
-        let base = match self.scopes.last() { Some((_, depth)) => *depth, None => 0 };
+        let base = match self.arms.last() { Some(arm) => arm.stack, None => 0 };
         let available = n.saturating_sub(base);
         match op {
             HirOp::Use(id) => match lookup(&self.scope, *id) {
@@ -162,32 +223,50 @@ impl State {
                 },
                 None => None,
             },
-            HirOp::Literal(b) => self.emit(0, Event::Literal(*b)),
+            HirOp::Literal(x) => Some(self.emit(0, Event::Literal(*x))),
             HirOp::Object(names) if base <= n && names.len() <= available =>
                 match object(names, &self.stack, n - names.len()) {
-                    Some(r) => self.emit(names.len(), Event::Allocate(r)),
+                    Some(r) => Some(self.emit(names.len(), Event::Allocate(r))),
                     None => None,
                 },
             HirOp::Get(name) if n > base => {
                 let x = self.stack[n - 1];
-                self.emit(1, Event::Project(x, *name))
+                Some(self.emit(1, Event::Project(x, *name)))
             },
-            HirOp::Conditional if available >= 3 => {
-                let join = Event::Join(self.stack[n - 3], self.stack[n - 2], self.stack[n - 1]);
-                self.emit(3, join)
+            HirOp::Operate(operator) if n > base => {
+                let operation = Event::Operate(self.guard, *operator, self.stack[n - 1]);
+                Some(self.emit(1, operation))
             },
-            HirOp::OpenScope => {
-                self.scopes.push((self.scope.len(), n));
-                Some(self)
+            HirOp::Then if n > base => {
+                let arm = Arm {
+                    test: self.stack[n - 1], guard: self.guard, scope: self.scope.len(),
+                    stack: n - 1, branch: Branch::Then,
+                };
+                Some(self.enter(arm))
             },
-            HirOp::CloseScope if available == 1 => {
-                let Some((depth, _)) = self.scopes.pop() else { return None; };
-                if depth > self.scope.len() { return None; }
-                self.scope.truncate(depth);
-                Some(self)
+            HirOp::Else if available == 1 => match self.arms.pop() {
+                Some(arm) if matches!(arm.branch, Branch::Then) && arm.scope <= self.scope.len() => {
+                    let first = self.stack[n - 1];
+                    Some(self.enter(Arm { branch: Branch::Else(first), ..arm }))
+                },
+                _ => None,
+            },
+            HirOp::Conditional if available == 1 => match self.arms.pop() {
+                Some(arm) if arm.scope <= self.scope.len() => match arm.branch {
+                    Branch::Else(first) => {
+                        let second = self.stack[n - 1];
+                        self.scope.truncate(arm.scope);
+                        self.guard = arm.guard;
+                        Some(self.emit(1, Event::Join(arm.test, first, second)))
+                    },
+                    Branch::Then => None,
+                },
+                _ => None,
             },
             HirOp::Bind(id) if available == 1 && lookup(&self.scope, *id).is_none() => {
-                self.scope.push((*id, self.stack.pop().unwrap()));
+                let value = self.stack[n - 1];
+                self.stack.truncate(n - 1);
+                self.scope.push((*id, value));
                 Some(self)
             },
             _ => None,
@@ -200,16 +279,16 @@ pub open spec fn parameters(params: Seq<Def>) -> Option<Frame>
 {
     if params.len() == 0 {
         Some(Frame {
-            scope: Seq::empty(), stack: Seq::empty(), scopes: Seq::empty(),
+            scope: Seq::empty(), stack: Seq::empty(), arms: Seq::empty(), guard: 0,
             code: Seq::empty(),
         })
     } else {
-        match parameters(params.drop_last()) {
-            Some(s) if params.last().ty == Sort::Bit && resolve(s.scope, params.last().id) is None => {
+        match (parameters(params.drop_last()), params.last().ty.kind()) {
+            (Some(s), Some(kind)) if resolve(s.scope, params.last().id) is None => {
                 let i = (params.len() - 1) as usize;
                 Some(Frame {
                     scope: s.scope.push((params.last().id, i)),
-                    code: s.code.push(Event::Argument(i)), ..s
+                    code: s.code.push(Event::Argument(i, kind)), ..s
                 })
             },
             _ => None,
@@ -217,39 +296,64 @@ pub open spec fn parameters(params: Seq<Def>) -> Option<Frame>
     }
 }
 
+// Control always reaches the start of a function.
+pub open spec fn start(params: Seq<Def>) -> Option<Frame> {
+    match parameters(params) {
+        Some(s) => Some(Frame {
+            guard: s.code.len() as usize, code: s.code.push(Event::Literal(Literal::Bit(true))), ..s
+        }),
+        None => None,
+    }
+}
+
 fn initial(params: &Vec<Def>) -> (out: Option<State>)
-    ensures view(out) == parameters(params@)
+    ensures view(out) == start(params@)
 {
-    let mut state = Some(State {
-        scope: Vec::new(), stack: Vec::new(), scopes: Vec::new(),
-        code: Vec::new(),
-    });
+    let mut state = State {
+        scope: Vec::new(), stack: Vec::new(), arms: Vec::new(), guard: 0, code: Vec::new(),
+    };
     let mut i = 0;
     while i < params.len()
-        invariant i <= params.len(), view(state) == parameters(params@.take(i as int))
+        invariant i <= params.len(), parameters(params@.take(i as int)) == Some(state@)
         decreases params.len() - i
     {
         assert(params@.take(i + 1).drop_last() =~= params@.take(i as int));
-        assert(params@.take(i + 1).last() == params@[i as int]);
-        state = match state {
-            Some(mut s) if matches!(params[i].ty, Sort::Bit)
-                && lookup(&s.scope, params[i].id).is_none() => {
-                s.scope.push((params[i].id, i));
-                s.code.push(Event::Argument(i));
-                Some(s)
+        let kind = params[i].ty.scalar();
+        match kind {
+            Some(kind) if lookup(&state.scope, params[i].id).is_none() => {
+                state.scope.push((params[i].id, i));
+                state.code.push(Event::Argument(i, kind));
             },
-            _ => None,
-        };
+            _ => {
+                proof { unusable(params@, i + 1); }
+                return None;
+            },
+        }
         i += 1;
     }
     assert(params@.take(i as int) =~= params@);
-    state
+    state.guard = state.code.len();
+    state.code.push(Event::Literal(Literal::Bit(true)));
+    Some(state)
+}
+
+proof fn unusable(params: Seq<Def>, n: int)
+    requires 0 <= n <= params.len(), parameters(params.take(n)) is None
+    ensures parameters(params) is None
+    decreases params.len() - n
+{
+    if n < params.len() {
+        assert(params.drop_last().take(n) =~= params.take(n));
+        unusable(params.drop_last(), n);
+    } else {
+        assert(params.take(n) =~= params);
+    }
 }
 
 pub open spec fn run(params: Seq<Def>, body: Seq<HirOp>) -> Option<Frame>
     decreases body.len()
 {
-    if body.len() == 0 { parameters(params) }
+    if body.len() == 0 { start(params) }
     else {
         match run(params, body.drop_last()) {
             Some(s) => s.step(body.last()),
@@ -264,7 +368,8 @@ pub open spec fn interpret(h: Hir) -> Option<Frame> {
 
 pub open spec fn supported(h: Hir) -> bool {
     match interpret(h) {
-        Some(s) => s.output() is Some && trace::signature(s.code, h.params.len()) is Some,
+        Some(s) => s.output() is Some && h.params.len() + s.code.len() <= usize::MAX
+            && trace::signature(s.code, h.params.len()) is Some,
         None => false,
     }
 }
@@ -279,7 +384,6 @@ pub fn interpret_hir(h: &Hir) -> (out: Option<State>)
         decreases h.body.len() - i
     {
         assert(h.body@.take(i + 1).drop_last() =~= h.body@.take(i as int));
-        assert(h.body@.take(i + 1).last() == h.body@[i as int]);
         state = match state {
             Some(s) => s.step(&h.body[i]),
             None => None,
@@ -294,31 +398,32 @@ pub fn admit(h: &Hir) -> (ok: bool)
     ensures ok == supported(*h)
 {
     match interpret_hir(h) {
-        Some(s) => s.output().is_some() && normalize(&s.code, h.params.len()).is_some(),
+        Some(s) => s.output().is_some() && h.params.len() <= usize::MAX - s.code.len()
+            && normalize(&s.code, h.params.len()).is_some(),
         None => false,
     }
 }
 
-pub open spec fn result(h: Hir, input: Seq<bool>) -> Data
-    recommends supported(h), input.len() == h.params.len()
+pub open spec fn behavior(h: Hir, inputs: Inputs, world: World) -> (Seq<Call>, Data)
+    recommends supported(h)
 {
     let source = interpret(h).unwrap();
-    trace::evaluate(source.code, input)[source.output().unwrap() as int]
+    let run = trace::evaluate(source.code, inputs, world);
+    (run.calls, run.env[source.output().unwrap() as int])
 }
 
-pub open spec fn result_type(h: Hir) -> Shape
+spec fn result_type(h: Hir) -> Shape
     recommends supported(h)
 {
     let s = interpret(h).unwrap();
     trace::signature(s.code, h.params.len()).unwrap()[s.output().unwrap() as int]
 }
 
-proof fn type_safety(h: Hir, input: Seq<bool>)
-    requires supported(h), input.len() == h.params.len()
-    ensures result(h, input).shape() == result_type(h)
+proof fn type_safety(h: Hir, inputs: Inputs, world: World)
+    requires supported(h)
+    ensures behavior(h, inputs, world).1.shape() == result_type(h)
 {
-    let s = interpret(h).unwrap();
-    trace::preservation(s.code, input, h.params.len());
+    trace::preservation(interpret(h).unwrap().code, inputs, world, h.params.len());
 }
 
 }

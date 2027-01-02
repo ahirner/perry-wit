@@ -1,4 +1,4 @@
-use super::data::{MirOp, Sort};
+use super::data::{MirOp, Operator, Relation, Sort};
 use super::*;
 use perry_mir::{AllocOp, FieldGetOp, FieldOrder};
 use pliron::{
@@ -61,6 +61,13 @@ fn join(m: &mut Mir) -> &mut Vec<data::Def> {
             _ => None,
         })
         .expect("missing block argument")
+}
+
+// An operation follows the record of its operands.
+fn operations_of(m: &Mir) -> Vec<usize> {
+    (0..m.body.len())
+        .filter(|&i| matches!(m.body[i], MirOp::Operate(..)))
+        .collect()
 }
 
 #[test]
@@ -195,8 +202,8 @@ fn reject() {
         "export function both(a: boolean, b: boolean) { return a ? b : false; }",
         &[("wrong literal in the other arm", |m| {
             for op in &mut m.body {
-                if let MirOp::Constant(_, value) = op {
-                    *value = !*value;
+                if let MirOp::Constant(_, data::Literal::Bit(b)) = op {
+                    *b = !*b;
                 }
             }
         })],
@@ -213,6 +220,79 @@ fn reject() {
             };
             *value = m.args[1].id;
         })],
+    );
+    extracted(
+        &mut v,
+        CALLS,
+        &[
+            ("reordered calls", |m| {
+                let calls = operations_of(m);
+                m.body.swap(calls[0], calls[1]);
+                m.body.swap(calls[0] - 1, calls[1] - 1);
+            }),
+            ("dropped call", |m| {
+                let call = operations_of(m)[0];
+                m.body.drain(call - 1..=call);
+            }),
+            ("repeated call", |m| {
+                let call = operations_of(m)[0];
+                let MirOp::Operate(_, operator, operand) = m.body[call] else {
+                    panic!("missing call")
+                };
+                let fresh = data::Def {
+                    id: usize::MAX,
+                    ty: Sort::Opaque,
+                };
+                m.body
+                    .insert(call + 1, MirOp::Operate(fresh, operator, operand));
+            }),
+            ("call outside its arm", |m| {
+                let call = operations_of(m)[2];
+                let hoisted: Vec<_> = m.body.drain(call - 1..=call).collect();
+                let branch = (m.body.iter())
+                    .position(|op| matches!(op, MirOp::CondBr(..)))
+                    .expect("missing branch");
+                m.body.splice(branch..branch, hoisted);
+            }),
+            ("wrong callee", |m| {
+                let calls = operations_of(m);
+                let MirOp::Operate(_, second, _) = m.body[calls[1]] else {
+                    panic!("missing call")
+                };
+                let MirOp::Operate(_, first, _) = &mut m.body[calls[0]] else {
+                    panic!("missing call")
+                };
+                *first = second;
+            }),
+            ("wrong argument", |m| {
+                let calls = operations_of(m);
+                let n = m.args[1].id;
+                let MirOp::Alloc(_, arguments, _) = &mut m.body[calls[2] - 1] else {
+                    panic!("missing arguments")
+                };
+                arguments[0] = n;
+            }),
+        ],
+    );
+    extracted(
+        &mut v,
+        "export function less(a: number) { return a < 1; }",
+        &[
+            ("wrong relation", |m| {
+                let compare = operations_of(m)[0];
+                let MirOp::Operate(_, operator, _) = &mut m.body[compare] else {
+                    panic!("missing comparison")
+                };
+                *operator = Operator::Compare(Relation::LessEqual);
+            }),
+            ("wrong number", |m| {
+                for op in &mut m.body {
+                    if let MirOp::Constant(_, data::Literal::Number(bits)) = op {
+                        *bits += 1;
+                    }
+                }
+            }),
+        ],
     );
     v.finish();
 }

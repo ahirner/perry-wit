@@ -1,9 +1,10 @@
-//! Well-typed programs over immutable Boolean records, reproducible from a seed.
+//! Well-typed programs over immutable records and effectful calls, reproducible from a seed.
 use std::fmt::Write;
 
 #[derive(Clone, PartialEq)]
 enum Type {
     Bit,
+    Number,
     Record(Vec<(&'static str, Type)>),
 }
 
@@ -37,7 +38,7 @@ impl Generator {
 
     fn ty(&mut self, depth: usize) -> Type {
         if depth == 0 || self.chance(45) {
-            return Type::Bit;
+            return [Type::Bit, Type::Number][self.below(2)].clone();
         }
         let count = if self.chance(10) {
             0
@@ -52,6 +53,7 @@ impl Generator {
     fn annotation(&mut self, ty: &Type) -> String {
         match ty {
             Type::Bit => "boolean".into(),
+            Type::Number => "number".into(),
             Type::Record(fields) => {
                 let fields: Vec<_> = self
                     .shuffled(fields.iter().collect())
@@ -91,10 +93,26 @@ impl Generator {
                 let fields = [(names[0], ty.clone()), (names[1], Type::Bit)];
                 format!("{}.{}", self.record(&fields, scope, inner), names[0])
             }
+            72..92 if depth > 0 && !matches!(ty, Type::Record(_)) => {
+                self.operation(ty, scope, inner)
+            }
             _ => match ty {
                 Type::Bit => ["true", "false"][self.below(2)].into(),
+                Type::Number => self.below(4).to_string(),
                 Type::Record(fields) => self.record(fields, scope, inner),
             },
+        }
+    }
+
+    fn operation(&mut self, ty: &Type, scope: &Scope, depth: usize) -> String {
+        let n = |g: &mut Self| g.expression(&Type::Number, scope, depth);
+        let (a, b) = (n(self), n(self));
+        match (ty, self.below(4)) {
+            (Type::Bit, 0) => format!("!{}", self.expression(&Type::Bit, scope, depth)),
+            (Type::Bit, 1) => format!("odd({a})"),
+            (Type::Bit, _) => format!("({a} {} {b})", ["<", ">=", "===", "!=="][self.below(4)]),
+            (_, 0 | 1) => format!("next({a})"),
+            _ => format!("({a} {} {b})", ["+", "-", "*"][self.below(3)]),
         }
     }
 
@@ -141,13 +159,19 @@ fn collect_places(place: String, root: &Type, wanted: &Type, out: &mut Vec<Strin
 
 pub(crate) const PROGRAMS: u64 = 2000;
 
-/// A function of three Boolean parameters.
+/// Functions that [program] calls. Each call changes `trace`.
+pub(crate) const CALLEES: &str = "let trace = 0;
+function next(n: number): number { trace = (trace * 3 + n) % 1000; return trace % 7 - 2; }
+function odd(n: number): boolean { trace = trace + 1; return n % 2 !== 0; }";
+
+/// A function of three Boolean parameters and one number.
 pub(crate) fn program(name: &str, seed: u64) -> String {
     let mut g = Generator {
         state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
         locals: 0,
     };
-    let scope = ["p0", "p1", "p2"].map(|p| (p.into(), Type::Bit)).to_vec();
+    let mut scope = ["p0", "p1", "p2"].map(|p| (p.into(), Type::Bit)).to_vec();
+    scope.push(("n".into(), Type::Number));
     let result = g.ty(2);
     let annotation = if g.chance(40) {
         format!(": {}", g.annotation(&result))
@@ -155,5 +179,7 @@ pub(crate) fn program(name: &str, seed: u64) -> String {
         String::new()
     };
     let body = g.body(&result, scope, 2);
-    format!("function {name}(p0: boolean, p1: boolean, p2: boolean){annotation} {{ {body} }}")
+    format!(
+        "function {name}(p0: boolean, p1: boolean, p2: boolean, n: number){annotation} {{ {body} }}"
+    )
 }

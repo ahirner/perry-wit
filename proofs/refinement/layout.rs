@@ -1,4 +1,4 @@
-use crate::data::{Slot, Sort};
+use crate::data::{Scalar, Slot, Sort};
 use crate::env::*;
 use crate::records::{Field, Row};
 use vstd::prelude::*;
@@ -6,11 +6,21 @@ use vstd::prelude::*;
 verus! {
 
 impl Sort {
+    pub open spec fn kind(self) -> Option<Scalar> {
+        match self { Self::Bit => Some(Scalar::Bit), Self::Opaque => Some(Scalar::Opaque), _ => None }
+    }
+
+    pub fn scalar(self) -> (kind: Option<Scalar>)
+        ensures kind == self.kind()
+    {
+        match self { Self::Bit => Some(Scalar::Bit), Self::Opaque => Some(Scalar::Opaque), _ => None }
+    }
+
     pub fn same(self, other: Self) -> (b: bool)
         ensures b == (self == other)
     {
         match (self, other) {
-            (Self::Bit, Self::Bit) | (Self::Open, Self::Open) | (Self::Unsupported, Self::Unsupported) => true,
+            (Self::Bit, Self::Bit) | (Self::Opaque, Self::Opaque) | (Self::Unsupported, Self::Unsupported) => true,
             (Self::Record(i), Self::Record(j)) => i == j,
             _ => false,
         }
@@ -36,7 +46,6 @@ pub fn declared(layout: &Vec<Slot>, name: usize, ty: Sort) -> (ok: bool)
             member(layout@.skip(i as int), name) == member(layout@, name),
         decreases layout.len() - i
     {
-        assert(layout@.skip(i as int).first() == layout@[i as int]);
         assert(layout@.skip(i as int).drop_first() =~= layout@.skip(i + 1));
         if layout[i].name == name { return layout[i].ty.same(ty); }
         i += 1;
@@ -63,7 +72,6 @@ fn position(order: &Vec<usize>, slot: usize) -> (result: Option<usize>)
             rank(order@.take(i as int), slot) == rank(order@, slot),
         decreases i
     {
-        assert(order@.take(i as int).last() == order@[i - 1]);
         assert(order@.take(i as int).drop_last() =~= order@.take(i - 1));
         i -= 1;
         if order[i] == slot { return Some(i); }
