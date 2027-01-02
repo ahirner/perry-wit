@@ -1,6 +1,6 @@
 use super::{
     Lowered, Name, Names,
-    data::{Def, Literal, Mir, MirOp, Operator, Relation, Scalar, Slot, Sort},
+    data::{Def, Linkage, Literal, Mir, MirOp, Operator, Relation, Scalar, Slot, Sort},
     hir::{Callees, unary},
 };
 use indexmap::IndexSet;
@@ -397,6 +397,11 @@ pub(super) fn extract(
     }
     Mir {
         symbol,
+        linkage: if perry_mir::is_exported(ctx, f) {
+            Linkage::Export
+        } else {
+            Linkage::Internal
+        },
         parameters: declaration.map_or_else(Vec::new, |d| d.parameters.clone()),
         inputs,
         output,

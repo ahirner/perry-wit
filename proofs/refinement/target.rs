@@ -1,4 +1,4 @@
-use crate::data::{Def, Literal, Mir, MirOp, Slot, Sort};
+use crate::data::{Def, Linkage, Literal, Mir, MirOp, Slot, Sort};
 use crate::env::*;
 use crate::layout;
 use crate::trace::{self, Call, Event, Inputs, World};
@@ -410,6 +410,30 @@ impl State {
     }
 }
 
+pub open spec fn positional(parameters: Seq<usize>, arity: nat) -> bool {
+    parameters.len() == arity && forall|i: int| 0 <= i < arity ==> #[trigger] parameters[i] == i
+}
+
+fn in_order(parameters: &Vec<usize>, arity: usize) -> (ok: bool)
+    ensures ok == positional(parameters@, arity as nat)
+{
+    if parameters.len() != arity { return false; }
+    for i in 0..arity
+        invariant
+            parameters.len() == arity,
+            forall|k: int| 0 <= k < i ==> #[trigger] parameters@[k] == k,
+    {
+        if parameters[i] != i { return false; }
+    }
+    true
+}
+
+// Each argument holds a source parameter, which for an export is the one at its position.
+pub open spec fn bound(m: Mir, arity: nat) -> bool {
+    &&& m.inputs.len() == m.args.len() && m.parameters.len() == m.args.len()
+    &&& m.linkage is Export ==> positional(m.parameters@, arity)
+}
+
 // The source gives a value its kind and the target only chooses how to store it.
 pub open spec fn input(m: Mir, params: Seq<Def>, i: int) -> Option<Event> {
     let k = m.parameters@[i];
@@ -421,7 +445,7 @@ pub open spec fn input(m: Mir, params: Seq<Def>, i: int) -> Option<Event> {
 pub open spec fn entry(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
     decreases n
 {
-    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len() { None }
+    if !bound(m, params.len()) { None }
     else if n <= 0 {
         Some(Frame {
             pc: Pc::Running, guard: 0, forks: Seq::empty(), blocks: Seq::empty().push(m.entry), defined: Seq::empty(),
@@ -448,7 +472,10 @@ pub open spec fn start(m: Mir, params: Seq<Def>) -> Option<Frame> {
 fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
     ensures view(out) == start(*m, params@)
 {
-    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len() { return None; }
+    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len()
+        || matches!(m.linkage, Linkage::Export) && !in_order(&m.parameters, params.len()) {
+        return None;
+    }
     let mut blocks = Vec::new();
     blocks.push(m.entry);
     let mut state = Some(State {
@@ -458,7 +485,7 @@ fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
     let mut i = 0;
     while i < m.args.len()
         invariant
-            i <= m.args.len() == m.inputs.len() == m.parameters.len(),
+            i <= m.args.len(), bound(*m, params@.len()),
             view(state) == entry(*m, params@, i as int),
         decreases m.args.len() - i
     {

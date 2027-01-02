@@ -85,7 +85,7 @@ fn target_example(wrong: bool, params: Ghost<Seq<Def>>) -> (m: Mir)
         target::interpret(m, params@).unwrap().pc == target::Pc::Returned(4),
 {
     let m = Mir {
-        symbol: 1, entry: 0, parameters: vec![0, 1],
+        symbol: 1, linkage: Linkage::Export, entry: 0, parameters: vec![0, 1],
         inputs: vec![Sort::Bit, Sort::Bit], output: Sort::Bit,
         args: vec![Def { id: 21, ty: Sort::Bit }, Def { id: 22, ty: Sort::Bit }],
         layouts: vec![vec![Slot { name: 1, ty: Sort::Bit }, Slot { name: 2, ty: Sort::Bit }]],
@@ -219,7 +219,7 @@ fn increment() {
         ],
     };
     let m = Mir {
-        symbol: 1, entry: 0, parameters: vec![0], inputs: vec![Sort::Opaque], output: Sort::Opaque,
+        symbol: 1, linkage: Linkage::Export, entry: 0, parameters: vec![0], inputs: vec![Sort::Opaque], output: Sort::Opaque,
         args: vec![Def { id: 21, ty: Sort::Opaque }],
         layouts: vec![vec![Slot { name: 0, ty: Sort::Opaque }, Slot { name: 1, ty: Sort::Opaque }]],
         body: vec![

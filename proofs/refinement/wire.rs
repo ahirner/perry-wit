@@ -115,6 +115,7 @@ record!(Hir {
 });
 record!(Mir {
     symbol,
+    linkage,
     parameters,
     inputs,
     output,
@@ -127,6 +128,11 @@ record!(Mir {
 cases!(Query {
     0 => Admit,
     1 => Validate,
+});
+
+cases!(Linkage {
+    0 => Export,
+    1 => Internal,
 });
 
 cases!(Scalar {

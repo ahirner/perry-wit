@@ -70,8 +70,16 @@ pub struct Def {
     pub ty: Sort,
 }
 
+// The host passes the arguments of an export by position.
+#[derive(Clone, Copy)]
+pub enum Linkage {
+    Export,
+    Internal,
+}
+
 pub struct Mir {
     pub symbol: usize,
+    pub linkage: Linkage,
     // The source parameter that each argument holds.
     pub parameters: Vec<usize>,
     pub inputs: Vec<Sort>,

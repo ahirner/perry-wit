@@ -19,8 +19,25 @@ pub(super) enum Outcome {
     Proven,
 }
 
+fn defined(op: &MirOp) -> &[Def] {
+    match op {
+        MirOp::Block(_, arguments) => arguments,
+        MirOp::Constant(result, _)
+        | MirOp::Alloc(result, ..)
+        | MirOp::Open(result)
+        | MirOp::View(result, _)
+        | MirOp::FieldGet(result, ..)
+        | MirOp::Operate(result, ..) => std::slice::from_ref(result),
+        MirOp::CondBr(..) | MirOp::Br(..) | MirOp::Return(_) | MirOp::Unsupported => &[],
+    }
+}
+
 fn unsupported(m: &Mir) -> bool {
-    format!("{m:?}").contains("Unsupported")
+    let definitions = m.args.iter().chain(m.body.iter().flat_map(defined));
+    let mut sorts = (m.inputs.iter().chain([&m.output]))
+        .chain(m.layouts.iter().flatten().map(|slot| &slot.ty))
+        .chain(definitions.map(|definition| &definition.ty));
+    m.body.contains(&MirOp::Unsupported) || sorts.any(|sort| *sort == Sort::Unsupported)
 }
 
 impl Outcome {
