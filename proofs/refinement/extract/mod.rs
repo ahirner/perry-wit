@@ -33,7 +33,7 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Def, Hir, HirOp, Mir, MirOp, Sort, Verdict};
+use data::{Def, Hir, HirOp, Mir, MirOp, Operator, Relation, Sort, Verdict};
 use wire::{Query, Wire};
 
 struct Validator {
@@ -191,29 +191,39 @@ export function calls(a: boolean, n: number) {
     return a ? first(x) : n;
 }";
 
-/// Every record holds the previous one twice, so the result has `2^depth` atoms.
+fn bits(count: usize) -> Vec<Def> {
+    let bit = |id| Def { id, ty: Sort::Bit };
+    (0..count).map(bit).collect()
+}
+
+/// Every record holds the previous one twice, so each arm has `2^(depth + 1)` atoms.
 fn doubled(depth: usize) -> Hir {
-    let x = Def {
-        id: 0,
-        ty: Sort::Bit,
-    };
-    let records = (0..depth).flat_map(|i| {
-        let pair = HirOp::Object(vec![0, 1]);
-        [HirOp::Use(i), HirOp::Use(i), pair, HirOp::Bind(i + 1)]
-    });
-    let last = || HirOp::Use(depth);
-    let choice = [
-        HirOp::Use(0),
-        HirOp::Then,
-        last(),
-        HirOp::Else,
-        last(),
-        HirOp::Conditional,
-    ];
+    let pair = |i| [HirOp::Use(i), HirOp::Use(i), HirOp::Object(vec![0, 1])];
+    let records = (0..depth).flat_map(|i| pair(i).into_iter().chain([HirOp::Bind(i + 1)]));
+    let arms = [HirOp::Use(0), HirOp::Then]
+        .into_iter()
+        .chain(pair(depth))
+        .chain([HirOp::Else])
+        .chain(pair(depth))
+        .chain([HirOp::Conditional]);
     Hir {
         symbol: 2,
-        params: vec![x],
-        body: records.chain(choice).collect(),
+        params: bits(1),
+        body: records.chain(arms).collect(),
+    }
+}
+
+/// The result depends on every flag, so its decision tree has `2^flags` leaves.
+fn parity(flags: usize) -> Hir {
+    let equal = || HirOp::Operate(Operator::Compare(Relation::Equal));
+    let compare = |i| [HirOp::Use(i), HirOp::Object(vec![0, 1]), equal()];
+    Hir {
+        symbol: 2,
+        params: bits(flags),
+        body: [HirOp::Use(0)]
+            .into_iter()
+            .chain((1..flags).flat_map(compare))
+            .collect(),
     }
 }
 
@@ -292,7 +302,9 @@ fn witnesses() {
         assert_eq!(words.next(), None);
     }
     permuted_slots(&mut validator);
-    assert!(validator.admits(&doubled(60)));
+    for h in [doubled(60), parity(60)] {
+        assert!(validator.admits(&h));
+    }
     for text in [
         "export function mutable(a: boolean) { let x = a; x = false; return x; }",
         "export function getter(a: boolean) { return { get x() { return a; } }.x; }",
