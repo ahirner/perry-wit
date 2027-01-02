@@ -48,7 +48,7 @@ The compiler workspace separates these responsibilities:
 
 In Stages 1–3, `perry-input` provides the source and export witnesses. `perry-frontend` returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
-A standalone validator compares prepared HIR with SSA after slot promotion. It reports a local verdict per declaration and checks the module's exports and specialized calls together. For a linked module, Verus proves agreement on results and operation histories for each export and every invocation in its finite call tree, given converted host arguments and the contracts of primitive operations. Internal calls must return normally. [The proof boundary](proofs/README.md#translation-validation) describes unsupported programs and the extraction assumptions.
+A standalone validator compares prepared HIR with SSA after slot promotion. It reports a local verdict per declaration and checks the module's exports and specialized calls together. For a linked module, Verus proves agreement on results and public operation histories for each export and every invocation in its finite call tree, given converted host arguments and the contracts of primitive operations. Internal calls must return normally. [The proof boundary](proofs/README.md#translation-validation) describes unsupported programs and the extraction assumptions.
 
 ## Module resolution
 

@@ -68,7 +68,7 @@ pub open spec fn eval(e: Expr, scope: Seq<usize>, s: Store, world: World) -> Opt
             Some((s, x)) => if truth(x, world) { eval(*a, scope, s, world) } else { eval(*b, scope, s, world) },
             None => None,
         },
-        Expr::Unsupported => None,
+        Expr::Capture(_) | Expr::Unsupported => None,
     }
 }
 
@@ -120,7 +120,7 @@ pub open spec fn exec(block: Block, scope: Seq<usize>, s: Store, world: World) -
         },
         Block::Return(e) => finish(Exit::Return, eval(*e, scope, s, world)),
         Block::Throw(e) => finish(Exit::Throw, eval(*e, scope, s, world)),
-        Block::Unsupported => Completion::Stuck,
+        Block::Reserve(_, _) | Block::Unsupported => Completion::Stuck,
     }
 }
 
@@ -137,7 +137,7 @@ pub open spec fn scope(h: Hir) -> Seq<usize> {
 
 pub open spec fn behavior(h: Hir, c: Context) -> Option<Store> {
     let values = Seq::new(scope(h).len(), |i: int| (c.inputs)(i));
-    match exec(h.body, scope(h), Store { values, history: Seq::empty() }, c.world) {
+    match exec(crate::bindings::body(h, 0), scope(h), Store { values, history: Seq::empty() }, c.world) {
         Completion::Left(s) => Some(s),
         _ => None,
     }
@@ -198,7 +198,7 @@ fn evaluate(e: &Expr, scope: &mut Vec<usize>, s: &mut State, g: &mut Terms) -> (
             *s = State { live: s.live, ..joined };
             Ok(result)
         },
-        Expr::Unsupported => Err(Stop::Unsupported),
+        Expr::Capture(_) | Expr::Unsupported => Err(Stop::Unsupported),
     }
 }
 
@@ -280,7 +280,7 @@ fn follow(block: &Block, scope: &mut Vec<usize>, mut s: State, left: &mut State,
         },
         Block::Return(e) => depart(Exit::Return, e, scope, s, left, g),
         Block::Throw(e) => depart(Exit::Throw, e, scope, s, left, g),
-        Block::Unsupported => Err(Stop::Unsupported),
+        Block::Reserve(_, _) | Block::Unsupported => Err(Stop::Unsupported),
     }
 }
 
@@ -335,7 +335,8 @@ pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
     }
     let mut left = State::nowhere(2);
     let ghost (before, start) = (*g, s);
-    follow(&h.body, &mut scope, s, &mut left, g)?;
+    let body = crate::bindings::interpret(h);
+    follow(&body, &mut scope, s, &mut left, g)?;
     proof {
         assert forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*g, c) implies
             behavior(*h, c) == Some(left.at(*g, c)) by {

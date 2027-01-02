@@ -1,6 +1,6 @@
 use super::{
     Name, Names,
-    data::{Block, Constant, Expr, Fields, Hir, Kind, Leaf, Operator, Relation},
+    data::{Block, Constant, Expr, Fields, Guard, Hir, Kind, Leaf, Operator, Relation},
 };
 use indexmap::IndexMap;
 use perry_hir::{
@@ -9,14 +9,11 @@ use perry_hir::{
     types::Type,
     walker::{stmt_any_expr, stmt_for_each_child, walk_expr_children},
 };
-use perry_input::{Program, names::runtime_member, services::Runtime};
+use perry_input::{Program, hir_compat, names::runtime_member, services::Runtime};
 use std::collections::{HashMap, HashSet};
 
 /// The most statements in one function. Transport and validation recurse over them.
 pub(super) const LONGEST: usize = 2_000;
-
-/// The property of a heap cell that holds a captured variable.
-pub(super) const CELL: &str = "v";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
@@ -42,17 +39,11 @@ pub(super) struct Interface {
 pub(super) struct Interfaces {
     /// By ID. A shared ID has no entry.
     codes: HashMap<u32, Interface>,
-    /// The variables that a closure can see change after it is created.
-    cells: HashSet<u32>,
 }
 
 impl Interfaces {
     pub(super) fn get(&self, id: &u32) -> Option<&Interface> {
         self.codes.get(id)
-    }
-
-    pub(super) fn cell(&self, id: u32) -> bool {
-        self.cells.contains(&id)
     }
 }
 
@@ -117,33 +108,23 @@ impl Global {
 
 #[derive(Default)]
 struct Locals {
-    declared: HashSet<u32>,
     /// A generator repeats the declaration of a variable to assign it.
     repeated: HashSet<u32>,
     assigned: HashSet<u32>,
-    read: HashSet<u32>,
-    /// The variable that holds a closure, by the ID of the closure.
-    holders: HashMap<u32, u32>,
-    captures: Vec<Captured>,
-}
-
-struct Captured {
-    variable: u32,
-    closure: u32,
-    /// Whether the closure precedes the declaration of the variable.
-    early: bool,
+    names: HashMap<u32, String>,
+    guards: HashSet<u32>,
 }
 
 impl Locals {
     fn declare(&mut self, stmt: &Stmt) {
-        let Stmt::Let { id, init, .. } = stmt else {
-            return;
-        };
-        if !self.declared.insert(*id) {
-            self.repeated.insert(*id);
-        }
-        if let Some(ir::Expr::Closure { func_id, .. }) = init {
-            self.holders.insert(*func_id, *id);
+        match stmt {
+            Stmt::Let { id, name, .. } => {
+                if self.names.insert(*id, name.clone()).is_some() {
+                    self.repeated.insert(*id);
+                }
+            }
+            Stmt::PreallocateTdzBoxes(ids) => self.guards.extend(ids),
+            _ => {}
         }
     }
 
@@ -154,30 +135,8 @@ impl Locals {
         });
     }
 
-    fn capture(&mut self, closure: u32, captures: &[u32]) {
-        self.captures
-            .extend(captures.iter().map(|&variable| Captured {
-                variable,
-                closure,
-                early: !self.declared.contains(&variable),
-            }));
-    }
-
     fn changes(&self, id: u32) -> bool {
         self.assigned.contains(&id) || self.repeated.contains(&id)
-    }
-
-    /// Nothing calls a closure if no code reads the variable that holds it.
-    fn called(&self, closure: u32) -> bool {
-        let holder = self.holders.get(&closure);
-        holder.is_none_or(|id| self.read.contains(id))
-    }
-
-    fn cells(&self) -> HashSet<u32> {
-        let early = |c: &Captured| c.early && self.declared.contains(&c.variable);
-        let shared = (self.captures.iter())
-            .filter(|c| self.called(c.closure) && (self.changes(c.variable) || early(c)));
-        shared.map(|c| c.variable).collect()
     }
 }
 
@@ -221,13 +180,6 @@ impl<'a> Module<'a> {
             *uses.entry(code.id).or_insert(0) += 1;
         }
         module.interfaces.codes.retain(|id, _| uses[id] == 1);
-        let bodies = (bodies.functions.iter()).flat_map(|f| &f.body);
-        module.locals.read = referenced(&[], bodies.chain(&program.source.bodies.init));
-        // Other modules can read a variable of this module.
-        let (codes, globals) = (&module.interfaces.codes, &module.globals);
-        (module.locals.holders)
-            .retain(|closure, id| codes.contains_key(closure) && !globals.contains_key(id));
-        module.interfaces.cells = module.locals.cells();
         for (id, value) in &mut module.globals {
             let Some(code) = value.function() else {
                 continue;
@@ -302,7 +254,6 @@ impl<'a> Module<'a> {
             ..
         } = expr
         {
-            self.locals.capture(*func_id, captures);
             let code = Code {
                 id: *func_id,
                 offset: *byte_offset,
@@ -463,6 +414,7 @@ struct Capture<'a> {
     names: &'a mut Names,
     temporaries: usize,
     statements: usize,
+    declared: Vec<u32>,
 }
 
 impl Capture<'_> {
@@ -493,9 +445,6 @@ impl Capture<'_> {
                 operate(Operator::Closure(self.name(Name::Function(*f))), [])
             }
             Some(Global::Variable) => operate(Operator::Get(self.name(Name::Variable(id))), []),
-            None if self.module.interfaces.cell(id) => {
-                operate(Operator::Get(self.property(CELL)), [local])
-            }
             None => local,
         }
     }
@@ -507,12 +456,6 @@ impl Capture<'_> {
             Some(Global::Variable) => {
                 let set = Operator::Set(self.name(Name::Variable(id)));
                 self.store(value, |value| operate(set, [value]))
-            }
-            None if self.module.interfaces.cell(id) => {
-                let set = Operator::Set(self.property(CELL));
-                self.store(value, |value| {
-                    operate(set, [Expr::Local(id as usize), value])
-                })
             }
             None => Expr::Assign(id as usize, Box::new(value)),
         }
@@ -618,7 +561,28 @@ impl Capture<'_> {
         Some(match expr {
             ir::Expr::LocalGet(id) => self.read(*id),
             ir::Expr::LocalSet(id, value) => {
-                let value = self.expr(value)?;
+                // In check_then the first operand names the location. Only
+                // the last operand is evaluated before the guarded assignment.
+                let rhs = if let ir::Expr::Call { callee, args, .. } = &**value
+                    && matches!(&**callee, ir::Expr::ExternFuncRef { name, .. }
+                        if name == perry_hir::tdz_check::TDZ_CHECK_THEN)
+                {
+                    let [ir::Expr::LocalGet(binding), ir::Expr::String(name), rhs] =
+                        args.as_slice()
+                    else {
+                        return None;
+                    };
+                    let locals = &self.module.locals;
+                    (binding == id
+                        && locals.guards.contains(id)
+                        && locals.names.get(id)? == name
+                        && !self.module.globals.contains_key(id))
+                    .then_some(())?;
+                    rhs
+                } else {
+                    value.as_ref()
+                };
+                let value = self.expr(rhs)?;
                 self.assign(*id, value)
             }
             ir::Expr::Bool(b) => Expr::Atom(Leaf::Bit(*b)),
@@ -668,7 +632,7 @@ impl Capture<'_> {
                 ..
             } => {
                 let captures = &self.module.interfaces.get(func_id)?.captures;
-                let operands = captures.iter().map(|&id| Expr::Local(id as usize));
+                let operands = captures.iter().map(|&id| Expr::Capture(id as usize));
                 operate(
                     Operator::Closure(self.name(Name::Function(*func_id))),
                     operands,
@@ -753,12 +717,18 @@ impl Capture<'_> {
         let rest = Box::new(rest);
         Some(match stmt {
             Stmt::Let { id, .. } if self.module.locals.repeated.contains(id) => return None,
+            Stmt::PreallocateTdzBoxes(ids) => {
+                return Some(ids.iter().rev().fold(*rest, |rest, &id| {
+                    Block::Reserve(id as usize, Box::new(rest))
+                }));
+            }
             Stmt::Let { id, init, .. } => {
+                self.declared.push(*id);
                 let value = match init {
                     Some(init) => self.expr(init)?,
                     None => Expr::Atom(Leaf::Undefined),
                 };
-                Block::Let(*id as usize, Box::new(self.stored(*id, value)), rest)
+                Block::Let(*id as usize, Box::new(value), rest)
             }
             Stmt::Expr(expr) => Block::Evaluate(Box::new(self.expr(expr)?), rest),
             Stmt::Return(value, _) => Block::Return(Box::new(match value {
@@ -780,27 +750,12 @@ impl Capture<'_> {
         })
     }
 
-    /// The initial value of a variable or a fresh cell that holds it.
-    fn stored(&mut self, id: u32, value: Expr) -> Expr {
-        if self.module.interfaces.cell(id) {
-            let property = self.property(CELL);
-            self.create(vec![(property, value)])
-        } else {
-            value
-        }
-    }
-
     fn body(&mut self, code: &Code<'_>) -> Option<Block> {
         if !code.synchronous || !code.params.iter().all(plain) {
             return None;
         }
         let end = Block::Return(Box::new(Expr::Atom(Leaf::Undefined)));
-        let body = self.block(code.body, end)?;
-        let cells = (code.params.iter()).filter(|p| self.module.interfaces.cell(p.id));
-        Some(cells.rev().fold(body, |body, p| {
-            let cell = self.stored(p.id, Expr::Local(p.id as usize));
-            Block::Let(p.id as usize, Box::new(cell), Box::new(body))
-        }))
+        self.block(code.body, end)
     }
 }
 
@@ -838,11 +793,36 @@ pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -
         names,
         temporaries: 0,
         statements: 0,
+        declared: Vec::new(),
     };
     let interface = module.interfaces.get(&code.id);
     let captures = interface.map_or(&[][..], |interface| &interface.captures);
     let body = interface.and_then(|_| capture.body(code));
+    let locals = &module.locals;
+    let ids = captures
+        .iter()
+        .copied()
+        .chain(code.params.iter().map(|p| p.id))
+        .chain(capture.declared);
+    let mut writes = Vec::new();
+    let mut guards = Vec::new();
+    for id in ids {
+        if locals.changes(id) {
+            writes.push(id as usize);
+        }
+        if locals.guards.contains(&id)
+            && let Some(name) = locals.names.get(&id)
+        {
+            let text = hir_compat::tdz_message(hir_compat::display_name(name));
+            guards.push(Guard {
+                id: id as usize,
+                message: names.insert_full(Name::Text(text)).0,
+            });
+        }
+    }
     Hir {
+        writes,
+        guards,
         exports: Vec::new(),
         converted: interface.map(|i| i.converted.clone()).unwrap_or_default(),
         symbol,

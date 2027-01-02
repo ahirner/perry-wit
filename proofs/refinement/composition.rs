@@ -214,6 +214,9 @@ proof fn trace(sources: Seq<Hir>, ms: Seq<Mir>, j: int, c: Context, frame: Frame
     decreases frame, 0int, n
 {
     hide(perform);
+    hide(source::behavior);
+    hide(refines);
+    hide(Machine::instruction);
     reveal_with_fuel(descendants, 2);
     let f = ms[j];
     let repaired = completion(f, c);
@@ -279,7 +282,7 @@ proof fn compose(sources: Seq<Hir>, ms: Seq<Mir>, j: int, h: Hir, c: Context, fr
     assert(source::behavior(h, repaired) is Some);
     let values = Seq::new(source::scope(h).len(), |i: int| (c.inputs)(i));
     let s = Store { values, history: Seq::empty() };
-    replay(h.body, source::scope(h), s, repaired.world, c.world);
+    replay(crate::bindings::body(h, 0), source::scope(h), s, repaired.world, c.world);
 }
 
 // The only input contract here is the host conversion recorded in the source.

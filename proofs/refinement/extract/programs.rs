@@ -1,5 +1,25 @@
 //! Programs in the source fragment of the validator, and syntax outside of it.
 
+pub(super) const EARLY: &str = "export function run(n: number): number {
+    const read = () => t;
+    let t = n;
+    return read();
+}";
+
+pub(super) const LIVE: &str = "export function run(n: number): number {
+    let t = n;
+    const read = () => t;
+    t = t + 1;
+    return read();
+}";
+
+pub(super) const UNUSED: &str = "export function run(n: number): number {
+    let t = n;
+    const unused = () => t;
+    t = t + 1;
+    return t;
+}";
+
 pub(super) const VALID: &[&str] = &[
     "export function empty(a: boolean) { return a ? {} : {}; }",
     "export function reordered(a: boolean, b: boolean) {
@@ -74,12 +94,34 @@ pub(super) const VALID: &[&str] = &[
     export function run(n: number): number { f = twice; return f(n); }",
     "function limit(options): number { return options.end ?? options.start; }
     export function run(n: number): number { return limit({ start: n }) + limit({ start: 2, end: n }); }",
+    EARLY,
     "export function run(n: number): number {
+        const read = () => t;
+        const x = read();
         let t = n;
-        const unused = (): number => t;
-        t = t + 1;
+        return x;
+    }",
+    "export function run(n: number) {
+        const read = () => t;
+        let t = undefined;
+        return read() === undefined ? n : 0;
+    }",
+    "export function run(n: number): number {
+        const write = (x: number) => { t = x; return x; };
+        let t = n;
+        write(n + 1);
         return t;
     }",
+    "export function run(n: number, ok: boolean): number {
+        let t = n;
+        const read = () => t;
+        const alias = read;
+        t = t + 1;
+        if (ok) return alias();
+        return t;
+    }",
+    LIVE,
+    UNUSED,
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.

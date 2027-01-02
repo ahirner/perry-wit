@@ -19,8 +19,10 @@ mod facts;
 mod terms;
 mod operations;
 mod state;
+mod bindings;
 mod source;
 mod target;
+mod confinement;
 mod validator;
 mod module;
 mod replay;
@@ -37,10 +39,10 @@ fn main() {
         let line = line.expect("validator input");
         let mut words = line.split_whitespace().map(|n| n.parse::<usize>().expect("integer"));
         let h = SourceModule::read(&mut words);
-        let m = TargetModule::read(&mut words);
+        let mut m = TargetModule::read(&mut words);
         assert!(words.next().is_none(), "trailing data");
         let mut reply = Vec::new();
-        module::validate_module(&h, &m, BUDGET).write(&mut reply);
+        module::validate_module(&h, &mut m, BUDGET).write(&mut reply);
         println!("{}", wire::line(&reply));
     }
 }

@@ -6,7 +6,7 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The functions that compile correctly as far as the validator can tell. Raise it with coverage.
-const VALIDATED: usize = 295;
+const VALIDATED: usize = 296;
 
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]

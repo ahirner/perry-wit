@@ -14,8 +14,8 @@ use perry_mir::{
     Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp,
     ErrorKind, ErrorNewOp, FieldGetOp, FieldSetOp, GlobalLoadOp, GlobalOp, IsAbsentOp, JsonBoxOp,
     NegateOp, NeverType, NotOp, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp,
-    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, WrapOp, absence, present_type,
-    stored_absence,
+    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, UndefOp, WrapOp, absence,
+    present_type, stored_absence,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -320,14 +320,6 @@ impl Capture<'_> {
         let record = record.deref(self.ctx);
         let closure = record.closure()?;
         let source = &self.interfaces.get(&closure.id)?.captures;
-        // A static function is no cell that contains it.
-        for (binding, (_, ty)) in closure.captures.iter().zip(record.properties().ok()?) {
-            if binding.is_some_and(|id| self.interfaces.cell(id))
-                && StaticFunctionType::is(self.ctx, *ty)
-            {
-                return None;
-            }
-        }
         let position = |id: &u32| source.iter().position(|other| other == id);
         let slots: Vec<_> = (closure.captures.iter())
             .map(|captured| match captured {
@@ -398,6 +390,21 @@ impl Capture<'_> {
             return Some(());
         }
         (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;
+        if alloc.get_attr_perry_capture_cell(ctx).is_some() {
+            let fields = properties(ctx, ty)?;
+            let names: Vec<_> = fields.iter().map(|(key, _)| key.as_str()).collect();
+            if !matches!(names.as_slice(), ["v"] | ["ready", "v"]) {
+                return None;
+            }
+            let mut inputs = Vec::new();
+            for ((key, _), value) in pair(fields, op.deref(ctx).operands().collect())? {
+                let name = self.property(&key);
+                inputs.push(self.input(name, value));
+            }
+            let kind = self.kind(ty);
+            self.perform(id, Operator::Cell, inputs, kind, None);
+            return Some(());
+        }
         let inputs = self.fields(op, alloc, ty)?;
         let kind = self.kind(ty);
         self.create(id, inputs, kind);
@@ -548,6 +555,20 @@ impl Capture<'_> {
         let id = self.id(result);
         let ty = result.get_type(ctx);
         let operator = match *operands {
+            [] if Operation::is_op::<UndefOp>(op, ctx) => {
+                let uses = result.uses(ctx);
+                if uses.len() != 1 {
+                    return None;
+                }
+                let user = uses[0].user_op();
+                let alloc = Operation::get_op::<AllocOp>(user, ctx)?;
+                let operands = user.deref(ctx).operands().collect::<Vec<_>>();
+                (alloc.get_attr_perry_capture_cell(ctx).is_some()
+                    && matches!(operands.as_slice(), [_, payload] if *payload == result))
+                .then_some(())?;
+                self.body.push(MirOp::Atom(id, Leaf::Uninitialized));
+                return Some(());
+            }
             [] if Operation::is_op::<StaticFunctionOp>(op, ctx) => {
                 let code = perry_mir::typed::<StaticFunctionType>(ctx, ty)?
                     .deref(ctx)
@@ -638,8 +659,11 @@ impl Capture<'_> {
             }
             [_] if Operation::is_op::<NegateOp>(op, ctx) => self.operator(unary(UnaryOp::Neg)),
             _ if let Some(error) = Operation::get_op::<ErrorNewOp>(op, ctx) => {
-                (*error.get_attr_perry_error_kind(ctx)? == ErrorKind::Any).then_some(())?;
-                self.operator("new Error")
+                match *error.get_attr_perry_error_kind(ctx)? {
+                    ErrorKind::Any => self.operator("new Error"),
+                    ErrorKind::ReferenceError => Operator::ReferenceError,
+                    _ => return None,
+                }
             }
             [_] if Operation::is_op::<TruthyOp>(op, ctx) => Operator::Truthy,
             [_] if Operation::is_op::<NotOp>(op, ctx) => Operator::Not,

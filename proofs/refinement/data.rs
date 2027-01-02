@@ -1,3 +1,9 @@
+super::verus! {
+// Shared property names in the transport dictionary.
+pub const VALUE: usize = 0;
+pub const READY: usize = 1;
+}
+
 super::scalars! {
 
 #[derive(Clone, Copy)]
@@ -8,6 +14,7 @@ pub struct Constant {
 
 #[derive(Clone, Copy)]
 pub enum Leaf {
+    Uninitialized,
     Undefined,
     Null,
     Bit(bool),
@@ -45,6 +52,8 @@ pub enum Operator {
     Compare(Relation),
     // Create an object from a literal of one shape.
     New(usize),
+    Cell,
+    ReferenceError,
     Get(usize),
     Set(usize),
     // Create a function that captures the row.
@@ -96,10 +105,19 @@ pub struct Hir {
     pub symbol: usize,
     pub captures: Vec<usize>,
     pub params: Vec<usize>,
+    pub writes: Vec<usize>,
+    pub guards: Vec<Guard>,
     pub body: Block,
 }
 
+#[derive(Clone, Copy)]
+pub struct Guard {
+    pub id: usize,
+    pub message: usize,
+}
+
 pub enum Block {
+    Reserve(usize, Box<Block>),
     End,
     Let(usize, Box<Expr>, Box<Block>),
     Evaluate(Box<Expr>, Box<Block>),
@@ -110,6 +128,7 @@ pub enum Block {
 }
 
 pub enum Expr {
+    Capture(usize),
     Local(usize),
     Atom(Leaf),
     Function(usize),

@@ -15,8 +15,8 @@ pub struct Call {
 
 pub type History = Seq<Call>;
 
-// An answer may depend on every earlier operation. Operations are opaque, so a program
-// is correct only if it is correct in every world.
+// An answer can depend on all earlier public operations and the accessible
+// state on entry. Confined slots never enter the query history.
 pub struct World {
     pub answer: spec_fn(History) -> Data,
     // Whether a text has characters or a BigInt differs from zero.
@@ -81,7 +81,7 @@ pub open spec fn leaf_kind(leaf: Leaf) -> Option<Kind> {
         Leaf::Text(_) => Some(Kind::Text),
         Leaf::BigInt(_) => Some(Kind::BigInt),
         Leaf::Record(layout, _) => Some(Kind::Record(layout)),
-        Leaf::Object(_) | Leaf::Function(_) | Leaf::Anonymous => None,
+        Leaf::Object(_) | Leaf::Function(_) | Leaf::Anonymous | Leaf::Uninitialized => None,
     }
 }
 
@@ -276,7 +276,7 @@ pub open spec fn perform(operator: Operator, x: Data, history: History, world: W
         (None, Operator::Closure(code)) if x == Value::<Leaf>::End => (history, bare(code, Leaf::Anonymous)),
         (None, Operator::Get(_)) if plain(operator, x) => (history, (world.answer)(calls)),
         (None, _) => (calls, match operator {
-            Operator::New(_) => reference((world.answer)(calls)),
+            Operator::New(_) | Operator::Cell => reference((world.answer)(calls)),
             Operator::Equal | Operator::Compare(_) => bit((world.answer)(calls) == bit(true)),
             Operator::Closure(code) => function(code, reference((world.answer)(calls)), x),
             _ => (world.answer)(calls),

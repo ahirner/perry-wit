@@ -146,12 +146,15 @@ record!(Answer {
 });
 record!(Contract { kind, captures });
 record!(Facts { inputs, answers });
+record!(Guard { id, message });
 record!(Hir {
     exports,
     converted,
     symbol,
     captures,
     params,
+    writes,
+    guards,
     body
 });
 record!(Mir {
@@ -187,6 +190,7 @@ cases!(Leaf {
     7 => Object(reference),
     8 => Function(code),
     9 => Anonymous,
+    10 => Uninitialized,
 });
 
 cases!(Kind {
@@ -222,6 +226,8 @@ cases!(Operator {
     9 => Apply,
     10 => Call(code),
     11 => Named(name),
+    12 => Cell,
+    13 => ReferenceError,
 });
 
 cases!(Block {
@@ -232,6 +238,7 @@ cases!(Block {
     4 => Return(value),
     5 => Throw(value),
     6 => Unsupported,
+    7 => Reserve(id, rest),
 });
 
 cases!(Expr {
@@ -243,6 +250,7 @@ cases!(Expr {
     5 => Let(id, value, body),
     6 => Conditional(test, then, other),
     7 => Unsupported,
+    8 => Capture(id),
 });
 
 cases!(Fields {

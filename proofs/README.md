@@ -18,7 +18,7 @@ claim. Work and space bounds need separate evidence.
 | Endpoint | Status | Scope |
 | --- | --- | --- |
 | [Structural specialization](model/README.md) | Modeled | Typed specialization preserves values, shapes and membership in logical types. |
-| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order and returns or throws the same value for every input in the scope of its verdict. |
+| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same public operations in the same order and returns or throws the same value for every input in the scope of its verdict. |
 | [Module validation](refinement/module.rs) | Proven | A linked module supplies every export. Each finite execution in the [call model](refinement/composition.rs) agrees with the source at the export and every internal invocation. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
@@ -40,8 +40,8 @@ The validator tries Every first. [`validate_module`](refinement/module.rs) repor
 
 | Verdict | Meaning |
 | --- | --- |
-| Proven | Within the scope both functions return or throw the same value. No execution performs an operation. |
-| Proven except for operations | Within the scope both also perform the same operations on the same operands in the same order. The verdict lists the operations. |
+| Proven | Within the scope both functions return or throw the same value. No execution performs a public operation. |
+| Proven except for operations | Within the scope both also perform the same public operations on the same operands in the same order. The verdict lists the operations. |
 | Different | The validator found no proof. The compilation can still be correct. |
 | Unsupported | One of the programs uses a construct without a semantics, or the types of the target contradict each other. |
 | Out of budget | The comparison needs more terms than the budget allows. |
@@ -57,16 +57,16 @@ The [semantics](refinement/semantics.rs) decides truthiness, `!`, `== null`, `==
 comparisons of numbers, calls of known functions and projections from captured values. Every
 other operation is a name applied to a row of operands, such as `+`, `get .x` or `call f`.
 It appends itself to a history, and its answer is an unknown value that can depend on the
-whole history. In `const x = f(n); const y = g(n); return x;` the validator therefore
+whole public history. In `const x = f(n); const y = g(n); return x;` the validator therefore
 rejects a compilation that swaps the calls, drops the call of `g` or repeats the call of `f`.
 
 The verdict assumes that each listed operation has the same meaning in source and target,
 for example that the MIR instruction for `+` computes the JavaScript sum of its operands.
 
-An object literal, a write and a closure with captured variables are such operations. Aliases need
-no model of the heap: a read after a write has a longer history, hence another answer. A
-read of a data property or a module variable has no effect itself. The compiler can drop it
-or repeat it while the history stays the same.
+Object literals, writes to shared locations and creation of capturing closures are public.
+A write changes the history and can change the answer to a later read through an alias.
+Reading a data property or a module variable has no effect itself. The compiler can drop
+or repeat that read while the history stays the same.
 
 An exception that an operation throws ends both functions at the same point, because their
 histories agree up to there.
@@ -78,15 +78,77 @@ thrown value and the condition under which execution is still running. A branch 
 arms and joins them by a choice on its condition. `return` in one arm leaves the code after
 the branch to the other arm.
 
-A captured variable lives in a cell if a closure can observe it change. The source then reads and
-writes the property of an object, as the target does. A closure observes nothing if no code
-reads the local variable that holds it. Other captured variables are values in
-the environment of the closure. The validator checks the body of each closure on its own,
-for every environment, and the creation of the closure inside the enclosing function.
+A [lexical binding](refinement/bindings.rs) belongs to a declaration in one dynamic
+invocation. A private write replaces the value at its scope position after evaluating
+the right hand side. A live closure over a changing binding captures a location.
+Allocation, the closure environment and writes to that location must match exactly.
+The write names the captured reference and leaves distinct references alone. The heap
+behind a reference, including its contents on entry to a callee, remains a primitive
+contract. The call theorem passes the reference but does not propagate a heap.
+
+In `const read = () => t; let t = n; return read();`, reservation creates an
+uninitialized binding. Capture takes its location without reading it. Initialization
+stores the payload before publishing readiness. For a guarded `return t`, the
+[read law](refinement/bindings.rs) returns the payload, including an initialized
+`undefined`, or throws the result of constructing a `ReferenceError` with the
+declaration's message. A guarded assignment statement evaluates its right hand side
+before checking readiness. Other expression contexts for guarded accesses are
+unsupported. The independent MIR interpretation follows the actual operands, branch,
+error construction and throw. The [runtime control](../tests/integration/command_test/inference.rs)
+calls before and after the declaration. Propagation of the early exception to the
+caller is runtime evidence only.
 
 A function that captures nothing is a constant. The result of comparing two closures without
 captures is an unknown answer, because the compiler can share them while the source creates
 new ones.
+
+### Storage confined to one activation
+
+```ts
+let t = n;
+const unused = () => t;
+t = t + 1;
+return t;
+```
+
+At input 8 the result is 9. The [two targets](refinement/extract/changes.rs) use
+the same HIR. Production passes the current value in SSA. The second target keeps a
+real cell from the live twin and replaces its call with a load after the write.
+Both retain closure creation with the value at capture time in the public history.
+
+* In HIR the exception to sharing requires a closure bound directly to a fresh name
+  with no use in the continuation. A preallocated name, a copy, another capture
+  or a reference on either arm keeps it live. [Changing the unused closure object](refinement/unobserved.rs)
+  leaves the continuation's observations and all other bindings unchanged.
+* In MIR the [confinement check](refinement/confinement.rs) examines every use of
+  one unguarded allocation and its operand rows. It permits direct loads and stores
+  and capture by an unused closure. An alias, a branch argument, publication to a
+  call or a read of the closure environment prevents this interpretation.
+  The simulation proves that after every instruction prefix the original
+  operands and the mutable slot yield the same machine state. A load saves the
+  current value. A store changes only that slot. Every other instruction, including
+  closure creation, stays in place. Other cells keep their exact histories.
+* [Module validation](refinement/module.rs) checks facts, calls, replay and linking
+  on this public execution. An opaque operation sees the public prefix and its
+  operands at the time of the query. A private write can still change a later
+  argument. Returning the old value, dropping an effectful initializer, removing
+  the closure or giving a live reader a fresh snapshot all fail validation.
+
+The contract requires successful allocation, fresh identities, no observation of GC,
+addresses or allocation counts, and no access to private slots by opaque code.
+Accessible state at entry is part of the choice of world. Later accessible state can
+depend on the public prefix. For example, on a finite run give public objects and
+closures fresh identities in creation order, use a separate slot per activation for
+private storage, and replay public writes into a table indexed by reference and key.
+Answer reads from that table and arithmetic on numbers by its ordinary result.
+Private stores cannot change that table. With the example above the first public
+event creates the closure with 8 and the addition receives 8 and 1 in either execution.
+Filtering events after querying the world would not give this guarantee.
+
+An earlier closure can itself capture the holder. In
+`let t = n; const indirect = () => read; const read = () => t; t = t + 1; return indirect()();`
+the reservation of `read` keeps both locations public. Each body validates locally.
+The module still fails to link, so there is no guarantee for that call chain.
 
 ### Values without storage
 
@@ -208,6 +270,8 @@ validation recurse over them.
 | --- | --- | --- |
 | Source semantics | Proven | [`execute`](refinement/source.rs) computes the behavior of the source for every admitted context. |
 | Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges, and a jump backwards is unsupported. |
+| Lexical bindings | Proven | [Access and assignment](refinement/bindings.rs) distinguish a reserved binding from an initialized value. Live cell contents at call boundaries remain a heap contract. |
+| Private cells | Proven | [Confinement and step simulation](refinement/confinement.rs) preserve the public prefix before each observation. [Unused holders](refinement/unobserved.rs) cannot affect completion. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
 | Internal inputs and answers | Proven | [`exports_refine`](refinement/composition.rs) quantifies over finite call trees without assuming the internal facts of a Typed proof. |
@@ -232,10 +296,15 @@ The following reads and transport steps are outside the proof.
   directly name the same function. This assumes initialization completed before entry.
   The proof does not cover execution of the module initializer.
   The capture recognizes Perry's generated literal constructors by their
-  field assignments and names each operation after its JavaScript operator. It decides which
-  variables need a cell and, with the reference collector of Perry's HIR, which parameters a body reads.
+  field assignments and names each operation after its JavaScript operator. It supplies
+  unique local IDs, capture lists, assignment and repeated-declaration IDs across nested
+  bodies, `PreallocateTdzBoxes` reservations and source names for error messages.
+  A `check_then` on a guarded assignment must name that same local and source name.
+  Source and temporary IDs must be disjoint. Perry's reference collector still determines
+  which parameters a body reads. Verus decides which captured locations can be observed.
 * [MIR capture](refinement/extract/mir.rs) reads `build_module`'s result after Pliron
-  `mem2reg`. It gives each instruction its meaning. Runtime functions for property access
+  `mem2reg`. A capture cell carries its actual fields and operands. Only a sole use as
+  the payload of a guarded allocation admits `UndefOp` as uninitialized. Runtime functions for property access
   and loose equality are the operations that they implement. Unknown instructions are
   unsupported, and so is a pending exception that the next instruction does not throw.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed

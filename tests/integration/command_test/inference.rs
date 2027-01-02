@@ -3,6 +3,48 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
+async fn lexical_capture_reads_at_invocation() -> Result<()> {
+    let source = r#"
+function late(n: number) {
+  const read = () => t;
+  let t = n;
+  return read();
+}
+function early(n: number) {
+  const read = () => t;
+  const x = read();
+  let t = n;
+  return x;
+}
+function unassigned() {
+  const read = () => t;
+  let t;
+  return read();
+}
+function unused(n: number) {
+  let t = n;
+  const unused = () => t;
+  t = t + 1;
+  return t;
+}
+function live(n: number) {
+  let t = n;
+  const read = () => t;
+  t = t + 1;
+  return read();
+}
+console.log(late(8), late(3), unassigned(), unused(8), live(8));
+try { console.log(early(8)); } catch (e) { console.log(e instanceof ReferenceError); }
+"#;
+    let expected = crate::node_oracle::run(source)?;
+    assert_eq!(expected, "8 3 undefined 9 9\ntrue\n");
+    let run = execute(source).await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, expected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn caught_writes_reach_the_thrown_object() -> Result<()> {
     let run = execute(
         r#"

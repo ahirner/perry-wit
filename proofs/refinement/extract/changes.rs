@@ -52,6 +52,13 @@ fn leave_pending(ctx: &mut Context, f: &FuncOp) {
     raise.insert_before(ctx, exit);
 }
 
+fn exported(lowered: &Lowered) -> FuncOp {
+    lowered
+        .functions()
+        .find(|f| perry_mir::is_exported(&lowered.ctx, f))
+        .unwrap()
+}
+
 fn closure(lowered: &Lowered) -> FuncOp {
     (lowered.functions())
         .find(|f| !perry_mir::is_exported(&lowered.ctx, f))
@@ -363,6 +370,44 @@ const CHANGES: &[Change] = &[
         apply: |Lowered { ctx, .. }, f| leave_pending(ctx, f),
     },
     Change {
+        name: "leave a binding uninitialized after its declaration",
+        text: programs::EARLY,
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let allocation = operations::<AllocOp>(ctx, f)[0].get_operation();
+            let ready = allocation.deref(ctx).get_operand(0);
+            let publish = operations::<FieldSetOp>(ctx, f)[1].get_operation();
+            Operation::replace_operand(publish, ctx, 1, ready);
+        },
+    },
+    Change {
+        name: "invert readiness on access",
+        text: programs::EARLY,
+        rejection: Rejection::Different,
+        apply: |lowered, _| {
+            let (ctx, g) = (&lowered.ctx, closure(lowered));
+            let branch = operations::<CondBrOp>(ctx, &g)[0].get_operation();
+            let ready = operations::<FieldGetOp>(ctx, &g)[1].get_result(ctx);
+            Operation::replace_operand(branch, ctx, 0, ready);
+        },
+    },
+    Change {
+        name: "live closure observes the initial value",
+        text: programs::LIVE,
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let allocations = operations::<AllocOp>(ctx, f);
+            let original = allocations[0].get_result(ctx);
+            let environment = allocations[1].get_operation();
+            let ty =
+                perry_mir::typed::<perry_mir::RecordType>(ctx, original.get_type(ctx)).unwrap();
+            let initial = entry(ctx, f).deref(ctx).get_argument(0);
+            let snapshot = AllocOp::capture_cell(ctx, ty, vec![initial]);
+            snapshot.get_operation().insert_before(ctx, environment);
+            Operation::replace_operand(environment, ctx, 0, snapshot.get_result(ctx));
+        },
+    },
+    Change {
         name: "read of another captured cell",
         text: CELLS,
         rejection: Rejection::Different,
@@ -402,9 +447,7 @@ fn changes_are_rejected() {
             .all(|o| matches!(o, Judgment::Proven(..)));
         assert!(validates && before.linked, "{name}\n{before:?}");
         let lowered = &mut compilation.lowered;
-        let exported = (lowered.functions())
-            .find(|f| perry_mir::is_exported(&lowered.ctx, f))
-            .unwrap();
+        let exported = exported(lowered);
         (change.apply)(lowered, &exported);
         verify_operation(lowered.module.get_operation(), &lowered.ctx)
             .unwrap_or_else(|_| panic!("Pliron rejects {name}"));
@@ -487,6 +530,133 @@ fn function_identity_survives_until_preparation() {
             .chain(f.get_type(ctx).deref(ctx).res_types());
         assert!(!perry_mir::nested_types(ctx, types).any(|ty| StaticFunctionType::is(ctx, ty)));
     }
+}
+
+fn retain_cell(lowered: &mut Lowered) {
+    // Keep the real cell and the unused closure. Replace the call by a load
+    // of the current value at the same point in the caller.
+    let f = exported(lowered);
+    let ctx = &mut lowered.ctx;
+    let cell = operations::<AllocOp>(ctx, &f)[0].get_result(ctx);
+    let exit = operations::<ReturnOp>(ctx, &f)[0].get_operation();
+    let load = FieldGetOp::new(ctx, cell, "v".into()).unwrap();
+    load.get_operation().insert_before(ctx, exit);
+    Operation::replace_operand(exit, ctx, 0, load.get_result(ctx));
+    erase::<CallOp>(ctx, &f);
+    let environment = operations::<FieldGetOp>(ctx, &f)[1].get_operation();
+    Operation::erase(environment, ctx);
+    verify_operation(lowered.module.get_operation(), ctx).unwrap();
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn confined_storage() {
+    use data::{MirOp, Operator};
+    let mut validator = Validator::start();
+    let mut unused = compile("storage.ts", programs::UNUSED);
+    let before = unused.report(&mut validator);
+    assert!(before.linked, "{before:?}");
+    let mut live = compile("storage.ts", programs::LIVE);
+    let baseline = live.report(&mut validator);
+    assert!(baseline.linked, "{baseline:?}");
+
+    retain_cell(&mut live.lowered);
+    let retained = live.targets();
+    for (i, name) in unused.names.iter().enumerate() {
+        assert_eq!(live.names.get_index(i), Some(name));
+    }
+    let report = validator.validate(&unused.sources, &retained);
+    assert!(report.linked, "{report:?} {retained:?}");
+    assert!(matches!(&report.outcomes[0], Judgment::Proven(_, ops)
+        if ops.iter().any(|op| matches!(op, Operator::Closure(_))) && !ops.contains(&Operator::Cell)));
+
+    // Even an unused alias of the environment rules out the private interpretation.
+    let mut escaped = live.targets();
+    let caller = escaped
+        .functions
+        .iter_mut()
+        .find(|m| !m.exports.is_empty())
+        .unwrap();
+    let env = caller
+        .body
+        .iter()
+        .find_map(|op| match op {
+            MirOp::Operate(_, Operator::Closure(_), env, _) => Some(*env),
+            _ => None,
+        })
+        .unwrap();
+    caller
+        .body
+        .insert(caller.body.len() - 1, MirOp::Copy(usize::MAX, env));
+    let alias = validator.validate(&unused.sources, &escaped);
+    assert!(
+        !alias.linked && matches!(alias.outcomes[0], Judgment::Different(_)),
+        "{alias:?}"
+    );
+
+    let mut removed = unused.targets();
+    removed.functions[0]
+        .body
+        .retain(|op| !matches!(op, MirOp::Operate(_, Operator::Closure(_), _, _)));
+    let missing = validator.validate(&unused.sources, &removed);
+    assert!(
+        !missing.linked && matches!(missing.outcomes[0], Judgment::Different(_)),
+        "{missing:?}"
+    );
+
+    for lowered in [&mut unused.lowered, &mut live.lowered] {
+        let f = exported(lowered);
+        let ctx = &mut lowered.ctx;
+        let old = entry(ctx, &f).deref(ctx).get_argument(0);
+        let exit = operations::<ReturnOp>(ctx, &f)[0].get_operation();
+        Operation::replace_operand(exit, ctx, 0, old);
+        verify_operation(lowered.module.get_operation(), ctx).unwrap();
+    }
+    for changed in [unused.targets(), live.targets()] {
+        let report = validator.validate(&unused.sources, &changed);
+        assert!(
+            !report.linked && matches!(report.outcomes[0], Judgment::Different(_)),
+            "{report:?}"
+        );
+    }
+    validator.finish();
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn private_initialization_is_effectful() {
+    let mut validator = Validator::start();
+    let mut c = compile(
+        "effect.ts",
+        "let calls = 0;
+        function mark(n: number) { calls = calls + 1; return n; }
+        export function run(n: number) {
+            let t = mark(n);
+            const unused = () => t;
+            t = t + 1;
+            return t;
+        }",
+    );
+    let before = c.report(&mut validator);
+    assert!(before.linked, "{before:?}");
+    let f = exported(&c.lowered);
+    let ctx = &mut c.lowered.ctx;
+    let value = entry(ctx, &f).deref(ctx).get_argument(0);
+    let call = operations::<CallOp>(ctx, &f)[0].get_operation();
+    let result = call.deref(ctx).get_result(0);
+    result.replace_all_uses_with(ctx, &value);
+    Operation::erase(call, ctx);
+    verify_operation(c.lowered.module.get_operation(), ctx).unwrap();
+    let after = c.report(&mut validator);
+    assert!(
+        !after.linked
+            && after
+                .outcomes
+                .iter()
+                .any(|o| matches!(o, Judgment::Different(_))),
+        "{after:?}"
+    );
+    validator.finish();
 }
 
 #[test]

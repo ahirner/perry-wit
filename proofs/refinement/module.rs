@@ -135,6 +135,8 @@ pub open spec fn signature(h: Hir, m: Mir) -> bool {
     &&& h.symbol == m.symbol
     &&& h.captures.len() == m.captures
     &&& m.facts.inputs.len() == h.captures.len() + h.params.len()
+    &&& forall|k: int| 0 <= k < h.captures.len() && crate::bindings::location(h, #[trigger] h.captures[k])
+        ==> !(m.facts.inputs[k].kind matches Some(Kind::Bare(_, _)))
     &&& forall|k: int| 0 <= k < m.exports.len() ==> h.exports@.contains(#[trigger] m.exports[k])
     &&& match m.linkage {
         Linkage::Export => m.captures == 0 && m.exports.len() > 0 && h.converted.len() == m.facts.inputs.len()
@@ -149,6 +151,14 @@ fn signature_matches(h: &Hir, m: &Mir) -> (ok: bool)
 {
     if h.symbol != m.symbol || h.captures.len() != m.captures || m.facts.inputs.len() < m.captures
         || m.facts.inputs.len() - m.captures != h.params.len() { return false; }
+    for i in 0..h.captures.len()
+        invariant h.captures.len() <= m.facts.inputs.len(),
+            forall|k: int| 0 <= k < i && crate::bindings::location(*h, #[trigger] h.captures[k])
+                ==> !(m.facts.inputs[k].kind matches Some(Kind::Bare(_, _)))
+    {
+        if matches!(m.facts.inputs[i].kind, Some(Kind::Bare(_, _)))
+            && crate::bindings::needs_location(h, h.captures[i]) { return false; }
+    }
     for i in 0..m.exports.len()
         invariant forall|k: int| 0 <= k < i ==> h.exports@.contains(#[trigger] m.exports[k])
     {
@@ -291,7 +301,20 @@ fn bindings(h: &SourceModule, m: &TargetModule) -> (ok: bool)
     true
 }
 
-pub fn validate_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (report: Report)
+pub fn validate_module(h: &SourceModule, m: &mut TargetModule, budget: usize) -> (report: Report)
+    ensures
+        crate::confinement::observes(*old(m), *final(m)),
+        report.outcomes.len() == h.functions.len(),
+        forall|i: int| 0 <= i < h.functions.len() ==>
+            checked(h.functions[i], final(m).functions@, #[trigger] report.outcomes[i]),
+        report.linked ==> bindings_agree(*h, *old(m)) && linked(h.functions@, final(m).functions@)
+            && crate::composition::exports_refine(h.functions@, final(m).functions@),
+{
+    crate::confinement::observe(m);
+    check_module(h, m, budget)
+}
+
+fn check_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (report: Report)
     ensures report.outcomes.len() == h.functions.len(),
         forall|i: int| 0 <= i < h.functions.len() ==>
             checked(h.functions[i], m.functions@, #[trigger] report.outcomes[i]),

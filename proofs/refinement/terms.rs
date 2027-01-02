@@ -345,7 +345,7 @@ impl<'a> Terms<'a> {
                 !(operator is Apply || operator is Closure || operator is Equal || operator is Compare)
         {
             let answer = &self.facts.answers[i];
-            let fitting = !matches!(operator, Operator::New(_))
+            let fitting = !matches!(operator, Operator::New(_) | Operator::Cell)
                 || matches!(answer.kind, Kind::Record(_) | Kind::AnyRecord);
             if fitting && self.applies(answer, operator, x) {
                 proof {

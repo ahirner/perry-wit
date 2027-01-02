@@ -25,6 +25,7 @@ use std::{
 };
 
 macro_rules! verus {
+    ($(pub const $name:ident: usize = $value:literal;)*) => { $(pub const $name: usize = $value;)* };
     ($($item:item)*) => { $(#[derive(Debug, PartialEq, Eq, Hash)] $item)* };
 }
 
@@ -164,6 +165,11 @@ fn compile(path: &str, text: &str) -> Compilation {
     let functions = &program.source.bodies.functions;
     let mut display: HashMap<_, _> = functions.iter().map(|f| (f.id, f.name.clone())).collect();
     let mut names = Names::new();
+    assert_eq!(names.insert_full(Name::Property("v".into())).0, data::VALUE);
+    assert_eq!(
+        names.insert_full(Name::Property("ready".into())).0,
+        data::READY
+    );
     let mut exports: HashMap<_, Vec<_>> = HashMap::new();
     for witness in &program.exports {
         if let Witness::Export(ExportDeclaration::Source(name), Target::Function(id)) = witness {
