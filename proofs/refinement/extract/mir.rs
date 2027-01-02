@@ -25,13 +25,13 @@ use pliron::{
         types::{IntegerType, Signedness},
     },
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
+    linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
     r#type::{TypeHandle, Typed},
     value::Value,
 };
 use pliron_control::schema::ResultType;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A captured definition: a value of the function or a step that spells one of its operations.
 #[derive(PartialEq, Eq, Hash)]
@@ -48,8 +48,8 @@ struct Input {
 
 /// Where the variables that the source captures are in MIR, by their position in the source.
 struct Environment {
-    /// The position of each slot of the environment record.
-    slots: Vec<usize>,
+    /// The position that each slot of the environment record holds, unless it is unused.
+    slots: Vec<Option<usize>>,
     /// Capture-free functions without a slot.
     functions: Vec<(usize, u32)>,
 }
@@ -82,6 +82,10 @@ fn bit(ctx: &Context, ty: TypeHandle) -> bool {
 
 fn record<R>(ctx: &Context, ty: TypeHandle, read: impl FnOnce(&RecordType) -> R) -> Option<R> {
     ty.deref(ctx).downcast_ref::<RecordType>().map(read)
+}
+
+fn pair<A, B>(a: Vec<A>, b: Vec<B>) -> Option<impl Iterator<Item = (A, B)>> {
+    (a.len() == b.len()).then(|| a.into_iter().zip(b))
 }
 
 /// Whether a value of this type is a source value and no machine integer or address.
@@ -272,13 +276,17 @@ impl Capture<'_> {
         let source = &self.interfaces.get(&closure.id)?.captures;
         let position = |id: &u32| source.iter().position(|other| other == id);
         let slots: Vec<_> = (closure.captures.iter())
-            .map(position)
+            .map(|captured| match captured {
+                Some(id) => position(id).map(Some),
+                None => Some(None),
+            })
             .collect::<Option<_>>()?;
         let functions: Vec<_> = (closure.functions.iter())
             .filter(|(id, _)| !self.interfaces.cell(**id))
             .map(|(id, &function)| Some((position(id)?, function)))
             .collect::<Option<_>>()?;
-        (slots.len() + functions.len() == source.len()).then_some(Environment { slots, functions })
+        let held = slots.iter().flatten().count();
+        (held + functions.len() == source.len()).then_some(Environment { slots, functions })
     }
 
     /// Operands in insertion order. An omitted property is absent from the object.
@@ -303,15 +311,19 @@ impl Capture<'_> {
             let origin = value.defining_op();
             origin.is_some_and(|op| stored_absence(ctx, op) == Some(Absent::Omitted))
         };
+        let mut remaining: HashMap<_, _> = pair(names, operands)?.enumerate().collect();
         let mut inputs = Vec::new();
         for slot in order {
-            let operand = operands.get(slot)?;
-            if !omitted(operand) {
-                let property = self.property(names.get(slot)?);
-                inputs.push(self.input(property, *operand));
+            let (name, operand) = remaining.remove(&slot)?;
+            if !omitted(&operand) {
+                let property = self.property(&name);
+                inputs.push(self.input(property, operand));
             }
         }
-        Some(inputs)
+        let mut unnamed = remaining.values();
+        unnamed
+            .all(|(_, operand)| omitted(operand))
+            .then_some(inputs)
     }
 
     fn allocate(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
@@ -322,9 +334,9 @@ impl Capture<'_> {
             let environment = self.environment(closure)?;
             let operands: Vec<_> = op.deref(ctx).operands().collect();
             let mut slots = Vec::new();
-            for (name, value) in environment.slots.into_iter().zip(operands) {
+            for (name, value) in pair(environment.slots, operands)? {
                 let value = self.id(value);
-                slots.push(Slot { name, value });
+                slots.extend(name.map(|name| Slot { name, value }));
             }
             for (name, function) in environment.functions {
                 let (value, _) = self.function_value(function)?;
@@ -361,7 +373,7 @@ impl Capture<'_> {
                 let fields = r.fields().ok()?;
                 fields.iter().position(|(name, _)| *name == field.as_str())
             })??;
-            let name = *self.environment(closure)?.slots.get(slot)?;
+            let name = (*self.environment(closure)?.slots.get(slot)?)?;
             self.body.push(MirOp::Project(id, from, name));
             return Some(());
         }
@@ -438,6 +450,7 @@ impl Capture<'_> {
         let ctx = self.ctx;
         let symbol = call.get_attr_perry_callee(ctx)?;
         let declaration = self.lowered.declarations.get(symbol.as_ref())?;
+        (operands.len() == declaration.arguments.len()).then_some(())?;
         let interface = self.interfaces.get(&declaration.id)?;
         let held = |wanted: crate::Argument| {
             let held = (declaration.arguments.iter()).position(|argument| *argument == wanted);
@@ -688,8 +701,12 @@ impl Capture<'_> {
         readable(self.ctx, value.get_type(self.ctx)).then(|| self.id(value))
     }
 
-    /// What each argument holds, and what its type tells about the source.
-    fn entry(&mut self, f: &FuncOp) -> Option<(Vec<Argument>, Vec<Option<Kind>>)> {
+    /// What each argument holds, and what is known about the inputs of the source.
+    fn entry(
+        &mut self,
+        f: &FuncOp,
+        linkage: Linkage,
+    ) -> Option<(Vec<Argument>, Vec<Option<Kind>>)> {
         let ctx = self.ctx;
         let declaration = self.lowered.declaration(f)?;
         let interface = self.interfaces.get(&declaration.id)?;
@@ -712,8 +729,10 @@ impl Capture<'_> {
                 crate::Argument::Environment => {
                     let environment = self.environment(self.lowered.closures.get(&ty)?)?;
                     let fields = record(ctx, ty, |r| r.fields().map(<[_]>::to_vec))?.ok()?;
-                    for (position, (_, slot)) in environment.slots.into_iter().zip(fields) {
-                        *facts.get_mut(position)? = self.kind(slot);
+                    for (position, (_, slot)) in pair(environment.slots, fields)? {
+                        if let Some(position) = position {
+                            *facts.get_mut(position)? = self.kind(slot);
+                        }
                     }
                     for (position, function) in environment.functions {
                         *facts.get_mut(position)? = self.bare(function);
@@ -727,6 +746,11 @@ impl Capture<'_> {
             };
             args.push(Argument { id, held });
         }
+        // The host knows only the signature in the source.
+        let facts = match linkage {
+            Linkage::Export => interface.converted.clone(),
+            Linkage::Internal => facts,
+        };
         Some((args, facts))
     }
 
@@ -741,10 +765,14 @@ impl Capture<'_> {
         Some(self.name(name))
     }
 
-    fn function_body(&mut self, f: &FuncOp) -> Option<(Vec<Argument>, Vec<Option<Kind>>)> {
+    fn function_body(
+        &mut self,
+        f: &FuncOp,
+        linkage: Linkage,
+    ) -> Option<(Vec<Argument>, Vec<Option<Kind>>)> {
         let ctx = self.ctx;
         (!perry_mir::is_async(ctx, f)).then_some(())?;
-        let entry = self.entry(f)?;
+        let entry = self.entry(f, linkage)?;
         let mut order = Vec::new();
         postorder(ctx, *self.blocks.first()?, &mut IndexSet::new(), &mut order);
         for block in order.into_iter().rev() {
@@ -764,10 +792,25 @@ impl Capture<'_> {
         Some(entry)
     }
 
+    /// The next instruction must throw the exception that this one makes pending.
+    fn raise(&self, raise: Ptr<Operation>) -> Option<()> {
+        let ctx = self.ctx;
+        let raise = raise.deref(ctx);
+        let (thrown, status) = (raise.get_operand(0), raise.get_result(0));
+        let next = raise.get_next()?;
+        let throws = Operation::is_op::<RethrowOp>(next, ctx)
+            && next.deref(ctx).get_operand(0) == status
+            && status.num_uses(ctx) == 1;
+        (throws && readable(ctx, thrown.get_type(ctx))).then_some(())
+    }
+
     fn instruction(&mut self, ptr: Ptr<Operation>) -> Option<()> {
         let ctx = self.ctx;
-        // Its uses tell which variable or exception they access.
-        if Operation::is_op::<GlobalOp>(ptr, ctx) || Operation::is_op::<RaiseOp>(ptr, ctx) {
+        if Operation::is_op::<RaiseOp>(ptr, ctx) {
+            return self.raise(ptr);
+        }
+        // Its uses tell which variable they access.
+        if Operation::is_op::<GlobalOp>(ptr, ctx) {
             return Some(());
         }
         let op = ptr.deref(ctx);
@@ -869,8 +912,8 @@ pub(super) fn extract(
     } else {
         Linkage::Internal
     };
-    let extracted =
-        (capture.symbol(f, linkage)).and_then(|symbol| Some((symbol, capture.function_body(f)?)));
+    let extracted = (capture.symbol(f, linkage))
+        .and_then(|symbol| Some((symbol, capture.function_body(f, linkage)?)));
     let (symbol, (args, inputs)) = extracted.unwrap_or_else(|| {
         capture.body = vec![MirOp::Unsupported];
         Default::default()

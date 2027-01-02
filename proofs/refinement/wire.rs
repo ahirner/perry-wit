@@ -248,10 +248,15 @@ cases!(MirOp {
     12 => Unsupported,
 });
 
+cases!(Scope {
+    0 => Every,
+    1 => Typed,
+});
+
 cases!(Verdict {
     0 => Unsupported,
     1 => OutOfBudget,
     2 => Different,
-    3 => Proven,
-    4 => ProvenExcept(operators),
+    3 => Proven(scope),
+    4 => ProvenExcept(scope, operators),
 });

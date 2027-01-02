@@ -96,13 +96,12 @@ fn closures(specialization: &crate::engine::Specialization) -> HashMap<TypeHandl
         .filter_map(|(identity, layout)| {
             let template = &specialization.templates[identity.template];
             let captured = |field: &EnvironmentField| match field {
-                EnvironmentField::Capture { local, .. } => Some(*local),
+                EnvironmentField::Capture { local, .. } => Some(Some(*local)),
+                EnvironmentField::Unit => Some(None),
                 _ => None,
             };
-            let captures = match &plans.environment_fields[layout.fields] {
-                [EnvironmentField::Unit] => Vec::new(),
-                fields => fields.iter().map(captured).collect::<Option<_>>()?,
-            };
+            let fields = plans.environment_fields[layout.fields].iter();
+            let captures = fields.map(captured).collect::<Option<_>>()?;
             matches!(template.kind, TemplateKind::Closure(_)).then(|| {
                 let functions = (layout.functions.iter()).filter_map(|&(local, identity)| {
                     Some((local, capture_free(specialization, identity)?))

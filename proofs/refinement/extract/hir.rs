@@ -1,10 +1,11 @@
 use super::{
     Name, Names,
-    data::{Block, Expr, Fields, Hir, Leaf, Operator, Relation},
+    data::{Block, Expr, Fields, Hir, Kind, Leaf, Operator, Relation},
 };
 use perry_hir::{
     analysis::{collect_local_refs_expr, collect_local_refs_stmt},
     ir::{self, BinaryOp, Class, CompareOp, LogicalOp, ObjectPart, Param, Stmt, UnaryOp},
+    types::Type,
     walker::{stmt_any_expr, stmt_for_each_child, walk_expr_children},
 };
 use perry_input::{Program, names::runtime_member, services::Runtime};
@@ -29,6 +30,8 @@ pub(super) struct Interface {
     /// Whether the value of each parameter matters. Calls omit every other argument.
     /// A function that can tell how many arguments it gets has no list.
     pub(super) reads: Option<Vec<bool>>,
+    /// The kind to which the host converts each argument of an export.
+    pub(super) converted: Vec<Option<Kind>>,
 }
 
 #[derive(Default)]
@@ -142,6 +145,7 @@ impl<'a> Module<'a> {
                 origin: operation.map_or(Origin::Declared, Origin::Operation),
                 captures: module.outer(&f.captures),
                 reads: reads(&f.params, &f.body),
+                converted: f.params.iter().map(converted).collect(),
             };
             module.define(code, interface);
         }
@@ -207,6 +211,7 @@ impl<'a> Module<'a> {
                 origin: Origin::Closure,
                 captures: self.outer(captures),
                 reads: (!params.iter().any(counts)).then(|| vec![true; params.len()]),
+                converted: params.iter().map(converted).collect(),
             };
             self.define(code, interface);
         }
@@ -221,6 +226,17 @@ fn counts(p: &Param) -> bool {
 /// The default value of a parameter. Perry gives an optional parameter the default `undefined`.
 fn default(p: &Param) -> Option<&ir::Expr> {
     p.default.as_ref().filter(|_| !p.optional)
+}
+
+fn converted(p: &Param) -> Option<Kind> {
+    match p.ty {
+        _ if p.optional => None,
+        Type::Boolean => Some(Kind::Boolean),
+        Type::Number => Some(Kind::Number),
+        Type::String => Some(Kind::Text),
+        Type::BigInt => Some(Kind::BigInt),
+        _ => None,
+    }
 }
 
 fn reads(params: &[Param], body: &[Stmt]) -> Option<Vec<bool>> {
@@ -348,6 +364,11 @@ impl Capture<'_> {
         self.name(Name::Property(key.to_owned()))
     }
 
+    /// A property that holds data in every object. `__proto__` is an accessor.
+    fn data(&mut self, key: &str) -> Option<usize> {
+        (key != "__proto__").then(|| self.property(key))
+    }
+
     /// A binding that no source variable can have.
     fn temporary(&mut self) -> usize {
         self.temporaries += 1;
@@ -388,7 +409,7 @@ impl Capture<'_> {
 
     fn set(&mut self, object: &ir::Expr, property: &str, value: &ir::Expr) -> Option<Expr> {
         let (object, value) = (self.expr(object)?, self.expr(value)?);
-        let (target, set) = (self.temporary(), Operator::Set(self.property(property)));
+        let (target, set) = (self.temporary(), Operator::Set(self.data(property)?));
         let store = self.store(value, |value| operate(set, [Expr::Local(target), value]));
         Some(bind(target, object, store))
     }
@@ -455,10 +476,8 @@ impl Capture<'_> {
         let (mut operands, mut keys) = (Vec::new(), HashSet::new());
         for field in fields {
             let (key, value) = field?;
-            if key == "__proto__" || !keys.insert(key) {
-                return None;
-            }
-            operands.push((self.property(key), self.expr(value)?));
+            keys.insert(key).then_some(())?;
+            operands.push((self.data(key)?, self.expr(value)?));
         }
         Some(self.create(operands))
     }
@@ -564,7 +583,7 @@ impl Capture<'_> {
             }
             ir::Expr::PropertyGet {
                 object, property, ..
-            } => operate(Operator::Get(self.property(property)), [self.expr(object)?]),
+            } => operate(Operator::Get(self.data(property)?), [self.expr(object)?]),
             ir::Expr::PropertySet {
                 object,
                 property,

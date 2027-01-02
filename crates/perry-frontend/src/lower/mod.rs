@@ -163,10 +163,11 @@ pub enum Argument {
     Parameter(usize),
 }
 
-/// The source closure whose captured values an environment record holds, in field order.
+/// The source closure whose captured values an environment record holds.
 pub struct Closure {
     pub id: FuncId,
-    pub captures: Vec<LocalId>,
+    /// The captured variable in each field. A record without one has an unused field.
+    pub captures: Vec<Option<LocalId>>,
     /// The captured variables without a field because each can only hold one capture-free function.
     pub functions: HashMap<LocalId, FuncId>,
 }

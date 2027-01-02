@@ -181,13 +181,21 @@ pub enum MirOp {
     Unsupported,
 }
 
+// Which executions a proof covers.
+#[derive(Clone, Copy)]
+pub enum Scope {
+    Every,
+    // Those that respect the facts of the target. No proof shows that its types are right.
+    Typed,
+}
+
 pub enum Verdict {
     Unsupported,
     OutOfBudget,
     Different,
-    Proven,
+    Proven(Scope),
     // The proof assumes that these operations mean the same in source and target.
-    ProvenExcept(Vec<Operator>),
+    ProvenExcept(Scope, Vec<Operator>),
 }
 
 }

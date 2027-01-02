@@ -1,4 +1,4 @@
-use crate::data::{Hir, Mir, Operator, Verdict};
+use crate::data::{Facts, Hir, Mir, Operator, Scope, Verdict};
 use crate::semantics::{Context, Store, called, decided};
 use crate::source;
 use crate::state::State;
@@ -11,10 +11,14 @@ verus! {
 
 broadcast use {Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants, State::lasts, State::keeps};
 
+pub open spec fn includes(scope: Scope, m: Mir, c: Context) -> bool {
+    scope is Every || admits(&m.facts, c)
+}
+
 // Both programs finish, and they agree on every operation and on what they return or throw.
-pub open spec fn refines(h: Hir, m: Mir) -> bool {
+pub open spec fn refines(h: Hir, m: Mir, scope: Scope) -> bool {
     &&& h.symbol == m.symbol
-    &&& forall|c: Context| admits(&m.facts, c) ==> {
+    &&& forall|c: Context| includes(scope, m, c) ==> {
         &&& #[trigger] source::behavior(h, c) is Some
         &&& target::behavior(m, h.captures.len() as int, h.params.len() as int, c) == source::behavior(h, c)
     }
@@ -26,8 +30,8 @@ pub open spec fn covers(list: Seq<Operator>, operator: Operator) -> bool {
 }
 
 // Every operation that an execution performs is in the list.
-pub open spec fn assumes(h: Hir, m: Mir, list: Seq<Operator>) -> bool {
-    forall|c: Context, k: int| admits(&m.facts, c) && (source::behavior(h, c) matches Some(s)
+pub open spec fn assumes(h: Hir, m: Mir, scope: Scope, list: Seq<Operator>) -> bool {
+    forall|c: Context, k: int| includes(scope, m, c) && (source::behavior(h, c) matches Some(s)
         && 0 <= k < s.history.len()) ==>
             covers(list, (#[trigger] source::behavior(h, c)->0.history[k]).operator)
 }
@@ -83,12 +87,12 @@ fn operators(g: &Terms) -> (list: Vec<Operator>)
     list
 }
 
-fn compare(h: &Hir, m: &Mir, g: &mut Terms) -> (out: Result<bool, Stop>)
-    requires old(g).valid(), forall|c: Context| #[trigger] admits(old(g).facts, c) == admits(&m.facts, c)
+fn compare(h: &Hir, m: &Mir, scope: Scope, g: &mut Terms) -> (out: Result<bool, Stop>)
+    requires old(g).valid(), forall|c: Context| #[trigger] admits(old(g).facts, c) == includes(scope, *m, c)
     ensures
         final(g).valid(),
-        out matches Ok(same) && same ==> refines(*h, *m)
-            && forall|list: Seq<Operator>| lists(list, final(g).nodes@) ==> #[trigger] assumes(*h, *m, list),
+        out matches Ok(same) && same ==> refines(*h, *m, scope)
+            && forall|list: Seq<Operator>| lists(list, final(g).nodes@) ==> #[trigger] assumes(*h, *m, scope, list),
 {
     let source = source::execute(h, g)?;
     let ghost middle = *g;
@@ -99,7 +103,7 @@ fn compare(h: &Hir, m: &Mir, g: &mut Terms) -> (out: Result<bool, Stop>)
     if same {
         proof {
             assert(source.values@ =~= target.values@);
-            assert forall|c: Context| admits(&m.facts, c) implies {
+            assert forall|c: Context| includes(scope, *m, c) implies {
                 &&& #[trigger] source::behavior(*h, c) == Some(source.at(*g, c))
                 &&& target::behavior(*m, h.captures.len() as int, h.params.len() as int, c) == Some(source.at(*g, c))
             } by {
@@ -107,8 +111,8 @@ fn compare(h: &Hir, m: &Mir, g: &mut Terms) -> (out: Result<bool, Stop>)
                 assert(target.reached(*g, c));
                 assert(source.at(*g, c) == target.at(*g, c));
             }
-            assert forall|list: Seq<Operator>| lists(list, g.nodes@) implies #[trigger] assumes(*h, *m, list) by {
-                assert forall|c: Context, k: int| admits(&m.facts, c) && (source::behavior(*h, c) matches Some(s)
+            assert forall|list: Seq<Operator>| lists(list, g.nodes@) implies #[trigger] assumes(*h, *m, scope, list) by {
+                assert forall|c: Context, k: int| includes(scope, *m, c) && (source::behavior(*h, c) matches Some(s)
                     && 0 <= k < s.history.len()) implies
                         covers(list, (#[trigger] source::behavior(*h, c)->0.history[k]).operator) by {
                     recorded(*g, list, source.history, c);
@@ -119,16 +123,27 @@ fn compare(h: &Hir, m: &Mir, g: &mut Terms) -> (out: Result<bool, Stop>)
     Ok(same)
 }
 
-pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
-    ensures
-        verdict is Proven || verdict is ProvenExcept ==>
-            refines(*h, *m) && exists|c: Context| admits(&m.facts, c),
-        verdict is Proven ==> assumes(*h, *m, Seq::empty()),
-        verdict matches Verdict::ProvenExcept(list) ==> assumes(*h, *m, list@),
+pub open spec fn proven(h: Hir, m: Mir, scope: Scope, list: Seq<Operator>) -> bool {
+    &&& refines(h, m, scope) && assumes(h, m, scope, list)
+    &&& exists|c: Context| includes(scope, m, c)
+}
+
+pub open spec fn holds(h: Hir, m: Mir, verdict: Verdict) -> bool {
+    match verdict {
+        Verdict::Proven(scope) => proven(h, m, scope, Seq::empty()),
+        Verdict::ProvenExcept(scope, list) => proven(h, m, scope, list@),
+        _ => true,
+    }
+}
+
+fn attempt(h: &Hir, m: &Mir, scope: Scope, facts: &Facts, budget: usize) -> (verdict: Verdict)
+    requires
+        forall|c: Context| #[trigger] admits(facts, c) == includes(scope, *m, c),
+        exists|c: Context| includes(scope, *m, c),
+    ensures holds(*h, *m, verdict)
 {
-    if !consistent(&m.facts) { return Verdict::Unsupported; }
-    let mut g = Terms::new(&m.facts, budget);
-    match compare(h, m, &mut g) {
+    let mut g = Terms::new(facts, budget);
+    match compare(h, m, scope, &mut g) {
         Err(Stop::Unsupported) => Verdict::Unsupported,
         Err(Stop::Budget) => Verdict::OutOfBudget,
         Ok(false) => Verdict::Different,
@@ -136,10 +151,26 @@ pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
             let list = operators(&g);
             if list.len() == 0 {
                 assert(list@ =~= Seq::empty());
-                Verdict::Proven
-            } else { Verdict::ProvenExcept(list) }
+                Verdict::Proven(scope)
+            } else { Verdict::ProvenExcept(scope, list) }
         },
     }
+}
+
+// A proof relies on the types of the target only if there is none without them.
+pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
+    ensures holds(*h, *m, verdict)
+{
+    let none = Facts { inputs: Vec::new(), answers: Vec::new() };
+    assert(includes(Scope::Every, *m, arbitrary()));
+    let verdict = attempt(h, m, Scope::Every, &none, budget);
+    if matches!(verdict, Verdict::Proven(_) | Verdict::ProvenExcept(..)) { return verdict; }
+    if !consistent(&m.facts) { return Verdict::Unsupported; }
+    assert(exists|c: Context| includes(Scope::Typed, *m, c)) by {
+        let c = choose|c: Context| admits(&m.facts, c);
+        assert(includes(Scope::Typed, *m, c));
+    }
+    attempt(h, m, Scope::Typed, &m.facts, budget)
 }
 
 }

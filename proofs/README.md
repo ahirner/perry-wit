@@ -18,7 +18,7 @@ claim. Work and space bounds need separate evidence.
 | Endpoint | Status | Scope |
 | --- | --- | --- |
 | [Structural specialization](model/README.md) | Modeled | Typed specialization preserves values, shapes and membership in logical types. |
-| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order and returns or throws the same value for every input. |
+| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order and returns or throws the same value for every input in the scope of its verdict. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
@@ -26,13 +26,21 @@ claim. Work and space bounds need separate evidence.
 ## Translation validation
 
 The [executable validator](refinement/validator.rs) compares one source function or
-closure with one compiled function. Its theorem quantifies over every input, every
-captured value and every possible behavior of the operations that the functions perform.
+closure with one compiled function. Its theorem quantifies over inputs, captured values
+and possible behaviors of the operations that the functions perform. Each proof states which of
+them it covers.
+
+| Scope | Executions |
+| --- | --- |
+| Every | All of them. |
+| Typed | Those that respect the [type facts](#type-facts). That callers respect them is unproven. |
+
+The validator reports the scope Typed only if it finds no proof for every execution.
 
 | Verdict | Meaning |
 | --- | --- |
-| Proven | For every input both functions return or throw the same value. No execution performs an operation. |
-| Proven except for operations | Both also perform the same operations on the same operands in the same order. The verdict lists the operations. |
+| Proven | Within the scope both functions return or throw the same value. No execution performs an operation. |
+| Proven except for operations | Within the scope both also perform the same operations on the same operands in the same order. The verdict lists the operations. |
 | Different | The validator found no proof. The compilation can still be correct. |
 | Unsupported | One of the programs uses a construct without a semantics, or the types of the target contradict each other. |
 | Out of budget | The comparison needs more terms than the budget allows. |
@@ -102,9 +110,13 @@ with an object `x` it returns 1 without a test. The capture passes the types of
 the target as [facts](refinement/facts.rs): the kind of each input, and the kind of an
 answer if the operands have given kinds.
 
-The theorem covers all executions that respect these facts. The validator also proves that such
-an execution exists. Facts that contradict each other would prove anything and make the
-program unsupported.
+The solver inferred these types. A proof that needs them therefore has the scope Typed. The
+validator also proves that an execution respects all facts. Facts that contradict each
+other would prove anything and make the program unsupported.
+
+The host knows only the signature in the source and converts its arguments to scalar
+annotations. An export therefore has facts about parameters with such an annotation and about
+no others. A wrong narrowing of an exported parameter is Different.
 
 ### Calls of specialized functions
 
@@ -145,7 +157,8 @@ are unsupported.
 | Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges, and a jump backwards is unsupported. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
-| Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context, and the verdict lists every operation in the history. |
+| Types of inputs and answers | Open | Every caller and every operation must respect the facts that a Typed proof assumes. |
+| Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
 | Termination | Proven | Verus checks the executable validator. |
 | Bounded work | Open | Every new term and every new choice spends from a fixed budget. The cost of a step has no proven bound. |
 | Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) captures the source before specialization and the target after slot promotion. |
@@ -165,7 +178,7 @@ The following reads and transport steps are outside the proof.
 * [MIR capture](refinement/extract/mir.rs) reads `build_module`'s result after Pliron
   `mem2reg`. It gives each instruction its meaning. Runtime functions for property access
   and loose equality are the operations that they implement. Unknown instructions are
-  unsupported.
+  unsupported, and so is a pending exception that the next instruction does not throw.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed
   property holds data and has no accessor.
 * Both captures erase the representation of a value. `JsonBoxOp`, which boxes a value as

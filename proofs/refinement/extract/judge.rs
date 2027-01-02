@@ -1,24 +1,24 @@
 //! The verdict on every specialization of a function.
 use super::{
-    data::{Block, Linkage, Operator},
+    data::{Block, Linkage, Operator, Scope},
     *,
 };
 use std::collections::BTreeSet;
 
-#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(PartialEq, Eq, Debug)]
 pub(super) enum Outcome {
     UnsupportedSource,
     NotCompiled,
     UnsupportedTarget,
     OutOfBudget,
     Different(String),
-    ProvenExcept(BTreeSet<String>),
-    Proven,
+    ProvenExcept(Scope, BTreeSet<String>),
+    Proven(Scope),
 }
 
 impl Outcome {
     pub(super) fn validates(&self) -> bool {
-        matches!(self, Self::Proven | Self::ProvenExcept(_))
+        matches!(self, Self::Proven(_) | Self::ProvenExcept(..))
     }
 
     /// An unused function has no target that could be wrong.
@@ -68,7 +68,7 @@ fn judge(
     if targets.len() == 0 {
         return Outcome::NotCompiled;
     }
-    let mut assumed = BTreeSet::new();
+    let (mut covered, mut assumed) = (Scope::Every, BTreeSet::new());
     for extract in targets {
         let m = extract(names);
         let symbol = match (m.linkage, export) {
@@ -76,21 +76,23 @@ fn judge(
             _ => Name::Function(source.id),
         };
         h.symbol = names.insert_full(symbol).0;
-        match validator.judge(h, &m) {
+        let (scope, operators) = match validator.judge(h, &m) {
             Verdict::Unsupported => return Outcome::UnsupportedTarget,
             Verdict::OutOfBudget => return Outcome::OutOfBudget,
             Verdict::Different => return Outcome::Different(format!("{h:?}\n{m:?}\n{names:?}")),
-            Verdict::Proven => {}
-            Verdict::ProvenExcept(operators) => {
-                let describe = |operator| describe(operator, names, display);
-                assumed.extend(operators.into_iter().map(describe));
-            }
+            Verdict::Proven(scope) => (scope, Vec::new()),
+            Verdict::ProvenExcept(scope, operators) => (scope, operators),
+        };
+        if scope == Scope::Typed {
+            covered = Scope::Typed;
         }
+        let describe = |operator| describe(operator, names, display);
+        assumed.extend(operators.into_iter().map(describe));
     }
     if assumed.is_empty() {
-        Outcome::Proven
+        Outcome::Proven(covered)
     } else {
-        Outcome::ProvenExcept(assumed)
+        Outcome::ProvenExcept(covered, assumed)
     }
 }
 

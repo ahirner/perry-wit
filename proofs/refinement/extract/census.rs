@@ -1,5 +1,5 @@
 //! How many functions of the conformance programs the validator proves.
-use super::*;
+use super::{data::Scope, *};
 use std::collections::BTreeMap;
 
 /// The functions that compile correctly as far as the validator can tell. Raise it with coverage.
@@ -30,13 +30,17 @@ fn conformance_programs() {
             Outcome::UnsupportedTarget => "unsupported target",
             Outcome::OutOfBudget => "out of budget",
             Outcome::Different(_) => "different",
-            Outcome::ProvenExcept(_) => "proven except for operations",
-            Outcome::Proven => "proven",
+            Outcome::ProvenExcept(Scope::Every, _) => "proven except for operations",
+            Outcome::ProvenExcept(Scope::Typed, _) => {
+                "proven for typed inputs except for operations"
+            }
+            Outcome::Proven(Scope::Every) => "proven",
+            Outcome::Proven(Scope::Typed) => "proven for typed inputs",
         };
         *count.entry(kind).or_insert(0) += 1;
         match outcome {
-            Outcome::Proven => println!("{name}: proven"),
-            Outcome::ProvenExcept(assumed) => println!("{name}: proven except for {assumed:?}"),
+            Outcome::Proven(_) => println!("{name}: {kind}"),
+            Outcome::ProvenExcept(_, assumed) => println!("{name}: {kind} {assumed:?}"),
             Outcome::Different(detail) => {
                 println!("{name}: different\n{detail}");
                 different.push(name);
