@@ -121,6 +121,11 @@ pub(super) const VALID: &[&str] = &[
         return live() - t;
     }",
     "export function itself(n: number): number { const r = t; let t = n; return r + t; }",
+    "export function unassigned(n: number): number {
+        const read = () => t;
+        let t;
+        return read() === undefined ? n : 0;
+    }",
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.

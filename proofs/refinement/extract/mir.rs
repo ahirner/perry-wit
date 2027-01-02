@@ -114,6 +114,13 @@ fn pair<A, B>(a: Vec<A>, b: Vec<B>) -> Option<impl Iterator<Item = (A, B)>> {
     (a.len() == b.len()).then(|| a.into_iter().zip(b))
 }
 
+/// Whether a value holds nothing that an uninitialized cell would lose.
+fn vacant(ctx: &Context, value: Value) -> bool {
+    value.defining_op().is_some_and(|op| {
+        Operation::is_op::<UndefOp>(op, ctx) || stored_absence(ctx, op) == Some(Absent::Undefined)
+    })
+}
+
 /// Whether a value of this type is a source value and no machine integer or address.
 fn readable(ctx: &Context, ty: TypeHandle) -> bool {
     let t = ty.deref(ctx);
@@ -414,16 +421,18 @@ impl Capture<'_> {
         Some(!attr.downcast_ref::<IntegerAttr>()?.value().is_zero())
     }
 
+    /// What a field of a cell holds if the record type has it.
     fn content(&self, cell: Value, field: &str) -> Option<Content> {
+        let ctx = self.ctx;
+        let property = record(ctx, cell.get_type(ctx), |r| r.property(field))??;
         match field {
             _ if !self.cells.contains(&cell) => None,
             CELL => Some(Content::Value),
-            READY => Some(Content::Ready),
+            READY if bit(ctx, property.ty) => Some(Content::Ready),
             _ => None,
         }
     }
 
-    /// The value of an uninitialized cell is undefined, so its operand does not matter.
     fn create_cell(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
         let ctx = self.ctx;
         let ty = result.get_type(ctx);
@@ -435,9 +444,11 @@ impl Capture<'_> {
         // A static function has no value to store.
         (!StaticFunctionType::is(ctx, value.get_type(ctx))).then_some(())?;
         let initialized = match held.get(READY) {
-            Some(&ready) => self.constant(ready)?,
+            Some(&ready) if bit(ctx, ready.get_type(ctx)) => self.constant(ready)?,
+            Some(_) => return None,
             None => true,
         };
+        (initialized || vacant(ctx, value)).then_some(())?;
         let Local(variable) = Local::of(ctx, alloc)?;
         let (id, variable) = (self.id(result), variable as usize);
         let initial = initialized.then(|| self.input(0, value));
@@ -778,6 +789,10 @@ impl Capture<'_> {
                 if let Some(content) = self.content(receiver, field.as_str()) {
                     return self.write_cell(receiver, content, value);
                 }
+                // A private write skips the insertion order of the object. Only cells have none.
+                set.get_attr_perry_private_field(ctx)
+                    .is_none()
+                    .then_some(())?;
                 let set = Operator::Set(self.property(field.as_str()));
                 let (result, operands) = (self.step(), [self.id(receiver), self.id(value)]);
                 self.positional(result, set, &operands);

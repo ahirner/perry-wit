@@ -207,9 +207,10 @@ impl State {
         ensures
             final(g).extends(*old(g)),
             final(self).live == old(self).live, final(self).values.len() == old(self).values.len(),
-            out matches Ok(v) ==> final(self).known(*final(g)) && v < final(g).count() && forall|c: Context|
-                access(operator, slot as int, old(g).value(x, c).lookup(1), #[trigger] old(self).at(*old(g), c))
-                    == Some((final(self).at(*final(g), c), final(g).value(v, c))),
+            out matches Ok(v) ==> final(self).known(*final(g)) && v < final(g).count()
+                && forall|c: Context| old(self).reached(*old(g), c) ==>
+                    access(operator, slot as int, old(g).value(x, c).lookup(1), #[trigger] old(self).at(*old(g), c))
+                        == Some((final(self).at(*final(g), c), final(g).value(v, c))),
     {
         broadcast use {State::lasts, State::keeps};
         if slot >= self.values.len() { return Err(Stop::Unsupported); }
@@ -225,7 +226,16 @@ impl State {
         }
         let cell = match operator {
             Operator::Ready => return Ok(ready),
-            Operator::Read => return Ok(value),
+            Operator::Read => {
+                let initialized = g.restrict(ready, self.live)?;
+                if initialized != TRUE { return Err(Stop::Unsupported); }
+                assert forall|c: Context| self.reached(*old(g), c) implies
+                    (#[trigger] self.at(*old(g), c)).values[slot as int].lookup(0) == bit(true) by {
+                    assert(old(g).holds(self.live, c));
+                    assert(g.at(initialized, c) == old(g).at(ready, c));
+                }
+                return Ok(value);
+            },
             Operator::Write => {
                 let x = g.part(x, 1)?;
                 g.pair(ready, x)?

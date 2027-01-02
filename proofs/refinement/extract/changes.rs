@@ -1,13 +1,14 @@
 //! The MIR capture reports each fact that a change of the compiled function can touch.
 use super::*;
 use perry_mir::{
-    AllocOp, BinaryOp, BrOp, CallOp, CondBrOp, FieldGetOp, FieldOrder, FieldSetOp, GlobalLoadOp,
-    RaiseOp, RethrowOp, ReturnOp, StoreOp, TruthyOp,
+    Absence, AllocOp, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp, FieldGetOp,
+    FieldOrder, FieldSetOp, GlobalLoadOp, IsAbsentOp, RaiseOp, RecordType, RethrowOp, ReturnOp,
+    StoreOp, TruthyOp,
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        attributes::{StringAttr, TypeAttr},
+        attributes::{StringAttr, TypeAttr, UnitAttr},
         op_interfaces::{OneRegionInterface, OneResultInterface},
         type_interfaces::FunctionTypeInterface,
         types::FunctionType,
@@ -71,6 +72,44 @@ fn redirect(ctx: &Context, call: &CallOp, other: &CallOp) {
     Instance::of(ctx, other).unwrap().attach(ctx, call);
 }
 
+/// Give the closure a new cell that holds the first argument.
+fn capture_initial_value(Lowered { ctx, .. }: &mut Lowered, f: &FuncOp) {
+    let allocations = operations::<AllocOp>(ctx, f);
+    let (cell, environment) = (allocations[0], allocations[1].get_operation());
+    let layout = perry_mir::typed::<RecordType>(ctx, cell.get_result(ctx).get_type(ctx)).unwrap();
+    let initial = entry(ctx, f).deref(ctx).get_argument(0);
+    let snapshot = AllocOp::capture_cell(ctx, layout, vec![initial]);
+    Local::of(ctx, &cell).unwrap().attach(ctx, &snapshot);
+    snapshot.get_operation().insert_before(ctx, environment);
+    Operation::replace_operand(environment, ctx, 0, snapshot.get_result(ctx));
+}
+
+/// Store the arguments in the cells before their declarations.
+fn fill_reserved_cells(Lowered { ctx, .. }: &mut Lowered, f: &FuncOp) {
+    for (i, cell) in operations::<AllocOp>(ctx, f)[..2].iter().enumerate() {
+        let value = entry(ctx, f).deref(ctx).get_argument(i);
+        Operation::replace_operand(cell.get_operation(), ctx, 1, value);
+    }
+}
+
+/// Before the declarations, test whether both or none of the cells hold the first argument.
+fn compare_reserved_cells(Lowered { ctx, .. }: &mut Lowered, f: &FuncOp) {
+    let cells = [0, 1].map(|cell| operations::<AllocOp>(ctx, f)[cell].get_result(ctx));
+    let first = entry(ctx, f).deref(ctx).get_argument(0);
+    let declaration = operations::<FieldSetOp>(ctx, f)[0].get_operation();
+    let [p, q] = cells.map(|cell| {
+        let read = FieldGetOp::new(ctx, cell, "v".into()).unwrap();
+        read.get_operation().insert_before(ctx, declaration);
+        let held = CompareOp::new(ctx, CompareKind::Eq, read.get_result(ctx), first);
+        held.get_operation().insert_before(ctx, declaration);
+        held.get_result(ctx)
+    });
+    let same = CompareOp::new(ctx, CompareKind::Eq, p, q);
+    same.get_operation().insert_before(ctx, declaration);
+    let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
+    Operation::replace_operand(exit, ctx, 0, same.get_result(ctx));
+}
+
 #[derive(Clone, Copy)]
 enum Rejection {
     Different,
@@ -118,6 +157,24 @@ const EARLY: &str = "export function f(a: boolean, n: number): number {
     if (a) return read();
     let t = n;
     return read();
+}";
+
+const ALIAS: &str = "export function f(n: number, ok: boolean): number {
+    let t = n;
+    const read = (): number => t;
+    const alias = read;
+    t = t + 1;
+    if (ok) return alias();
+    return t;
+}";
+
+/// Two cells that are uninitialized until the declarations. No code calls the closures.
+const RESERVED: &str = "export function f(a: number, b: number): boolean {
+    const g = (): number => p;
+    const h = (): number => q;
+    let p = a;
+    let q = b;
+    return true;
 }";
 
 const CHANGES: &[Change] = &[
@@ -460,14 +517,79 @@ const CHANGES: &[Change] = &[
             return read();
         }",
         rejection: Rejection::Different,
+        apply: capture_initial_value,
+    },
+    Change {
+        name: "alias of a closure that captures the initial value",
+        text: ALIAS,
+        rejection: Rejection::Different,
+        apply: capture_initial_value,
+    },
+    Change {
+        name: "inverted check for initialization",
+        text: EARLY,
+        rejection: Rejection::Different,
         apply: |lowered, _| {
-            let snapshot = "export function f(n: number): number {
-                let t = n;
-                const read = (): number => t;
-                const u = t + 1;
-                return read();
-            }";
-            *lowered = compile("fixture.ts", snapshot).lowered;
+            let (ctx, read) = (&lowered.ctx, closure(lowered));
+            let ready = operations::<FieldGetOp>(ctx, &read)[1].get_result(ctx);
+            let check = operations::<CondBrOp>(ctx, &read)[0].get_operation();
+            Operation::replace_operand(check, ctx, 0, ready);
+        },
+    },
+    Change {
+        name: "reads of cells before their declarations",
+        text: RESERVED,
+        rejection: Rejection::Unsupported,
+        apply: compare_reserved_cells,
+    },
+    Change {
+        name: "reads of different values in uninitialized cells",
+        text: RESERVED,
+        rejection: Rejection::Unsupported,
+        apply: |lowered, f| {
+            fill_reserved_cells(lowered, f);
+            compare_reserved_cells(lowered, f);
+        },
+    },
+    Change {
+        name: "values in uninitialized cells",
+        text: RESERVED,
+        rejection: Rejection::Unsupported,
+        apply: fill_reserved_cells,
+    },
+    Change {
+        name: "check for initialization of a cell without one",
+        text: "export function f(n: number): boolean {
+            let t = n;
+            const read = (): number => t;
+            t = t + 1;
+            read();
+            return false;
+        }",
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let cell = operations::<AllocOp>(ctx, f)[0].get_result(ctx);
+            let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
+            let undefined = perry_mir::void_type(ctx);
+            let ready = FieldGetOp::with_type(ctx, cell, "ready".into(), undefined).unwrap();
+            ready.get_operation().insert_before(ctx, exit);
+            let absent = IsAbsentOp::new(ctx, Absence::Undefined, ready.get_result(ctx));
+            absent.get_operation().insert_before(ctx, exit);
+            Operation::replace_operand(exit, ctx, 0, absent.get_result(ctx));
+        },
+    },
+    Change {
+        name: "property write that leaves the insertion order unchanged",
+        text: "export function f(a: boolean, n: number): number {
+            const o: { x?: number, y: number } = { x: 1, y: n };
+            o.x = a ? n : undefined;
+            return o.y;
+        }",
+        rejection: Rejection::Unsupported,
+        apply: |Lowered { ctx, .. }, f| {
+            let write = operations::<FieldSetOp>(ctx, f)[0];
+            assert!(write.updates_order(ctx));
+            write.set_attr_perry_private_field(ctx, UnitAttr::new());
         },
     },
 ];
@@ -507,25 +629,52 @@ fn changes_are_rejected() {
     assert!(survivors.is_empty(), "{survivors:#?}");
 }
 
-/// A target can keep a cell that only its own function accesses.
+/// A target can keep the cells that only its own function accesses.
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn private_cells_have_no_effect() {
     let mut validator = Validator::start();
-    let mut c = compile("fixture.ts", UNUSED);
-    assert!(c.report(&mut validator).linked);
-    assert!(stored(&c).is_empty());
-    let called = UNUSED.replace("return t;", "unused(); return t;");
-    c.lowered = compile("fixture.ts", &called).lowered;
-    assert!(!c.report(&mut validator).linked);
-    let f = (c.lowered.functions())
-        .find(|f| perry_mir::is_exported(&c.lowered.ctx, f))
-        .unwrap();
-    erase::<CallOp>(&mut c.lowered.ctx, &f);
-    assert!(!stored(&c).is_empty());
-    let report = c.report(&mut validator);
+    for (text, calls) in [
+        (UNUSED, "unused();"),
+        (
+            "export function f(n: number): number {
+                let p = n;
+                let q = n * 2;
+                const g = (): number => p;
+                const h = (): number => q;
+                p = p + 1;
+                q = q + p;
+                return p - q;
+            }",
+            "g(); h();",
+        ),
+        (
+            "export function f(a: boolean, n: number): number {
+                let t = n;
+                const unused = (): number => t;
+                if (a) t = t + 1;
+                return t;
+            }",
+            "unused();",
+        ),
+    ] {
+        let mut c = compile("fixture.ts", text);
+        assert!(c.report(&mut validator).linked, "{text}");
+        assert!(stored(&c).is_empty());
+        let called = text.replace("return", &format!("{calls} return"));
+        c.lowered = compile("fixture.ts", &called).lowered;
+        assert!(!c.report(&mut validator).linked, "{text}");
+        let f = (c.lowered.functions())
+            .find(|f| perry_mir::is_exported(&c.lowered.ctx, f))
+            .unwrap();
+        for call in operations::<CallOp>(&c.lowered.ctx, &f) {
+            Operation::erase(call.get_operation(), &mut c.lowered.ctx);
+        }
+        assert!(!stored(&c).is_empty());
+        let report = c.report(&mut validator);
+        assert!(report.linked, "{text}\n{report:?}");
+    }
     validator.finish();
-    assert!(report.linked, "{report:?}");
 }
 
 fn stored(c: &Compilation) -> Vec<FieldSetOp> {

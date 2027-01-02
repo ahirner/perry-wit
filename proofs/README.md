@@ -67,7 +67,9 @@ An object literal, a write and a closure with captured variables are such operat
 no model of the heap: a read after a write has a longer history, hence another answer. A
 read of a data property or a module variable has no effect itself. The compiler can drop it
 or repeat it while the history stays the same. Creating a closure reads none of its captured
-variables. They belong to the function value, and the history names only the code.
+variables, so [`called`](refinement/semantics.rs) omits them and the history names only the
+code. They belong to the function value. An operation that calls the closure or receives it
+as an operand shows them.
 
 An exception that an operation throws ends both functions at the same point, because their
 histories agree up to there.
@@ -94,7 +96,9 @@ variables are values in the environment of the closure. A cell holds the value o
 and whether its declaration has run. The [semantics](refinement/semantics.rs) creates, tests,
 reads, writes and initializes cells. An access to a `let` or `const` that a closure captures
 before its declaration tests the cell first and throws a `ReferenceError` if the declaration
-has yet to run. A declaration without an initializer stores `undefined`.
+has yet to run. A declaration without an initializer stores `undefined`. Reading a private cell
+has no semantics unless it is initialized on every path that gets there, so a target that omits
+a necessary test of such a cell is Unsupported.
 
 The source takes its cells from HIR and the target takes them from MIR. Each creation names the
 declaration of the variable on both sides.
@@ -123,7 +127,7 @@ whose closure captures the first value of `t` is Different.
 | External contracts | Arguments and answers contain no private cell. An allocation succeeds. The program cannot observe when the collector frees a cell or what a closure keeps alive. |
 | Consistency | [`consistent`](refinement/facts.rs) constructs an execution that satisfies the contracts on arguments and answers together with the type facts. |
 | First unchecked connection | [MIR capture](refinement/extract/mir.rs) decides which values are cells. |
-| Witness | [`private_cells_have_no_effect`](refinement/extract/changes.rs) validates both targets of the program above. |
+| Witness | [`private_cells_have_no_effect`](refinement/extract/changes.rs) validates both targets of the program above, of one with two cells and of one with a conditional write. |
 
 The [validator](refinement/verify.rs) starts with every cell as private and shares each one that it
 finds passed on. The theorem holds for any choice, so the search needs no proof.
@@ -281,8 +285,10 @@ The following reads and transport steps are outside the proof.
   `mem2reg`. It gives each instruction its meaning. Runtime functions for property access
   and loose equality are the operations that they implement. A cell is the result of an
   allocation that MIR marks as one, or a captured value whose source variable lives in a cell.
-  Unknown instructions are unsupported, and so is a pending exception that the next
-  instruction does not throw.
+  An access to a cell counts as one only if the record type has the field. An uninitialized
+  cell must hold `UndefOp` or `undefined`. Only a write to a cell may skip the update of the
+  insertion order. Unknown instructions are unsupported, and so is a pending exception that
+  the next instruction does not throw.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed
   property holds data and has no accessor.
 * Both captures erase the representation of a value. `JsonBoxOp`, which boxes a value as

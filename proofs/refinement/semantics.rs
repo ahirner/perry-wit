@@ -389,7 +389,7 @@ pub open spec fn access(operator: Operator, slot: int, x: Data, s: Store) -> Opt
     if slot >= s.values.len() { None } else {
         match operator {
             Operator::Ready => Some((s, ready)),
-            Operator::Read => Some((s, value)),
+            Operator::Read if ready == bit(true) => Some((s, value)),
             Operator::Write => Some((s.set(slot, pair(ready, x)), Value::End)),
             Operator::Initialize => Some((s.set(slot, pair(bit(true), value)), Value::End)),
             _ => None,
