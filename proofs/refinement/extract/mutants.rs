@@ -1,6 +1,6 @@
 use super::data::{MirOp, Operator, Relation, Sort};
 use super::*;
-use perry_mir::{AllocOp, FieldGetOp, FieldOrder};
+use perry_mir::{AllocOp, CallOp, FieldGetOp, FieldOrder};
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::OneResultInterface},
     operation::Operation,
@@ -112,6 +112,22 @@ fn reject() {
         |ctx, f| {
             operations::<FieldGetOp>(ctx, f)[1]
                 .set_attr_perry_get_field(ctx, StringAttr::new("right".into()));
+        },
+    );
+
+    live(
+        &mut v,
+        "another declaration with the name of a specialization",
+        "function f(x: boolean) { return x; }
+    function f_instance_1(x: boolean) { return false; }
+    export function retargeted(x: boolean) {
+        const other = f_instance_1(x);
+        return f(x);
+    }",
+        |ctx, f| {
+            let calls = operations::<CallOp>(ctx, f);
+            let other = calls[0].get_attr_perry_callee(ctx).unwrap().clone();
+            calls[1].set_attr_perry_callee(ctx, other);
         },
     );
 

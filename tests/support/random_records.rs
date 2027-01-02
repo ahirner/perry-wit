@@ -107,7 +107,14 @@ impl Generator {
     fn operation(&mut self, ty: &Type, scope: &Scope, depth: usize) -> String {
         let n = |g: &mut Self| g.expression(&Type::Number, scope, depth);
         let (a, b) = (n(self), n(self));
-        match (ty, self.below(5)) {
+        match (ty, self.below(7)) {
+            (Type::Bit, 5) => format!(
+                "!second({a}, {})",
+                self.expression(&Type::Bit, scope, depth)
+            ),
+            (Type::Bit, 6) => format!("deny({b})"),
+            (_, 5) => format!("second({}, {b})", self.expression(&Type::Bit, scope, depth)),
+            (_, 6) => format!("choose({})", self.expression(&Type::Bit, scope, depth)),
             (Type::Bit, 0) => format!("!{}", self.expression(&Type::Bit, scope, depth)),
             (Type::Bit, 1) => format!("odd({a})"),
             (Type::Bit, 2) => format!("!{a}"),
@@ -161,10 +168,13 @@ fn collect_places(place: String, root: &Type, wanted: &Type, out: &mut Vec<Strin
 
 pub(crate) const PROGRAMS: u64 = 2000;
 
-/// Functions that [program] calls. Each call changes `trace`.
+/// Functions that [program] calls. A typed one changes `trace` and the others are specialized.
 pub(crate) const CALLEES: &str = "let trace = 0;
 function next(n: number): number { trace = (trace * 3 + n) % 1000; return trace % 7 - 2; }
-function odd(n: number): boolean { trace = trace + 1; return n % 2 !== 0; }";
+function odd(n: number): boolean { trace = trace + 1; return n % 2 !== 0; }
+function second(_, x) { return x; }
+function choose(x): number { return x ? 1 : 2; }
+function deny(x): boolean { return !x; }";
 
 /// A function of three Boolean parameters and one number.
 pub(crate) fn program(name: &str, seed: u64) -> String {
