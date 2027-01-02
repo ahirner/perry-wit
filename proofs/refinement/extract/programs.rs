@@ -66,6 +66,20 @@ pub(super) const VALID: &[&str] = &[
         b = 2;
         return difference();
     }",
+    "function twice(n: number): number { return n * 2; }
+    function make(n: number) { return { f: twice, x: n }; }
+    export function run(n: number): number { const r = make(n); const f = r.f; return f(r.x); }",
+    "function twice(n: number): number { return n * 2; }
+    let f = twice;
+    export function run(n: number): number { f = twice; return f(n); }",
+    "function limit(options): number { return options.end ?? options.start; }
+    export function run(n: number): number { return limit({ start: n }) + limit({ start: 2, end: n }); }",
+    "export function run(n: number): number {
+        let t = n;
+        const unused = (): number => t;
+        t = t + 1;
+        return t;
+    }",
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.
