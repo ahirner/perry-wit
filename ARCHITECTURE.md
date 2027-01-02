@@ -48,7 +48,7 @@ The compiler workspace separates these responsibilities:
 
 In Stages 1–3, `perry-input` provides the source and export witnesses. `perry-frontend` returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
-For immutable records with Boolean leaves, a standalone validator compares prepared HIR with SSA after slot promotion. Verus proves that it accepts a pair exactly when both return the same value for all admitted inputs. `proofs/README.md` lists the extraction assumptions and open obligations.
+For functions over scalars and immutable records, a standalone validator compares prepared HIR with SSA after slot promotion. Verus proves that an accepted pair performs the same operations and returns the same value for every input. `proofs/README.md` lists the extraction assumptions and open obligations.
 
 ## Module resolution
 

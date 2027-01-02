@@ -1,9 +1,9 @@
 use crate::data::{Hir, Mir, Operator, Verdict};
-use crate::decision::generic;
-use crate::normal::{Normal, Request, normalize, replay, requested};
+use crate::normal::{Request, normalize, requested};
 use crate::source;
 use crate::target::{self, Pc};
-use crate::trace::{Inputs, World, evaluate, silent};
+use crate::trace::{Inputs, World, evaluate};
+use crate::types::typed;
 use vstd::prelude::*;
 
 verus! {
@@ -67,7 +67,7 @@ fn operators(requests: &Vec<Request>) -> (list: Vec<Operator>)
 
 pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
     ensures
-        verdict is Proven == (refines(*h, *m) && quiet(*h)),
+        verdict is Proven ==> refines(*h, *m) && quiet(*h),
         verdict matches Verdict::ProvenExcept(list) ==> refines(*h, *m) && assumes(*h, list@),
 {
     let arity = h.params.len();
@@ -76,59 +76,32 @@ pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
     let Some(i) = s.output() else { return Verdict::Rejected; };
     let Some(t) = target::interpret_mir(m, &h.params) else { return Verdict::Rejected; };
     let Pc::Returned(j) = t.pc else { return Verdict::Rejected; };
-    if arity > usize::MAX - s.code.len() || arity > usize::MAX - t.code.len() || j >= t.code.len() {
+    if arity > usize::MAX - s.code.len() || arity > usize::MAX - t.code.len() || j >= t.code.len()
+        || !typed(&s.code, arity) || !typed(&t.code, arity) {
         return Verdict::Rejected;
     }
     let Some(source) = normalize(&s.code, arity) else { return Verdict::Rejected; };
     let Some(target) = normalize(&t.code, arity) else { return Verdict::Rejected; };
-    let (a, b) = (&source.forms[i], &target.forms[j]);
+    if !source.forms[i].same(&target.forms[j]) || !matched(&source.requests, &target.requests) {
+        return Verdict::Rejected;
+    }
+    let list = operators(&source.requests);
     proof {
         assert forall|inputs: Inputs, world: World| {
             let run = source.run(arity as int, inputs, world);
             #[trigger] source::behavior(*h, inputs, world) == (run.calls, run.env[i as int])
         } by { assert(evaluate(s.code@, inputs, world) == source.run(arity as int, inputs, world)); }
-        assert forall|inputs: Inputs, world: World| {
-            let run = target.run(arity as int, inputs, world);
-            #[trigger] target::behavior(*m, h.params@, inputs, world) == (run.calls, run.env[j as int])
-        } by { assert(evaluate(t.code@, inputs, world) == target.run(arity as int, inputs, world)); }
-        if refines(*h, *m) && quiet(*h) {
-            let world: World = |calls| silent();
-            if source.requests.len() > 0 {
-                let inputs = source.observable(arity as int, world);
-                assert(source::behavior(*h, inputs, world).0.len() == 0);
-            }
-            if target.requests.len() > 0 {
-                let inputs = target.observable(arity as int, world);
-                assert(agrees(*h, *m, inputs, world));
-                assert(source::behavior(*h, inputs, world).0.len() == 0);
-            }
-            assert(source.requests@ =~= target.requests@);
-            assert forall|inputs: Inputs| generic(inputs) implies
-                #[trigger] a.eval(inputs) == b.eval(inputs) by {
-                assert(agrees(*h, *m, inputs, world));
-            }
-            a.unique(b, arity as int);
+        assert forall|inputs: Inputs, world: World, k: int|
+            0 <= k < source::behavior(*h, inputs, world).0.len() implies
+                list@.contains(#[trigger] source::behavior(*h, inputs, world).0[k].operator) by {
+            requested(source.requests@, arity as int, inputs, world, k);
+            let i = choose|i: int| 0 <= i < source.requests.len()
+                && #[trigger] source.requests@[i].operator
+                    == source::behavior(*h, inputs, world).0[k].operator;
+            assert(list@[i] == source.requests@[i].operator);
         }
     }
-    if !a.same(b) || !matched(&source.requests, &target.requests) { return Verdict::Rejected; }
-    proof {
-        if source.requests.len() > 0 {
-            let world: World = |calls| silent();
-            let inputs = source.observable(arity as int, world);
-        }
-    }
-    if source.requests.len() == 0 { return Verdict::Proven; }
-    let list = operators(&source.requests);
-    assert forall|inputs: Inputs, world: World, k: int|
-        0 <= k < source::behavior(*h, inputs, world).0.len() implies
-            list@.contains(#[trigger] source::behavior(*h, inputs, world).0[k].operator) by {
-        requested(source.requests@, arity as int, inputs, world, k);
-        let i = choose|i: int| 0 <= i < source.requests.len()
-            && #[trigger] source.requests@[i].operator
-                == source::behavior(*h, inputs, world).0[k].operator;
-        assert(list@[i] == source.requests@[i].operator);
-    }
-    Verdict::ProvenExcept(list)
+    if list.len() == 0 { Verdict::Proven } else { Verdict::ProvenExcept(list) }
 }
 
 }

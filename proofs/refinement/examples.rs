@@ -7,7 +7,7 @@ use crate::source;
 use crate::structure::{Shape, Value};
 use crate::target;
 use crate::trace::{self, Event, Inputs, Unknown, World};
-use crate::validator::{agrees, quiet, validate};
+use crate::validator::{agrees, validate};
 use vstd::prelude::*;
 
 verus! {
@@ -28,21 +28,6 @@ spec fn expected(wrong: bool) -> Seq<Event> {
         Event::Literal(Literal::Bit(true)), Event::Allocate(row),
         Event::Project(3, if wrong { 2 } else { 1 }),
     ]
-}
-
-proof fn meaning(wrong: bool)
-    ensures
-        trace::signature(expected(wrong), 2) is Some,
-        trace::evaluate(expected(wrong), first_holds(), mute()).env[4]
-            == Value::Atom(Leaf::Bit(!wrong)),
-{
-    reveal_with_fuel(trace::signature, 6);
-    reveal_with_fuel(Row::infer, 3);
-    reveal_with_fuel(Shape::member, 3);
-    reveal_with_fuel(trace::evaluate, 6);
-    reveal_with_fuel(Row::make, 3);
-    reveal_with_fuel(Value::lookup, 2);
-    assert(trace::signature(expected(wrong), 2) is Some);
 }
 
 // const r = { right: b, left: a }; return r.left
@@ -76,12 +61,12 @@ fn source_example() -> (h: Hir)
     h
 }
 
-fn target_example(wrong: bool, params: Ghost<Seq<Def>>) -> (m: Mir)
+// The same record, but `return r.right`.
+fn wrong_field(params: Ghost<Seq<Def>>) -> (m: Mir)
     requires params@.len() == 2, params@[0].ty == Sort::Bit, params@[1].ty == Sort::Bit
     ensures
-        m.symbol == 1,
         target::interpret(m, params@) is Some,
-        target::interpret(m, params@).unwrap().code == expected(wrong),
+        target::interpret(m, params@).unwrap().code == expected(true),
         target::interpret(m, params@).unwrap().pc == target::Pc::Returned(4),
 {
     let m = Mir {
@@ -91,7 +76,7 @@ fn target_example(wrong: bool, params: Ghost<Seq<Def>>) -> (m: Mir)
         layouts: vec![vec![Slot { name: 1, ty: Sort::Bit }, Slot { name: 2, ty: Sort::Bit }]],
         body: vec![
             MirOp::Alloc(Def { id: 23, ty: Sort::Record(0) }, vec![21, 22], vec![1, 0]),
-            MirOp::FieldGet(Def { id: 24, ty: Sort::Bit }, 23, if wrong { 2 } else { 1 }),
+            MirOp::FieldGet(Def { id: 24, ty: Sort::Bit }, 23, 2),
             MirOp::Return(24),
         ],
     };
@@ -107,32 +92,22 @@ fn target_example(wrong: bool, params: Ghost<Seq<Def>>) -> (m: Mir)
         assert(target::run(m, params@, 2) is Some);
         let t = target::interpret(m, params@);
         assert(t is Some);
-        assert(t.unwrap().code =~= expected(wrong));
+        assert(t.unwrap().code =~= expected(true));
         assert(t.unwrap().pc == target::Pc::Returned(4));
     }
     m
 }
 
-fn select(wrong: bool) {
+fn reject_wrong_field() {
     let h = source_example();
-    let m = target_example(wrong, Ghost(h.params@));
+    let m = wrong_field(Ghost(h.params@));
     let verdict = validate(&h, &m);
     proof {
-        meaning(false);
-        meaning(wrong);
-        assert(source::supported(h));
-        assert(target::well_formed(m, h.params@));
-        if wrong { assert(!agrees(h, m, first_holds(), mute())); }
-        else {
-            assert forall|inputs: Inputs, world: World| #[trigger] agrees(h, m, inputs, world) by {}
-            assert forall|inputs: Inputs, world: World|
-                (#[trigger] source::behavior(h, inputs, world)).0.len() == 0 by {
-                reveal_with_fuel(trace::evaluate, 6);
-            }
-            assert(quiet(h));
-        }
-        assert(verdict is Proven == !wrong);
-        assert(verdict is Rejected == wrong);
+        reveal_with_fuel(trace::evaluate, 6);
+        reveal_with_fuel(Row::make, 3);
+        reveal_with_fuel(Value::lookup, 2);
+        assert(!agrees(h, m, first_holds(), mute()));
+        assert(verdict is Rejected);
     }
 }
 

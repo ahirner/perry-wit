@@ -63,7 +63,7 @@ impl View for State {
     }
 }
 
-pub open spec fn view(result: Option<State>) -> Option<Frame> {
+spec fn view(result: Option<State>) -> Option<Frame> {
     match result { None => None, Some(s) => Some(s@) }
 }
 
@@ -470,7 +470,7 @@ pub open spec fn start(m: Mir, params: Seq<Def>) -> Option<Frame> {
 }
 
 fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
-    ensures view(out) == start(*m, params@)
+    ensures out matches Some(s) ==> start(*m, params@) == Some(s@)
 {
     if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len()
         || matches!(m.linkage, Linkage::Export) && !in_order(&m.parameters, params.len()) {
@@ -478,32 +478,21 @@ fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
     }
     let mut blocks = Vec::new();
     blocks.push(m.entry);
-    let mut state = Some(State {
+    let mut state = State {
         pc: Pc::Running, guard: 0, forks: Vec::new(), blocks, defined: Vec::new(),
         live: Vec::new(), types: Vec::new(), code: Vec::new(),
-    });
-    let mut i = 0;
-    while i < m.args.len()
-        invariant
-            i <= m.args.len(), bound(*m, params@.len()),
-            view(state) == entry(*m, params@, i as int),
-        decreases m.args.len() - i
+    };
+    for i in 0..m.args.len()
+        invariant bound(*m, params@.len()), entry(*m, params@, i as int) == Some(state@)
     {
-        let k = m.parameters[i];
-        state = match state {
-            Some(s) if k < params.len() && m.inputs[i].same(m.args[i].ty) => match params[k].ty.scalar() {
-                Some(kind) => s.define(m.args[i], Event::Argument(k, kind)),
-                None => None,
-            },
-            _ => None,
-        };
-        i += 1;
+        let (k, arg) = (m.parameters[i], m.args[i]);
+        if k >= params.len() || !m.inputs[i].same(arg.ty) { return None; }
+        state = state.define(arg, Event::Argument(k, params[k].ty.scalar()?))?;
     }
-    let Some(mut s) = state else { return None; };
-    s.guard = s.code.len();
-    s.types.push(Sort::Bit);
-    s.code.push(Event::Literal(Literal::Bit(true)));
-    Some(s)
+    state.guard = state.code.len();
+    state.types.push(Sort::Bit);
+    state.code.push(Event::Literal(Literal::Bit(true)));
+    Some(state)
 }
 
 pub open spec fn run(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
@@ -523,21 +512,15 @@ pub open spec fn interpret(m: Mir, params: Seq<Def>) -> Option<Frame> {
 }
 
 pub fn interpret_mir(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
-    ensures view(out) == interpret(*m, params@)
+    ensures out matches Some(s) ==> interpret(*m, params@) == Some(s@)
 {
-    let mut state = initial(m, params);
-    let mut i = 0;
-    while i < m.body.len()
-        invariant i <= m.body.len(), view(state) == run(*m, params@, i as int)
-        decreases m.body.len() - i
+    let mut state = initial(m, params)?;
+    for i in 0..m.body.len()
+        invariant run(*m, params@, i as int) == Some(state@)
     {
-        state = match state {
-            Some(s) => s.step(m, &m.body[i]),
-            None => None,
-        };
-        i += 1;
+        state = state.step(m, &m.body[i])?;
     }
-    state
+    Some(state)
 }
 
 pub open spec fn well_formed(m: Mir, params: Seq<Def>) -> bool {

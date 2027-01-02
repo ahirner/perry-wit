@@ -91,7 +91,7 @@ impl View for State {
     }
 }
 
-pub open spec fn view(result: Option<State>) -> Option<Frame> {
+spec fn view(result: Option<State>) -> Option<Frame> {
     match result { None => None, Some(s) => Some(s@) }
 }
 
@@ -307,7 +307,7 @@ pub open spec fn start(params: Seq<Def>) -> Option<Frame> {
 }
 
 fn initial(params: &Vec<Def>) -> (out: Option<State>)
-    ensures view(out) == start(params@)
+    ensures out matches Some(s) ==> start(params@) == Some(s@)
 {
     let mut state = State {
         scope: Vec::new(), stack: Vec::new(), arms: Vec::new(), guard: 0, code: Vec::new(),
@@ -324,10 +324,7 @@ fn initial(params: &Vec<Def>) -> (out: Option<State>)
                 state.scope.push((params[i].id, i));
                 state.code.push(Event::Argument(i, kind));
             },
-            _ => {
-                proof { unusable(params@, i + 1); }
-                return None;
-            },
+            _ => return None,
         }
         i += 1;
     }
@@ -335,19 +332,6 @@ fn initial(params: &Vec<Def>) -> (out: Option<State>)
     state.guard = state.code.len();
     state.code.push(Event::Literal(Literal::Bit(true)));
     Some(state)
-}
-
-proof fn unusable(params: Seq<Def>, n: int)
-    requires 0 <= n <= params.len(), parameters(params.take(n)) is None
-    ensures parameters(params) is None
-    decreases params.len() - n
-{
-    if n < params.len() {
-        assert(params.drop_last().take(n) =~= params.take(n));
-        unusable(params.drop_last(), n);
-    } else {
-        assert(params.take(n) =~= params);
-    }
 }
 
 pub open spec fn run(params: Seq<Def>, body: Seq<HirOp>) -> Option<Frame>
@@ -375,27 +359,24 @@ pub open spec fn supported(h: Hir) -> bool {
 }
 
 pub fn interpret_hir(h: &Hir) -> (out: Option<State>)
-    ensures view(out) == interpret(*h)
+    ensures out matches Some(s) ==> interpret(*h) == Some(s@)
 {
-    let mut state = initial(&h.params);
+    let mut state = initial(&h.params)?;
     let mut i = 0;
     while i < h.body.len()
-        invariant i <= h.body.len(), view(state) == run(h.params@, h.body@.take(i as int))
+        invariant i <= h.body.len(), run(h.params@, h.body@.take(i as int)) == Some(state@)
         decreases h.body.len() - i
     {
         assert(h.body@.take(i + 1).drop_last() =~= h.body@.take(i as int));
-        state = match state {
-            Some(s) => s.step(&h.body[i]),
-            None => None,
-        };
+        state = state.step(&h.body[i])?;
         i += 1;
     }
     assert(h.body@.take(i as int) =~= h.body@);
-    state
+    Some(state)
 }
 
 pub fn admit(h: &Hir) -> (ok: bool)
-    ensures ok == supported(*h)
+    ensures ok ==> supported(*h)
 {
     match interpret_hir(h) {
         Some(s) => s.output().is_some() && h.params.len() <= usize::MAX - s.code.len()

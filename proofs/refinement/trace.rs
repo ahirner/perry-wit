@@ -210,19 +210,6 @@ pub open spec fn signature(code: Seq<Event>, arity: usize) -> Option<Seq<Shape>>
     }
 }
 
-pub proof fn ill_typed(code: Seq<Event>, arity: usize, n: int)
-    requires 0 <= n <= code.len(), signature(code.take(n), arity) is None
-    ensures signature(code, arity) is None
-    decreases code.len() - n
-{
-    if n < code.len() {
-        assert(code.drop_last().take(n) =~= code.take(n));
-        ill_typed(code.drop_last(), arity, n);
-    } else {
-        assert(code.take(n) =~= code);
-    }
-}
-
 pub open spec fn evaluate(code: Seq<Event>, inputs: Inputs, world: World) -> Run
     decreases code.len()
 {

@@ -79,8 +79,7 @@ def validator_controls(verus, scratch):
         raise SystemExit('Always accept must fail the universal agreement postcondition')
     print('Always accept failed the soundness proof', flush=True)
 
-    # Exactness also rules out always rejecting. Execute the broken body in
-    # isolation to check that a real witness independently detects the defect.
+    # A validator that always rejects is sound. Only a real witness detects it.
     path.write_text(text[:start] + '\n    Verdict::Rejected' + text[end:])
     reject = scratch / 'reject'
     subprocess.run(

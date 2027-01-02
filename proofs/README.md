@@ -33,16 +33,16 @@ that the functions perform. The verdict has three cases.
 
 | Verdict | Meaning |
 | --- | --- |
-| Proven | The HIR is supported, the MIR is well formed, both return the same value for every input, and no execution performs an operation. The validator reaches this verdict exactly when these conditions hold. |
+| Proven | The HIR is supported, the MIR is well formed, both return the same value for every input, and no execution performs an operation. |
 | Proven except for operations | Both perform the same operations on the same operands in the same order, and both return the same value. The verdict lists the operations. |
-| Rejected | The validator has no proof. |
+| Rejected | The validator has no proof. The compilation can still be correct. |
 
 A value includes the insertion order of each record. The order of its
 physical slots is invisible.
 For example, with `a = true` and `b = false`, projecting `left` from
 `{ right: b, left: a }` returns `true`. Reading `right` instead preserves
 the type and changes the answer. The [examples](refinement/examples.rs)
-prove both outcomes and the corresponding validator decisions.
+prove that the validator rejects it.
 
 The fragment admits scalar parameters and literals, immutable local
 bindings, closed records with distinct required fields, named projections,
@@ -83,6 +83,10 @@ Boolean tests the truth of the value, as the source does.
 The compiler omits a parameter that the body never reads. Such an argument is still
 evaluated, and it is no operand of the call.
 
+The host passes the arguments of an export by position. An export therefore holds every
+source parameter at its own position, and the [entry](refinement/target.rs) rejects an
+export that omits or permutes one.
+
 ### Interpretation
 
 The [source interpreter](refinement/source.rs) resolves lexical identities
@@ -98,8 +102,8 @@ is visible even when the layouts coincide.
 
 The validator compares [normal forms](refinement/normal.rs). Every atom of
 a value becomes a [decision tree](refinement/decision.rs) over the inputs and
-answers that tests them in ascending order and omits redundant tests. Two such
-trees are equal exactly when they denote the same function. Each operation
+answers that tests them in ascending order and omits redundant tests. Equal trees
+denote the same function. Each operation
 becomes a request with its operands and the tree of the condition that
 reaches it. The compiler can therefore fold a condition, drop
 an arm or remove an unused record, and the validator still accepts the
@@ -124,14 +128,14 @@ facts about arguments and rejects this. The list contains one such function.
 
 | Obligation | Status | Endpoint |
 | --- | --- | --- |
-| P0 Admission | Proven | [`admit`](refinement/source.rs) decides `supported` using only the source view. |
+| P0 Admission | Proven | [`admit`](refinement/source.rs) uses only the source view, and every function that it admits is supported. |
 | P1 Source typing | Proven | [`type_safety`](refinement/source.rs) gives the returned K1 shape for every admitted input. |
 | P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
 | P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [entry](refinement/target.rs) binds each MIR argument to the source parameter that it holds. |
 | P4 Allocation | Proven | [`initializer` and `operand`](refinement/correspondence.rs) give the value and insertion rank behind every source name and every physical slot. |
 | P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [K1 projection](model/structure.rs) gives the shape of the result. |
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
-| P7 Exactness | Proven | An accepted pair agrees on every input in every [world](refinement/trace.rs). [`validate`](refinement/validator.rs) accepts every well-formed pair that agrees and performs no operation. |
+| P7 Soundness | Proven | A pair that [`validate`](refinement/validator.rs) accepts agrees on every input in every [world](refinement/trace.rs), and its verdict lists every operation that an execution performs. |
 | P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
 | P9 Bounded work | Open | [Admission](refinement/types.rs) visits every operation once and compares types by index. Normalization stops at a fixed budget, and its verdict distinguishes an exhausted budget from a rejection. |
 | P10 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
@@ -158,8 +162,12 @@ The following reads and transport steps are outside the proof.
   checks the serialized block order against the edges.
 * The [target interpreter](refinement/target.rs) gives each MIR operation its
   meaning. A `{}` without a record layout is an open object without
-  properties. Boxing a value preserves it. Instructions that can throw or convert a
-  value are unsupported.
+  properties. Instructions that can throw or convert a value are unsupported.
+* Both captures erase the representation of a value. Numbers, strings, BigInts, JSON
+  values, the empty type and optional forms of these all have the sort `Opaque`.
+  `JsonBoxOp`, which boxes a value as JSON, and `WrapOp`, which makes a value optional,
+  are the identity. The validator therefore cannot detect a value that the compiler
+  stores or reads in the wrong representation.
 * The [wire format](refinement/wire.rs) must transmit the views and
   return the correct decision. The witness harness checks round trips.
   The [mutations](refinement/extract/mutants.rs) exercise both live Pliron

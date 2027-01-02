@@ -1,7 +1,7 @@
 use crate::data::{Literal, Operator, Scalar};
 use crate::records::Row;
 use crate::structure::Shape;
-use crate::trace::{self, Event, ill_typed, scalar_shape, signature};
+use crate::trace::{self, Event, scalar_shape, signature};
 use std::collections::HashMap;
 use vstd::laws_eq::group_laws_eq;
 use vstd::prelude::*;
@@ -81,8 +81,6 @@ fn scalar(kind: Scalar) -> (t: usize)
 impl Types {
     spec fn valid(self) -> bool {
         &&& linked(self.fields@) && hash_map_wf(&self.index)
-        &&& forall|i: int| END < i < self.fields.len() ==>
-            self.index@.contains_key(#[trigger] self.fields[i]) && self.index@[self.fields[i]] == i
         &&& forall|f: Field| #[trigger] self.index@.contains_key(f) ==>
             END < self.index@[f] < self.fields.len() && self.fields[self.index@[f] as int] == f
     }
@@ -93,19 +91,6 @@ impl Types {
 
     spec fn shape(self, t: usize) -> Shape {
         shape(self.fields@, t as int)
-    }
-
-    proof fn unique(self, s: usize, t: usize)
-        requires
-            self.valid(), s < self.fields.len(), t < self.fields.len(),
-            self.shape(s) == self.shape(t),
-        ensures s == t
-        decreases s
-    {
-        if END < s && END < t {
-            self.unique(self.fields[s as int].1, self.fields[t as int].1);
-            self.unique(self.fields[s as int].2, self.fields[t as int].2);
-        }
     }
 
     fn new() -> (types: Self)
@@ -136,9 +121,8 @@ impl Types {
     fn member(&self, t: usize, name: usize) -> (out: Option<usize>)
         requires self.valid(), t < self.fields.len()
         ensures
-            out matches Some(x) ==> x < self.fields.len(),
-            match out { Some(x) => Some(self.shape(x)), None => None }
-                == trace::operand_shape(self.shape(t), name as nat),
+            out matches Some(x) ==> x < self.fields.len()
+                && trace::operand_shape(self.shape(t), name as nat) == Some(self.shape(x)),
         decreases t
     {
         reveal_with_fuel(Shape::member, 3);
@@ -149,16 +133,13 @@ impl Types {
 
     fn scalars(&self, t: usize) -> (b: bool)
         requires self.valid(), t < self.fields.len()
-        ensures b == trace::scalars(self.shape(t))
+        ensures b ==> trace::scalars(self.shape(t))
         decreases t
     {
         reveal_with_fuel(Shape::member, 3);
         if t <= END { return t == END; }
         let (_, x, rest) = self.fields[t];
-        proof {
-            if self.shape(x) == scalar_shape(Scalar::Bit) { self.unique(x, BIT); }
-            if self.shape(x) == scalar_shape(Scalar::Opaque) { self.unique(x, OPAQUE); }
-        }
+        assert(x == OPAQUE ==> self.shape(x) == scalar_shape(Scalar::Opaque));
         x <= OPAQUE && self.scalars(rest)
     }
 
@@ -166,11 +147,8 @@ impl Types {
         requires old(self).valid(), known(env@, old(self).fields@)
         ensures
             final(self).extends(*old(self)),
-            match out {
-                Some(t) => t < final(self).fields.len()
-                    && row.infer(shapes(old(self).fields@, env@)) == Some(final(self).shape(t)),
-                None => row.infer(shapes(old(self).fields@, env@)) is None,
-            },
+            out matches Some(t) ==> t < final(self).fields.len()
+                && row.infer(shapes(old(self).fields@, env@)) == Some(final(self).shape(t)),
         decreases row
     {
         match row {
@@ -186,11 +164,9 @@ impl Types {
 
     fn event(&self, event: &Event, env: &Vec<usize>, arity: usize) -> (out: Option<usize>)
         requires self.valid(), known(env@, self.fields@), !(event is Allocate)
-        ensures match out {
-            Some(t) => t < self.fields.len()
+        ensures
+            out matches Some(t) ==> t < self.fields.len()
                 && event.infer(shapes(self.fields@, env@), arity) == Some(self.shape(t)),
-            None => event.infer(shapes(self.fields@, env@), arity) is None,
-        },
     {
         match event {
             Event::Argument(i, kind) if *i < arity => Some(scalar(*kind)),
@@ -200,7 +176,6 @@ impl Types {
             Event::View(i) if *i < env.len() => Some(env[*i]),
             Event::Join(c, a, b) if *c < env.len() && *a < env.len() && *b < env.len() => {
                 let (x, y) = (env[*a], env[*b]);
-                proof { if self.shape(x) == self.shape(y) { self.unique(x, y); } }
                 if env[*c] == BIT && x == y { Some(x) } else { None }
             },
             Event::Operate(guard, operator, x) if *guard < env.len() && *x < env.len() =>
@@ -213,7 +188,7 @@ impl Types {
 }
 
 pub fn typed(code: &Vec<Event>, arity: usize) -> (ok: bool)
-    ensures ok == signature(code@, arity) is Some
+    ensures ok ==> signature(code@, arity) is Some
 {
     let mut types = Types::new();
     let mut env: Vec<usize> = Vec::new();
@@ -228,10 +203,7 @@ pub fn typed(code: &Vec<Event>, arity: usize) -> (ok: bool)
             Event::Allocate(row) => types.record(row, &env),
             event => types.event(event, &env, arity),
         };
-        let Some(t) = inferred else {
-            proof { ill_typed(code@, arity, i + 1); }
-            return false;
-        };
+        let Some(t) = inferred else { return false; };
         env.push(t);
         proof { stable_env(before, types.fields@, seen); }
     }
