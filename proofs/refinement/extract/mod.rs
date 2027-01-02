@@ -137,7 +137,16 @@ struct Compilation {
 }
 
 impl Compilation {
+    fn declaration_name(&self, symbol: usize) -> &str {
+        let Name::Function(id) = self.names[symbol] else {
+            unreachable!("HIR declaration without a function symbol");
+        };
+        &self.display[&id]
+    }
+
     fn snapshot(mut self) -> String {
+        use std::fmt::Write;
+
         let exports = self
             .sources
             .functions
@@ -152,11 +161,16 @@ impl Compilation {
             .any(|f| f.get_symbol_name(&self.lowered.ctx).as_ref() == crate::MAIN);
         let targets = self.targets();
         let body = request(&self.sources, &targets);
-        format!(
-            "{exports} {} {}\n{body}",
+        let mut snapshot = format!(
+            "{exports} {} {} {}\n{body}\n",
             usize::from(command),
-            usize::from(init)
-        )
+            usize::from(init),
+            usize::from(!targets.unbound_exports.is_empty())
+        );
+        for source in &self.sources.functions {
+            writeln!(snapshot, "{:?}", self.declaration_name(source.symbol)).unwrap();
+        }
+        snapshot
     }
 
     fn report(&mut self, validator: &mut Validator) -> Report {

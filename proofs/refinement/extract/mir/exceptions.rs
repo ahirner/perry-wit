@@ -1,9 +1,16 @@
 //! Recognize the synchronous status check and the single-entry landing pad that consumes it.
 use super::*;
 use perry_mir::{CatchOp, CaughtOp};
-use pliron::builtin::op_interfaces::OneResultInterface;
+use pliron::{
+    builtin::{attributes::BoolAttr, op_interfaces::OneResultInterface},
+    identifier::Identifier,
+};
 
 type Block = Ptr<BasicBlock>;
+
+pub(super) const EXIT_ONLY: Identifier = Identifier::new("perry_exit_only");
+// Matches the process.exit status in perry-frontend's MIR builder.
+const EXIT_STATUS: u64 = 5;
 
 enum Pad {
     Status,
@@ -64,13 +71,21 @@ impl Capture<'_> {
         let block = landing.deref(ctx);
         let pending = block.get_argument(0);
         (pending.num_uses(ctx) == 3).then_some(())?;
-        // Status 5 is process.exit, which cannot originate in a supported body.
-        let (exit, handle) = branch(ctx, &mut block.iter(ctx), pending, CompareKind::Eq, 5, &[])?;
+        let (exit, handle) = branch(
+            ctx,
+            &mut block.iter(ctx),
+            pending,
+            CompareKind::Eq,
+            EXIT_STATUS,
+            &[],
+        )?;
         let mut bypass = exit.deref(ctx).iter(ctx);
         let rethrow = bypass.next()?;
+        Operation::get_op::<RethrowOp>(rethrow, ctx)?;
+        let rethrow = rethrow.deref(ctx);
         (bypass.next().is_none()
-            && Operation::is_op::<RethrowOp>(rethrow, ctx)
-            && rethrow.deref(ctx).operands().eq([pending]))
+            && rethrow.attributes.get::<BoolAttr>(&EXIT_ONLY) == Some(&BoolAttr::from(true))
+            && rethrow.operands().eq([pending]))
         .then_some(())?;
         let first = handle.deref(ctx).get_head()?;
         let catch = Operation::get_op::<CatchOp>(first, ctx)?;

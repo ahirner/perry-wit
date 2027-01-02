@@ -71,8 +71,11 @@ variables, so [`called`](refinement/semantics.rs) omits them and the history nam
 code. They belong to the function value. An operation that calls the closure or receives it
 as an operand shows them.
 
-An exception that an operation throws ends both functions at the same point, because their
-histories agree up to there.
+Across internal calls, the [call model](refinement/composition.rs) propagates only
+explicit throws and exceptions raised by temporal dead zone (TDZ) guards. Primitive
+operations always return a value in the model. For example, in
+`try { return f() } catch { return 0n }`, if `f` evaluates `1n / 0n`, the theorem
+does not cover the resulting `RangeError` or its delivery to `catch`.
 
 ### Statements and closures
 
@@ -253,13 +256,16 @@ calls fail the module check.
 
 The [MIR capture](refinement/extract/mir/exceptions.rs) recognizes the immediate
 `caught` status check, nonzero branch, exit-status bypass and single-entry `catch`
-pad. Without interception a synchronous throw leaves the caller. The supported
+pad. It requires `perry_exit_only` on the bypass and rejects it on a user throw.
+Without interception a synchronous throw leaves the caller. The supported
 source shape is `try { return f(args) } catch (e) { return expr }` with a direct
 internal call, literals or unguarded local arguments, and an optional catch binding.
 General handlers, `finally`, asynchronous rejection and `process.exit` remain outside
-the model. [Mutations](refinement/extract/changes.rs) invert the status check,
-substitute the normal value in the handler and delete the callee's effect before
-the throw. Each starts from a linked module and changes only live MIR.
+the model. [Mutations](refinement/extract/changes/exceptions.rs) remove the caller's
+catch, replace the thrown value with another of the same type, corrupt the exit
+marker, invert the status check, substitute the normal value in the handler and
+delete the callee's effect before the throw. Each starts from a linked module and
+changes only live MIR.
 
 ### Coverage
 
@@ -295,15 +301,16 @@ prevent entry into the frontend produce no request.
 [The ignored test](refinement/extract/measure.rs) sends those requests to one verified
 validator. Under `scripts/check.sh witnesses` it measures just the checked-in
 conformance fixtures. Set `PERRY_VALIDATE_CORPUS` to an optional directory of
-standalone JavaScript or TypeScript programs. The test visits subdirectories, loads
-local imports and skips declaration files. For Test262 this measures the individual
-files without a runtime harness or test oracle.
+standalone JavaScript or TypeScript programs. A worker with a 16 MiB stack visits
+subdirectories, loads local imports and skips declaration files. For Test262 this
+measures the individual files without a runtime harness or test oracle.
 
-A frontend rejection produces no MIR to validate. Each remaining build contributes
-one module. An unlinked module counts once, in order of precedence, by a local
-mismatch (`Different` or `NotExported`), budget exhaustion, unsupported source
-or target, or failure of linking alone. A local `NotCompiled` can denote an unused
-declaration. A mismatch warrants investigation and does not establish a compiler bug.
+Unreadable files, including invalid UTF-8, count separately from frontend rejections.
+Each successful build contributes one module. An unlinked module counts once, in
+order of precedence, by a local `Different`, an export mismatch (`NotExported` or
+an unbound export adapter), budget exhaustion, unsupported source or target, or
+failure of linking alone. The report names every `Different` declaration. A local
+`NotCompiled` can denote an unused declaration.
 
 Only named function exports of linked modules count as covered. Resource adapters
 without a matching source function prevent linking. A top-level `perry_main` without
@@ -311,43 +318,53 @@ an initializer is a command body. With an initializer it is a separate command s
 The theorem covers none of these bodies. A module with no extracted functions can
 link without covering any entry point.
 
-On an arm64 Mac, the default campaign and integration suite yielded the following
-counts without an external corpus. Of the 95 linked modules, 83 contained a source
-declaration and 59 had at least one covered export.
+On an arm64 Mac without an external corpus, **conformance covered 0 of 1,395
+exports**. Only one of its nine linked modules contained a source declaration.
+**Integration covered 71 of 1,132 exports** across 59 modules. Of its 86 linked
+modules, 82 contained a source declaration.
 
-| Builds | Attempts | Rejected | Validated | Linked | Mismatch | Over budget | Unsupported | Link only |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Conformance | 1,484 | 1 | 1,483 | 9 | 477 | 0 | 961 | 36 |
-| Integration | 887 | 96 | 791 | 86 | 43 | 0 | 644 | 18 |
-| Total | 2,371 | 97 | 2,274 | 95 | 520 | 0 | 1,605 | 54 |
-
-| Entry points | Covered | Uncovered |
+| Builds | Conformance | Integration |
 | --- | ---: | ---: |
-| Exports | 71 | 2,456 |
-| Command bodies | 0 | 187 |
-| Initializers | 0 | 1,317 |
-| Command stubs | 0 | 1,317 |
+| Attempts | 1,484 | 887 |
+| Unreadable | 0 | 0 |
+| Frontend rejections | 1 | 96 |
+| Validated modules | 1,483 | 791 |
+| Linked | 9 | 86 |
+| Unlinked, local Different | 0 | 1 |
+| Unlinked, export mismatch | 477 | 42 |
+| Unlinked, over budget | 0 | 0 |
+| Unlinked, unsupported | 961 | 644 |
+| Unlinked, link check alone | 36 | 18 |
 
-Of 16,735 local verdicts, 5,358 were Proven. All 477 mismatched conformance
-modules had a missing export match.
+| Entry points (covered / total) | Conformance | Integration |
+| --- | ---: | ---: |
+| Exports | 0 / 1,395 | 71 / 1,132 |
+| Command bodies | 0 / 88 | 0 / 99 |
+| Initializers | 0 / 1,064 | 0 / 253 |
+| Command stubs | 0 / 1,064 | 0 / 253 |
 
-| Local verdict | Conformance | Integration | Total |
-| --- | ---: | ---: | ---: |
-| Proven, Every | 548 | 1,016 | 1,564 |
-| Proven except for operations, Every | 405 | 3,231 | 3,636 |
-| Proven, Typed | 1 | 0 | 1 |
-| Proven except for operations, Typed | 21 | 136 | 157 |
-| Unsupported source | 6,945 | 1,694 | 8,639 |
-| Unsupported target | 240 | 261 | 501 |
-| NotCompiled | 1,370 | 325 | 1,695 |
-| NotExported | 477 | 64 | 541 |
-| Different | 0 | 1 | 1 |
-| OutOfBudget | 0 | 0 | 0 |
+The validator proved 975 declarations in conformance and 4,383 in integration.
+All 477 conformance export mismatches involved unbound exports. The only local
+`Different` verdict was for `run` in integration.
 
-Replaying the captured builds took 2.800 s of wall time, including 2.739 s in
-validator queries and wire transport. Peak RSS for the validator alone was
-40.69 MiB. Building, running and capturing the suites took another 187.50 s for
-conformance and 145.02 s for integration. These timings depend on build caches
+| Local verdict | Conformance | Integration |
+| --- | ---: | ---: |
+| Proven, Every | 548 | 1,016 |
+| Proven except for operations, Every | 405 | 3,231 |
+| Proven, Typed | 1 | 0 |
+| Proven except for operations, Typed | 21 | 136 |
+| Unsupported source | 6,945 | 1,694 |
+| Unsupported target | 240 | 261 |
+| NotCompiled | 1,370 | 325 |
+| NotExported | 477 | 64 |
+| Different | 0 | 1 |
+| OutOfBudget | 0 | 0 |
+| **Total** | **10,007** | **6,728** |
+
+Building, running and capturing took 75.53 s for conformance and 117.46 s for
+integration. Replaying the captures took 2.867 s, including 0.323 s for conformance
+queries and 2.480 s for integration queries. Query times include wire transport.
+Peak RSS for the validator alone was 41.19 MiB. Timings depend on build caches
 and machine load.
 
 ### Obligations
@@ -360,7 +377,7 @@ and machine load.
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
 | Internal inputs, returns and throws | Proven | [`exports_refine`](refinement/composition.rs) discharges internal contracts over finite call trees. [Delivery](refinement/composition.rs) preserves the child’s effects and routes its return value or exception. |
-| Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must respect their answer contracts. |
+| Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must return normally and respect their answer contracts. |
 | Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
 | Termination | Proven | Verus checks the executable validator. |
 | Bounded work | Open | Every new term and every new choice spends from a fixed budget. The cost of a step has no proven bound. |

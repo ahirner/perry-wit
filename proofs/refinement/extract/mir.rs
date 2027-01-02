@@ -586,8 +586,10 @@ impl Capture<'_> {
         let raise = raise.deref(ctx);
         let (thrown, status) = (raise.get_operand(0), raise.get_result(0));
         let next = raise.get_next()?;
-        let throws = Operation::is_op::<RethrowOp>(next, ctx)
-            && next.deref(ctx).get_operand(0) == status
+        Operation::get_op::<RethrowOp>(next, ctx)?;
+        let rethrow = next.deref(ctx);
+        let throws = !rethrow.attributes.0.contains_key(&exceptions::EXIT_ONLY)
+            && rethrow.get_operand(0) == status
             && status.num_uses(ctx) == 1;
         (throws && readable(ctx, thrown.get_type(ctx))).then_some(())
     }

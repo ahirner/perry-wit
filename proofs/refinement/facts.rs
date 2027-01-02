@@ -148,7 +148,7 @@ fn agrees(a: &Answer, b: &Answer) -> (ok: bool)
     true
 }
 
-// Facts that contradict each other would admit no execution and prove anything.
+// Contradictory facts would rule out every execution and make any proof vacuous.
 pub fn consistent(facts: &Facts) -> (out: bool)
     ensures out ==> exists|c: Context| admits(facts, c)
 {

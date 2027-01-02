@@ -29,11 +29,7 @@ fn conformance_programs() {
             .iter()
             .zip(report.outcomes)
             .map(|(h, outcome)| {
-                let function = match c.names.get_index(h.symbol) {
-                    Some(Name::Function(id)) => c.display.get(id).cloned(),
-                    _ => None,
-                }
-                .unwrap_or_else(|| format!("function {}", h.symbol));
+                let function = c.declaration_name(h.symbol);
                 let detail = match &outcome {
                     Judgment::Different(instance) => {
                         let target = targets.functions.iter().find(|m| m.instance == *instance);

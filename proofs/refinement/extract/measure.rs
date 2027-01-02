@@ -7,15 +7,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+struct EntryPoints {
+    exports: usize,
+    main: bool,
+    initializer: bool,
+    unbound_exports: bool,
+}
+
 #[derive(Default)]
 struct Counts {
+    unreadable: usize,
     rejected: usize,
     modules: usize,
     linked: usize,
     with_exports: usize,
     nonempty: usize,
     unsupported: usize,
-    mismatched: usize,
+    different: usize,
+    export_mismatches: usize,
     budget: usize,
     link_only: usize,
     exports: usize,
@@ -28,24 +37,25 @@ struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, entries: [usize; 3], report: &Report, elapsed: Duration) {
-        let [exports, main, init] = entries;
+    fn add(&mut self, entries: &EntryPoints, report: &Report, elapsed: Duration) {
         self.modules += 1;
         self.elapsed += elapsed;
-        self.exports += exports;
-        self.initializers += init;
-        if init == 0 {
-            self.commands += main;
+        self.exports += entries.exports;
+        if entries.initializer {
+            self.initializers += 1;
+            self.stubs += usize::from(entries.main);
         } else {
-            self.stubs += main;
+            self.commands += usize::from(entries.main);
         }
         let mut unsupported = false;
-        let mut mismatch = false;
+        let mut different = false;
+        let mut export_mismatch = entries.unbound_exports;
         let mut budget = false;
         for outcome in &report.outcomes {
             *self.local.entry(outcome.kind()).or_default() += 1;
             match outcome {
-                Judgment::Different(_) | Judgment::NotExported => mismatch = true,
+                Judgment::Different(_) => different = true,
+                Judgment::NotExported => export_mismatch = true,
                 Judgment::UnsupportedSource | Judgment::UnsupportedTarget => unsupported = true,
                 Judgment::OutOfBudget => budget = true,
                 Judgment::NotCompiled | Judgment::Proven(..) => {}
@@ -54,10 +64,12 @@ impl Counts {
         if report.linked {
             self.linked += 1;
             self.nonempty += usize::from(!report.outcomes.is_empty());
-            self.covered += exports;
-            self.with_exports += usize::from(exports != 0);
-        } else if mismatch {
-            self.mismatched += 1;
+            self.covered += entries.exports;
+            self.with_exports += usize::from(entries.exports != 0);
+        } else if different {
+            self.different += 1;
+        } else if export_mismatch {
+            self.export_mismatches += 1;
         } else if budget {
             self.budget += 1;
         } else if unsupported {
@@ -69,8 +81,9 @@ impl Counts {
 
     fn print(&self, name: &str) {
         println!(
-            "{name} — {} attempts, {} frontend rejections, {} modules, {} linked ({} nonempty, {} with exports), {:.3} s in validator queries",
-            self.rejected + self.modules,
+            "{name} — {} attempts, {} unreadable, {} frontend rejections, {} modules, {} linked ({} nonempty, {} with exports), {:.3} s in validator queries",
+            self.unreadable + self.rejected + self.modules,
+            self.unreadable,
             self.rejected,
             self.modules,
             self.linked,
@@ -79,8 +92,8 @@ impl Counts {
             self.elapsed.as_secs_f64()
         );
         println!(
-            "  Unlinked in priority order — {} mismatched, {} over budget, {} unsupported, {} link only",
-            self.mismatched, self.budget, self.unsupported, self.link_only
+            "  Unlinked in priority order — {} local Different, {} export mismatches, {} over budget, {} unsupported, {} link only",
+            self.different, self.export_mismatches, self.budget, self.unsupported, self.link_only
         );
         println!(
             "  Covered/uncovered — exports {}/{}, commands 0/{}, initializers 0/{}, command stubs 0/{}",
@@ -139,23 +152,44 @@ fn measure(
     paths.sort();
     let mut group = Counts::default();
     for path in paths {
-        let line = read(&path)?;
-        if line.is_empty() {
+        let Ok(snapshot) = read(&path) else {
+            group.unreadable += 1;
+            total.unreadable += 1;
+            continue;
+        };
+        if snapshot.is_empty() {
             group.rejected += 1;
             total.rejected += 1;
             continue;
         }
-        let (header, request) = line.split_once('\n').ok_or(io::ErrorKind::InvalidData)?;
+        let mut lines = snapshot.lines();
+        let header = lines.next().ok_or(io::ErrorKind::InvalidData)?;
+        let request = lines.next().ok_or(io::ErrorKind::InvalidData)?;
         let mut fields = header
             .split_whitespace()
             .map(|n| n.parse().expect("entry count"));
-        let entries = std::array::from_fn(|_| usize::read(&mut fields));
+        let entries = EntryPoints {
+            exports: usize::read(&mut fields),
+            main: bool::read(&mut fields),
+            initializer: bool::read(&mut fields),
+            unbound_exports: bool::read(&mut fields),
+        };
         assert!(fields.next().is_none());
         let start = Instant::now();
         let report = validator.query(request);
         let elapsed = start.elapsed();
-        group.add(entries, &report, elapsed);
-        total.add(entries, &report, elapsed);
+        for outcome in &report.outcomes {
+            let declaration = lines.next().ok_or(io::ErrorKind::InvalidData)?;
+            if let Judgment::Different(instance) = outcome {
+                println!(
+                    "{name} {} — Different {declaration} (instance {instance})",
+                    path.display()
+                );
+            }
+        }
+        assert!(lines.next().is_none());
+        group.add(&entries, &report, elapsed);
+        total.add(&entries, &report, elapsed);
     }
     group.print(name);
     Ok(())
@@ -164,6 +198,14 @@ fn measure(
 #[test]
 #[ignore = "scripts/check.sh measure supplies both suites and tracks validator RSS"]
 fn build_path() -> io::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(measure_suites)?
+        .join()
+        .expect("measurement worker failed")
+}
+
+fn measure_suites() -> io::Result<()> {
     let start = Instant::now();
     let mut validator = Validator::start();
     let mut total = Counts::default();
