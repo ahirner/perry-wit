@@ -4,6 +4,7 @@ use crate::{Absence, Absent, Integer, join::NoConsensus};
 use pliron::{
     builtin::types::{IntegerType, Signedness},
     context::Context,
+    derive::pliron_type,
     r#type::{TypeHandle, TypedHandle},
 };
 use std::{collections::HashSet, hash::Hash};
@@ -124,4 +125,26 @@ pub(crate) fn select_carrier<K: Eq + Hash>(
     Ok(result.absent.map_or(inner, |states| {
         OptionalType::get_with(ctx, inner, states).into()
     }))
+}
+
+/// The type of one source function that captures nothing. Its only value is that function.
+#[pliron_type(
+    name = "perry.static_function",
+    generate_get = true,
+    format = "`<` $function `>`",
+    verifier = "succ"
+)]
+#[derive(Hash, PartialEq, Eq, Debug)]
+pub struct StaticFunctionType {
+    function: u32,
+}
+
+impl StaticFunctionType {
+    pub fn function(&self) -> u32 {
+        self.function
+    }
+
+    pub fn is(ctx: &Context, ty: TypeHandle) -> bool {
+        ty.deref(ctx).is::<Self>()
+    }
 }

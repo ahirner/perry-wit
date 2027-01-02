@@ -71,7 +71,7 @@ def main():
         print(f"{kind}  {len(names)} names, {gaps} without a model row", file=sys.stderr)
     if cases:
         raise SystemExit(f"Stale model rows for {sorted(cases)}")
-    if inventory.hexdigest() != "f6d0b9a2eb8506e143b7cb5c77802f0b44dbbe1c14b8d6588584087fa98b0221":
+    if inventory.hexdigest() != "b082cae67fef34b21e0c9ffab513c8104dedb6c6d901a4c675cb662f644d489a":
         raise SystemExit(f"Review changed inventory before accepting {inventory.hexdigest()}.")
 
 

@@ -146,6 +146,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     // Each fixed parameter takes the element at its position or
                     // `undefined`, and a rest parameter the elements after them.
                     for param in fixed.by_ref() {
+                        if let Some(function) = self.static_function(param.binding.carrier) {
+                            values.push(function);
+                            continue;
+                        }
                         let offset = param
                             .position
                             .checked_sub(argument_index)
@@ -209,6 +213,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             for field in 0..count {
                 let index = argument_index;
                 argument_index += 1;
+                // A dispatcher does not receive static functions.
+                while let Some(param) = fixed.next_if(|param| param.position < index) {
+                    values.push(self.missing_argument(param)?);
+                }
                 let param = fixed.peek().copied();
                 if record.is_none()
                     && param
@@ -221,8 +229,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     continue;
                 }
                 let hint = param.map_or(rest.map(|(_, element)| element), |p| {
-                    (!p.binding.carrier.deref(self.ctx).is::<NeverType>())
-                        .then_some(p.binding.carrier)
+                    let ty = p.binding.carrier;
+                    let unused = ty.deref(self.ctx).is::<NeverType>()
+                        || record.is_some() && StaticFunctionType::is(self.ctx, ty);
+                    (!unused).then_some(ty)
                 });
                 let value = match operand {
                     Operand::Tuple(source, _) => self.record_field(source, &format!("_{field}"))?,
@@ -297,6 +307,9 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn missing_argument(&mut self, param: &signature::ParamSig<'s>) -> Result<Value> {
         let carrier = param.binding.carrier;
+        if let Some(function) = self.static_function(carrier) {
+            return Ok(function);
+        }
         if admits_undefined(self.ctx, carrier) || carrier.deref(self.ctx).is::<JsonType>() {
             return self.absent_literal(Absent::Undefined, Some(carrier));
         }

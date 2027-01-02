@@ -15,7 +15,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.ctx,
         );
         for (name, val_expr) in fields {
-            if self.erased_operand(val_expr)? {
+            if self.static_type(val_expr)?.is_some() {
                 self.discard_function_operand(val_expr)?;
                 continue;
             }

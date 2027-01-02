@@ -44,7 +44,9 @@ mod random_records;
 mod wire;
 
 use data::{Constant, Judgment, Report, SourceModule, TargetModule};
-use perry_mir::{Argument, Instance, Local, Parameters, SourceAttribute};
+use perry_mir::{
+    Argument, Instance, Local, Parameters, SourceAttribute, StaticFunctionOp, StaticFunctionType,
+};
 use wire::Wire;
 
 /// What a number of a captured program stands for. Both captures share the numbering.
@@ -224,11 +226,10 @@ impl Lowered {
             .flat_map(|f| perry_mir::operations(ctx, &f))
             .filter_map(|op| {
                 use pliron::{builtin::op_interfaces::OneResultInterface, r#type::Typed};
-                let reference =
-                    pliron::operation::Operation::get_op::<perry_mir::FuncRefOp>(op, ctx)?;
-                let Local(local) = Local::of(ctx, &reference)?;
-                let ty = reference.get_result(ctx).get_type(ctx);
-                let function = perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty)?;
+                let constant = pliron::operation::Operation::get_op::<StaticFunctionOp>(op, ctx)?;
+                let Local(local) = Local::of(ctx, &constant)?;
+                let ty = constant.get_result(ctx).get_type(ctx);
+                let function = perry_mir::typed::<StaticFunctionType>(ctx, ty)?;
                 Some(Constant::new(local, function.deref(ctx).function()))
             })
     }

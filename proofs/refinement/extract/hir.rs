@@ -75,7 +75,7 @@ pub(super) struct Module<'a> {
 #[derive(Clone, Copy)]
 enum Global {
     Variable,
-    Function(u32),
+    Function { id: u32, mutable: bool },
     Closure(u32),
 }
 
@@ -91,15 +91,17 @@ impl Global {
         else {
             return None;
         };
-        let constant = *lexical && !*mutable;
         let value = match init {
-            Some(ir::Expr::FuncRef(f)) if constant => Self::Function(*f),
+            Some(ir::Expr::FuncRef(f)) if *lexical => Self::Function {
+                id: *f,
+                mutable: *mutable,
+            },
             Some(ir::Expr::Closure {
                 func_id,
                 captures_this: false,
                 captures_new_target: false,
                 ..
-            }) if constant => Self::Closure(*func_id),
+            }) if *lexical => Self::Closure(*func_id),
             _ => Self::Variable,
         };
         Some((*id, value))
@@ -108,7 +110,7 @@ impl Global {
     fn function(self) -> Option<u32> {
         match self {
             Self::Variable => None,
-            Self::Function(f) | Self::Closure(f) => Some(f),
+            Self::Function { id, .. } | Self::Closure(id) => Some(id),
         }
     }
 }
@@ -119,16 +121,29 @@ struct Locals {
     /// A generator repeats the declaration of a variable to assign it.
     repeated: HashSet<u32>,
     assigned: HashSet<u32>,
-    captured: HashSet<u32>,
-    captured_early: HashSet<u32>,
+    read: HashSet<u32>,
+    /// The variable that holds a closure, by the ID of the closure.
+    holders: HashMap<u32, u32>,
+    captures: Vec<Captured>,
+}
+
+struct Captured {
+    variable: u32,
+    closure: u32,
+    /// Whether the closure precedes the declaration of the variable.
+    early: bool,
 }
 
 impl Locals {
     fn declare(&mut self, stmt: &Stmt) {
-        if let Stmt::Let { id, .. } = stmt
-            && !self.declared.insert(*id)
-        {
+        let Stmt::Let { id, init, .. } = stmt else {
+            return;
+        };
+        if !self.declared.insert(*id) {
             self.repeated.insert(*id);
+        }
+        if let Some(ir::Expr::Closure { func_id, .. }) = init {
+            self.holders.insert(*func_id, *id);
         }
     }
 
@@ -139,20 +154,30 @@ impl Locals {
         });
     }
 
-    fn capture(&mut self, captures: &[u32]) {
-        for &id in captures {
-            self.captured.insert(id);
-            if !self.declared.contains(&id) {
-                self.captured_early.insert(id);
-            }
-        }
+    fn capture(&mut self, closure: u32, captures: &[u32]) {
+        self.captures
+            .extend(captures.iter().map(|&variable| Captured {
+                variable,
+                closure,
+                early: !self.declared.contains(&variable),
+            }));
+    }
+
+    fn changes(&self, id: u32) -> bool {
+        self.assigned.contains(&id) || self.repeated.contains(&id)
+    }
+
+    /// Nothing calls a closure if no code reads the variable that holds it.
+    fn called(&self, closure: u32) -> bool {
+        let holder = self.holders.get(&closure);
+        holder.is_none_or(|id| self.read.contains(id))
     }
 
     fn cells(&self) -> HashSet<u32> {
-        let changes = |id: &u32| self.assigned.contains(id) || self.repeated.contains(id);
-        let early = |id: &u32| self.captured_early.contains(id) && self.declared.contains(id);
-        let captured = self.captured.iter().copied();
-        captured.filter(|id| changes(id) || early(id)).collect()
+        let early = |c: &Captured| c.early && self.declared.contains(&c.variable);
+        let shared = (self.captures.iter())
+            .filter(|c| self.called(c.closure) && (self.changes(c.variable) || early(c)));
+        shared.map(|c| c.variable).collect()
     }
 }
 
@@ -196,6 +221,12 @@ impl<'a> Module<'a> {
             *uses.entry(code.id).or_insert(0) += 1;
         }
         module.interfaces.codes.retain(|id, _| uses[id] == 1);
+        let bodies = (bodies.functions.iter()).flat_map(|f| &f.body);
+        module.locals.read = referenced(&[], bodies.chain(&program.source.bodies.init));
+        // Other modules can read a variable of this module.
+        let (codes, globals) = (&module.interfaces.codes, &module.globals);
+        (module.locals.holders)
+            .retain(|closure, id| codes.contains_key(closure) && !globals.contains_key(id));
         module.interfaces.cells = module.locals.cells();
         for (id, value) in &mut module.globals {
             let Some(code) = value.function() else {
@@ -205,7 +236,7 @@ impl<'a> Module<'a> {
                 .interfaces
                 .get(&code)
                 .is_some_and(|f| f.captures.is_empty());
-            if !bare || module.locals.assigned.contains(id) || module.locals.repeated.contains(id) {
+            if !bare || module.locals.changes(*id) {
                 *value = Global::Variable;
             }
         }
@@ -242,9 +273,21 @@ impl<'a> Module<'a> {
         }
     }
 
+    /// Whether an assignment leaves a variable of the module unchanged. One to a `const` throws.
+    fn holds(&self, variable: u32, value: &ir::Expr) -> bool {
+        match (self.globals.get(&variable), value) {
+            (Some(Global::Function { id, mutable: true }), ir::Expr::FuncRef(f)) => id == f,
+            _ => false,
+        }
+    }
+
     fn expression(&mut self, expr: &'a ir::Expr) {
-        if let ir::Expr::LocalSet(id, _) | ir::Expr::Update { id, .. } = expr {
-            self.locals.assigned.insert(*id);
+        match expr {
+            ir::Expr::LocalSet(id, value) if self.holds(*id, value) => {}
+            ir::Expr::LocalSet(id, _) | ir::Expr::Update { id, .. } => {
+                self.locals.assigned.insert(*id);
+            }
+            _ => {}
         }
         if let ir::Expr::Closure {
             func_id,
@@ -259,7 +302,7 @@ impl<'a> Module<'a> {
             ..
         } = expr
         {
-            self.locals.capture(captures);
+            self.locals.capture(*func_id, captures);
             let code = Code {
                 id: *func_id,
                 offset: *byte_offset,
@@ -299,14 +342,20 @@ fn converted(p: &Param) -> Option<Kind> {
     }
 }
 
-fn reads(params: &[Param], body: &[Stmt]) -> Option<Vec<bool>> {
-    let (mut read, mut visited) = (Vec::new(), HashSet::new());
+/// The variables that default values and statements refer to.
+fn referenced<'a>(params: &[Param], body: impl IntoIterator<Item = &'a Stmt>) -> HashSet<u32> {
+    let (mut referenced, mut visited) = (Vec::new(), HashSet::new());
     for default in params.iter().filter_map(default) {
-        collect_local_refs_expr(default, &mut read, &mut visited);
+        collect_local_refs_expr(default, &mut referenced, &mut visited);
     }
     for stmt in body {
-        collect_local_refs_stmt(stmt, &mut read, &mut visited);
+        collect_local_refs_stmt(stmt, &mut referenced, &mut visited);
     }
+    referenced.into_iter().collect()
+}
+
+fn reads(params: &[Param], body: &[Stmt]) -> Option<Vec<bool>> {
+    let read = referenced(params, body);
     let matters = |p: &Param| default(p).is_some() || read.contains(&p.id);
     (!params.iter().any(counts)).then(|| params.iter().map(matters).collect())
 }
@@ -439,7 +488,7 @@ impl Capture<'_> {
     fn read(&mut self, id: u32) -> Expr {
         let local = Expr::Local(id as usize);
         match self.module.globals.get(&id) {
-            Some(Global::Function(f)) => Expr::Function(self.name(Name::Function(*f))),
+            Some(Global::Function { id: f, .. }) => Expr::Function(self.name(Name::Function(*f))),
             Some(Global::Closure(f)) => {
                 operate(Operator::Closure(self.name(Name::Function(*f))), [])
             }
@@ -452,16 +501,20 @@ impl Capture<'_> {
     }
 
     fn assign(&mut self, id: u32, value: Expr) -> Expr {
-        if self.module.globals.contains_key(&id) {
-            let set = Operator::Set(self.name(Name::Variable(id)));
-            self.store(value, |value| operate(set, [value]))
-        } else if self.module.interfaces.cell(id) {
-            let set = Operator::Set(self.property(CELL));
-            self.store(value, |value| {
-                operate(set, [Expr::Local(id as usize), value])
-            })
-        } else {
-            Expr::Assign(id as usize, Box::new(value))
+        match self.module.globals.get(&id) {
+            // The variable already holds this function.
+            Some(Global::Function { .. } | Global::Closure(_)) => value,
+            Some(Global::Variable) => {
+                let set = Operator::Set(self.name(Name::Variable(id)));
+                self.store(value, |value| operate(set, [value]))
+            }
+            None if self.module.interfaces.cell(id) => {
+                let set = Operator::Set(self.property(CELL));
+                self.store(value, |value| {
+                    operate(set, [Expr::Local(id as usize), value])
+                })
+            }
+            None => Expr::Assign(id as usize, Box::new(value)),
         }
     }
 

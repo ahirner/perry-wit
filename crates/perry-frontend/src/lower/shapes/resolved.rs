@@ -29,12 +29,18 @@ impl Shapes<'_, Preparing<'_>> {
 impl Shapes<'_> {
     pub(in crate::lower) fn function_result(
         &self,
+        ctx: &Context,
         function: &crate::engine::program::InstanceFunction<'_>,
     ) -> Result<Option<BindingType>> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
-            crate::engine::InstanceResult::ErasedFunction(_) => Ty::VOID,
+            // A promise does not carry a static function.
+            crate::engine::InstanceResult::ErasedFunction(_) if declaration.is_async => Ty::VOID,
+            crate::engine::InstanceResult::ErasedFunction(identity) => {
+                let function = self.static_function(ctx, identity);
+                return Ok(function.map(BindingType::plain));
+            }
         };
         self.solved_result(ty, declaration.is_async)
     }

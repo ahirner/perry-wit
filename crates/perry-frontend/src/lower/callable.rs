@@ -870,12 +870,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
+    /// The value of a type that only one function has.
+    pub(super) fn static_function(&mut self, ty: TypeHandle) -> Option<Value> {
+        let function = perry_mir::typed::<StaticFunctionType>(self.ctx, ty)?;
+        let op = StaticFunctionOp::new(self.ctx, function);
+        Some(self.mir.emit_value(op, self.ctx))
+    }
+
     pub(super) fn function_value(
         &mut self,
         identity: FuncIdentity,
         payload: Option<Value>,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        if let Some(function) = expected.and_then(|ty| self.static_function(ty)) {
+            return Ok(function);
+        }
         let tag = func_tag(identity);
         let payload = payload.unwrap_or_else(|| self.mir.boolean(self.ctx, true));
         let fields = vec![(tag, payload.get_type(self.ctx))];

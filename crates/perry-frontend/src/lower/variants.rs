@@ -64,7 +64,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         })?;
         let mut value = None;
         for (name, arg) in fields {
-            if self.erased_operand(arg)? {
+            if self.static_type(arg)?.is_some() {
                 self.discard_function_operand(arg)?;
             } else if name == "val" {
                 let payload = payload.ok_or_else(|| {

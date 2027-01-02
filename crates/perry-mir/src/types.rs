@@ -55,7 +55,7 @@ pub fn nested_types(
 /// Immediate storage types. A forward-declared record has unknown children.
 pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHandle> + '_> {
     let fields = match ty.downcast_ref::<RecordType>() {
-        Some(record) => record.fields.as_ref()?.slots.as_ref(),
+        Some(record) => record.fields.as_ref()?.stored(),
         None => &[],
     };
     let cases = ty
@@ -150,6 +150,7 @@ pub const VARIANT_PAYLOAD: &str = "val";
 /// Records are nominal and uniqued by name, so recursive shapes can declare an opaque record
 /// first and supply its fields in a subsequent [RecordType::get] call.
 /// Fields define physical storage order, while allocating operations preserve source evaluation order.
+/// A field whose type is a [StaticFunctionType] has no storage.
 #[pliron_type(name = "perry.record")]
 #[derive(Debug)]
 pub struct RecordType {
@@ -159,7 +160,7 @@ pub struct RecordType {
     kind: RecordKind,
 }
 
-/// The source binding held by each environment slot. A unit slot holds no binding.
+/// The source binding held by each environment property. A unit slot holds no binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closure {
     pub id: u32,
@@ -172,14 +173,20 @@ pub struct RecordField {
     pub ty: TypeHandle,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct RecordFields {
-    slots: Box<[(String, TypeHandle)]>,
+    /// The stored fields, then those without storage.
+    all: Box<[(String, TypeHandle)]>,
+    stored: usize,
     by_name: Option<Box<[usize]>>,
 }
 
 impl RecordFields {
-    fn new(name: &Identifier, fields: Vec<(String, TypeHandle)>) -> Result<Self> {
+    fn new(ctx: &Context, name: &Identifier, fields: Vec<(String, TypeHandle)>) -> Result<Self> {
+        let (known, mut fields): (Vec<_>, Vec<_>) =
+            (fields.into_iter()).partition(|&(_, ty)| StaticFunctionType::is(ctx, ty));
+        let stored = fields.len();
+        fields.extend(known);
         let by_name = if fields.is_sorted_by(|a, b| a.0 < b.0) {
             None
         } else {
@@ -197,27 +204,32 @@ impl RecordFields {
             Some(keys.into_iter().map(|(_, i)| i).collect())
         };
         Ok(Self {
-            slots: fields.into_boxed_slice(),
+            all: fields.into_boxed_slice(),
+            stored,
             by_name,
         })
+    }
+
+    fn stored(&self) -> &[(String, TypeHandle)] {
+        self.all.split_at(self.stored).0
     }
 
     fn lookup(&self, field: &str) -> Option<RecordField> {
         let index = match &self.by_name {
             None => self
-                .slots
+                .all
                 .binary_search_by(|(name, _)| name.as_str().cmp(field))
                 .ok()?,
             Some(indices) => {
                 let position = indices
                     .binary_search_by_key(&Some(field), |&i| {
-                        self.slots.get(i).map(|(name, _)| name.as_str())
+                        self.all.get(i).map(|(name, _)| name.as_str())
                     })
                     .ok()?;
                 *indices.get(position)?
             }
         };
-        let (_, ty) = self.slots.get(index)?;
+        let (_, ty) = self.all.get(index)?;
         Some(RecordField { index, ty: *ty })
     }
 }
@@ -255,7 +267,7 @@ impl RecordType {
         kind: RecordKind,
     ) -> Result<TypedHandle<Self>> {
         let fields = fields
-            .map(|slots| RecordFields::new(&name, slots))
+            .map(|fields| RecordFields::new(ctx, &name, fields))
             .transpose()?;
         let handle = Type::instantiate(
             RecordType {
@@ -273,7 +285,7 @@ impl RecordType {
                 .downcast_mut::<RecordType>()
                 .ok_or_else(|| crate::diagnostics::internal("a record handle has another type"))?;
             match &record.fields {
-                Some(existing) if existing.slots != fields.slots || record.kind != kind => {
+                Some(existing) if *existing != fields || record.kind != kind => {
                     input_err_noloc!(RecordErr::Mismatch(record.name.to_string()))?
                 }
                 Some(_) => {}
@@ -295,38 +307,13 @@ impl RecordType {
         let record = ty
             .downcast_mut::<Self>()
             .ok_or_else(|| crate::diagnostics::internal("expected a closure record"))?;
-        if record.fields()?.len() != closure.captures.len()
+        if record.properties()?.len() != closure.captures.len()
             || record.closure().is_some_and(|prior| prior != &closure)
         {
             input_err_noloc!(RecordErr::Mismatch(record.name.to_string()))?
         }
         record.closure = Some(Box::new(closure));
         Ok(())
-    }
-
-    pub(crate) fn erase_references(ctx: &Context, handle: TypedHandle<Self>) -> Result<bool> {
-        let record = handle.deref(ctx);
-        let Some(fields) = &record.fields else {
-            return Ok(false);
-        };
-        if !fields
-            .slots
-            .iter()
-            .any(|(_, field)| field.deref(ctx).is::<crate::FuncRefType>())
-        {
-            return Ok(false);
-        }
-        let mut slots = fields.slots.to_vec();
-        drop(record);
-        let ty = handle.to_handle();
-        slots.retain(|(_, field)| !field.deref(ctx).is::<crate::FuncRefType>());
-        let mut ty = ty.deref_mut(ctx);
-        let record = ty
-            .downcast_mut::<Self>()
-            .ok_or_else(|| crate::diagnostics::internal("expected a closure record"))?;
-        record.closure = None;
-        record.fields = Some(RecordFields::new(&record.name, slots)?);
-        Ok(true)
     }
 
     pub fn name(&self) -> &Identifier {
@@ -354,11 +341,26 @@ impl RecordType {
         self.kind
     }
 
-    pub fn fields(&self) -> Result<&[(String, TypeHandle)]> {
+    fn definition(&self) -> Result<&RecordFields> {
         match &self.fields {
-            Some(fields) => Ok(&fields.slots),
+            Some(fields) => Ok(fields),
             None => input_err_noloc!(RecordErr::Opaque(self.name.to_string())),
         }
+    }
+
+    /// The stored fields.
+    pub fn fields(&self) -> Result<&[(String, TypeHandle)]> {
+        Ok(self.definition()?.stored())
+    }
+
+    /// The stored fields, then those without storage.
+    pub fn properties(&self) -> Result<&[(String, TypeHandle)]> {
+        Ok(&self.definition()?.all)
+    }
+
+    /// A field with or without storage. The index follows [Self::properties].
+    pub fn property(&self, name: &str) -> Option<RecordField> {
+        self.fields.as_ref()?.lookup(name)
     }
 
     pub fn tagged_payload(&self, ctx: &Context) -> Option<TypeHandle> {
@@ -374,7 +376,8 @@ impl RecordType {
 
     /// The index follows declaration order, even when lookup uses a sorted index.
     pub fn field(&self, field: &str) -> Option<RecordField> {
-        self.fields.as_ref()?.lookup(field)
+        let fields = self.fields.as_ref()?;
+        (fields.lookup(field)).filter(|field| field.index < fields.stored)
     }
 }
 
@@ -439,7 +442,7 @@ impl Printable for RecordType {
             }
             if let Some(fields) = &self.fields {
                 write!(f, " {}", if self.is_tuple() { '[' } else { '{' })?;
-                for (index, (name, ty)) in fields.slots.iter().enumerate() {
+                for (index, (name, ty)) in fields.all.iter().enumerate() {
                     if index > 0 {
                         write!(f, ",")?;
                     }

@@ -3,8 +3,8 @@
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{Diagnostic, Result, codes, diag, missing_type_annotation, unsupported};
 use perry_mir::{
-    ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
-    VariantType,
+    ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType,
+    StaticFunctionType, StringType, VariantType,
 };
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
@@ -275,9 +275,12 @@ impl<'h> Shapes<'h> {
     ) -> Result<BindingType> {
         use crate::engine::Storage;
         let ty = match storage {
-            Storage::UnusedArgument | Storage::ErasedFunction { .. } => {
-                return Err(Diagnostic::internal("erased value has no storage"));
+            Storage::UnusedArgument => {
+                return Err(Diagnostic::internal("unused argument has no storage"));
             }
+            Storage::ErasedFunction { identity, .. } => self
+                .static_function(ctx, identity)
+                .ok_or_else(|| Diagnostic::internal("erased closure has no storage"))?,
             Storage::Value(ty) => return self.resolved_binding(ty),
             Storage::Boxed { ty, local } => {
                 let (cell, _) = self.box_layout(ctx, ty, local)?;
@@ -321,6 +324,16 @@ impl<'h> Shapes<'h> {
 }
 
 impl<'h, T> Shapes<'h, T> {
+    /// The type of a function that captures nothing.
+    pub(super) fn static_function(
+        &self,
+        ctx: &Context,
+        identity: crate::engine::types::FuncIdentity,
+    ) -> Option<TypeHandle> {
+        let function = self.specialization.singleton(identity)?;
+        Some(StaticFunctionType::get(ctx, function).into())
+    }
+
     pub(super) fn environment(
         &self,
         identity: crate::engine::types::FuncIdentity,
@@ -339,7 +352,7 @@ impl Shapes<'_> {
         for (identity, layout) in &plans.environments {
             let record = layout.record;
             let slots = &plans.environment_fields[layout.fields];
-            let mut fields = slots
+            let fields = slots
                 .iter()
                 .enumerate()
                 .map(|(slot, field)| {
@@ -368,24 +381,19 @@ impl Shapes<'_> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let template = &self.specialization.templates[identity.template];
-            for &(_, reference) in &layout.functions {
-                let function = self.specialization.templates[reference.template].func_id;
-                let ty = perry_mir::FuncRefType::get(ctx, function);
-                fields.push((format!("c{}", fields.len()), ty.into()));
-            }
             let name = record.deref(ctx).name().clone();
             RecordType::get(ctx, name, Some(fields)).to_diag(ctx)?;
             if matches!(
                 template.kind,
                 crate::engine::boundary::TemplateKind::Closure(_)
             ) {
+                use crate::engine::EnvironmentField::{Capture, Function, Unit};
                 let captures = slots.iter().map(|field| match field {
-                    crate::engine::EnvironmentField::Capture { local, .. } => Some(Some(*local)),
-                    crate::engine::EnvironmentField::Unit => Some(None),
+                    Capture { local, .. } | Function { local, .. } => Some(Some(*local)),
+                    Unit => Some(None),
                     _ => None,
                 });
-                if let Some(mut captures) = captures.collect::<Option<Vec<_>>>() {
-                    captures.extend(layout.functions.iter().map(|&(local, _)| Some(local)));
+                if let Some(captures) = captures.collect() {
                     let closure = perry_mir::Closure {
                         id: template.func_id,
                         captures,
@@ -414,6 +422,9 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             .iter()
             .map(|p| {
                 let name = self.types.source.name_str(p.name).to_owned();
+                if let Some(function) = self.static_property(ctx, p) {
+                    return Ok((name, function));
+                }
                 let field = self
                     .project_type(ctx, p.ty, visiting)
                     .map_err(|e| e.with_note(format!("in field '{name}'")))?;
@@ -427,10 +438,14 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             .collect()
     }
 
+    /// The type of a property that can only hold one capture-free function.
+    fn static_property(&self, ctx: &Context, property: &ObjectProp) -> Option<TypeHandle> {
+        let identity = self.types.source.kind(property.ty).function()?;
+        (!property.optional).then(|| self.static_function(ctx, identity))?
+    }
+
     fn structural_record(&mut self, ctx: &Context, props: PropertiesId) -> Result<TypeHandle> {
         let mut fields = self.types.source.object_slice(props).to_vec();
-        let capture_free = &self.specialization.capture_free;
-        fields.retain(|p| p.optional || !self.types.source.is_zero_sized_func(p.ty, capture_free));
         for field in &mut fields {
             field.readonly = false;
         }

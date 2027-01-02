@@ -5,7 +5,7 @@
 use crate::signatures::{OutputContract, Signature, Ty};
 use crate::{
     attrs::{FieldOrder, Tier},
-    types::RecordType,
+    types::{RecordType, void_type},
 };
 use pliron::{
     builtin::{
@@ -48,10 +48,27 @@ impl AllocOp {
         alloc.set_attr_perry_field_order(ctx, FieldOrder(order));
         alloc
     }
+
+    /// Keep only the operands that the record stores.
+    pub(crate) fn erase_known_fields(&self, ctx: &Context, stored: usize) {
+        let op = self.get_operation();
+        let operands = op.deref(ctx).get_num_operands();
+        for index in (stored..operands).rev() {
+            Operation::remove_operand(op, ctx, index);
+        }
+        let order = self.get_attr_perry_field_order(ctx).map(|order| {
+            let order = order.0.iter().copied();
+            FieldOrder(order.filter(|&i| (i as usize) < stored).collect())
+        });
+        if let Some(order) = order {
+            self.set_attr_perry_field_order(ctx, order);
+        }
+    }
 }
 
 op_schema! {
     /// Allocate a record whose fields are initialized from the operands in declaration order.
+    /// The last operands belong to the fields without storage until preparation erases them.
     pub AllocOp(.._operands) -> infallible;
     name = "perry.alloc";
     format = "attr($perry_tier, $Tier) ` (` operands(CharSpace(`,`)) `) ` opt_attr($perry_field_order, $FieldOrder, label($order)) opt_attr($perry_capture_cell, $UnitAttr, label($cell)) ` : ` type($0)";
@@ -64,8 +81,10 @@ op_schema! {
     prepare(this) {
         let result = this.get_result(ctx);
         let record = record_type(ctx, result)?;
-        let (ty, fields) = (result.get_type(ctx), record.fields()?);
+        let (ty, stored) = (result.get_type(ctx), record.fields()?);
         let order = this.get_attr_perry_field_order(ctx);
+        let erased = this.get_operation().deref(ctx).get_num_operands() == stored.len();
+        let fields = if erased { stored } else { record.properties()? };
     }
     result(ctx, ty: TypeHandle, fields: &[(String, TypeHandle)]): impl OutputContract =
         Signature { inputs: fields.iter().map(|(_, ty)| *ty), outputs: [ty] };
@@ -84,24 +103,32 @@ impl AllocOp {
 
 fn field_type(ctx: &Context, reference: Value, field: &str) -> Result<TypeHandle> {
     let record = record_type(ctx, reference)?;
-    match record.field(field) {
+    match record.property(field) {
         Some(field) => Ok(field.ty),
         None => verify_err_noloc!("record {} has no field {field}", record.name()),
     }
 }
 
 op_schema! {
-    /// Read one field of a record.
+    /// Read one field of a record. A field that the record type lacks is `undefined`.
     pub FieldGetOp(reference) -> fallible;
     name = "perry.field_get";
     format = "$0 `.` attr($perry_get_field, $StringAttr) ` : ` type($0)";
     constructors {
-        pub new(reference: Value, field: String) => infer(reference, field.as_str());
+        pub new(reference: Value, field: String) => infer(reference, field.as_str(), false);
         pub with_type(reference: Value, field: String, ty: TypeHandle) => explicit(ty);
     }
     attribute(field: String, perry_get_field: StringAttr, get_attr_perry_get_field, set_attr_perry_get_field) = StringAttr::new(field);
-    prepare(_this) { let field = field.as_str(); }
-    result(ctx, reference: Value, field: &str): TypeHandle = field_type(ctx, reference, field);
+    prepare(this) {
+        let field = field.as_str();
+        let undefined = this.get_result(ctx).get_type(ctx) == void_type(ctx);
+    }
+    result(ctx, reference: Value, field: &str, undefined: bool): TypeHandle = {
+        if undefined && record_type(ctx, reference)?.property(field).is_none() {
+            return Ok(void_type(ctx));
+        }
+        field_type(ctx, reference, field)
+    };
 }
 
 impl FieldGetOp {

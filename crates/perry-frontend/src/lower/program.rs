@@ -100,26 +100,21 @@ pub(crate) fn build_module<'r>(
                 params.len(),
             )?);
         }
-        let mut references = signature::References::default();
         let prefix = params.len();
         for (idx, param) in declaration.params.iter().enumerate() {
             use crate::engine::Storage;
-            let ty = match specialization
+            let storage = specialization
                 .instances
-                .storage(BodyOwner::Function(function.id), param.id)
-            {
+                .storage(BodyOwner::Function(function.id), param.id);
+            let binding = match storage {
                 Some(Storage::UnusedArgument) => continue,
                 Some(Storage::ErasedFunction { identity, .. }) => {
-                    if !declaration.is_async
-                        && !function.inline
-                        && class.is_none()
-                        && let Some(code) = specialization.singleton(identity)
-                    {
-                        references.parameters.push((idx, code));
-                    }
-                    continue;
+                    let Some(function) = shapes.static_function(ctx, identity) else {
+                        continue;
+                    };
+                    Ok(BindingType::plain(function))
                 }
-                Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => ty,
+                Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => shapes.resolved_binding(ty),
                 _ => bail_internal!("missing parameter layout for {display_name}"),
             };
             if param.is_rest
@@ -140,7 +135,7 @@ pub(crate) fn build_module<'r>(
                     &function.name,
                 ));
             }
-            let base = shapes.resolved_binding(ty).map_err(|error| {
+            let binding = binding.map_err(|error| {
                 let source = declarations
                     .local(param.id)
                     .and_then(|span| locations.source_at(span.span.lo.0));
@@ -166,7 +161,7 @@ pub(crate) fn build_module<'r>(
                 } else {
                     Parameter::Source(param)
                 },
-                binding: base,
+                binding,
             });
         }
         if let Some(id) = declaration.class_environment() {
@@ -177,7 +172,7 @@ pub(crate) fn build_module<'r>(
                 params.len(),
             )?);
         }
-        let result = shapes.function_result(function).map_err(|error| {
+        let result = shapes.function_result(ctx, function).map_err(|error| {
             let origin = locations.function_span(&function.name);
             let declaration = locations.declaration_span(&function.name);
             let note = format!("in return type of '{display_name}'");
@@ -198,15 +193,8 @@ pub(crate) fn build_module<'r>(
         } else {
             Body::Source(function)
         };
-        if matches!(body, Body::Source(_))
-            && !declaration.is_async
-            && let crate::engine::InstanceResult::ErasedFunction(identity) = function.result
-        {
-            references.result = specialization.singleton(identity);
-        }
         signatures.entry(function.id).or_insert(Signature {
             body,
-            references,
             is_async: declaration.is_async,
             await_initialization: false,
             name: identifier(&function.name)?,
@@ -281,7 +269,6 @@ pub(crate) fn build_module<'r>(
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {
             body: Body::Initializer(bodies.init),
-            references: Default::default(),
             name: identifier(if exported {
                 perry_mir::INITIALIZER
             } else {
@@ -295,7 +282,6 @@ pub(crate) fn build_module<'r>(
         if exported {
             entries.push(Signature {
                 body: Body::Command,
-                references: Default::default(),
                 name: identifier(MAIN)?,
                 is_async: true,
                 await_initialization: async_init,

@@ -64,6 +64,13 @@ fn swap_operands(ctx: &Context, op: Ptr<Operation>) {
     Operation::replace_operand(op, ctx, 1, a);
 }
 
+/// Call the function that another call reaches.
+fn redirect(ctx: &Context, call: &CallOp, other: &CallOp) {
+    let callee = other.get_attr_perry_callee(ctx).unwrap().clone();
+    call.set_attr_perry_callee(ctx, callee);
+    Instance::of(ctx, other).unwrap().attach(ctx, call);
+}
+
 #[derive(Clone, Copy)]
 enum Rejection {
     Different,
@@ -142,14 +149,12 @@ const CHANGES: &[Change] = &[
     Change {
         name: "function with the name of a specialization",
         text: "function f(x: boolean) { return x; }
-        function f_instance_1(x: boolean) { return false; }
+        function f_instance_1(x: boolean) { return !x; }
         export function run(x: boolean) { const other = f_instance_1(x); return f(x); }",
         rejection: Rejection::Different,
         apply: |Lowered { ctx, .. }, f| {
             let calls = operations::<CallOp>(ctx, f);
-            let other = calls[0].get_attr_perry_callee(ctx).unwrap().clone();
-            calls[1].set_attr_perry_callee(ctx, other);
-            Instance::of(ctx, &calls[0]).unwrap().attach(ctx, &calls[1]);
+            redirect(ctx, &calls[1], &calls[0]);
         },
     },
     Change {
@@ -170,6 +175,27 @@ const CHANGES: &[Change] = &[
         rejection: Rejection::Different,
         apply: |Lowered { ctx, .. }, f| {
             swap_operands(ctx, operations::<AllocOp>(ctx, f)[0].get_operation())
+        },
+    },
+    Change {
+        name: "property that holds another function",
+        text: "function twice(n: number): number { return n * 2; }
+        function half(n: number): number { return n / 2; }
+        function make(n: number) { return { f: twice, g: half, x: n }; }
+        export function f(n: number): number {
+            const r = make(n);
+            const f = r.f;
+            const g = r.g;
+            return f(r.x) - g(n);
+        }",
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let [f_read, g_read] = [0, 1].map(|read| operations::<FieldGetOp>(ctx, f)[read]);
+            let half = g_read.get_result(ctx).get_type(ctx);
+            f_read.set_attr_perry_get_field(ctx, StringAttr::new("g".into()));
+            f_read.get_result(ctx).set_type(ctx, half);
+            let calls = operations::<CallOp>(ctx, f);
+            redirect(ctx, &calls[1], &calls[2]);
         },
     },
     Change {
@@ -374,7 +400,7 @@ fn changes_are_rejected() {
             .outcomes
             .iter()
             .all(|o| matches!(o, Judgment::Proven(..)));
-        assert!(validates, "{name}\n{before:?}");
+        assert!(validates && before.linked, "{name}\n{before:?}");
         let lowered = &mut compilation.lowered;
         let exported = (lowered.functions())
             .find(|f| perry_mir::is_exported(&lowered.ctx, f))
@@ -398,7 +424,7 @@ fn changes_are_rejected() {
 
 #[test]
 fn function_identity_survives_until_preparation() {
-    use perry_mir::{FuncRefOp, FuncRefType};
+    use perry_mir::{StaticFunctionOp, StaticFunctionType};
 
     let mut lowered = compile(
         "reference.ts",
@@ -411,7 +437,7 @@ fn function_identity_survives_until_preparation() {
     let ctx = &lowered.ctx;
     let code = |v: pliron::value::Value| {
         Some(
-            perry_mir::typed::<FuncRefType>(ctx, v.get_type(ctx))?
+            perry_mir::typed::<StaticFunctionType>(ctx, v.get_type(ctx))?
                 .deref(ctx)
                 .function(),
         )
@@ -421,7 +447,7 @@ fn function_identity_survives_until_preparation() {
         .flat_map(|f| operations::<ReturnOp>(ctx, &f))
         .find_map(|ret| {
             let value = ret.get_operation().deref(ctx).operands().next()?;
-            Operation::get_op::<FuncRefOp>(value.defining_op()?, ctx)?;
+            Operation::get_op::<StaticFunctionOp>(value.defining_op()?, ctx)?;
             code(value)
         })
         .expect("return a reference to twice");
@@ -459,7 +485,7 @@ fn function_identity_survives_until_preparation() {
             .into_iter()
             .map(|v| v.get_type(ctx))
             .chain(f.get_type(ctx).deref(ctx).res_types());
-        assert!(!perry_mir::nested_types(ctx, types).any(|ty| ty.deref(ctx).is::<FuncRefType>()));
+        assert!(!perry_mir::nested_types(ctx, types).any(|ty| StaticFunctionType::is(ctx, ty)));
     }
 }
 
@@ -487,7 +513,7 @@ fn named_initializer_cannot_shadow_an_export() -> Result<(), &'static str> {
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn initializer_cannot_justify_a_wrong_call() -> Result<(), &'static str> {
-    use perry_mir::{FuncRefOp, FuncRefType};
+    use perry_mir::{StaticFunctionOp, StaticFunctionType};
 
     let mut validator = Validator::start();
     let mut c = compile(
@@ -511,25 +537,18 @@ fn initializer_cannot_justify_a_wrong_call() -> Result<(), &'static str> {
         return Err("expected two calls");
     };
     let half = Instance::of(ctx, second).ok_or("missing instance")?;
-    first.set_attr_perry_callee(
-        ctx,
-        second
-            .get_attr_perry_callee(ctx)
-            .ok_or("missing callee")?
-            .clone(),
-    );
-    half.attach(ctx, first);
+    redirect(ctx, first, second);
     let root = lowered.module.get_operation();
     verify_operation(root, ctx).map_err(|_| "Pliron rejected the redirected call")?;
     assert!(!c.report(&mut validator).linked);
 
     let init = c.lowered.initializer().ok_or("missing initializer")?;
     let ctx = &mut c.lowered.ctx;
-    let refs = operations::<FuncRefOp>(ctx, &init);
+    let refs = operations::<StaticFunctionOp>(ctx, &init);
     let [reference] = refs.as_slice() else {
         return Err("expected one initializer reference");
     };
-    let wrong = FuncRefType::get(ctx, half.function);
+    let wrong = StaticFunctionType::get(ctx, half.function);
     reference.get_result(ctx).set_type(ctx, wrong.into());
     verify_operation(root, ctx).map_err(|_| "Pliron rejected the changed initializer")?;
     let both = c.targets();

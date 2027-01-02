@@ -110,10 +110,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         fields: impl Iterator<Item = (Key<'s>, &'s Expr)> + Clone,
         expected: Option<TypedHandle<RecordType>>,
     ) -> Result<Value> {
-        let mut writes = SmallVec::<[_; 4]>::new();
         if let Some(record) = expected {
             let definition = record.deref(self.ctx);
-            let layout = definition.fields().to_diag(self.ctx)?;
+            let layout = definition.properties().to_diag(self.ctx)?;
             let mut operands = RecordOperands {
                 slots: layout
                     .iter()
@@ -121,24 +120,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .collect(),
                 order: Vec::with_capacity(layout.len()),
             };
+            let mut writes = SmallVec::<[_; 4]>::new();
             let mut fits = true;
             for (key, expr) in fields.clone() {
                 let slot = match key {
-                    Key::Name(name) => definition.field(name).map(|field| field.index),
+                    Key::Name(name) => definition.property(name).map(|property| property.index),
                     Key::Position(i) => (i < layout.len()).then_some(i),
                 };
-                let erased = self.erased_operand(expr)?;
                 if let Some(i) = slot {
                     operands.reserve(i)?;
-                } else if !erased {
+                } else if self.static_type(expr)?.is_none() {
                     fits = false;
                 }
-                writes.push((erased, slot));
+                writes.push(slot);
             }
             operands.check_required(self.ctx, layout)?;
             drop(definition);
             if fits {
-                for ((_, expr), (_, slot)) in fields.zip(writes) {
+                for ((_, expr), slot) in fields.zip(writes) {
                     if let Some(i) = slot {
                         let (ty, value) = operands.slot(i)?;
                         *value = Operand::Written(self.expression_with(expr, Some(*ty))?);
@@ -150,20 +149,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         let mut values = IndexMap::new();
-        for (i, (key, expr)) in fields.enumerate() {
-            let erased = match writes.get(i) {
-                Some(&(erased, _)) => erased,
-                None => self.erased_operand(expr)?,
+        for (key, expr) in fields {
+            let name = match key {
+                Key::Name(name) => std::borrow::Cow::Borrowed(name),
+                Key::Position(i) => std::borrow::Cow::Owned(format!("_{i}")),
             };
-            if erased {
-                self.discard_function_operand(expr)?;
-            } else {
-                let name = match key {
-                    Key::Name(name) => std::borrow::Cow::Borrowed(name),
-                    Key::Position(i) => std::borrow::Cow::Owned(format!("_{i}")),
-                };
-                values.insert(name, self.expression_with(expr, None)?);
-            }
+            let function = self.static_type(expr)?;
+            values.insert(name, self.expression_with(expr, function)?);
         }
         // Without a destination the last values determine the field types.
         let fields = values
@@ -177,7 +169,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut args = Vec::with_capacity(values.len());
         for (slot, (name, _)) in record
             .deref(self.ctx)
-            .fields()
+            .properties()
             .to_diag(self.ctx)?
             .iter()
             .enumerate()

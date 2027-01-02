@@ -151,12 +151,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         let plans = &self.definitions.plan.instances;
         let fields = &plans.environment_fields[layout.fields];
         let mut values = Vec::with_capacity(fields.len());
-        for &field in fields {
+        for field in fields {
             let ty = self
                 .shapes
                 .storage_binding(self.ctx, field.storage())?
                 .expected_type(self.ctx);
-            let value = match field {
+            let value = match *field {
+                EnvironmentField::Function { identity, .. } => {
+                    self.function_value(identity, None, Some(ty))?
+                }
                 EnvironmentField::Receiver(_) => self.class_this()?,
                 EnvironmentField::ClassEnvironment(_) => self.frame.class_env()?,
                 EnvironmentField::Unit => self.mir.number(self.ctx, 0.0),
@@ -181,17 +184,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(self.fit(value, ty)?);
         }
-        for &(_, reference) in &layout.functions {
-            let code = self.definitions.plan.templates[reference.template].func_id;
-            values.push(
-                self.mir
-                    .emit_value(perry_mir::FuncRefOp::new(self.ctx, code), self.ctx),
-            );
-        }
         let order = (0..values.len() as u32).collect();
-        Ok(self
-            .mir
-            .emit_value(AllocOp::ordered(self.ctx, record, values, order), self.ctx))
+        let environment = AllocOp::ordered(self.ctx, record, values, order);
+        Ok(self.mir.emit_value(environment, self.ctx))
     }
 
     pub(crate) fn object_rest(

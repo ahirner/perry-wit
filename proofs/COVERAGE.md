@@ -9,7 +9,7 @@ compiled functions the translation validator accepts.
 | Case | Expr | Stmt | MIR | Modeled behavior |
 | --- | --- | --- | --- | --- |
 | Direct · values | Undefined Null Bool String Number Integer BigInt | | UndefinedOp NullOp StringConstOp BigIntConstOp | [`specialize`](model/structure.rs) preserves literals as opaque values. |
-| Derived · function reference | | | FuncRefOp | [`specialize`](model/structure.rs) preserves the name and empty environment of a constant function. Calls and erasure are outside this structural rule. |
+| Derived · function reference | | | StaticFunctionOp | [`specialize`](model/structure.rs) preserves the name and empty environment of a constant function. Calls and erasure are outside this structural rule. |
 | Derived · projection | Object PropertyGet | | FieldGetOp | [`open_row`](model/schemes.rs) resolves labels in immutable rows. |
 | Derived · tuple spread | Array ArraySpread CallSpread | | | [`after_spread`](model/schemes.rs) and [`read`](model/logical.rs) locate arguments and suffixes by length. |
 | Direct · binding | LocalGet ScopedTemp | Let | LocalOp LoadOp | [`specialize`](model/structure.rs) preserves immutable bindings under shadowing. |

@@ -82,6 +82,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.field_read(op)
     }
 
+    /// The type of a property that an object does not store.
+    pub(super) fn unstored(&self, object: Value, property: &str) -> Option<TypeHandle> {
+        let record = perry_mir::typed::<RecordType>(self.ctx, object.get_type(self.ctx))?;
+        let record = record.deref(self.ctx);
+        let unstored = record.kind() == RecordKind::Object && record.field(property).is_none();
+        let known = record.property(property).map(|property| property.ty);
+        unstored.then(|| known.unwrap_or_else(|| void_type(self.ctx)))
+    }
+
+    /// Read a property that the object does not store.
+    pub(super) fn known_property(
+        &mut self,
+        object: Value,
+        property: &str,
+        ty: TypeHandle,
+    ) -> Result<Value> {
+        let get = FieldGetOp::with_type(self.ctx, object, property.to_owned(), ty);
+        let get = get.to_diag(self.ctx)?;
+        Ok(self.mir.emit_value(get, self.ctx))
+    }
+
     pub(super) fn record_field(&mut self, value: Value, name: &str) -> Result<Value> {
         let op = FieldGetOp::new(self.ctx, value, name.to_owned()).to_diag(self.ctx)?;
         self.field_read(op)

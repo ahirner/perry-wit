@@ -182,6 +182,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         if ty == target {
             return Ok(value);
         }
+        if let Some(function) = self.static_function(target) {
+            if StaticFunctionType::is(self.ctx, ty) {
+                bail_internal!("a static function does not fit another one");
+            }
+            return Ok(function);
+        }
         // A value that never materializes takes any type.
         if ty.deref(self.ctx).is::<NeverType>() {
             return Ok(if admits_undefined(self.ctx, target) {
