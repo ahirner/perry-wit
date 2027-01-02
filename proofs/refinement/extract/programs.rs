@@ -63,9 +63,11 @@ pub(super) const VALID: &[&str] = &[
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.
-pub(super) const UNSUPPORTED: [&str; 6] = [
+pub(super) const UNSUPPORTED: [&str; 8] = [
     "export function computed(a: boolean) { return { [a ? 'x' : 'y']: a }; }",
     "export function prototype(a: { x: number }) { return { __proto__: a }; }",
+    "export function inherited(a: { x: number }) { const o: any = { x: 1 }; o.__proto__ = a; return o.x; }",
+    "export function indexed(a: { x: number }) { const o: any = { x: 1 }; o['__proto__'] = a; return o.x; }",
     "export async function pending() { return 1; }",
     "export function defaulted(a: number, b: number = a) { return b; }",
     "function count(...xs: unknown[]): number { return xs.length; }
