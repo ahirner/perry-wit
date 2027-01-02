@@ -155,10 +155,9 @@ export that omits or permutes one.
 The [module checker](refinement/module.rs) requires distinct specialization IDs and
 a unique target for each export name. A named export on a function without an
 instance prevents linking, even if another function supplies that name.
-A module variable is a constant if its declaration and every assignment write the same
-function. Each tagged function constant in the MIR initializer must match such a source
-binding by both local ID and function ID. Changing the initializer cannot change which
-function the source calls.
+Each tagged function constant in the MIR initializer must match a
+[constant binding](#extraction-assumptions) of the source by both local ID and function ID.
+Changing the initializer cannot change which function the source calls.
 
 A successful local verdict covers every emitted specialization, with the weakest
 scope and the union of the operations used by their proofs.
@@ -227,9 +226,10 @@ starts at the [plain data](refinement/data.rs) supplied to the validator.
 The following reads and transport steps are outside the proof.
 
 * [HIR capture](refinement/extract/hir.rs) reads the functions and closures from
-  `perry_input::prepare` before specialization. It resolves a module constant directly
-  when its unique `const` declaration directly binds a capture-free function and
-  the source has no writes to the binding. This assumes initialization completed before entry.
+  `perry_input::prepare` before specialization. A module variable is a constant if its only
+  declaration is a `let` or `const` that directly binds a capture-free function and the source
+  has no writes to it. A `let` that binds a declared function also allows assignments that
+  directly name the same function. This assumes initialization completed before entry.
   The proof does not cover execution of the module initializer.
   The capture recognizes Perry's generated literal constructors by their
   field assignments and names each operation after its JavaScript operator. It decides which

@@ -75,20 +75,27 @@ pub(super) struct Module<'a> {
 #[derive(Clone, Copy)]
 enum Global {
     Variable,
-    Function(u32),
+    Function { id: u32, mutable: bool },
     Closure(u32),
 }
 
 impl Global {
     fn declaration(stmt: &Stmt) -> Option<(u32, Self)> {
         let Stmt::Let {
-            id, lexical, init, ..
+            id,
+            mutable,
+            lexical,
+            init,
+            ..
         } = stmt
         else {
             return None;
         };
         let value = match init {
-            Some(ir::Expr::FuncRef(f)) if *lexical => Self::Function(*f),
+            Some(ir::Expr::FuncRef(f)) if *lexical => Self::Function {
+                id: *f,
+                mutable: *mutable,
+            },
             Some(ir::Expr::Closure {
                 func_id,
                 captures_this: false,
@@ -103,7 +110,7 @@ impl Global {
     fn function(self) -> Option<u32> {
         match self {
             Self::Variable => None,
-            Self::Function(f) | Self::Closure(f) => Some(f),
+            Self::Function { id, .. } | Self::Closure(id) => Some(id),
         }
     }
 }
@@ -266,10 +273,10 @@ impl<'a> Module<'a> {
         }
     }
 
-    /// Whether a variable of the module starts with this function.
-    fn holds(&self, id: u32, value: &ir::Expr) -> bool {
-        match (self.globals.get(&id), value) {
-            (Some(Global::Function(held)), ir::Expr::FuncRef(function)) => held == function,
+    /// Whether an assignment leaves a variable of the module unchanged. One to a `const` throws.
+    fn holds(&self, variable: u32, value: &ir::Expr) -> bool {
+        match (self.globals.get(&variable), value) {
+            (Some(Global::Function { id, mutable: true }), ir::Expr::FuncRef(f)) => id == f,
             _ => false,
         }
     }
@@ -481,7 +488,7 @@ impl Capture<'_> {
     fn read(&mut self, id: u32) -> Expr {
         let local = Expr::Local(id as usize);
         match self.module.globals.get(&id) {
-            Some(Global::Function(f)) => Expr::Function(self.name(Name::Function(*f))),
+            Some(Global::Function { id: f, .. }) => Expr::Function(self.name(Name::Function(*f))),
             Some(Global::Closure(f)) => {
                 operate(Operator::Closure(self.name(Name::Function(*f))), [])
             }
@@ -496,7 +503,7 @@ impl Capture<'_> {
     fn assign(&mut self, id: u32, value: Expr) -> Expr {
         match self.module.globals.get(&id) {
             // The variable already holds this function.
-            Some(Global::Function(_) | Global::Closure(_)) => value,
+            Some(Global::Function { .. } | Global::Closure(_)) => value,
             Some(Global::Variable) => {
                 let set = Operator::Set(self.name(Name::Variable(id)));
                 self.store(value, |value| operate(set, [value]))

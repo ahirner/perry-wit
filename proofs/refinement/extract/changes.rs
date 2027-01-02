@@ -149,7 +149,7 @@ const CHANGES: &[Change] = &[
     Change {
         name: "function with the name of a specialization",
         text: "function f(x: boolean) { return x; }
-        function f_instance_1(x: boolean) { return false; }
+        function f_instance_1(x: boolean) { return !x; }
         export function run(x: boolean) { const other = f_instance_1(x); return f(x); }",
         rejection: Rejection::Different,
         apply: |Lowered { ctx, .. }, f| {
@@ -400,7 +400,7 @@ fn changes_are_rejected() {
             .outcomes
             .iter()
             .all(|o| matches!(o, Judgment::Proven(..)));
-        assert!(validates, "{name}\n{before:?}");
+        assert!(validates && before.linked, "{name}\n{before:?}");
         let lowered = &mut compilation.lowered;
         let exported = (lowered.functions())
             .find(|f| perry_mir::is_exported(&lowered.ctx, f))
