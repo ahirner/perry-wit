@@ -204,6 +204,7 @@ cases!(Kind {
     7 => AnyRecord,
     8 => Function(code),
     9 => Bare(code, identity),
+    10 => Uninitialized,
 });
 
 cases!(Relation {

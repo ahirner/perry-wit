@@ -74,6 +74,7 @@ pub open spec fn environment(f: Data) -> Data {
 
 pub open spec fn leaf_kind(leaf: Leaf) -> Option<Kind> {
     match leaf {
+        Leaf::Uninitialized => Some(Kind::Uninitialized),
         Leaf::Undefined => Some(Kind::Undefined),
         Leaf::Null => Some(Kind::Null),
         Leaf::Bit(_) => Some(Kind::Boolean),
@@ -81,7 +82,7 @@ pub open spec fn leaf_kind(leaf: Leaf) -> Option<Kind> {
         Leaf::Text(_) => Some(Kind::Text),
         Leaf::BigInt(_) => Some(Kind::BigInt),
         Leaf::Record(layout, _) => Some(Kind::Record(layout)),
-        Leaf::Object(_) | Leaf::Function(_) | Leaf::Anonymous | Leaf::Uninitialized => None,
+        Leaf::Object(_) | Leaf::Function(_) | Leaf::Anonymous => None,
     }
 }
 

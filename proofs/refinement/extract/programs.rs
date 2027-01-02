@@ -13,6 +13,14 @@ pub(super) const LIVE: &str = "export function run(n: number): number {
     return read();
 }";
 
+pub(super) const INDIRECT: &str = "export function run(n: number): number {
+    let t = n;
+    const indirect = () => read;
+    const read = () => t;
+    t = t + 1;
+    return indirect()();
+}";
+
 pub(super) const UNUSED: &str = "export function run(n: number): number {
     let t = n;
     const unused = () => t;
@@ -121,6 +129,7 @@ pub(super) const VALID: &[&str] = &[
         return t;
     }",
     LIVE,
+    INDIRECT,
     UNUSED,
 ];
 

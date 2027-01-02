@@ -150,12 +150,17 @@ impl Capture<'_> {
     }
 
     fn input(&mut self, name: usize, value: Value) -> Input {
+        // A reserved cell's UndefOp already has the future payload's MIR type.
+        let kind = match value.defining_op() {
+            Some(op) if Operation::is_op::<UndefOp>(op, self.ctx) => Some(Kind::Uninitialized),
+            _ => self.kind(value.get_type(self.ctx)),
+        };
         Input {
             slot: Slot {
                 name,
                 value: self.id(value),
             },
-            kind: self.kind(value.get_type(self.ctx)),
+            kind,
         }
     }
 
@@ -288,26 +293,27 @@ impl Capture<'_> {
 
     /// The type of a record tells what reading a property results in.
     fn reads(&mut self) -> Vec<Answer> {
-        let answer = |layout, property, kind| Answer {
+        let answer = |layout, property, kind, captures| Answer {
             operator: Operator::Get(property),
             operands: vec![Operand {
                 name: 0,
                 kind: Kind::Record(layout),
             }],
-            captures: Vec::new(),
+            captures,
             kind,
         };
         let absent = self.absent.iter();
         let mut answers: Vec<_> = absent
-            .map(|&(layout, property)| answer(layout, property, Kind::Undefined))
+            .map(|&(layout, property)| answer(layout, property, Kind::Undefined, Vec::new()))
             .collect();
         let mut layout = 0;
         while let Some(&ty) = self.layouts.get_index(layout) {
             let record = self.name(Name::Layout(ty));
             for (key, slot) in properties(self.ctx, ty).into_iter().flatten() {
                 let property = self.names.get_index_of(&Name::Property(key));
-                if let (Some(property), Some(kind)) = (property, self.kind(slot)) {
-                    answers.push(answer(record, property, kind));
+                let Contract { kind, captures } = self.contract(slot);
+                if let (Some(property), Some(kind)) = (property, kind) {
+                    answers.push(answer(record, property, kind, captures));
                 }
             }
             layout += 1;

@@ -33,11 +33,18 @@ function live(n: number) {
   t = t + 1;
   return read();
 }
-console.log(late(8), late(3), unassigned(), unused(8), live(8));
+function indirectReader(n: number) {
+  let t = n;
+  const indirect = () => read;
+  const read = () => t;
+  t = t + 1;
+  return indirect()();
+}
+console.log(late(8), late(3), unassigned(), unused(8), live(8), indirectReader(8));
 try { console.log(early(8)); } catch (e) { console.log(e instanceof ReferenceError); }
 "#;
     let expected = crate::node_oracle::run(source)?;
-    assert_eq!(expected, "8 3 undefined 9 9\ntrue\n");
+    assert_eq!(expected, "8 3 undefined 9 9 9\ntrue\n");
     let run = execute(source).await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(run.stdout, expected);

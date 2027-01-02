@@ -67,6 +67,7 @@ pub enum Operator {
 
 #[derive(Clone, Copy)]
 pub enum Kind {
+    Uninitialized,
     Undefined,
     Null,
     Boolean,

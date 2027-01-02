@@ -145,10 +145,27 @@ Private stores cannot change that table. With the example above the first public
 event creates the closure with 8 and the addition receives 8 and 1 in either execution.
 Filtering events after querying the world would not give this guarantee.
 
-An earlier closure can itself capture the holder. In
-`let t = n; const indirect = () => read; const read = () => t; t = t + 1; return indirect()();`
-the reservation of `read` keeps both locations public. Each body validates locally.
-The module still fails to link, so there is no guarantee for that call chain.
+An earlier closure can itself capture the holder. Both locations in the
+[indirect reader](refinement/extract/programs.rs) stay public.
+
+```ts
+let t = n;
+const indirect = () => read;
+const read = () => t;
+t = t + 1;
+return indirect()();
+```
+
+The module links. At allocation the payload of the guarded cell for `read` is
+uninitialized, even though its MIR type describes a function. Its initial value
+distinguishes this allocation from the numeric cell for `t`. When `indirect`
+returns the loaded function, the linker checks its capture against the layout
+of the `t` cell. [Substituting the layout of the guarded cell](refinement/extract/changes.rs)
+leaves the local verdicts unchanged and prevents linking.
+
+The [component and Node](../tests/integration/command_test/inference.rs) return 9
+at input 8. The proof checks the capture's type. The identity and contents of
+the cell reached through the field read remain a heap contract.
 
 ### Values without storage
 
@@ -308,7 +325,8 @@ The following reads and transport steps are outside the proof.
   and loose equality are the operations that they implement. Unknown instructions are
   unsupported, and so is a pending exception that the next instruction does not throw.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed
-  property holds data and has no accessor.
+  property holds data and has no accessor. For a function-valued property, its
+  declared type supplies the function and capture kinds for a read from that layout.
 * Both captures erase the representation of a value. `JsonBoxOp`, which boxes a value as
   JSON, and `WrapOp`, which makes a value optional, are the identity. The validator therefore
   cannot detect a value that the compiler stores or reads in the wrong representation.

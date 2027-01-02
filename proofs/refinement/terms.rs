@@ -370,6 +370,7 @@ impl<'a> Terms<'a> {
         reveal_with_fuel(Value::lookup, 3);
         match node {
             Node::Atom(leaf) => match leaf {
+                Leaf::Uninitialized => Some(Kind::Uninitialized),
                 Leaf::Undefined => Some(Kind::Undefined),
                 Leaf::Null => Some(Kind::Null),
                 Leaf::Bit(_) => Some(Kind::Boolean),

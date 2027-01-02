@@ -742,6 +742,40 @@ fn initializer_cannot_justify_a_wrong_call() -> Result<(), &'static str> {
 
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn indirect_reader_rejects_the_wrong_capture_layout() {
+    use data::{Kind, Operator, VALUE};
+    let mut validator = Validator::start();
+    let mut c = compile("indirect.ts", programs::INDIRECT);
+    let mut targets = c.targets();
+    let before = validator.validate(&c.sources, &targets);
+    assert!(before.linked, "{before:?}");
+
+    // The guarded cell holds `read`. The closure captures the other cell, `t`.
+    let indirect = targets
+        .functions
+        .iter_mut()
+        .find(|f| matches!(f.result.kind, Some(Kind::Function(_))))
+        .unwrap();
+    let holder = indirect.facts.inputs[0].kind;
+    let load = indirect
+        .facts
+        .answers
+        .iter_mut()
+        .find(|a| a.operator == Operator::Get(VALUE) && Some(a.kind) == indirect.result.kind)
+        .unwrap();
+    assert_eq!(load.captures, indirect.result.captures);
+    assert!(matches!(holder, Some(Kind::Record(_))));
+    assert!(matches!(load.captures.as_slice(), [Some(Kind::Record(_))]));
+    assert_ne!(load.captures[0], holder);
+    load.captures[0] = holder;
+    let after = validator.validate(&c.sources, &targets);
+    validator.finish();
+    assert!(!after.linked, "{after:?}");
+    assert_eq!(before.outcomes, after.outcomes);
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn module_contracts() {
     use data::{Kind, Linkage, MirOp, Operator};
     let mut validator = Validator::start();

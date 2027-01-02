@@ -33,6 +33,7 @@ pub open spec fn admits(facts: &Facts, c: Context) -> bool {
 
 spec fn sample(kind: Option<Kind>) -> Data {
     match kind {
+        Some(Kind::Uninitialized) => Value::Atom(Leaf::Uninitialized),
         None | Some(Kind::Undefined) => Value::Atom(Leaf::Undefined),
         Some(Kind::Null) => Value::Atom(Leaf::Null),
         Some(Kind::Boolean) => bit(false),
