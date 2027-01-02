@@ -281,20 +281,9 @@ impl Capture<'_> {
         .find_map(|(signature, kind)| signature.matches(ctx, ty).then_some(kind))
     }
 
-    /// A property read uses the field type. A module constant uses its initializer.
+    /// A property read uses the field type.
     fn reads(&mut self) -> Vec<Answer> {
         let (mut answers, mut layout) = (Vec::new(), 0);
-        for (variable, function) in self.lowered.constants() {
-            let variable = self.names.get_index_of(&Name::Variable(variable));
-            if let (Some(variable), Some(kind)) = (variable, self.bare(function)) {
-                answers.push(Answer {
-                    operator: Operator::Get(variable),
-                    operands: Vec::new(),
-                    captures: Vec::new(),
-                    kind,
-                });
-            }
-        }
         while let Some(&ty) = self.layouts.get_index(layout) {
             let receiver = Operand {
                 name: 0,

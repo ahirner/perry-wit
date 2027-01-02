@@ -22,9 +22,10 @@ fn conformance_programs() {
         let mut c = compile(name, &text);
         let targets = c.targets();
         let report = validator.validate(&c.sources, &targets);
-        assert_eq!(report.outcomes.len(), c.sources.len());
+        assert_eq!(report.outcomes.len(), c.sources.functions.len());
         let functions = c
             .sources
+            .functions
             .iter()
             .zip(report.outcomes)
             .map(|(h, outcome)| {
@@ -35,7 +36,7 @@ fn conformance_programs() {
                 .unwrap_or_else(|| format!("function {}", h.symbol));
                 let detail = match &outcome {
                     Judgment::Different(instance) => {
-                        let target = targets.iter().find(|m| m.instance == *instance);
+                        let target = targets.functions.iter().find(|m| m.instance == *instance);
                         format!("{h:?}\n{target:?}\n{:?}", c.names)
                     }
                     Judgment::Proven(_, operations) => {

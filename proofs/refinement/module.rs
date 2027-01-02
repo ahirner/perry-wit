@@ -262,12 +262,43 @@ fn link(sources: &Vec<Hir>, targets: &Vec<Mir>, outcomes: &Vec<Judgment>, budget
     true
 }
 
-pub fn validate_module(sources: &Vec<Hir>, targets: &Vec<Mir>, budget: usize) -> (report: Report)
-    ensures report.outcomes.len() == sources.len(),
-        forall|i: int| 0 <= i < sources.len() ==>
-            checked(sources[i], targets@, #[trigger] report.outcomes[i]),
-        report.linked ==> linked(sources@, targets@) && crate::composition::exports_refine(sources@, targets@),
+pub open spec fn bindings_agree(h: SourceModule, m: TargetModule) -> bool {
+    &&& m.unbound_exports.len() == 0
+    &&& forall|i: int| 0 <= i < m.constants.len() ==> h.constants@.contains(#[trigger] m.constants[i])
+}
+
+fn initialized(constants: &Vec<Constant>, value: Constant) -> (ok: bool)
+    ensures ok ==> constants@.contains(value)
 {
+    for i in 0..constants.len() {
+        if constants[i].local == value.local && constants[i].function == value.function {
+            assert(constants[i as int] == value);
+            return true;
+        }
+    }
+    false
+}
+
+fn bindings(h: &SourceModule, m: &TargetModule) -> (ok: bool)
+    ensures ok ==> bindings_agree(*h, *m)
+{
+    if !m.unbound_exports.is_empty() { return false; }
+    for i in 0..m.constants.len()
+        invariant forall|k: int| 0 <= k < i ==> h.constants@.contains(#[trigger] m.constants[k])
+    {
+        if !initialized(&h.constants, m.constants[i]) { return false; }
+    }
+    true
+}
+
+pub fn validate_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (report: Report)
+    ensures report.outcomes.len() == h.functions.len(),
+        forall|i: int| 0 <= i < h.functions.len() ==>
+            checked(h.functions[i], m.functions@, #[trigger] report.outcomes[i]),
+        report.linked ==> bindings_agree(*h, *m) && linked(h.functions@, m.functions@)
+            && crate::composition::exports_refine(h.functions@, m.functions@),
+{
+    let (sources, targets) = (&h.functions, &m.functions);
     let mut outcomes = Vec::new();
     for i in 0..sources.len()
         invariant outcomes.len() == i,
@@ -275,7 +306,7 @@ pub fn validate_module(sources: &Vec<Hir>, targets: &Vec<Mir>, budget: usize) ->
     {
         outcomes.push(judge(&sources[i], targets, budget));
     }
-    let linked = link(sources, targets, &outcomes, budget);
+    let linked = bindings(h, m) && link(sources, targets, &outcomes, budget);
     proof { if linked { crate::composition::exports(sources@, targets@); } }
     Report { outcomes, linked }
 }

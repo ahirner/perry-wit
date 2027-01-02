@@ -465,6 +465,94 @@ fn function_identity_survives_until_preparation() {
 
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn named_initializer_cannot_shadow_an_export() -> Result<(), &'static str> {
+    let mut validator = Validator::start();
+    let mut c = compile(
+        "module.ts",
+        "let g = 1; export function run(x: number): number { return x + g; }",
+    );
+    let before = c.report(&mut validator);
+    assert!(before.linked);
+    let init = c.lowered.initializer().ok_or("missing initializer")?;
+    perry_mir::add_export(&mut c.lowered.ctx, &init, "run");
+    verify_operation(c.lowered.module.get_operation(), &c.lowered.ctx)
+        .map_err(|_| "Pliron rejected the duplicate export")?;
+    let after = c.report(&mut validator);
+    validator.finish();
+    assert!(!after.linked, "{after:?}");
+    assert_eq!(before.outcomes, after.outcomes);
+    Ok(())
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn initializer_cannot_justify_a_wrong_call() -> Result<(), &'static str> {
+    use perry_mir::{FuncRefOp, FuncRefType};
+
+    let mut validator = Validator::start();
+    let mut c = compile(
+        "module.ts",
+        "function twice(n: number): number { return n * 2; }
+        function half(n: number): number { return n / 2; }
+        const g = twice;
+        export function run(n: number): number { return g(n) - half(n); }",
+    );
+    let mut original = c.targets();
+    let before = validator.validate(&c.sources, &original);
+    assert!(before.linked);
+    let lowered = &c.lowered;
+    let ctx = &lowered.ctx;
+    let run = lowered
+        .functions()
+        .find(|f| !perry_mir::export_names(ctx, f).is_empty())
+        .ok_or("missing export")?;
+    let calls = operations::<CallOp>(ctx, &run);
+    let [first, second] = calls.as_slice() else {
+        return Err("expected two calls");
+    };
+    let half = Instance::of(ctx, second).ok_or("missing instance")?;
+    first.set_attr_perry_callee(
+        ctx,
+        second
+            .get_attr_perry_callee(ctx)
+            .ok_or("missing callee")?
+            .clone(),
+    );
+    half.attach(ctx, first);
+    let root = lowered.module.get_operation();
+    verify_operation(root, ctx).map_err(|_| "Pliron rejected the redirected call")?;
+    assert!(!c.report(&mut validator).linked);
+
+    let init = c.lowered.initializer().ok_or("missing initializer")?;
+    let ctx = &mut c.lowered.ctx;
+    let refs = operations::<FuncRefOp>(ctx, &init);
+    let [reference] = refs.as_slice() else {
+        return Err("expected one initializer reference");
+    };
+    let wrong = FuncRefType::get(ctx, half.function);
+    reference.get_result(ctx).set_type(ctx, wrong.into());
+    verify_operation(root, ctx).map_err(|_| "Pliron rejected the changed initializer")?;
+    let both = c.targets();
+    let after = validator.validate(&c.sources, &both);
+    assert!(!after.linked, "{after:?}");
+    assert!(
+        after
+            .outcomes
+            .iter()
+            .any(|o| matches!(o, Judgment::Different(_)))
+    );
+
+    // Isolate the initializer check while keeping every original body.
+    original.constants = both.constants;
+    let initializer_only = validator.validate(&c.sources, &original);
+    validator.finish();
+    assert!(!initializer_only.linked, "{initializer_only:?}");
+    assert_eq!(before.outcomes, initializer_only.outcomes);
+    Ok(())
+}
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn module_contracts() {
     use data::{Kind, Linkage, MirOp, Operator};
     let mut validator = Validator::start();
@@ -484,16 +572,18 @@ fn module_contracts() {
     );
     let mut duplicate = c
         .targets()
+        .functions
         .into_iter()
         .find(|f| f.linkage == Linkage::Export)
         .unwrap();
     duplicate.instance = usize::MAX;
     let mut ambiguous = c.targets();
-    ambiguous.push(duplicate);
+    ambiguous.functions.push(duplicate);
     assert!(!validator.validate(&c.sources, &ambiguous).linked);
 
     let mut altered = c.targets();
     let caller = altered
+        .functions
         .iter_mut()
         .find(|m| m.linkage == Linkage::Export)
         .unwrap();
@@ -517,21 +607,26 @@ fn module_contracts() {
     let targets = c.targets();
     let report = validator.validate(&c.sources, &targets);
     assert!(report.linked, "{report:?} {targets:?}");
-    let mut reject = |targets: &Vec<data::Mir>| {
+    let mut reject = |targets: &TargetModule| {
         let after = validator.validate(&c.sources, targets);
         assert!(!after.linked, "{targets:?}");
         assert_eq!(report.outcomes, after.outcomes);
     };
     let mut targets = targets;
-    let closure = targets.iter().position(|m| m.captures == 1).unwrap();
+    let closure = targets
+        .functions
+        .iter()
+        .position(|m| m.captures == 1)
+        .unwrap();
     for position in 0..2 {
-        let old = targets[closure].facts.inputs[position]
+        let old = targets.functions[closure].facts.inputs[position]
             .kind
             .replace(Kind::Boolean);
         reject(&targets);
-        targets[closure].facts.inputs[position].kind = old;
+        targets.functions[closure].facts.inputs[position].kind = old;
     }
     let answer = targets
+        .functions
         .iter_mut()
         .flat_map(|m| &mut m.facts.answers)
         .find(|a| matches!(a.operator, Operator::Call(_)))
@@ -539,7 +634,7 @@ fn module_contracts() {
     answer.kind = Kind::Boolean;
     reject(&targets);
     // Even agreeing declarations cannot override the value returned by the body.
-    targets[closure].result.kind = Some(Kind::Boolean);
+    targets.functions[closure].result.kind = Some(Kind::Boolean);
     reject(&targets);
 
     let mut factory = compile(
@@ -550,7 +645,11 @@ fn module_contracts() {
     let mut targets = factory.targets();
     let before = validator.validate(&factory.sources, &targets);
     assert!(before.linked);
-    let add = targets.iter_mut().find(|f| f.captures == 1).unwrap();
+    let add = targets
+        .functions
+        .iter_mut()
+        .find(|f| f.captures == 1)
+        .unwrap();
     add.facts.inputs[0].kind = Some(Kind::Boolean);
     let after = validator.validate(&factory.sources, &targets);
     assert!(!after.linked);

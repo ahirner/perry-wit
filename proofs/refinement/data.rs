@@ -1,6 +1,12 @@
 super::scalars! {
 
 #[derive(Clone, Copy)]
+pub struct Constant {
+    pub local: usize,
+    pub function: usize,
+}
+
+#[derive(Clone, Copy)]
 pub enum Leaf {
     Undefined,
     Null,
@@ -70,6 +76,18 @@ pub enum Kind {
 }
 
 super::verus! {
+
+pub struct SourceModule {
+    pub functions: Vec<Hir>,
+    pub constants: Vec<Constant>,
+}
+
+pub struct TargetModule {
+    pub functions: Vec<Mir>,
+    pub constants: Vec<Constant>,
+    // Export names on functions without a source instance.
+    pub unbound_exports: Vec<usize>,
+}
 
 // Parameters follow the captured values in the scope of the body.
 pub struct Hir {

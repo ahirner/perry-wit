@@ -43,7 +43,7 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Hir, Judgment, Mir, Report};
+use data::{Constant, Judgment, Report, SourceModule, TargetModule};
 use perry_mir::{Argument, Instance, Local, Parameters, SourceAttribute};
 use wire::Wire;
 
@@ -64,6 +64,15 @@ enum Name {
 
 type Names = IndexSet<Name>;
 
+impl Constant {
+    fn new(local: u32, function: u32) -> Self {
+        Self {
+            local: local as usize,
+            function: function as usize,
+        }
+    }
+}
+
 struct Validator {
     child: Child,
     replies: BufReader<ChildStdout>,
@@ -80,7 +89,7 @@ impl Validator {
         Self { child, replies }
     }
 
-    fn validate(&mut self, h: &Vec<Hir>, m: &Vec<Mir>) -> Report {
+    fn validate(&mut self, h: &SourceModule, m: &TargetModule) -> Report {
         let mut words = Vec::new();
         h.write(&mut words);
         m.write(&mut words);
@@ -101,7 +110,7 @@ impl Validator {
 }
 
 struct Compilation {
-    sources: Vec<Hir>,
+    sources: SourceModule,
     display: HashMap<u32, String>,
     names: Names,
     interfaces: hir::Interfaces,
@@ -114,21 +123,34 @@ impl Compilation {
         validator.validate(&self.sources, &targets)
     }
 
-    fn targets(&mut self) -> Vec<Mir> {
+    fn targets(&mut self) -> TargetModule {
         let lowered = &self.lowered;
-        lowered
-            .functions()
-            .filter_map(|f| {
-                let instance = Instance::of(&lowered.ctx, &f)?;
-                Some(mir::extract(
+        let mut functions = Vec::new();
+        let mut unbound_exports = Vec::new();
+        for f in lowered.functions() {
+            if let Some(instance) = Instance::of(&lowered.ctx, &f) {
+                functions.push(mir::extract(
                     lowered,
                     &self.interfaces,
                     &f,
                     instance,
                     &mut self.names,
-                ))
-            })
-            .collect()
+                ));
+            } else {
+                for name in perry_mir::export_names(&lowered.ctx, &f) {
+                    unbound_exports.push(
+                        self.names
+                            .insert_full(Name::Export(name.as_str().to_owned()))
+                            .0,
+                    );
+                }
+            }
+        }
+        TargetModule {
+            functions,
+            constants: lowered.constants().collect(),
+            unbound_exports,
+        }
     }
 }
 
@@ -150,7 +172,7 @@ fn compile(path: &str, text: &str) -> Compilation {
         }
     }
     let module = hir::Module::new(&program);
-    let sources = (module.codes.iter())
+    let functions = (module.codes.iter())
         .filter(|code| !program.source.locations.is_embedded(code.offset))
         .map(|code| {
             display
@@ -165,6 +187,10 @@ fn compile(path: &str, text: &str) -> Compilation {
         exports.is_empty(),
         "export without a source declaration: {exports:?}"
     );
+    let sources = SourceModule {
+        functions,
+        constants: module.constants(),
+    };
     let interfaces = module.interfaces;
     Compilation {
         sources,
@@ -186,10 +212,15 @@ impl Lowered {
         pliron_control::functions(self.module.get_operation(), &self.ctx).into_iter()
     }
 
-    fn constants(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
-        let ctx = &self.ctx;
+    fn initializer(&self) -> Option<FuncOp> {
         self.functions()
-            .filter(|f| f.get_symbol_name(ctx).as_ref() == perry_mir::INITIALIZER)
+            .find(|f| f.get_symbol_name(&self.ctx).as_ref() == perry_mir::INITIALIZER)
+    }
+
+    fn constants(&self) -> impl Iterator<Item = Constant> + '_ {
+        let ctx = &self.ctx;
+        self.initializer()
+            .into_iter()
             .flat_map(|f| perry_mir::operations(ctx, &f))
             .filter_map(|op| {
                 use pliron::{builtin::op_interfaces::OneResultInterface, r#type::Typed};
@@ -197,12 +228,8 @@ impl Lowered {
                     pliron::operation::Operation::get_op::<perry_mir::FuncRefOp>(op, ctx)?;
                 let Local(local) = Local::of(ctx, &reference)?;
                 let ty = reference.get_result(ctx).get_type(ctx);
-                Some((
-                    local,
-                    perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty)?
-                        .deref(ctx)
-                        .function(),
-                ))
+                let function = perry_mir::typed::<perry_mir::FuncRefType>(ctx, ty)?;
+                Some(Constant::new(local, function.deref(ctx).function()))
             })
     }
 

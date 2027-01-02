@@ -1,7 +1,8 @@
 use super::{
     Name, Names,
-    data::{Block, Expr, Fields, Hir, Kind, Leaf, Operator, Relation},
+    data::{Block, Constant, Expr, Fields, Hir, Kind, Leaf, Operator, Relation},
 };
+use indexmap::IndexMap;
 use perry_hir::{
     analysis::{collect_local_refs_expr, collect_local_refs_stmt},
     ir::{self, BinaryOp, Class, CompareOp, LogicalOp, ObjectPart, Param, Stmt, UnaryOp},
@@ -67,8 +68,49 @@ pub(super) struct Module<'a> {
     classes: &'a [Class],
     pub(super) codes: Vec<Code<'a>>,
     pub(super) interfaces: Interfaces,
-    variables: HashSet<u32>,
+    globals: IndexMap<u32, Global>,
     locals: Locals,
+}
+
+#[derive(Clone, Copy)]
+enum Global {
+    Variable,
+    Function(u32),
+    Closure(u32),
+}
+
+impl Global {
+    fn declaration(stmt: &Stmt) -> Option<(u32, Self)> {
+        let Stmt::Let {
+            id,
+            mutable,
+            lexical,
+            init,
+            ..
+        } = stmt
+        else {
+            return None;
+        };
+        let constant = *lexical && !*mutable;
+        let value = match init {
+            Some(ir::Expr::FuncRef(f)) if constant => Self::Function(*f),
+            Some(ir::Expr::Closure {
+                func_id,
+                captures_this: false,
+                captures_new_target: false,
+                ..
+            }) if constant => Self::Closure(*func_id),
+            _ => Self::Variable,
+        };
+        Some((*id, value))
+    }
+
+    fn function(self) -> Option<u32> {
+        match self {
+            Self::Variable => None,
+            Self::Function(f) | Self::Closure(f) => Some(f),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -117,15 +159,11 @@ impl Locals {
 impl<'a> Module<'a> {
     pub(super) fn new(program: &'a Program<'_, '_>) -> Self {
         let bodies = &program.source.bodies;
-        let declared = |stmt: &Stmt| match stmt {
-            Stmt::Let { id, .. } => Some(*id),
-            _ => None,
-        };
         let mut module = Self {
             classes: &bodies.classes,
             codes: Vec::new(),
             interfaces: Interfaces::default(),
-            variables: bodies.init.iter().filter_map(declared).collect(),
+            globals: bodies.init.iter().filter_map(Global::declaration).collect(),
             locals: Locals::default(),
         };
         for f in &bodies.functions {
@@ -159,11 +197,30 @@ impl<'a> Module<'a> {
         }
         module.interfaces.codes.retain(|id, _| uses[id] == 1);
         module.interfaces.cells = module.locals.cells();
+        for (id, value) in &mut module.globals {
+            let Some(code) = value.function() else {
+                continue;
+            };
+            let bare = module
+                .interfaces
+                .get(&code)
+                .is_some_and(|f| f.captures.is_empty());
+            if !bare || module.locals.assigned.contains(id) || module.locals.repeated.contains(id) {
+                *value = Global::Variable;
+            }
+        }
         module
     }
 
+    pub(super) fn constants(&self) -> Vec<Constant> {
+        self.globals
+            .iter()
+            .filter_map(|(&local, value)| Some(Constant::new(local, value.function()?)))
+            .collect()
+    }
+
     fn outer(&self, captures: &[u32]) -> Vec<u32> {
-        let outer = |id: &u32| !self.variables.contains(id);
+        let outer = |id: &u32| !self.globals.contains_key(id);
         captures.iter().copied().filter(outer).collect()
     }
 
@@ -381,17 +438,21 @@ impl Capture<'_> {
 
     fn read(&mut self, id: u32) -> Expr {
         let local = Expr::Local(id as usize);
-        if self.module.variables.contains(&id) {
-            operate(Operator::Get(self.name(Name::Variable(id))), [])
-        } else if self.module.interfaces.cell(id) {
-            operate(Operator::Get(self.property(CELL)), [local])
-        } else {
-            local
+        match self.module.globals.get(&id) {
+            Some(Global::Function(f)) => Expr::Function(self.name(Name::Function(*f))),
+            Some(Global::Closure(f)) => {
+                operate(Operator::Closure(self.name(Name::Function(*f))), [])
+            }
+            Some(Global::Variable) => operate(Operator::Get(self.name(Name::Variable(id))), []),
+            None if self.module.interfaces.cell(id) => {
+                operate(Operator::Get(self.property(CELL)), [local])
+            }
+            None => local,
         }
     }
 
     fn assign(&mut self, id: u32, value: Expr) -> Expr {
-        if self.module.variables.contains(&id) {
+        if self.module.globals.contains_key(&id) {
             let set = Operator::Set(self.name(Name::Variable(id)));
             self.store(value, |value| operate(set, [value]))
         } else if self.module.interfaces.cell(id) {

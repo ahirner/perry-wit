@@ -126,6 +126,8 @@ source function and specialization IDs. The extractor resolves the actual symbol
 checks those IDs. Global slots carry local IDs. A `FuncRefOp` has the singleton type of
 its function. These values remain explicit in arguments, returned values, module
 initializers and captured slots until the erasure pass after the validation boundary.
+When different dispatch arms return different singletons, the selected arm
+materializes its callable value before the results join.
 
 The compiler omits a parameter that the body never reads. Such an argument is still
 evaluated, and it is no operand of the call. A missing argument is `undefined`.
@@ -139,9 +141,15 @@ source parameter at its own position, and the [entry](refinement/target.rs) reje
 export that omits or permutes one.
 
 The [module checker](refinement/module.rs) requires distinct specialization IDs and
-a unique target for each export name. A successful local verdict covers every emitted
-specialization, with the weakest scope and the union of the operations used by their
-proofs. The [call check](refinement/links.rs) follows the target's symbolic execution.
+a unique target for each export name. A named export on a function without an
+instance prevents linking, even if another function supplies that name.
+Each tagged function constant in the MIR initializer must match a source binding
+by both local ID and function ID. Changing the initializer cannot change which
+function the source calls.
+
+A successful local verdict covers every emitted specialization, with the weakest
+scope and the union of the operations used by their proofs.
+The [call check](refinement/links.rs) follows the target's symbolic execution.
 It checks each argument and capture against the selected specialization's input
 contract. Each called body must establish its result contract at every reachable
 return. That contract must imply every applicable answer fact at the call site.
@@ -206,7 +214,11 @@ starts at the [plain data](refinement/data.rs) supplied to the validator.
 The following reads and transport steps are outside the proof.
 
 * [HIR capture](refinement/extract/hir.rs) reads the functions and closures from
-  `perry_input::prepare`. It recognizes Perry's generated literal constructors by their
+  `perry_input::prepare` before specialization. It resolves a module constant directly
+  when its unique `const` declaration directly binds a capture-free function and
+  the source has no writes to the binding. This assumes initialization completed before entry.
+  The proof does not cover execution of the module initializer.
+  The capture recognizes Perry's generated literal constructors by their
   field assignments and names each operation after its JavaScript operator. It decides which
   variables need a cell and, with the reference collector of Perry's HIR, which parameters a body reads.
 * [MIR capture](refinement/extract/mir.rs) reads `build_module`'s result after Pliron

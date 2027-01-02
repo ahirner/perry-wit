@@ -124,6 +124,16 @@ macro_rules! cases {
     }
 }
 
+record!(Constant { local, function });
+record!(SourceModule {
+    functions,
+    constants
+});
+record!(TargetModule {
+    functions,
+    constants,
+    unbound_exports
+});
 record!(Slot { name, value });
 record!(Edge { label, args });
 record!(Argument { id, held });
