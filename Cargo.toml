@@ -42,11 +42,11 @@ perry-abi = { path = "runtime/abi" }
 perry-contract = { path = "crates/perry-contract" }
 perry-frontend = { path = "crates/perry-frontend" }
 perry-input = { path = "crates/perry-input" }
-perry-hir = { git = "https://github.com/PerryTS/perry", rev = "4e79645595e0be1a29b476090f5f1ba56be190d5" }
-perry-transform = { git = "https://github.com/PerryTS/perry", rev = "4e79645595e0be1a29b476090f5f1ba56be190d5" }
+perry-hir = { git = "https://github.com/PerryTS/perry", rev = "af1973ceb63a304d8330a676797c5b7ddc03ec5f" }
+perry-transform = { git = "https://github.com/PerryTS/perry", rev = "af1973ceb63a304d8330a676797c5b7ddc03ec5f" }
 perry-mir = { path = "crates/perry-mir" }
 perry-wit-diagnostics = { path = "crates/perry-diagnostics" }
-perry-parser = { git = "https://github.com/PerryTS/perry", rev = "4e79645595e0be1a29b476090f5f1ba56be190d5" }
+perry-parser = { git = "https://github.com/PerryTS/perry", rev = "af1973ceb63a304d8330a676797c5b7ddc03ec5f" }
 pliron = { git = "https://github.com/pliron-org/pliron", rev = "c5276ff3d66b9f1fb63a4bfb3963f0388f7564da", default-features = false }
 pliron-control = { path = "crates/pliron-control" }
 serde = "1.0"
