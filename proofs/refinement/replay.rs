@@ -7,20 +7,21 @@ use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn same_primitives(a: World, b: World) -> bool {
+pub(super) open spec fn same_primitives(a: World, b: World) -> bool {
+    &&& a.control == b.control && a.base == b.base
     &&& a.filled == b.filled && a.exception == b.exception
     &&& forall|h: History| h.len() > 0 && !(h.last().operator is Call) ==>
         #[trigger] (a.answer)(h) == (b.answer)(h)
 }
 
-pub open spec fn agrees(a: World, b: World, h: History) -> bool
+pub(super) open spec fn agrees(a: World, b: World, h: History) -> bool
     decreases h.len()
 {
     h.len() == 0 || (((h.last().operator is Call && exception(a, h) is Some)
         || (a.answer)(h) == (b.answer)(h)) && agrees(a, b, h.drop_last()))
 }
 
-pub proof fn extend(a: World, b: World, h: History, call: Call)
+pub(super) proof fn extend(a: World, b: World, h: History, call: Call)
     requires agrees(a, b, h), (call.operator is Call && exception(a, h.push(call)) is Some)
         || (a.answer)(h.push(call)) == (b.answer)(h.push(call))
     ensures agrees(a, b, h.push(call))
@@ -28,7 +29,7 @@ pub proof fn extend(a: World, b: World, h: History, call: Call)
     assert(h.push(call).drop_last() =~= h);
 }
 
-pub proof fn primitive(a: World, b: World, op: Operator, x: Data, h: History)
+pub(super) proof fn primitive(a: World, b: World, op: Operator, x: Data, h: History)
     requires same_primitives(a, b), !(op is Call || op is Apply), agrees(a, b, h)
     ensures perform(op, x, h, a) == perform(op, x, h, b),
         agrees(a, b, perform(op, x, h, a).0)
@@ -119,14 +120,14 @@ proof fn operands(fields: Fields, scope: Seq<Name>, s: Store, a: World, b: World
     }
 }
 
-pub open spec fn observed(done: Completion<Store>, a: World, b: World) -> bool {
+pub(super) open spec fn observed(done: Completion<Store>, a: World, b: World) -> bool {
     match done {
         Completion::Left(after) | Completion::Next(after) => agrees(a, b, after.history),
         Completion::Stuck => false,
     }
 }
 
-pub proof fn replay(block: Block, scope: Seq<Name>, s: Store, a: World, b: World)
+pub(super) proof fn replay(block: Block, scope: Seq<Name>, s: Store, a: World, b: World)
     requires same_primitives(a, b), observed(exec(block, scope, s, a), a, b)
     ensures agrees(a, b, s.history), exec(block, scope, s, a) == exec(block, scope, s, b)
     decreases block
@@ -151,6 +152,11 @@ pub proof fn replay(block: Block, scope: Seq<Name>, s: Store, a: World, b: World
             }
             expression(*test, scope, s, a, b);
         },
+        Block::Loop(entry, iteration) => {
+            if a.control.resuming { replay(*iteration, scope, s, a, b); }
+            else { replay(*entry, scope, s, a, b); }
+        },
+        Block::Repeat(values) => operands(*values, scope, s, a, b),
         Block::Return(e) => expression(*e, scope, s, a, b),
         _ => {},
     }

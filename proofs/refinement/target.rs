@@ -2,7 +2,8 @@ use crate::data::{Argument, Edge, Facts, Held, Leaf, Linkage, Mir, MirOp, Operat
 use crate::semantics::*;
 use crate::state::State;
 use crate::structure::Value;
-use crate::facts::admits;
+use crate::facts::{admits, consistent};
+use crate::links::{called_in, callee, prefix, safe, site};
 use crate::terms::*;
 use std::collections::HashMap;
 use vstd::prelude::*;
@@ -14,6 +15,17 @@ broadcast use {
     group_hash_axioms, Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants,
     State::lasts, State::keeps,
 };
+
+pub(super) open spec fn resume(row: Data) -> Control {
+    Control { resuming: true, values: |i: int| row.lookup(i as nat) }
+}
+
+pub(super) open spec fn valid_exit(kinds: Seq<Option<crate::data::Kind>>, s: Store) -> bool {
+    &&& s.values.len() == 2 && public(s.values[1])
+    &&& if s.values[0] == Value::<Leaf>::End {
+        crate::facts::header_invariant(kinds, resume(s.values[1]))
+    } else { s.values[0] == bit(true) || s.values[0] == bit(false) }
+}
 
 pub type Values = Map<usize, Data>;
 
@@ -91,7 +103,7 @@ impl Machine {
         if self.values.contains_key(from) { self.define(id, f(self.values[from])) } else { self.go(At::Stuck) }
     }
 
-    pub open spec fn effect(self, op: MirOp, s: Store, world: World) -> Option<(Store, Data)> {
+    pub(super) open spec fn effect(self, op: MirOp, s: Store, world: World) -> Option<(Store, Data)> {
         match op {
             MirOp::Operate(_, operator, x) if self.values.contains_key(x) =>
                 operate(operator, self.values[x], s, world),
@@ -101,8 +113,9 @@ impl Machine {
         }
     }
 
-    pub open spec fn instruction(self, op: MirOp, s: Store, world: World) -> Self {
+    pub(super) open spec fn instruction(self, op: MirOp, s: Store, world: World) -> Self {
         match op {
+            MirOp::Header(id, input) => self.define(id, header(input, world.control)),
             MirOp::Atom(id, leaf) => self.define(id, Value::Atom(leaf)),
             MirOp::Function(id, code) => self.define(id, bare(code, Leaf::Function(code))),
             MirOp::Copy(id, x) => self.derive(id, x, |x: Data| x),
@@ -121,13 +134,14 @@ impl Machine {
                 else if truth(self.values[test], world) { jump(yes, self.values, s) }
                 else { jump(no, self.values, s) }),
             MirOp::Br(edge) => self.go(jump(edge, self.values, s)),
+            MirOp::Backedge(x) => self.leave(Exit::Repeat, x, s),
             MirOp::Return(x) => self.leave(Exit::Return, x, s),
             MirOp::Throw(x) => self.leave(Exit::Throw, x, s),
             MirOp::Block(_, _) | MirOp::Unsupported => self.go(At::Stuck),
         }
     }
 
-    pub open spec fn call(self, id: usize, code: usize, x: usize, handler: Option<usize>, w: World) -> Self {
+    pub(super) open spec fn call(self, id: usize, code: usize, x: usize, handler: Option<usize>, w: World) -> Self {
         match self.at {
             At::Running(s) if self.values.contains_key(x) =>
                 self.resume(id, handler, dispatch(Operator::Call(code), self.values[x], s, w)),
@@ -136,7 +150,7 @@ impl Machine {
         }
     }
 
-    pub open spec fn resume(self, id: usize, handler: Option<usize>, result: Option<(Store, Result<Data, Data>)>) -> Self {
+    pub(super) open spec fn resume(self, id: usize, handler: Option<usize>, result: Option<(Store, Result<Data, Data>)>) -> Self {
         match result {
             Some((s, Ok(value))) => self.go(At::Running(s)).define(id, value),
             Some((s, Err(error))) => self.go(unwind(handler, s, error)),
@@ -176,7 +190,7 @@ impl Machine {
     }
 
     // Blocks are in topological order, so a jump skips everything before its target.
-    pub open spec fn step(self, op: MirOp, world: World) -> Self {
+    pub(super) open spec fn step(self, op: MirOp, world: World) -> Self {
         match (self.at, op) {
             (At::Running(s), _) => self.instruction(op, s, world),
             (At::Jump(to, s), MirOp::Block(label, params)) => if to != label
@@ -216,7 +230,7 @@ pub open spec fn bound(m: Mir, arity: int) -> bool {
         && forall|i: int| 0 <= i < arity ==> (#[trigger] m.args@[i]).held == Held::Parameter(i as usize)
 }
 
-pub open spec fn run(body: Seq<MirOp>, start: Machine, world: World) -> Machine
+pub(super) open spec fn run(body: Seq<MirOp>, start: Machine, world: World) -> Machine
     decreases body.len()
 {
     if body.len() == 0 { start } else { run(body.drop_last(), start, world).step(body.last(), world) }
@@ -227,7 +241,7 @@ pub open spec fn begin(args: Seq<Argument>, private: Seq<usize>, captures: int, 
     Machine { cells: cells(private), values: entry(args, captures, c), at: At::Running(s) }
 }
 
-pub open spec fn behavior(m: Mir, captures: int, arity: int, c: Context) -> Option<Store> {
+pub(super) open spec fn behavior(m: Mir, captures: int, arity: int, c: Context) -> Option<Store> {
     match run(m.body@, begin(m.args@, m.private@, captures, c), c.world).at {
         At::Left(s) if bound(m, arity) => Some(s),
         _ => None,
@@ -412,6 +426,7 @@ impl Target {
     {
         hide(slots);
         let (id, v) = match op {
+            MirOp::Header(id, input) => (*id, g.header(*input)?),
             MirOp::Atom(id, leaf) => (*id, g.atom(*leaf)?),
             MirOp::Function(id, code) => (*id, g.bare(*code, Leaf::Function(*code))?),
             MirOp::Copy(id, x) => (*id, self.lookup(g, *x)?),
@@ -721,6 +736,7 @@ impl Target {
             MirOp::Invoke(id, code, x, _, handler) => self.invoke(g, *id, *code, *x, *handler),
             MirOp::CondBr(test, yes, no) => self.branch(g, *test, yes, no),
             MirOp::Br(edge) => self.follow(g, edge),
+            MirOp::Backedge(x) => self.leave(g, Exit::Repeat, *x),
             MirOp::Return(x) => self.leave(g, Exit::Return, *x),
             MirOp::Throw(x) => self.leave(g, Exit::Throw, *x),
             MirOp::Block(label, params) => self.enter(g, *label, params),
@@ -802,7 +818,7 @@ fn binds(m: &Mir, arity: usize) -> (b: bool)
     true
 }
 
-pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: Result<State, Stop>)
+pub(super) fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: Result<State, Stop>)
     requires old(g).valid()
     ensures
         final(g).extends(*old(g)),
@@ -810,29 +826,61 @@ pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: R
             &&& left.known(*final(g)) && left.values.len() == 2
             &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*final(g), c) ==>
                 behavior(*m, captures as int, arity as int, c) == Some(left.at(*final(g), c))
+                    && valid_exit(old(g).facts.carried@, left.at(*final(g), c))
         },
 {
+    hide(Target::tracks);
+    hide(valid_exit);
+    hide(Machine::instruction);
+    hide(Target::known);
     if !binds(m, arity) { return Err(Stop::Unsupported); }
     let mut s = Target::start(g, &m.args, &m.private, captures)?;
+    let ghost start = |c: Context| begin(m.args@, m.private@, captures as int, c);
     for i in 0..m.body.len()
         invariant
             s.known(*g), g.extends(*old(g)),
             forall|c: Context| #[trigger] admits(old(g).facts, c) ==> s.tracks(*g,
-                run(m.body@.take(i as int), begin(m.args@, m.private@, captures as int, c), c.world), c),
+                run(m.body@.take(i as int), start(c), c.world), c),
+            forall|c: Context| #[trigger] admits(old(g).facts, c) && !transfer::established(old(g).facts.carried@,
+                run(m.body@.take(i as int), start(c), c.world)) ==>
+                    exists|stuck: Machine| stuck.at is Stuck && #[trigger] s.tracks(*g, stuck, c),
     {
-        s.step(g, &m.body[i])?;
+        let ghost (table, before) = (*g, s);
+        s.advance(g, &m.body[i])?;
         proof {
             let (fewer, more) = (m.body@.take(i as int), m.body@.take(i + 1));
             assert(more.drop_last() =~= fewer);
+            assert forall|c: Context| #[trigger] admits(old(g).facts, c) && !transfer::established(old(g).facts.carried@,
+                run(more, start(c), c.world)) implies
+                    exists|stuck: Machine| stuck.at is Stuck && #[trigger] s.tracks(*g, stuck, c) by {
+                let prev = run(fewer, start(c), c.world);
+                assert(before.tracks(table, prev, c));
+                assert(run(more, start(c), c.world) == prev.step(m.body[i as int], c.world));
+                assert(s.tracks(*g, prev.step(m.body[i as int], c.world), c));
+                if !transfer::established(old(g).facts.carried@, prev) {
+                    let stuck = choose|x: Machine| x.at is Stuck && #[trigger] before.tracks(table, x, c);
+                    assert(s.tracks(*g, stuck, c));
+                }
+            }
         }
     }
-    proof { assert(m.body@.take(m.body.len() as int) =~= m.body@); }
+    proof {
+        reveal(Target::tracks);
+        reveal(Target::known);
+        assert(m.body@.take(m.body.len() as int) =~= m.body@);
+    }
+    assert forall|c: Context| admits(old(g).facts, c) && #[trigger] s.left.reached(*g, c) implies
+        valid_exit(old(g).facts.carried@, s.left.at(*g, c)) by {
+        if !transfer::established(old(g).facts.carried@, run(m.body@, start(c), c.world)) {
+            let stuck = choose|x: Machine| x.at is Stuck && #[trigger] s.tracks(*g, x, c);
+        }
+    }
     Ok(s.left)
 }
 
 // The slot of a cell that cannot be private.
 pub fn shared(m: &Mir, budget: usize) -> Option<usize> {
-    let none = Facts { inputs: Vec::new(), answers: Vec::new() };
+    let none = Facts { carried: Vec::new(), inputs: Vec::new(), answers: Vec::new() };
     let arity = m.facts.inputs.len().saturating_sub(m.captures);
     match execute(m, m.captures, arity, &mut Terms::new(&none, budget)) {
         Err(Stop::Shared(slot)) => Some(slot),
@@ -840,7 +888,64 @@ pub fn shared(m: &Mir, budget: usize) -> Option<usize> {
     }
 }
 
+// If a site is missed, a stuck machine also satisfies the symbolic invariant.
+// A total exit rules that out, including on paths through joins.
+pub(super) fn audit(module: &Vec<Mir>, f: &Mir, budget: usize) -> (out: Result<(), Stop>)
+    ensures out is Ok ==> safe(module@, *f) && exists|c: Context| admits(&f.facts, c)
+{
+    hide(site);
+    hide(operate);
+    hide(create);
+    hide(leave);
+    if !consistent(&f.facts) { return Err(Stop::Unsupported); }
+    let check_result = called_in(module, f);
+    let mut g = Terms::new(&f.facts, budget);
+    let mut s = Target::start(&mut g, &f.args, &f.private, f.captures)?;
+    for i in 0..f.body.len()
+        invariant
+            s.known(g), g.facts == &f.facts, callee(module@, *f) ==> check_result,
+            forall|c: Context| #[trigger] admits(&f.facts, c) ==> s.tracks(g,
+                run(f.body@.take(i as int), begin(f.args@, f.private@, f.captures as int, c), c.world), c),
+            forall|c: Context| #[trigger] admits(&f.facts, c) && !prefix(module@, *f, c, i as int)
+                ==> exists|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c),
+    {
+        let ghost (before, table) = (s, g);
+        s.check_site(&mut g, module, f, &f.body[i], check_result)?;
+        proof { s.persists(g, table); }
+        let ghost middle = g;
+        s.advance(&mut g, &f.body[i])?;
+        proof {
+            let (fewer, more) = (f.body@.take(i as int), f.body@.take(i + 1));
+            assert(more.drop_last() =~= fewer);
+            assert forall|c: Context| #[trigger] admits(&f.facts, c) && !prefix(module@, *f, c, i + 1)
+                implies exists|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c) by {
+                let state = run(fewer, begin(f.args@, f.private@, f.captures as int, c), c.world);
+                let stuck = if !prefix(module@, *f, c, i as int) {
+                    choose|m: Machine| m.at is Stuck && #[trigger] before.tracks(table, m, c)
+                } else {
+                    assert(before.tracks(table, state, c));
+                    assert(state.at is Running && !site(module@, *f, f.body[i as int], state.values));
+                    assert(!before.here.reached(table, c));
+                    state.go(At::Stuck)
+                };
+                assert(before.tracks(table, stuck, c));
+                assert(before.tracks(middle, stuck, c));
+                assert(stuck.step(f.body[i as int], c.world) == stuck);
+                assert(s.tracks(g, stuck, c));
+            }
+        }
+    }
+    if s.left.live != TRUE { return Err(Stop::Unsupported); }
+    assert forall|c: Context| #[trigger] admits(&f.facts, c) implies prefix(module@, *f, c, f.body.len() as int) by {
+        if !prefix(module@, *f, c, f.body.len() as int) {
+            let m = choose|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c);
+            assert(s.left.reached(g, c));
+        }
+    }
+    Ok(())
 }
 
-#[path = "links.rs"]
-pub mod links;
+}
+
+#[path = "transfer.rs"]
+mod transfer;

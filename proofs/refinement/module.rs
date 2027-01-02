@@ -1,6 +1,7 @@
 //! Check the bindings and all specializations of each declaration together.
 use crate::data::*;
-use crate::target::links::{audit, safe};
+use crate::target::audit;
+use crate::links::safe;
 use crate::facts::admits;
 use crate::validator::{Verdict, assumes, covers, includes, proven, refines, validate};
 use crate::semantics::Context;
@@ -42,8 +43,9 @@ fn complete(h: &Hir, targets: &Vec<Mir>) -> (ok: bool)
     true
 }
 
-pub open spec fn proves(h: Hir, m: Mir, scope: Scope, operations: Seq<Operator>) -> bool {
+pub(super) open spec fn proves(h: Hir, m: Mir, scope: Scope, operations: Seq<Operator>) -> bool {
     refines(h, m, scope) && assumes(h, m, scope, operations)
+        && crate::iteration::agreement(h, m, scope, operations)
 }
 
 proof fn weaken(h: Hir, m: Mir, old: Scope, new: Scope, before: Seq<Operator>, after: Seq<Operator>)
@@ -56,9 +58,10 @@ proof fn weaken(h: Hir, m: Mir, old: Scope, new: Scope, before: Seq<Operator>, a
         let op = source::behavior(h, c)->0.history[k].operator;
         assert(covers(before, op));
     }
+    crate::iteration::simulate(h, m, new, after);
 }
 
-pub open spec fn checked(h: Hir, targets: Seq<Mir>, outcome: Judgment) -> bool {
+pub(super) open spec fn checked(h: Hir, targets: Seq<Mir>, outcome: Judgment) -> bool {
     match outcome {
         Judgment::Proven(scope, operations) => {
             &&& exported(h, targets)
@@ -131,7 +134,7 @@ fn judge(h: &Hir, targets: &Vec<Mir>, budget: usize) -> (out: Judgment)
     Judgment::Proven(scope, operations)
 }
 
-pub open spec fn signature(h: Hir, m: Mir) -> bool {
+pub(super) open spec fn signature(h: Hir, m: Mir) -> bool {
     &&& h.symbol == m.symbol
     &&& h.captures.len() == m.captures
     &&& m.facts.inputs.len() == h.captures.len() + h.params.len()
@@ -193,7 +196,7 @@ fn separate(a: &Mir, b: &Mir) -> (ok: bool)
     true
 }
 
-pub open spec fn linked(sources: Seq<Hir>, targets: Seq<Mir>) -> bool {
+pub(super) open spec fn linked(sources: Seq<Hir>, targets: Seq<Mir>) -> bool {
     &&& forall|i: int, j: int| 0 <= j < i < sources.len() ==>
         (#[trigger] sources[i]).symbol != (#[trigger] sources[j]).symbol
     &&& forall|i: int| 0 <= i < sources.len() ==> exported(#[trigger] sources[i], targets)
@@ -293,7 +296,7 @@ fn bindings(h: &SourceModule, m: &TargetModule) -> (ok: bool)
     true
 }
 
-pub fn validate_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (report: Report)
+pub(super) fn validate_module(h: &SourceModule, m: &TargetModule, budget: usize) -> (report: Report)
     ensures report.outcomes.len() == h.functions.len(),
         forall|i: int| 0 <= i < h.functions.len() ==>
             checked(h.functions[i], m.functions@, #[trigger] report.outcomes[i]),

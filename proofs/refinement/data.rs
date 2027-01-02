@@ -1,6 +1,12 @@
 super::scalars! {
 
 #[derive(Clone, Copy)]
+pub(super) enum Header {
+    Resuming,
+    Slot(usize),
+}
+
+#[derive(Clone, Copy)]
 pub struct Constant {
     pub local: usize,
     pub function: usize,
@@ -108,6 +114,9 @@ pub struct Hir {
 }
 
 pub enum Block {
+    // Entry runs once. Each transfer to the header starts one more iteration.
+    Loop(Box<Block>, Box<Block>),
+    Repeat(Box<Fields>),
     End,
     Let(usize, Box<Expr>, Box<Block>),
     Evaluate(Box<Expr>, Box<Block>),
@@ -122,6 +131,7 @@ pub struct Handler {
 }
 
 pub enum Expr {
+    Carried(usize),
     Local(usize),
     Atom(Leaf),
     Function(usize),
@@ -182,6 +192,7 @@ pub struct Contract {
 
 // What the types of a well-typed target tell about the source.
 pub struct Facts {
+    pub(super) carried: Vec<Option<Kind>>,
     // The captured values, then the parameters.
     pub inputs: Vec<Contract>,
     // What operations result in.
@@ -214,6 +225,8 @@ pub struct Edge {
 }
 
 pub enum MirOp {
+    Header(usize, Header),
+    Backedge(usize),
     Block(usize, Vec<usize>),
     Atom(usize, Leaf),
     // A declared function.

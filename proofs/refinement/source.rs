@@ -1,4 +1,4 @@
-use crate::data::{Block, Expr, Facts, Fields, Hir, Leaf, Operator};
+use crate::data::{Block, Expr, Header, Facts, Fields, Hir, Leaf, Operator};
 use crate::semantics::*;
 use crate::state::State;
 use crate::structure::Value;
@@ -36,10 +36,11 @@ pub open spec fn finish<T>(exit: Exit, done: Completion<(Store, Data)>) -> Compl
 }
 
 // `values` holds the value of each binding in `scope`.
-pub open spec fn eval(e: Expr, scope: Seq<Name>, s: Store, world: World) -> Completion<(Store, Data)>
+pub(super) open spec fn eval(e: Expr, scope: Seq<Name>, s: Store, world: World) -> Completion<(Store, Data)>
     decreases e
 {
     match e {
+        Expr::Carried(i) => Completion::Next((s, (world.control.values)(i as int))),
         Expr::Local(id) => match position(scope, Name::Local(id)) {
             Some(i) => Completion::Next((s, s.values[i])),
             None => Completion::Stuck,
@@ -92,7 +93,7 @@ pub open spec fn eval(e: Expr, scope: Seq<Name>, s: Store, world: World) -> Comp
 }
 
 // Operands are evaluated from left to right.
-pub open spec fn row(fields: Fields, scope: Seq<Name>, s: Store, world: World) -> Completion<(Store, Data)>
+pub(super) open spec fn row(fields: Fields, scope: Seq<Name>, s: Store, world: World) -> Completion<(Store, Data)>
     decreases fields
 {
     match fields {
@@ -107,10 +108,14 @@ pub open spec fn row(fields: Fields, scope: Seq<Name>, s: Store, world: World) -
     }
 }
 
-pub open spec fn exec(block: Block, scope: Seq<Name>, s: Store, world: World) -> Completion<Store>
+pub(super) open spec fn exec(block: Block, scope: Seq<Name>, s: Store, world: World) -> Completion<Store>
     decreases block
 {
     match block {
+        Block::Loop(entry, iteration) => if world.control.resuming {
+            exec(*iteration, scope, s, world)
+        } else { exec(*entry, scope, s, world) },
+        Block::Repeat(values) => finish(Exit::Repeat, row(*values, scope, s, world)),
         Block::End => Completion::Next(s),
         Block::Let(id, e, rest) => match eval(*e, scope, s, world) {
             Completion::Next((s, x)) => match exec(*rest, scope.push(Name::Local(id)), s.push(x), world) {
@@ -148,7 +153,7 @@ pub open spec fn entry(h: Hir, c: Context) -> Store {
     Store { values: reserved(h.private@) + inputs, history: Seq::empty() }
 }
 
-pub open spec fn behavior(h: Hir, c: Context) -> Option<Store> {
+pub(super) open spec fn behavior(h: Hir, c: Context) -> Option<Store> {
     match exec(h.body, scope(h), entry(h, c), c.world) {
         Completion::Left(s) => Some(s),
         _ => None,
@@ -187,6 +192,7 @@ fn evaluate(e: &Expr, scope: &mut Vec<Name>, s: &mut State, left: &mut State, g:
     hide(leave);
     hide(truth);
     match e {
+        Expr::Carried(i) => g.header(Header::Slot(*i)),
         Expr::Local(id) => {
             let i = find(scope, Name::Local(*id)).ok_or(Stop::Unsupported)?;
             Ok(s.values[i])
@@ -375,6 +381,22 @@ fn follow(block: &Block, scope: &mut Vec<Name>, mut s: State, left: &mut State, 
     hide(truth);
     if s.live == FALSE { return Ok(s); }
     match block {
+        Block::Loop(entry, iteration) => {
+            let test = g.header(Header::Resuming)?;
+            assert forall|c: Context| admits(g.facts, c) implies
+                truth(#[trigger] g.value(test, c), c.world) == c.world.control.resuming by {
+                reveal(truth);
+            }
+            let (yes, no) = s.fork(g, test)?;
+            let yes = follow(iteration, scope, yes, left, g)?;
+            let no = follow(entry, scope, no, left, g)?;
+            yes.join(g, &no)
+        },
+        Block::Repeat(values) => {
+            let x = operands(values, scope, &mut s, left, g)?;
+            depart(Exit::Repeat, x, &mut s, left, g)?;
+            Ok(s)
+        },
         Block::End => Ok(s),
         Block::Let(id, e, rest) => {
             let x = evaluate(e, scope, &mut s, left, g)?;
@@ -427,7 +449,7 @@ fn depart(exit: Exit, x: Term, s: &mut State, left: &mut State, g: &mut Terms) -
     Ok(())
 }
 
-pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
+pub(super) fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
     requires old(g).valid()
     ensures
         final(g).extends(*old(g)),
@@ -471,7 +493,7 @@ pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
 
 // The slot of a cell that cannot be private.
 pub fn shared(h: &Hir, budget: usize) -> Option<usize> {
-    let none = Facts { inputs: Vec::new(), answers: Vec::new() };
+    let none = Facts { carried: Vec::new(), inputs: Vec::new(), answers: Vec::new() };
     match execute(h, &mut Terms::new(&none, budget)) {
         Err(Stop::Shared(slot)) => Some(slot),
         _ => None,

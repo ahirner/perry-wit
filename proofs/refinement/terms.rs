@@ -1,4 +1,4 @@
-use crate::data::{Answer, Facts, Kind, Leaf, Operand, Operator};
+use crate::data::{Answer, Facts, Header, Kind, Leaf, Operand, Operator};
 use crate::facts::{admits, applies};
 use crate::semantics::*;
 use crate::structure::Value;
@@ -25,6 +25,7 @@ pub type Term = usize;
 pub enum Node {
     Atom(Leaf),
     Input(usize),
+    Header(Header),
     // A function that captures nothing, with its identity.
     Bare(usize, Leaf),
     // A reference to a private cell.
@@ -72,7 +73,7 @@ pub const START: Term = 3;
 impl Node {
     pub open spec fn below(self, n: int) -> bool {
         match self {
-            Self::Atom(_) | Self::Input(_) | Self::Bare(_, _) | Self::Private(_) | Self::End | Self::Start => true,
+            Self::Atom(_) | Self::Input(_) | Self::Header(_) | Self::Bare(_, _) | Self::Private(_) | Self::End | Self::Start => true,
             Self::Environment(a) | Self::Raised(a) | Self::Payload(a) => a < n,
             Self::Field(_, a, b) | Self::Perform(_, a, b) | Self::Result(_, a, b) => a < n && b < n,
             Self::Choose(t, a, b) => t < n && a < n && b < n,
@@ -81,9 +82,10 @@ impl Node {
 }
 
 // The meaning of a node, given the meaning of each term that it refers to.
-pub open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) -> Meaning {
+pub(super) open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) -> Meaning {
     match node {
         Node::Atom(leaf) => Meaning::Value(Value::Atom(leaf)),
+        Node::Header(input) => Meaning::Value(header(input, c.world.control)),
         Node::Input(k) => Meaning::Value((c.inputs)(k as int)),
         Node::Bare(code, identity) => Meaning::Value(bare(code, identity)),
         Node::Private(slot) => Meaning::Value(private(slot)),
@@ -103,7 +105,7 @@ pub open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) ->
     }
 }
 
-pub open spec fn meaning(nodes: Seq<Node>, i: int, c: Context) -> Meaning
+pub(super) open spec fn meaning(nodes: Seq<Node>, i: int, c: Context) -> Meaning
     decreases i
 {
     if 0 <= i < nodes.len() {
@@ -111,7 +113,7 @@ pub open spec fn meaning(nodes: Seq<Node>, i: int, c: Context) -> Meaning
     } else { Meaning::Value(Value::End) }
 }
 
-pub open spec fn reads(nodes: Seq<Node>, c: Context) -> spec_fn(Term) -> Meaning {
+pub(super) open spec fn reads(nodes: Seq<Node>, c: Context) -> spec_fn(Term) -> Meaning {
     |j: Term| meaning(nodes, j as int, c)
 }
 
@@ -158,7 +160,7 @@ spec fn is_restriction(nodes: Seq<Node>, i: Term, x: Term, given: Term) -> bool 
             ==> #[trigger] meaning(nodes, i as int, c) == meaning(nodes, x as int, c)
 }
 
-pub open spec fn decides(i: Meaning, node: Node, c: Context, at: spec_fn(Term) -> Meaning) -> bool {
+pub(super) open spec fn decides(i: Meaning, node: Node, c: Context, at: spec_fn(Term) -> Meaning) -> bool {
     node matches Node::Result(operator, x, _) && (decided(operator, at(x).value(), c.world) matches Some(b)
         && i == Meaning::Value(bit(b)))
 }
@@ -219,17 +221,17 @@ impl<'a> Terms<'a> {
     pub open spec fn count(self) -> nat { self.nodes.len() as nat }
 
     #[verifier::inline]
-    pub open spec fn at(self, i: Term, c: Context) -> Meaning {
+    pub(super) open spec fn at(self, i: Term, c: Context) -> Meaning {
         meaning(self.nodes@, i as int, c)
     }
 
     #[verifier::inline]
-    pub open spec fn holds(self, i: Term, c: Context) -> bool {
+    pub(super) open spec fn holds(self, i: Term, c: Context) -> bool {
         self.at(i, c).holds()
     }
 
     #[verifier::inline]
-    pub open spec fn value(self, i: Term, c: Context) -> Data {
+    pub(super) open spec fn value(self, i: Term, c: Context) -> Data {
         self.at(i, c).value()
     }
 
@@ -264,7 +266,7 @@ impl<'a> Terms<'a> {
     }
 
     // A term means what its node says about earlier terms.
-    pub proof fn unfolds(self, i: Term)
+    pub(super) proof fn unfolds(self, i: Term)
         requires self.valid(), i < self.count()
         ensures
             self.nodes[i as int].below(i as int),
@@ -273,7 +275,7 @@ impl<'a> Terms<'a> {
         all_unfold(self.nodes@);
     }
 
-    pub broadcast proof fn keeps(self, old: Self, i: Term, c: Context)
+    pub(super) broadcast proof fn keeps(self, old: Self, i: Term, c: Context)
         requires #[trigger] self.extends(old), i < old.count()
         ensures #[trigger] self.at(i, c) == old.at(i, c), i < self.count()
     {
@@ -292,7 +294,7 @@ impl<'a> Terms<'a> {
     {
     }
 
-    pub broadcast proof fn constants(self, c: Context)
+    pub(super) broadcast proof fn constants(self, c: Context)
         requires self.valid()
         ensures
             #![trigger self.at(FALSE, c)]
@@ -306,7 +308,7 @@ impl<'a> Terms<'a> {
     {
     }
 
-    pub fn kind(&self, x: Term) -> (kind: Option<Kind>)
+    pub(super) fn kind(&self, x: Term) -> (kind: Option<Kind>)
         requires self.valid(), x < self.count()
         ensures forall|c: Context| admits(self.facts, c) ==> fits(kind, (#[trigger] self.at(x, c)).value())
     {
@@ -332,7 +334,7 @@ impl<'a> Terms<'a> {
         }
     }
 
-    pub fn published(&self, x: Term) -> (out: Result<(), Stop>)
+    pub(super) fn published(&self, x: Term) -> (out: Result<(), Stop>)
         requires self.valid(), x < self.count()
         ensures out is Ok ==> forall|c: Context| admits(self.facts, c) ==> public((#[trigger] self.at(x, c)).value())
     {
@@ -342,7 +344,7 @@ impl<'a> Terms<'a> {
         }
     }
 
-    pub fn applies(&self, answer: &Answer, operator: Operator, x: Term) -> (b: bool)
+    pub(super) fn applies(&self, answer: &Answer, operator: Operator, x: Term) -> (b: bool)
         requires self.valid(), x < self.count(), !(operator is Apply || operator is Closure)
         ensures b ==> forall|c: Context| admits(self.facts, c) ==>
             applies(*answer, called(operator, (#[trigger] self.at(x, c)).value()))
@@ -406,7 +408,7 @@ impl<'a> Terms<'a> {
         None
     }
 
-    pub fn classify(&self, node: Node) -> (kind: Option<Kind>)
+    pub(super) fn classify(&self, node: Node) -> (kind: Option<Kind>)
         requires self.valid(), node.below(self.nodes.len() as int)
         ensures forall|c: Context| admits(self.facts, c) ==>
             fits(kind, (#[trigger] denote(node, c, reads(self.nodes@, c))).value()),
@@ -423,6 +425,8 @@ impl<'a> Terms<'a> {
                 Leaf::Record(layout, _) => Some(Kind::Record(layout)),
                 _ => None,
             },
+            Node::Header(Header::Resuming) => Some(Kind::Boolean),
+            Node::Header(Header::Slot(k)) if k < self.facts.carried.len() => self.facts.carried[k],
             Node::Input(k) if k < self.facts.inputs.len() => self.facts.inputs[k].kind,
             Node::Bare(code, identity) => Some(Kind::Bare(code, identity)),
             Node::Result(Operator::Closure(code), _, _) => Some(Kind::Function(code)),
@@ -450,7 +454,7 @@ impl<'a> Terms<'a> {
         Ok(())
     }
 
-    pub fn intern(&mut self, node: Node) -> (out: Result<Term, Stop>)
+    pub(super) fn intern(&mut self, node: Node) -> (out: Result<Term, Stop>)
         requires old(self).valid(), node.below(old(self).count() as int)
         ensures
             final(self).extends(*old(self)),
@@ -489,7 +493,7 @@ impl<'a> Terms<'a> {
     }
 
     // What a term means if the test holds, and if it does not.
-    pub fn branches(&self, x: Term, test: Term) -> (out: (Term, Term))
+    pub(super) fn branches(&self, x: Term, test: Term) -> (out: (Term, Term))
         requires self.valid(), x < self.count()
         ensures
             out.0 <= x, out.1 <= x,
@@ -518,7 +522,7 @@ impl<'a> Terms<'a> {
         x == no && y == yes && matches!(self.nodes[yes], Node::Atom(Leaf::Undefined | Leaf::Null))
     }
 
-    pub fn test(&mut self, t: Term, yes: Term, no: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn test(&mut self, t: Term, yes: Term, no: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), t < old(self).count(), yes < old(self).count(), no < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -530,7 +534,7 @@ impl<'a> Terms<'a> {
         self.intern(Node::Choose(t, yes, no))
     }
 
-    pub fn choose(&mut self, t: Term, a: Term, b: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn choose(&mut self, t: Term, a: Term, b: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), t < old(self).count(), a < old(self).count(), b < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -566,7 +570,7 @@ impl<'a> Terms<'a> {
         Ok(i)
     }
 
-    pub proof fn keeps_operation(self, old: Self, r: Term, x: Meaning, c: Context)
+    pub(super) proof fn keeps_operation(self, old: Self, r: Term, x: Meaning, c: Context)
         requires self.extends(old), r < old.count()
         ensures decides(x, self.nodes[r as int], c, reads(self.nodes@, c))
             == decides(x, old.nodes[r as int], c, reads(old.nodes@, c))
@@ -575,7 +579,7 @@ impl<'a> Terms<'a> {
         all_stable(old.nodes@, self.nodes@);
     }
 
-    pub fn decision(&self, r: Term) -> (out: Option<Term>)
+    pub(super) fn decision(&self, r: Term) -> (out: Option<Term>)
         requires self.valid(), r < self.count()
         ensures out matches Some(i) ==> i < self.count() && forall|c: Context| admits(self.facts, c)
             ==> decides(#[trigger] self.at(i, c), self.nodes[r as int], c, reads(self.nodes@, c)),
@@ -583,7 +587,7 @@ impl<'a> Terms<'a> {
         self.decisions.get(&r).copied()
     }
 
-    pub fn decide_as(&mut self, r: Term, i: Term)
+    pub(super) fn decide_as(&mut self, r: Term, i: Term)
         requires old(self).valid(), r < old(self).count(), i < old(self).count(),
             forall|c: Context| admits(old(self).facts, c)
                 ==> decides(#[trigger] old(self).at(i, c), old(self).nodes[r as int], c, reads(old(self).nodes@, c)),
@@ -595,7 +599,7 @@ impl<'a> Terms<'a> {
 
     // A term that agrees with `x` wherever `given` holds. Terms that agree there have the
     // same restriction, so the value that a path cannot observe never separates two programs.
-    pub fn restrict(&mut self, x: Term, given: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn restrict(&mut self, x: Term, given: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), x < old(self).count(), given < old(self).count()
         ensures
             final(self).extends(*old(self)),

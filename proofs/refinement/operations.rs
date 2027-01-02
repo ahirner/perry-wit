@@ -1,4 +1,4 @@
-use crate::data::{Kind, Leaf, Operator, Relation};
+use crate::data::{Header, Kind, Leaf, Operator, Relation};
 use crate::semantics::*;
 use crate::structure::Value;
 use crate::facts::admits;
@@ -15,7 +15,7 @@ spec fn outcome(operator: Operator, a: Data, b: Data, x: Meaning, world: World) 
 }
 
 impl Terms<'_> {
-    pub fn atom(&mut self, leaf: Leaf) -> (out: Result<Term, Stop>)
+    pub(super) fn atom(&mut self, leaf: Leaf) -> (out: Result<Term, Stop>)
         requires old(self).valid()
         ensures
             final(self).extends(*old(self)),
@@ -25,7 +25,7 @@ impl Terms<'_> {
         self.intern(Node::Atom(leaf))
     }
 
-    pub fn bare(&mut self, code: usize, identity: Leaf) -> (out: Result<Term, Stop>)
+    pub(super) fn bare(&mut self, code: usize, identity: Leaf) -> (out: Result<Term, Stop>)
         requires old(self).valid()
         ensures
             final(self).extends(*old(self)),
@@ -35,7 +35,7 @@ impl Terms<'_> {
         self.intern(Node::Bare(code, identity))
     }
 
-    pub fn private(&mut self, slot: usize) -> (out: Result<Term, Stop>)
+    pub(super) fn private(&mut self, slot: usize) -> (out: Result<Term, Stop>)
         requires old(self).valid()
         ensures
             final(self).extends(*old(self)),
@@ -45,7 +45,7 @@ impl Terms<'_> {
         self.intern(Node::Private(slot))
     }
 
-    pub fn field(&mut self, name: usize, x: Term, rest: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn field(&mut self, name: usize, x: Term, rest: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), x < old(self).count(), rest < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -55,7 +55,17 @@ impl Terms<'_> {
         self.intern(Node::Field(name, x, rest))
     }
 
-    pub fn input(&mut self, k: usize) -> (out: Result<Term, Stop>)
+    pub(super) fn header(&mut self, input: Header) -> (out: Result<Term, Stop>)
+        requires old(self).valid()
+        ensures
+            final(self).extends(*old(self)),
+            out matches Ok(i) ==> i < final(self).count() && forall|c: Context|
+                admits(old(self).facts, c) ==> (#[trigger] final(self).value(i, c)) == header(input, c.world.control),
+    {
+        self.typed(Node::Header(input))
+    }
+
+    pub(super) fn input(&mut self, k: usize) -> (out: Result<Term, Stop>)
         requires old(self).valid()
         ensures
             final(self).extends(*old(self)),
@@ -98,7 +108,7 @@ impl Terms<'_> {
         self.test(test, TRUE, FALSE)
     }
 
-    pub fn environment(&mut self, f: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn environment(&mut self, f: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), f < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -114,7 +124,7 @@ impl Terms<'_> {
         }
     }
 
-    pub fn part(&self, row: Term, name: usize) -> (out: Result<Term, Stop>)
+    pub(super) fn part(&self, row: Term, name: usize) -> (out: Result<Term, Stop>)
         requires self.valid(), row < self.count()
         ensures out matches Ok(i) ==> i < self.count() && forall|c: Context|
             #![trigger self.at(i, c)]
@@ -151,7 +161,7 @@ impl Terms<'_> {
         }
     }
 
-    pub fn pair(&mut self, a: Term, b: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn pair(&mut self, a: Term, b: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), a < old(self).count(), b < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -289,7 +299,7 @@ impl Terms<'_> {
         Ok(Some(i))
     }
 
-    pub fn truth(&mut self, x: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn truth(&mut self, x: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), x < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -353,7 +363,7 @@ impl Terms<'_> {
     }
 
     // Perform an operation on a path. What the history holds elsewhere is irrelevant.
-    pub fn perform(&mut self, operator: Operator, x: Term, history: Term, live: Term)
+    pub(super) fn perform(&mut self, operator: Operator, x: Term, history: Term, live: Term)
         -> (out: Result<(Term, Term), Stop>)
         requires
             old(self).valid(), x < old(self).count(), history < old(self).count(), live < old(self).count(),

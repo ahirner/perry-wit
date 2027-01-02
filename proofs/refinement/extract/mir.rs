@@ -701,6 +701,7 @@ pub(super) fn extract(
         args,
         facts: Facts {
             inputs,
+            carried: Vec::new(),
             answers: results.chain(reads).collect(),
         },
         private: capture.created,

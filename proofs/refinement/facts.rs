@@ -23,16 +23,21 @@ pub open spec fn matches_answer(a: Answer, x: Data) -> bool {
     fits(Some(a.kind), x) && captured(a.captures@, x)
 }
 
+pub(super) open spec fn header_invariant(kinds: Seq<Option<Kind>>, control: Control) -> bool {
+    &&& forall|i: int| public(#[trigger] (control.values)(i))
+    &&& forall|i: int| 0 <= i < kinds.len() ==> fits(#[trigger] kinds[i], (control.values)(i))
+}
+
 // Whether an execution respects the types of the target.
-pub open spec fn admits(facts: &Facts, c: Context) -> bool {
-    &&& closed(c)
+pub(super) open spec fn admits(facts: &Facts, c: Context) -> bool {
+    &&& closed(c) && header_invariant(facts.carried@, c.world.control)
     &&& forall|i: int| 0 <= i < facts.inputs.len() ==> satisfies(#[trigger] facts.inputs[i], (c.inputs)(i))
     &&& forall|i: int, calls: History| 0 <= i < facts.answers.len() && calls.len() > 0
         && applies(facts.answers[i], calls.last()) ==>
             matches_answer(#[trigger] facts.answers[i], #[trigger] (c.world.answer)(calls))
 }
 
-spec fn sample(kind: Option<Kind>) -> Data {
+pub(super) open spec fn sample(kind: Option<Kind>) -> Data {
     match kind {
         None | Some(Kind::Undefined) => Value::Atom(Leaf::Undefined),
         Some(Kind::Null) => Value::Atom(Leaf::Null),
@@ -148,8 +153,19 @@ fn agrees(a: &Answer, b: &Answer) -> (ok: bool)
     true
 }
 
+pub(super) open spec fn initial(kinds: Seq<Option<Kind>>) -> Control {
+    Control { resuming: false, values: |i: int| sample(if 0 <= i < kinds.len() { kinds[i] } else { None }) }
+}
+
+pub(super) proof fn initializes(kinds: Seq<Option<Kind>>)
+    ensures header_invariant(kinds, initial(kinds))
+{
+    reveal_with_fuel(Value::lookup, 3);
+    reveal_with_fuel(public, 5);
+}
+
 // Contradictory facts would rule out every execution and make any proof vacuous.
-pub fn consistent(facts: &Facts) -> (out: bool)
+pub(super) fn consistent(facts: &Facts) -> (out: bool)
     ensures out ==> exists|c: Context| admits(facts, c)
 {
     for i in 0..facts.inputs.len()
@@ -180,11 +196,13 @@ pub fn consistent(facts: &Facts) -> (out: bool)
         let c = Context {
             inputs: |i: int| if 0 <= i < facts.inputs.len() { witness(facts.inputs[i].kind, facts.inputs[i].captures@) } else { sample(None) },
             world: World {
+                control: initial(facts.carried@), base: 0,
                 answer: |calls: History| witness(Some(answers[of(calls.last())].kind), answers[of(calls.last())].captures@),
                 exception: |_: History| None,
                 filled: |leaf: Leaf| false,
             },
         };
+        initializes(facts.carried@);
         assert(admits(facts, c)) by {
             reveal_with_fuel(Value::lookup, 4);
             assert(closed(c)) by {
