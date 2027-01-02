@@ -116,11 +116,17 @@ pub enum Block {
     Unsupported,
 }
 
+pub struct Handler {
+    pub binding: usize,
+    pub body: Box<Expr>,
+}
+
 pub enum Expr {
     Local(usize),
     Atom(Leaf),
     Function(usize),
     Operate(Operator, Box<Fields>),
+    Invoke(Box<Fields>, Option<Box<Handler>>),
     Assign(usize, Box<Expr>),
     Let(usize, Box<Expr>, Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -216,7 +222,9 @@ pub enum MirOp {
     Row(usize, Vec<Slot>),
     Project(usize, usize, usize),
     Environment(usize, usize),
-    Operate(usize, Operator, usize, Option<usize>),
+    Operate(usize, Operator, usize),
+    // Result, code, arguments, specialization and optional landing pad.
+    Invoke(usize, usize, usize, usize, Option<usize>),
     Cell(usize, usize, usize),
     CondBr(usize, Edge, Edge),
     Br(Edge),

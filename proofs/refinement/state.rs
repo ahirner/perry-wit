@@ -266,6 +266,51 @@ impl State {
         Ok(END)
     }
 
+    // Split the caller after recording the call, before making its result available.
+    pub fn invoke(&mut self, g: &mut Terms, op: Operator, row: Term)
+        -> (out: Result<(Term, State, Term), Stop>)
+        requires old(g).valid(), old(self).known(*old(g)), row < old(g).count(), op is Apply || op is Call
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok((value, caught, error)) ==> {
+                &&& final(self).known(*final(g)) && caught.known(*final(g))
+                &&& final(self).values.len() == old(self).values.len() && caught.values.len() == old(self).values.len()
+                &&& value < final(g).count() && error < final(g).count()
+                &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] final(self).reached(*final(g), c)
+                    ==> old(self).reached(*old(g), c) && dispatch(op, old(g).value(row, c), old(self).at(*old(g), c), c.world)
+                        == Some((final(self).at(*final(g), c), Ok(final(g).value(value, c))))
+                &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] caught.reached(*final(g), c)
+                    ==> old(self).reached(*old(g), c) && dispatch(op, old(g).value(row, c), old(self).at(*old(g), c), c.world)
+                        == Some((caught.at(*final(g), c), Err(final(g).value(error, c))))
+            },
+    {
+        broadcast use {State::lasts, State::keeps};
+        if self.live == FALSE { return Ok((END, State::nowhere(self.values.len()), END)); }
+        g.published(row)?;
+        let value = self.perform(g, op, row)?;
+        let ghost (after, table) = (*self, *g);
+        let raised = g.intern(Node::Raised(self.history))?;
+        let error = g.intern(Node::Payload(self.history))?;
+        let test = g.test(raised, TRUE, FALSE)?;
+        let caught = g.choose(test, self.live, FALSE)?;
+        let normal = g.choose(test, FALSE, self.live)?;
+        let caught = State { live: caught, values: self.values.clone(), history: self.history };
+        self.live = normal;
+        proof {
+            caught.alike(*g, after, table);
+            self.alike(*g, after, table);
+            assert forall|c: Context| admits(old(g).facts, c) && old(self).reached(*old(g), c) implies {
+                let h = old(self).at(*old(g), c).history.push(called(op, old(g).value(row, c)));
+                &&& after.at(table, c).history == h
+                &&& #[trigger] g.holds(test, c) == (exception(c.world, h) is Some)
+                &&& exception(c.world, h) matches Some(x) ==> g.value(error, c) == x
+            } by {
+                assert(after.at(table, c).history == g.at(self.history, c).calls());
+            }
+        }
+        Ok((value, caught, error))
+    }
+
     pub fn operate(&mut self, g: &mut Terms, operator: Operator, x: Term) -> (out: Result<Term, Stop>)
         requires old(g).valid(), old(self).known(*old(g)), x < old(g).count()
         ensures

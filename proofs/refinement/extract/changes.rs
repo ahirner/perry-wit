@@ -94,6 +94,45 @@ struct Change {
 
 const CHANGES: &[Change] = &[
     Change {
+        name: "exception resumes the normal path",
+        text: programs::CAUGHT,
+        rejection: Rejection::Unsupported,
+        apply: |Lowered { ctx, .. }, f| {
+            let check = operations::<CompareOp>(ctx, f).into_iter().next()?;
+            (*check.get_attr_perry_compare_kind(ctx)? == CompareKind::Ne).then_some(())?;
+            check.set_attr_perry_compare_kind(ctx, CompareKind::Eq);
+            Some(())
+        },
+    },
+    Change {
+        name: "catch returns the normal value",
+        text: programs::CAUGHT,
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let catch = operations::<perry_mir::CatchOp>(ctx, f)
+                .into_iter()
+                .next()?;
+            let block = catch.get_operation().deref(ctx).get_parent_block()?;
+            let exit = block.deref(ctx).get_terminator(ctx)?;
+            Operation::get_op::<ReturnOp>(exit, ctx)?;
+            let n = f.get_entry_block(ctx).deref(ctx).get_argument(0);
+            Operation::replace_operand(exit, ctx, 0, n);
+            Some(())
+        },
+    },
+    Change {
+        name: "callee drops mark before throwing",
+        text: programs::AFTER_EFFECT,
+        rejection: Rejection::Different,
+        apply: |lowered, caller| {
+            let calls = operations::<CallOp>(&lowered.ctx, caller);
+            let fail = lowered.resolve(calls.get(1)?)?;
+            let ctx = &mut lowered.ctx;
+            (!operations::<RaiseOp>(ctx, &fail).is_empty()).then_some(())?;
+            erase::<CallOp>(ctx, &fail)
+        },
+    },
+    Change {
         name: "operands of the same type",
         text: "export function f(a: boolean, b: boolean) { return { left: a, right: b }; }",
         rejection: Rejection::Different,

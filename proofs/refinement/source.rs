@@ -1,4 +1,4 @@
-use crate::data::{Block, Expr, Facts, Fields, Hir, Leaf};
+use crate::data::{Block, Expr, Facts, Fields, Hir, Leaf, Operator};
 use crate::semantics::*;
 use crate::state::State;
 use crate::structure::Value;
@@ -46,6 +46,21 @@ pub open spec fn eval(e: Expr, scope: Seq<Name>, s: Store, world: World) -> Comp
         },
         Expr::Atom(leaf) => Completion::Next((s, Value::Atom(leaf))),
         Expr::Function(code) => Completion::Next((s, bare(code, Leaf::Function(code)))),
+        Expr::Operate(Operator::Call(_) | Operator::Apply, _) => Completion::Stuck,
+        Expr::Invoke(fields, handler) => match row(*fields, scope, s, world) {
+            Completion::Next((before, args)) => match dispatch(Operator::Apply, args, before, world) {
+                Some((after, Ok(value))) => Completion::Next((after, value)),
+                Some((after, Err(error))) => match handler {
+                    None => finish(Exit::Throw, Completion::Next((after, error))),
+                    Some(catch) => match eval(*catch.body, scope.push(Name::Local(catch.binding)), after.push(error), world) {
+                        Completion::Next((s, result)) => Completion::Next((s.pop(), result)),
+                        done => done,
+                    },
+                },
+                None => Completion::Stuck,
+            },
+            done => done,
+        },
         Expr::Operate(operator, fields) => match row(*fields, scope, s, world) {
             Completion::Next((s, x)) => resume(operate(operator, x, s, world)),
             done => done,
@@ -164,9 +179,10 @@ fn evaluate(e: &Expr, scope: &mut Vec<Name>, s: &mut State, left: &mut State, g:
                 leaves(eval(*e, old(scope)@, old(s).at(*old(g), c), c.world), old(s).reached(*old(g), c),
                     *final(left), *final(g), *old(left), *old(g), c)
         },
-    decreases e
+    decreases e, 1int
 {
     hide(operate);
+    hide(dispatch);
     hide(create);
     hide(leave);
     hide(truth);
@@ -177,6 +193,8 @@ fn evaluate(e: &Expr, scope: &mut Vec<Name>, s: &mut State, left: &mut State, g:
         },
         Expr::Atom(leaf) => g.atom(*leaf),
         Expr::Function(code) => g.bare(*code, Leaf::Function(*code)),
+        Expr::Operate(Operator::Call(_) | Operator::Apply, _) => Err(Stop::Unsupported),
+        Expr::Invoke(..) => invoke(e, scope, s, left, g),
         Expr::Operate(operator, fields) => {
             let x = operands(fields, scope, s, left, g)?;
             s.operate(g, *operator, x)
@@ -225,6 +243,79 @@ fn evaluate(e: &Expr, scope: &mut Vec<Name>, s: &mut State, left: &mut State, g:
             Ok(END)
         },
         Expr::Unsupported => Err(Stop::Unsupported),
+    }
+}
+
+fn invoke(e: &Expr, scope: &mut Vec<Name>, s: &mut State, left: &mut State, g: &mut Terms) -> (out: Result<Term, Stop>)
+    requires
+        old(g).valid(), old(s).known(*old(g)), old(left).known(*old(g)),
+        old(scope).len() == old(s).values.len(), old(left).values.len() == 2,
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(v) ==> {
+            &&& final(s).known(*final(g)) && v < final(g).count()
+            &&& final(left).known(*final(g)) && final(left).values.len() == 2
+            &&& final(scope)@ == old(scope)@ && final(s).values.len() == old(s).values.len()
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] final(s).reached(*final(g), c) ==>
+                old(s).reached(*old(g), c) && eval(*e, old(scope)@, old(s).at(*old(g), c), c.world)
+                    == Completion::Next((final(s).at(*final(g), c), final(g).value(v, c)))
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] final(left).reached(*final(g), c) ==>
+                leaves(eval(*e, old(scope)@, old(s).at(*old(g), c), c.world), old(s).reached(*old(g), c),
+                    *final(left), *final(g), *old(left), *old(g), c)
+        },
+    decreases e, 0int
+{
+    hide(dispatch);
+    hide(leave);
+    let Expr::Invoke(fields, handler) = e else { return Err(Stop::Unsupported); };
+    let args = operands(fields, scope, s, left, g)?;
+    let ghost (ready, prior, table) = (*s, *left, *g);
+    let (value, mut caught, error) = s.invoke(g, Operator::Apply, args)?;
+    if let Some(catch) = handler {
+        let ghost (thrown, fork) = (caught, *g);
+        scope.push(Name::Local(catch.binding));
+        caught.push(error);
+        let ghost entered = caught;
+        let fallback = evaluate(&catch.body, scope, &mut caught, left, g)?;
+        let ghost handled = caught;
+        scope.pop();
+        caught.pop();
+        let ghost middle = *g;
+        assert forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(middle, c) implies
+            leaves(eval(*e, old(scope)@, old(s).at(*old(g), c), c.world), old(s).reached(*old(g), c),
+                    *left, middle, *old(left), *old(g), c) by {
+            if prior.reached(fork, c) {
+                assert(prior.reached(table, c));
+                assert(prior.at(table, c) == prior.at(fork, c));
+            }
+            if entered.reached(fork, c) {
+                assert(thrown.reached(fork, c));
+                assert(ready.reached(table, c));
+                assert(entered.at(fork, c) == thrown.at(fork, c).push(fork.value(error, c)));
+            }
+        }
+        let mut normal = State::nowhere(0);
+        std::mem::swap(s, &mut normal);
+        let (joined, result) = normal.select(g, value, caught, fallback)?;
+        *s = joined;
+        assert forall|c: Context| admits(old(g).facts, c) && #[trigger] s.reached(*g, c) implies
+            ready.reached(table, c) && eval(*e, old(scope)@, old(s).at(*old(g), c), c.world)
+                == Completion::Next((s.at(*g, c), g.value(result, c))) by {
+            assert(normal.reached(middle, c) || caught.reached(middle, c));
+            if normal.reached(middle, c) {
+                assert(normal.reached(fork, c));
+            } else {
+                assert(handled.reached(middle, c));
+                assert(entered.reached(fork, c));
+                assert(thrown.reached(fork, c));
+                assert(entered.at(fork, c) == thrown.at(fork, c).push(fork.value(error, c)));
+                assert(caught.at(middle, c) == handled.at(middle, c).pop());
+            }
+        }
+        Ok(result)
+    } else {
+        depart(Exit::Throw, error, &mut caught, left, g)?;
+        Ok(value)
     }
 }
 

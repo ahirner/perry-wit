@@ -35,7 +35,7 @@ pub open spec fn supplies(caller: Facts, m: Mir, row: Data) -> bool {
 // depend on an inferred result contract.
 pub open spec fn callee(module: Seq<Mir>, f: Mir) -> bool {
     exists|j: int, i: int| 0 <= j < module.len() && 0 <= i < module[j].body.len()
-        && (#[trigger] module[j].body[i] matches MirOp::Operate(_, Operator::Call(_), _, Some(id))
+        && (#[trigger] module[j].body[i] matches MirOp::Invoke(_, _, _, id, _)
             && id == f.instance)
 }
 
@@ -44,15 +44,15 @@ fn called_in(module: &Vec<Mir>, f: &Mir) -> (yes: bool)
 {
     for j in 0..module.len()
         invariant forall|k: int, i: int| 0 <= k < j && 0 <= i < module[k].body.len() ==>
-            (#[trigger] module[k].body[i] matches MirOp::Operate(_, Operator::Call(_), _, Some(id))
+            (#[trigger] module[k].body[i] matches MirOp::Invoke(_, _, _, id, _)
                 ==> id != f.instance)
     {
         let body = &module[j].body;
         for i in 0..body.len()
             invariant forall|k: int| 0 <= k < i ==>
-                (#[trigger] body[k] matches MirOp::Operate(_, Operator::Call(_), _, Some(id)) ==> id != f.instance)
+                (#[trigger] body[k] matches MirOp::Invoke(_, _, _, id, _) ==> id != f.instance)
         {
-            if let MirOp::Operate(_, Operator::Call(_), _, Some(id)) = &body[i] {
+            if let MirOp::Invoke(_, _, _, id, _) = &body[i] {
                 if *id == f.instance { return true; }
             }
         }
@@ -62,12 +62,12 @@ fn called_in(module: &Vec<Mir>, f: &Mir) -> (yes: bool)
 
 pub open spec fn site(module: Seq<Mir>, f: Mir, op: MirOp, values: Values) -> bool {
     match op {
-        MirOp::Operate(_, Operator::Call(code), x, Some(instance)) => {
+        MirOp::Invoke(_, code, x, instance, _) => {
             &&& values.contains_key(x) && public(values[x])
             &&& exists|j: int| 0 <= j < module.len() && (#[trigger] module[j]).instance == instance
                 && module[j].symbol == code && accepts(module[j], values[x]) && supplies(f.facts, module[j], values[x])
         },
-        MirOp::Operate(_, Operator::Apply | Operator::Call(_), _, _) => false,
+        MirOp::Operate(_, Operator::Apply | Operator::Call(_), _) => false,
         MirOp::Return(x) => values.contains_key(x) && (callee(module, f) ==> output(f, values[x])),
         _ => true,
     }
@@ -291,12 +291,12 @@ impl Target {
     {
         if self.here.live == FALSE { return Ok(()); }
         match op {
-            MirOp::Operate(_, Operator::Call(code), x, Some(id)) => {
+            MirOp::Invoke(_, code, x, id, _) => {
                 let row = self.lookup(g, *x)?;
                 g.published(row)?;
                 if !invoke(g, module, *code, *id, row) { return Err(Stop::Unsupported); }
             },
-            MirOp::Operate(_, Operator::Call(_) | Operator::Apply, _, _) => return Err(Stop::Unsupported),
+            MirOp::Operate(_, Operator::Call(_) | Operator::Apply, _) => return Err(Stop::Unsupported),
             MirOp::Return(x) => {
                 let held = self.lookup(g, *x)?;
                 let ghost table = *g;

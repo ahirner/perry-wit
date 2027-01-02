@@ -35,6 +35,7 @@ use pliron_control::schema::ResultType;
 use std::collections::{HashMap, HashSet};
 
 mod contracts;
+mod exceptions;
 mod records;
 
 /// The properties of a cell. One that is always initialized lacks `READY`.
@@ -164,7 +165,7 @@ impl Capture<'_> {
 
     fn operate(&mut self, result: usize, operator: Operator, slots: Vec<Slot>) {
         let row = self.row(slots);
-        self.body.push(MirOp::Operate(result, operator, row, None));
+        self.body.push(MirOp::Operate(result, operator, row));
     }
 
     fn input(&mut self, name: usize, value: Value) -> Input {
@@ -191,15 +192,9 @@ impl Capture<'_> {
         operator: Operator,
         inputs: Vec<Input>,
         kind: Option<Kind>,
-        call: Option<(usize, Vec<Option<Kind>>)>,
     ) {
-        let (instance, captures) = match call {
-            Some((id, captures)) => (Some(id), captures),
-            None => (None, Vec::new()),
-        };
-        let row = self.typed(operator, inputs, kind, captures);
-        self.body
-            .push(MirOp::Operate(result, operator, row, instance));
+        let row = self.typed(operator, inputs, kind, Vec::new());
+        self.body.push(MirOp::Operate(result, operator, row));
     }
 
     /// The row of the operands. Their types and the result type tell about the operation.
@@ -227,7 +222,7 @@ impl Capture<'_> {
     fn create(&mut self, result: usize, inputs: Vec<Input>, kind: Option<Kind>) {
         let shape = inputs.iter().map(|input| input.slot.name).collect();
         let new = Operator::New(self.name(Name::Object(shape)));
-        self.perform(result, new, inputs, kind, None);
+        self.perform(result, new, inputs, kind);
     }
 
     /// Pass the operands to an operation by position.
@@ -271,7 +266,7 @@ impl Capture<'_> {
             _ => return None,
         };
         let (result, inputs) = (self.id(result), self.inputs(&operands));
-        self.perform(result, operator, inputs, None, None);
+        self.perform(result, operator, inputs, None);
         Some(())
     }
 
@@ -312,14 +307,15 @@ impl Capture<'_> {
             Some(result) => (self.id(result), self.contract(result.get_type(ctx))),
             None => (self.step(), scalar(Some(Kind::Undefined))),
         };
-        let operator = Operator::Call(self.function(instance.function));
-        self.perform(
+        let code = self.function(instance.function);
+        let row = self.typed(Operator::Call(code), inputs, kind, captures);
+        self.body.push(MirOp::Invoke(
             result,
-            operator,
-            inputs,
-            kind,
-            Some((instance.specialization as usize, captures)),
-        );
+            code,
+            row,
+            instance.specialization as usize,
+            None,
+        ));
         Some(())
     }
 
@@ -398,7 +394,7 @@ impl Capture<'_> {
             [slot] if Operation::is_op::<GlobalLoadOp>(op, ctx) => {
                 let get = Operator::Get(self.variable(slot)?);
                 let kind = self.kind(ty);
-                self.perform(id, get, Vec::new(), kind, None);
+                self.perform(id, get, Vec::new(), kind);
                 return Some(());
             }
             [from] if perry_mir::is_any::<(JsonBoxOp, WrapOp)>(ctx, op) => {
@@ -448,7 +444,7 @@ impl Capture<'_> {
             _ => return None,
         };
         let (inputs, kind) = (self.inputs(operands), self.kind(ty));
-        self.perform(id, operator, inputs, kind, None);
+        self.perform(id, operator, inputs, kind);
         Some(())
     }
 
@@ -580,20 +576,7 @@ impl Capture<'_> {
         let entry = self.entry(f, linkage)?;
         let mut order = Vec::new();
         postorder(ctx, *self.blocks.first()?, &mut IndexSet::new(), &mut order);
-        for block in order.into_iter().rev() {
-            let label = self.blocks.get_index_of(&block)?;
-            let b = block.deref(ctx);
-            if label != 0 {
-                let params = b
-                    .arguments()
-                    .map(|v| self.parameter(v))
-                    .collect::<Option<_>>()?;
-                self.body.push(MirOp::Block(label, params));
-            }
-            for op in b.iter(ctx) {
-                self.instruction(op)?;
-            }
-        }
+        self.blocks(order)?;
         Some(entry)
     }
 

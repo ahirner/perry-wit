@@ -9,7 +9,30 @@ pub(super) const INDIRECT: &str = "export function run(n: number): number {
     return indirect()();
 }";
 
+pub(super) const AFTER_EFFECT: &str = "let seen = 0;
+    function mark(n: number): void { seen = n; }
+    function fail(n: number): void { mark(n); throw n; }
+    export function run(n: number): void { mark(1); fail(n); }";
+
+pub(super) const CAUGHT: &str = "function fail(n: number): number {
+        if (n > 0) throw n;
+        return n;
+    }
+    export function run(n: number): number {
+        try { return fail(n); } catch { return 3; }
+    }";
+
 pub(super) const VALID: &[&str] = &[
+    AFTER_EFFECT,
+    "let seen = 0;
+    function mark(n: number): void { seen = n; }
+    function fail(n: number): void { mark(n); if (n > 0) throw n; }
+    export function run(n: number): void { mark(1); fail(n); mark(2); }",
+    CAUGHT,
+    "function fail(n: number): number { if (n > 0) throw n; return 2; }
+    export function run(n: number) {
+        try { return fail(n); } catch (e) { return e; }
+    }",
     "export function empty(a: boolean) { return a ? {} : {}; }",
     "export function reordered(a: boolean, b: boolean) {
         return a ? { first: b, second: a } : { second: b, first: a };
@@ -95,10 +118,10 @@ pub(super) const VALID: &[&str] = &[
         return read();
     }",
     "export function uninitialized(n: number): number {
-        const read = (): number => t;
-        const r = read();
+        const read = () => t;
+        const x = read();
         let t = n;
-        return r;
+        return x;
     }",
     "export function either(a: boolean, n: number): number {
         const read = (): number => t;

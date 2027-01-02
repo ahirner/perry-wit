@@ -129,7 +129,7 @@ whose closure captures the first value of `t` is Different.
 | External contracts | Arguments and answers contain no private cell. An allocation succeeds. The program cannot observe when the collector frees a cell or what a closure keeps alive. |
 | Consistency | [`consistent`](refinement/facts.rs) constructs an execution that satisfies the contracts on arguments and answers together with the type facts. |
 | First unchecked connection | [MIR capture](refinement/extract/mir.rs) decides which values are cells. |
-| Witness | [`private_cells_have_no_effect`](refinement/extract/changes.rs) validates both targets of the program above, of one with two cells and of one with a conditional write. |
+| Witness | [`private_cells_have_no_effect`](refinement/extract/changes/cells.rs) validates both targets of the program above, of one with two cells and of one with a conditional write. |
 
 The [validator](refinement/verify.rs) starts with every cell as private and shares each one that it
 finds passed on. The theorem holds for any choice, so the search needs no proof.
@@ -232,19 +232,34 @@ exclude each other's conditions.
 
 The [composition theorem](refinement/composition.rs) starts with converted host inputs
 and a finite tree of MIR invocations. Each child receives the caller's actual
-environment and arguments and returns the value observed by the caller. Induction
-over the tree discharges the input and answer contracts for all internal calls.
-A [replay lemma](refinement/replay.rs) shows why completing the answer table at
-unobserved histories leaves the source behavior unchanged. The theorem compares
-the value and history at the root and recursively at each reached call.
+environment and arguments. Induction over the tree discharges the input contracts
+and, on normal return, the answer contracts. A [replay lemma](refinement/replay.rs)
+shows why completing the answer table at unobserved histories leaves the source
+behavior unchanged. A thrown value need not have the callee's return type.
 
-The root can return or throw. The tree models normally returning internal calls.
-It makes no termination claim and does not model an exception propagating across
-a call boundary. That a `ReferenceError` of a closure reaches its caller is therefore runtime
-evidence only, from the generated programs and from
-[`lexical_capture_reads_at_invocation`](../tests/integration/command_test/inference.rs).
-Unresolved target calls fail the module check. Host conversion and the behavior and result
-types of primitive operations, including heap reads, remain assumptions.
+Each frame keeps call markers for replay. Expanding a marker replaces it with the
+child's public operations, recursively and in order. At either outcome the new public
+history is the caller's prefix followed by the child's history. A normal return defines
+the result and resumes the caller. A throw leaves that result undefined and propagates
+the exact payload or passes it to the catch block. The theorem compares the outcome
+and history at the root and every reached invocation. It makes no termination claim.
+
+The [witnesses](refinement/extract/programs.rs) include a call to `read` before
+`let t = n`, a callee that calls `mark(n)` before throwing, and handlers that
+return a constant or the thrown value. Given an unready shared cell, the closure's
+`ReferenceError` reaches its caller. Host conversion, heap state (including cell
+readiness) and primitive operations still have external contracts. Unresolved target
+calls fail the module check.
+
+The [MIR capture](refinement/extract/mir/exceptions.rs) recognizes the immediate
+`caught` status check, nonzero branch, exit-status bypass and single-entry `catch`
+pad. Without interception a synchronous throw leaves the caller. The supported
+source shape is `try { return f(args) } catch (e) { return expr }` with a direct
+internal call, literals or unguarded local arguments, and an optional catch binding.
+General handlers, `finally`, asynchronous rejection and `process.exit` remain outside
+the model. [Mutations](refinement/extract/changes.rs) invert the status check,
+substitute the normal value in the handler and delete the callee's effect before
+the throw. Each starts from a linked module and changes only live MIR.
 
 ### Coverage
 
@@ -261,7 +276,7 @@ types.
 
 The source capture covers declarations, accesses before initialization, assignments, `if`,
 `return`, `throw`, conditional and logical expressions, object literals with fixed keys,
-property access by name, direct and indirect calls and closures. Loops, `try`, `switch`,
+property access by name, direct and indirect calls and closures. Loops, other `try` forms, `switch`,
 method calls, arrays, classes, async functions, generators, `typeof`, templates, `x++` and
 default or rest parameters are unsupported. So are functions above a fixed number of
 statements, because transport and validation recurse over them.

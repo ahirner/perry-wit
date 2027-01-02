@@ -121,8 +121,7 @@ impl Capture<'_> {
         if let Some(closure) = self.closure(ty) {
             let create = Operator::Closure(self.function(closure));
             let environment = self.id(op.deref(ctx).get_operand(0));
-            self.body
-                .push(MirOp::Operate(id, create, environment, None));
+            self.body.push(MirOp::Operate(id, create, environment));
             return Some(());
         }
         (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;

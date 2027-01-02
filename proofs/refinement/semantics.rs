@@ -19,6 +19,8 @@ pub type History = Seq<Call>;
 // is correct only if it is correct in every world.
 pub struct World {
     pub answer: spec_fn(History) -> Data,
+    // At a throwing call only the exception is observed. Return facts constrain the other channel.
+    pub exception: spec_fn(History) -> Option<Data>,
     // Whether a text has characters or a BigInt differs from zero.
     pub filled: spec_fn(Leaf) -> bool,
 }
@@ -283,6 +285,20 @@ pub open spec fn called(operator: Operator, x: Data) -> Call {
         },
         _ => Call { operator, operand: x },
     }
+}
+
+pub open spec fn exception(w: World, h: History) -> Option<Data> {
+    match (w.exception)(h) { Some(x) if public(x) => Some(x), _ => None }
+}
+
+pub open spec fn dispatch(op: Operator, row: Data, s: Store, w: World) -> Option<(Store, Result<Data, Data>)> {
+    let history = s.history.push(called(op, row));
+    if public(row) {
+        Some((Store { history, ..s }, match exception(w, history) {
+            Some(x) => Err(x),
+            None => Ok((w.answer)(history)),
+        }))
+    } else { None }
 }
 
 pub open spec fn decided(operator: Operator, x: Data, world: World) -> Option<bool> {

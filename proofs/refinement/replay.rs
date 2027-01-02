@@ -8,7 +8,7 @@ use vstd::prelude::*;
 verus! {
 
 pub open spec fn same_primitives(a: World, b: World) -> bool {
-    &&& a.filled == b.filled
+    &&& a.filled == b.filled && a.exception == b.exception
     &&& forall|h: History| h.len() > 0 && !(h.last().operator is Call) ==>
         #[trigger] (a.answer)(h) == (b.answer)(h)
 }
@@ -16,11 +16,13 @@ pub open spec fn same_primitives(a: World, b: World) -> bool {
 pub open spec fn agrees(a: World, b: World, h: History) -> bool
     decreases h.len()
 {
-    h.len() == 0 || ((a.answer)(h) == (b.answer)(h) && agrees(a, b, h.drop_last()))
+    h.len() == 0 || (((h.last().operator is Call && exception(a, h) is Some)
+        || (a.answer)(h) == (b.answer)(h)) && agrees(a, b, h.drop_last()))
 }
 
 pub proof fn extend(a: World, b: World, h: History, call: Call)
-    requires agrees(a, b, h), (a.answer)(h.push(call)) == (b.answer)(h.push(call))
+    requires agrees(a, b, h), (call.operator is Call && exception(a, h.push(call)) is Some)
+        || (a.answer)(h.push(call)) == (b.answer)(h.push(call))
     ensures agrees(a, b, h.push(call))
 {
     assert(h.push(call).drop_last() =~= h);
@@ -37,7 +39,7 @@ pub proof fn primitive(a: World, b: World, op: Operator, x: Data, h: History)
 }
 
 proof fn operation(a: World, b: World, op: Operator, x: Data, h: History)
-    requires same_primitives(a, b), agrees(a, b, perform(op, x, h, a).0)
+    requires same_primitives(a, b), !(op is Call || op is Apply), agrees(a, b, perform(op, x, h, a).0)
     ensures agrees(a, b, h), perform(op, x, h, a) == perform(op, x, h, b)
 {
     let call = called(op, x);
@@ -46,7 +48,7 @@ proof fn operation(a: World, b: World, op: Operator, x: Data, h: History)
 }
 
 proof fn effect(a: World, b: World, op: Operator, x: Data, s: Store)
-    requires same_primitives(a, b), operate(op, x, s, a) matches Some((after, _)) && agrees(a, b, after.history)
+    requires same_primitives(a, b), !(op is Call || op is Apply), operate(op, x, s, a) matches Some((after, _)) && agrees(a, b, after.history)
     ensures agrees(a, b, s.history), operate(op, x, s, a) == operate(op, x, s, b)
 {
     hide(perform);
@@ -64,6 +66,20 @@ proof fn expression(e: Expr, scope: Seq<Name>, s: Store, a: World, b: World)
 {
     hide(operate);
     match e {
+        Expr::Invoke(fields, handler) => {
+            if let Completion::Next((before, args)) = row(*fields, scope, s, a) {
+                let call = called(Operator::Apply, args);
+                let h = before.history.push(call);
+                if let (Some((after, Err(x))), Some(catch)) = (dispatch(Operator::Apply, args, before, a), handler) {
+                    expression(*catch.body, scope.push(Name::Local(catch.binding)), after.push(x), a, b);
+                }
+                assert(agrees(a, b, h));
+                assert(h.drop_last() =~= before.history);
+                assert(dispatch(Operator::Apply, args, before, a) == dispatch(Operator::Apply, args, before, b));
+            }
+            operands(*fields, scope, s, a, b);
+        },
+        Expr::Operate(Operator::Apply | Operator::Call(_), _) => {},
         Expr::Operate(op, fields) => {
             if let Completion::Next((before, x)) = row(*fields, scope, s, a) { effect(a, b, op, x, before); }
             operands(*fields, scope, s, a, b);

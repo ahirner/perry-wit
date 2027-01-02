@@ -134,6 +134,7 @@ record!(TargetModule {
     constants,
     unbound_exports
 });
+record!(Handler { binding, body });
 record!(Slot { name, value });
 record!(Edge { label, args });
 record!(Argument { id, held });
@@ -251,6 +252,7 @@ cases!(Expr {
     7 => Cell(declaration, initial),
     8 => Throw(value),
     9 => Unsupported,
+    10 => Invoke(operands, handler),
 });
 
 cases!(Fields {
@@ -266,7 +268,8 @@ cases!(MirOp {
     4 => Row(result, slots),
     5 => Project(result, row, name),
     6 => Environment(result, function),
-    7 => Operate(result, operator, row, instance),
+    7 => Operate(result, operator, row),
+    14 => Invoke(result, code, row, instance, handler),
     8 => CondBr(test, then, other),
     9 => Br(edge),
     10 => Return(value),

@@ -217,7 +217,7 @@ fn module_contracts() -> Result<(), &'static str> {
         .find(|m| m.linkage == Linkage::Export)
         .ok_or("missing caller")?;
     let mut calls = caller.body.iter_mut().filter_map(|op| match op {
-        MirOp::Operate(_, Operator::Call(_), _, Some(id)) => Some(id),
+        MirOp::Invoke(_, _, _, id, _) => Some(id),
         _ => None,
     });
     let (a, b) = (

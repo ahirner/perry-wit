@@ -36,15 +36,28 @@ pub open spec fn at(f: Mir, c: Context, n: int) -> Machine {
     target::run(f.body@.take(n), target::begin(f.args@, f.private@, f.captures as int, c), c.world)
 }
 
-pub open spec fn returns(f: Mir, c: Context, x: Data) -> bool {
-    at(f, c, f.body.len() as int).at matches At::Left(s)
-        && s.values == seq![bit(false), x]
+// A local history retains the call marker for resolution and replay. The public trace
+// replaces each marker with the operations performed by the corresponding child.
+pub open spec fn expand(h: History, effects: spec_fn(History) -> History) -> History
+    decreases h.len()
+{
+    if h.len() == 0 { Seq::empty() } else {
+        let before = expand(h.drop_last(), effects);
+        if h.last().operator is Call { before + effects(h) } else { before.push(h.last()) }
+    }
 }
 
-pub open spec fn invocation(m: Mir, code: usize, instance: usize, row: Data, d: Context, x: Data) -> bool {
+pub open spec fn invocation(m: Mir, code: usize, instance: usize, row: Data, child: Frame,
+    world: World, calls: History, effects: History) -> bool {
+    let d = child.context;
     &&& m.symbol == code && m.instance == instance
     &&& forall|k: int| #[trigger] (d.inputs)(k) == argument(row, m.captures, k)
-    &&& returns(m, d, x)
+    &&& at(m, d, m.body.len() as int).at matches At::Left(s)
+        && effects == expand(s.history, child.effects)
+        && s.values == match (world.exception)(calls) {
+            Some(error) => seq![bit(true), error],
+            None => seq![bit(false), (world.answer)(calls)],
+        }
 }
 
 // A call's environment and arguments determine the callee's inputs. The world
@@ -53,6 +66,7 @@ pub struct Frame {
     pub index: int,
     pub context: Context,
     pub calls: Map<int, Frame>,
+    pub effects: spec_fn(History) -> History,
 }
 
 pub open spec fn execution(ms: Seq<Mir>, frame: Frame) -> bool
@@ -66,14 +80,14 @@ pub open spec fn execution(ms: Seq<Mir>, frame: Frame) -> bool
         &&& forall|i: int| 0 <= i < f.body.len() ==> {
             let state = at(f, c, i);
             match (state.at, #[trigger] f.body[i]) {
-                (At::Running(s), MirOp::Operate(_, Operator::Call(code), x, Some(instance))) => {
+                (At::Running(s), MirOp::Invoke(_, code, x, instance, _)) => {
                     let row = state.values[x];
                     let calls = s.history.push(called(Operator::Call(code), row));
                     let child = frame.calls[i];
                     &&& state.values.contains_key(x)
                     &&& frame.calls.contains_key(i)
                     &&& execution(ms, child)
-                    &&& invocation(ms[child.index], code, instance, row, child.context, (c.world.answer)(calls))
+                    &&& invocation(ms[child.index], code, instance, row, child, c.world, calls, (frame.effects)(calls))
                 },
                 _ => true,
             }
@@ -89,6 +103,7 @@ spec fn completion(f: Mir, c: Context) -> Context {
         inputs: c.inputs,
         world: World {
             filled: c.world.filled,
+            exception: c.world.exception,
             answer: |h: History| if response(f, h, (c.world.answer)(h)) {
                 (c.world.answer)(h)
             } else { (witness.world.answer)(h) },
@@ -109,7 +124,7 @@ proof fn complete(f: Mir, c: Context)
     }
 }
 
-spec fn history(at: At) -> History {
+pub open spec fn history(at: At) -> History {
     match at {
         At::Running(s) | At::Left(s) | At::Jump(_, s) => s.history,
         At::Stuck => Seq::empty(),
@@ -127,9 +142,9 @@ proof fn step(f: Mir, c: Context, ms: Seq<Mir>, state: Machine, op: MirOp)
         result(ms, f, state),
         state.at is Running ==> site(ms, f, op, state.values),
         match (state.at, op) {
-            (At::Running(s), MirOp::Operate(_, Operator::Call(code), x, _)) => {
+            (At::Running(s), MirOp::Invoke(_, code, x, _, _)) => {
                 let calls = s.history.push(called(Operator::Call(code), state.values[x]));
-                response(f, calls, (c.world.answer)(calls))
+                exception(c.world, calls) is Some || response(f, calls, (c.world.answer)(calls))
             },
             _ => true,
         }
@@ -142,15 +157,13 @@ proof fn step(f: Mir, c: Context, ms: Seq<Mir>, state: Machine, op: MirOp)
     if let At::Running(s) = state.at {
         let h = s.history;
         match op {
-            MirOp::Operate(_, op, x, _) => {
-                if op is Call {
-                    let call = called(op, state.values[x]);
-                    assert((a.answer)(h.push(call)) == (c.world.answer)(h.push(call)));
-                    extend(a, c.world, h, call);
-                } else {
-                    primitive(a, c.world, op, state.values[x], h);
-                }
+            MirOp::Invoke(_, code, x, _, _) => {
+                let call = called(Operator::Call(code), state.values[x]);
+                extend(a, c.world, h, call);
+                assert(dispatch(Operator::Call(code), state.values[x], s, a)
+                    == dispatch(Operator::Call(code), state.values[x], s, c.world));
             },
+            MirOp::Operate(_, op, x) => primitive(a, c.world, op, state.values[x], h),
             MirOp::Cell(_, id, x) => primitive(a, c.world, Operator::Cell(id), state.values[x], h),
             MirOp::Return(x) => {
                 assert(callee(ms, f) ==> output(f, state.values[x]));
@@ -186,6 +199,64 @@ pub open spec fn agrees_at(h: Hir, ms: Seq<Mir>, frame: Frame) -> bool {
     &&& source::behavior(h, c) == target::behavior(m, h.captures.len() as int, h.params.len() as int, c)
 }
 
+// A return defines the SSA result. A throw bypasses that definition and either
+// exits unchanged or passes the payload to the landing pad as its block argument.
+pub open spec fn delivered(f: Mir, frame: Frame, i: int, m: Mir) -> bool {
+    let c = frame.context;
+    let child = frame.calls[i];
+    let before = at(f, c, i);
+    let after = at(f, c, i + 1);
+    let done = at(m, child.context, m.body.len() as int);
+    match (before.at, f.body[i], done.at) {
+        (At::Running(s), MirOp::Invoke(id, _, _, _, handler), At::Left(exit)) => {
+            let value = exit.values[1];
+            let h = history(after.at);
+            &&& expand(h, frame.effects) == expand(s.history, frame.effects) + expand(exit.history, child.effects)
+            &&& if exit.values[0] == bit(true) {
+                &&& after.values == before.values
+                &&& match handler {
+                    None => after.at == At::Left(Store { history: h, values: exit.values }),
+                    Some(label) => after.at == At::Jump(label, Store { history: h, values: s.values.push(value) }),
+                }
+            } else {
+                &&& exit.values[0] == bit(false)
+                &&& after.values == before.values.insert(id, value)
+                &&& after.at == At::Running(Store { history: h, ..s })
+            }
+        },
+        _ => false,
+    }
+}
+
+proof fn deliver(f: Mir, frame: Frame, i: int, m: Mir)
+    requires
+        0 <= i < f.body.len(),
+        ({
+            let before = at(f, frame.context, i);
+            let child = frame.calls[i];
+            let done = at(m, child.context, m.body.len() as int);
+            match (before.at, f.body[i], done.at) {
+                (At::Running(s), MirOp::Invoke(_, code, x, instance, _), At::Left(exit)) => {
+                    let calls = s.history.push(called(Operator::Call(code), before.values[x]));
+                    &&& before.values.contains_key(x) && public(before.values[x]) && public(exit.values[1])
+                    &&& invocation(m, code, instance, before.values[x], child, frame.context.world, calls, (frame.effects)(calls))
+                },
+                _ => false,
+            }
+        })
+    ensures delivered(f, frame, i, m)
+{
+    let c = frame.context;
+    let before = at(f, c, i);
+    assert(f.body@.take(i + 1).drop_last() =~= f.body@.take(i));
+    assert(at(f, c, i + 1) == before.step(f.body[i], c.world));
+    if let (At::Running(s), MirOp::Invoke(_, code, x, _, _)) = (before.at, f.body[i]) {
+        let calls = s.history.push(called(Operator::Call(code), before.values[x]));
+        assert(calls.drop_last() =~= s.history);
+        assert(calls.last().operator is Call);
+    }
+}
+
 // Agreement includes every internal invocation actually reached, even
 // when the caller ignores the result.
 pub open spec fn descendants(sources: Seq<Hir>, ms: Seq<Mir>, frame: Frame, n: int) -> bool
@@ -193,18 +264,20 @@ pub open spec fn descendants(sources: Seq<Hir>, ms: Seq<Mir>, frame: Frame, n: i
 {
     let f = ms[frame.index];
     forall|i: int| 0 <= i < n && at(f, frame.context, i).at is Running
-        && (#[trigger] f.body[i] matches MirOp::Operate(_, Operator::Call(_), _, Some(_))) ==> {
+        && (#[trigger] f.body[i] matches MirOp::Invoke(_, _, _, _, _)) ==> {
             let child = frame.calls[i];
             let m = ms[child.index];
             &&& frame.calls.contains_key(i)
+            &&& delivered(f, frame, i, m)
             &&& exists|k: int| 0 <= k < sources.len() && (#[trigger] sources[k]).symbol == m.symbol
                 && agrees_at(sources[k], ms, child)
             &&& descendants(sources, ms, child, m.body.len() as int)
     }
 }
 
-proof fn receives(m: Mir, code: usize, instance: usize, row: Data, d: Context, x: Data)
-    requires invocation(m, code, instance, row, d, x), accepts(m, row), public(row)
+proof fn receives(m: Mir, row: Data, d: Context)
+    requires forall|k: int| #[trigger] (d.inputs)(k) == argument(row, m.captures, k),
+        accepts(m, row), public(row)
     ensures inputs(m.facts.inputs@, d)
 {
     broadcast use public_part;
@@ -219,32 +292,33 @@ proof fn descend(sources: Seq<Hir>, ms: Seq<Mir>, j: int, c: Context, frame: Fra
         linked(sources, ms), 0 <= j < ms.len(), 0 <= i < ms[j].body.len(),
         execution(ms, frame), frame.index == j, frame.context == c,
         at(ms[j], c, i).at is Running, site(ms, ms[j], ms[j].body[i], at(ms[j], c, i).values),
-        ms[j].body[i] matches MirOp::Operate(_, Operator::Call(_), _, Some(_)),
+        ms[j].body[i] matches MirOp::Invoke(_, _, _, _, _),
     ensures
         ({
             let child = frame.calls[i];
             &&& exists|k: int| 0 <= k < sources.len() && (#[trigger] sources[k]).symbol == ms[child.index].symbol
                 && agrees_at(sources[k], ms, child)
+            &&& delivered(ms[j], frame, i, ms[child.index])
             &&& descendants(sources, ms, child, ms[child.index].body.len() as int)
         }),
         match (at(ms[j], c, i).at, ms[j].body[i]) {
-            (At::Running(s), MirOp::Operate(_, Operator::Call(code), x, _)) => {
+            (At::Running(s), MirOp::Invoke(_, code, x, _, _)) => {
                 let calls = s.history.push(called(Operator::Call(code), at(ms[j], c, i).values[x]));
-                response(ms[j], calls, (c.world.answer)(calls))
+                exception(c.world, calls) is Some || response(ms[j], calls, (c.world.answer)(calls))
             },
             _ => true,
         },
     decreases frame, 0int, 0int
 {
     let (f, state) = (ms[j], at(ms[j], c, i));
-    if let (At::Running(s), MirOp::Operate(_, Operator::Call(code), x, Some(instance))) = (state.at, f.body[i]) {
+    if let (At::Running(s), MirOp::Invoke(_, code, x, instance, _)) = (state.at, f.body[i]) {
         let row = state.values[x];
         let calls = s.history.push(called(Operator::Call(code), row));
         let answer = (c.world.answer)(calls);
         let child = frame.calls[i];
         let (k, d) = (child.index, child.context);
         assert(execution(ms, child));
-        assert(invocation(ms[k], code, instance, row, d, answer));
+        assert(invocation(ms[k], code, instance, row, child, c.world, calls, (frame.effects)(calls)));
         let t = choose|t: int| 0 <= t < ms.len() && (#[trigger] ms[t]).instance == instance
             && ms[t].symbol == code && accepts(ms[t], row) && supplies(f.facts, ms[t], row);
         assert(t == k) by {
@@ -252,13 +326,14 @@ proof fn descend(sources: Seq<Hir>, ms: Seq<Mir>, j: int, c: Context, frame: Fra
             if t < k { assert(crate::module::distinct(ms[k], ms[t])); }
         }
         let m = ms[k];
-        receives(m, code, instance, row, d, answer);
+        receives(m, row, d);
         let source = choose|p: int| 0 <= p < sources.len() && signature(#[trigger] sources[p], m)
             && refines(sources[p], m, Scope::Typed);
         compose(sources, ms, k, sources[source], d, child);
         assert(agrees_at(sources[source], ms, child));
-        assert(callee(ms, m)) by { assert(ms[j].body[i] is Operate); }
-        assert(output(m, answer));
+        deliver(f, frame, i, m);
+        assert(callee(ms, m)) by { assert(ms[j].body[i] is Invoke); }
+        if (c.world.exception)(calls) is None { assert(output(m, answer)); }
         assert(calls.last() == called(Operator::Call(m.symbol), row));
     }
 }
@@ -289,7 +364,7 @@ proof fn trace(sources: Seq<Hir>, ms: Seq<Mir>, j: int, c: Context, frame: Frame
     let op = f.body[n - 1];
     assert(prefix(ms, f, repaired, f.body.len() as int));
     assert(state.at is Running ==> site(ms, f, op, state.values));
-    if state.at is Running && op matches MirOp::Operate(_, Operator::Call(_), _, Some(_)) {
+    if state.at is Running && op matches MirOp::Invoke(_, _, _, _, _) {
         descend(sources, ms, j, c, frame, n - 1);
     }
     step(f, c, ms, state, op);

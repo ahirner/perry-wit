@@ -181,6 +181,7 @@ pub fn consistent(facts: &Facts) -> (out: bool)
             inputs: |i: int| if 0 <= i < facts.inputs.len() { witness(facts.inputs[i].kind, facts.inputs[i].captures@) } else { sample(None) },
             world: World {
                 answer: |calls: History| witness(Some(answers[of(calls.last())].kind), answers[of(calls.last())].captures@),
+                exception: |_: History| None,
                 filled: |leaf: Leaf| false,
             },
         };

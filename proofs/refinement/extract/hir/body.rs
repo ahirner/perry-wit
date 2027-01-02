@@ -1,4 +1,5 @@
 //! Translate one function body, preserving evaluation order.
+use super::super::data::Handler;
 use super::*;
 
 /// Whether an assignment repeats the object as its receiver. It evaluates the object once.
@@ -219,7 +220,7 @@ impl Capture<'_> {
         }
     }
 
-    fn call(&mut self, callee: &ir::Expr, args: &[ir::Expr]) -> Option<Expr> {
+    fn arguments(&mut self, callee: &ir::Expr, args: &[ir::Expr]) -> Option<Box<Fields>> {
         let (function, reads) = match callee {
             ir::Expr::FuncRef(id) => {
                 let reads = self.module.interfaces.get(id)?.reads.as_ref()?;
@@ -240,7 +241,7 @@ impl Capture<'_> {
                 bind(self.temporary(), arg, Expr::Atom(Leaf::Undefined))
             });
         }
-        Some(operate(Operator::Apply, operands))
+        Some(row(operands.into_iter().enumerate()))
     }
 
     fn object<'e>(
@@ -336,7 +337,7 @@ impl Capture<'_> {
                 Some(RuntimeCall::Throw(ErrorKind::ReferenceError, message)) => {
                     self.reference_error(message.into())
                 }
-                _ => self.call(callee, args)?,
+                _ => Expr::Invoke(self.arguments(callee, args)?, None),
             },
             ir::Expr::Closure {
                 func_id,
@@ -426,6 +427,42 @@ impl Capture<'_> {
         (reached.iter().rev()).try_fold(end, |rest, stmt| self.statement(stmt, rest))
     }
 
+    // Only the call can throw in this protected expression. In particular a guarded
+    // read of an argument would require a handler around argument evaluation too.
+    fn protected(&mut self, body: &[Stmt], catch: &ir::CatchClause) -> Option<Expr> {
+        let [Stmt::Return(Some(ir::Expr::Call { callee, args, .. }), _)] = body else {
+            return None;
+        };
+        let [Stmt::Return(Some(result), _)] = catch.body.as_slice() else {
+            return None;
+        };
+        if !matches!(**callee, ir::Expr::FuncRef(_)) || runtime_call(callee, args).is_some() {
+            return None;
+        }
+        let plain = |arg: &ir::Expr| match arg {
+            ir::Expr::LocalGet(id) => !self.module.locals.guarded.contains(id),
+            ir::Expr::Bool(_)
+            | ir::Expr::Number(_)
+            | ir::Expr::Integer(_)
+            | ir::Expr::String(_)
+            | ir::Expr::Null
+            | ir::Expr::Undefined => true,
+            _ => false,
+        };
+        args.iter().all(plain).then_some(())?;
+        let binding = match &catch.param {
+            Some((id, _)) if !self.module.interfaces.cell(*id) => *id as usize,
+            Some(_) => return None,
+            None => self.temporary(),
+        };
+        let args = self.arguments(callee, args)?;
+        let handler = Handler {
+            binding,
+            body: Box::new(self.expr(result)?),
+        };
+        Some(Expr::Invoke(args, Some(Box::new(handler))))
+    }
+
     fn statement(&mut self, stmt: &Stmt, rest: Block) -> Option<Block> {
         let rest = Box::new(rest);
         Some(match stmt {
@@ -458,6 +495,12 @@ impl Capture<'_> {
                 let value = Box::new(self.expr(value)?);
                 Block::Evaluate(Box::new(Expr::Throw(value)), rest)
             }
+            Stmt::Try {
+                body,
+                catch: Some(catch),
+                finally: None,
+                ..
+            } => Block::Return(Box::new(self.protected(body, catch)?)),
             Stmt::If {
                 condition,
                 then_branch,
