@@ -1,11 +1,11 @@
 use crate::data::{Kind, Leaf, Operator, Relation};
-use crate::structure::Value;
+use crate::structure::{Shape, Value};
 use vstd::prelude::*;
 
 verus! {
 
 // A program value is an atom or a function, which is `Named(code, { identity, environment })`.
-// Operands and environments are rows of program values.
+// Operands and environments are rows of program values. A `Variant` refers to a private cell.
 pub type Data = Value<Leaf>;
 
 pub struct Call {
@@ -28,6 +28,7 @@ pub struct Context {
     pub world: World,
 }
 
+// The private cells come first in `values`.
 pub struct Store {
     pub values: Seq<Data>,
     pub history: History,
@@ -66,6 +67,40 @@ pub open spec fn function(code: usize, identity: Data, environment: Data) -> Dat
 // A function that captures nothing.
 pub open spec fn bare(code: usize, identity: Leaf) -> Data {
     function(code, Value::Atom(identity), Value::End)
+}
+
+pub open spec fn private(slot: usize) -> Data {
+    Value::Variant(slot as nat, Box::new(Value::End), Box::new(Shape::End))
+}
+
+// Whether other code can receive a value without learning about a private cell.
+pub open spec fn public(x: Data) -> bool
+    decreases x
+{
+    match x {
+        Value::Atom(_) | Value::End => true,
+        Value::Field(_, x, rest) => public(*x) && public(*rest),
+        Value::Named(_, x) => public(*x),
+        Value::Variant(_, _, _) => false,
+    }
+}
+
+pub broadcast proof fn public_part(x: Data, name: nat)
+    requires public(x)
+    ensures public(#[trigger] x.lookup(name))
+    decreases x
+{
+    match x {
+        Value::Field(_, _, rest) => public_part(*rest, name),
+        Value::Named(_, parts) => public_part(*parts, name),
+        _ => {},
+    }
+}
+
+// Opaque code cannot name a private cell.
+pub open spec fn closed(c: Context) -> bool {
+    &&& forall|i: int| public(#[trigger] (c.inputs)(i))
+    &&& forall|h: History| public(#[trigger] (c.world.answer)(h))
 }
 
 pub open spec fn environment(f: Data) -> Data {
@@ -234,9 +269,11 @@ pub proof fn keeps_present(args: Data, name: nat)
     }
 }
 
-// A call of a known function names its code and passes its environment.
+// A call of a known function names its code and passes its environment. Creating a function
+// does not read what it captures, so only an operation that receives it shows its environment.
 pub open spec fn called(operator: Operator, x: Data) -> Call {
     match x {
+        _ if operator is Closure => Call { operator, operand: Value::End },
         Value::Field(slot, f, args) if (operator is Apply || operator is Call) && slot == 0 => match (operator, *f) {
             (Operator::Apply, Value::Named(code, _)) if code <= usize::MAX => Call {
                 operator: Operator::Call(code as usize),
@@ -261,10 +298,11 @@ pub open spec fn decided(operator: Operator, x: Data, world: World) -> Option<bo
     }
 }
 
-// Whether an operation reads a module variable or a property of a record. Its result depends
-// on the history, but it has no effect.
+// Whether an operation reads a binding or a property of a record. Its result depends on the
+// history, but it has no effect.
 pub open spec fn plain(operator: Operator, x: Data) -> bool {
-    operator is Get && (x == Value::<Leaf>::End || x.lookup(0) matches Value::Atom(Leaf::Record(_, _)))
+    operator is Ready || operator is Read
+        || operator is Get && (x == Value::<Leaf>::End || x.lookup(0) matches Value::Atom(Leaf::Record(_, _)))
 }
 
 pub open spec fn perform(operator: Operator, x: Data, history: History, world: World)
@@ -274,13 +312,123 @@ pub open spec fn perform(operator: Operator, x: Data, history: History, world: W
     match (decided(operator, x, world), operator) {
         (Some(b), _) => (history, bit(b)),
         (None, Operator::Closure(code)) if x == Value::<Leaf>::End => (history, bare(code, Leaf::Anonymous)),
-        (None, Operator::Get(_)) if plain(operator, x) => (history, (world.answer)(calls)),
+        (None, Operator::Ready) => (history, bit((world.answer)(calls) == bit(true))),
+        (None, _) if plain(operator, x) => (history, (world.answer)(calls)),
         (None, _) => (calls, match operator {
-            Operator::New(_) => reference((world.answer)(calls)),
+            Operator::New(_) | Operator::Cell(_) => reference((world.answer)(calls)),
             Operator::Equal | Operator::Compare(_) => bit((world.answer)(calls) == bit(true)),
             Operator::Closure(code) => function(code, reference((world.answer)(calls)), x),
             _ => (world.answer)(calls),
         }),
+    }
+}
+
+#[derive(Structural, PartialEq, Eq, Clone, Copy)]
+pub enum Name {
+    Local(usize),
+    // The private cell of a variable.
+    Cell(usize),
+}
+
+// The innermost binding of a name.
+pub open spec fn position(scope: Seq<Name>, name: Name) -> Option<int>
+    decreases scope.len()
+{
+    if scope.len() == 0 { None }
+    else if scope.last() == name { Some(scope.len() - 1) }
+    else { position(scope.drop_last(), name) }
+}
+
+pub fn find(scope: &Vec<Name>, name: Name) -> (out: Option<usize>)
+    ensures match out {
+        Some(i) => i < scope.len() && position(scope@, name) == Some(i as int),
+        None => position(scope@, name) is None,
+    }
+{
+    let mut i = scope.len();
+    assert(scope@.take(i as int) =~= scope@);
+    while i != 0
+        invariant i <= scope.len(), position(scope@.take(i as int), name) == position(scope@, name)
+        decreases i
+    {
+        assert(scope@.take(i as int).drop_last() =~= scope@.take(i - 1));
+        i -= 1;
+        if scope[i] == name { return Some(i); }
+    }
+    None
+}
+
+pub open spec fn cells(private: Seq<usize>) -> Seq<Name> {
+    private.map_values(|id: usize| Name::Cell(id))
+}
+
+// Whether a cell is initialized, and a row with its value. The row is empty until the first write.
+pub open spec fn cell(initial: Data) -> Data {
+    pair(bit(initial != Value::<Leaf>::End), initial)
+}
+
+pub open spec fn reserved(private: Seq<usize>) -> Seq<Data> {
+    Seq::new(private.len(), |i: int| Value::End)
+}
+
+// The history records a cell only if other code can receive it. A slot holds one cell. If the
+// declaration runs again, the references to the first cell must keep their meaning.
+pub open spec fn create(variable: usize, slot: Option<int>, initial: Data, s: Store, world: World)
+    -> Option<(Store, Data)>
+{
+    match slot {
+        Some(i) => if 0 <= i <= usize::MAX && s.values[i] == Value::<Leaf>::End {
+            Some((s.set(i, cell(initial)), private(i as usize)))
+        } else { None },
+        None => operate(Operator::Cell(variable), initial, s, world),
+    }
+}
+
+pub open spec fn access(operator: Operator, slot: int, x: Data, s: Store) -> Option<(Store, Data)> {
+    let (ready, written) = (s.values[slot].lookup(0), s.values[slot].lookup(1));
+    if slot >= s.values.len() { None } else {
+        match operator {
+            Operator::Ready => Some((s, ready)),
+            Operator::Read if ready == bit(true) && written is Field => Some((s, written.lookup(0))),
+            Operator::Write => Some((s.set(slot, pair(ready, field(0, x, Value::End))), Value::End)),
+            Operator::Initialize if written is Field => Some((s.set(slot, pair(bit(true), written)), Value::End)),
+            _ => None,
+        }
+    }
+}
+
+// A write changes the cell of its own variable and no other.
+proof fn separate(private: Seq<usize>, a: usize, b: usize, x: Data, s: Store)
+    requires a != b, private.contains(a), private.contains(b), s.values.len() >= private.len()
+    ensures
+        ({
+            let slot = |id: usize| position(cells(private), Name::Cell(id))->0;
+            let (after, _) = access(Operator::Write, slot(a), x, s)->0;
+            after.values[slot(a)].lookup(1).lookup(0) == x && after.values[slot(b)] == s.values[slot(b)]
+        }),
+{
+    reveal_with_fuel(Value::lookup, 3);
+    found(cells(private), Name::Cell(a), private.index_of(a));
+    found(cells(private), Name::Cell(b), private.index_of(b));
+}
+
+proof fn found(scope: Seq<Name>, name: Name, i: int)
+    requires 0 <= i < scope.len(), scope[i] == name
+    ensures position(scope, name) matches Some(j) && 0 <= j < scope.len() && scope[j] == name
+    decreases scope.len()
+{
+    if scope.last() != name { found(scope.drop_last(), name, i); }
+}
+
+// No world can know what happens to a private cell, so execution stops if an operation would
+// pass it on.
+pub open spec fn operate(operator: Operator, x: Data, s: Store, world: World) -> Option<(Store, Data)> {
+    match x.lookup(0) {
+        Value::Variant(slot, _, _) if !(operator is Closure) => access(operator, slot as int, x.lookup(1), s),
+        _ => if operator is Closure || public(x) {
+            let (history, result) = perform(operator, x, s.history, world);
+            Some((Store { history, ..s }, result))
+        } else { None },
     }
 }
 
@@ -291,8 +439,8 @@ pub enum Exit {
 }
 
 // What a function returned or threw, with its history.
-pub open spec fn leave(exit: Exit, x: Data, history: History) -> Store {
-    Store { values: seq![bit(exit is Throw), x], history }
+pub open spec fn leave(exit: Exit, x: Data, history: History) -> Option<Store> {
+    if public(x) { Some(Store { values: seq![bit(exit is Throw), x], history }) } else { None }
 }
 
 }

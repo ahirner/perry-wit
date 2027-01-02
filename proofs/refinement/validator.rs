@@ -1,5 +1,6 @@
 use crate::data::{Facts, Hir, Mir, Operator, Scope};
-use crate::semantics::{Context, Store, called, decided};
+use crate::semantics::{Context, Data, History, Store, World, called, closed, decided};
+use crate::structure::Value;
 use crate::source;
 use crate::state::State;
 use crate::target;
@@ -21,7 +22,7 @@ pub enum Verdict {
 }
 
 pub open spec fn includes(scope: Scope, m: Mir, c: Context) -> bool {
-    scope is Every || admits(&m.facts, c)
+    match scope { Scope::Every => closed(c), Scope::Typed => admits(&m.facts, c) }
 }
 
 // Both programs finish, and they agree on every operation and on what they return or throw.
@@ -78,7 +79,8 @@ fn operators(g: &Terms) -> (list: Vec<Operator>)
         invariant lists(list@, g.nodes@.take(i as int))
     {
         // A read without an effect still has the meaning that both programs give it.
-        if let Node::Perform(operator, _, _) | Node::Result(operator @ Operator::Get(_), _, _) = g.nodes[i] {
+        if let Node::Perform(operator, _, _)
+            | Node::Result(operator @ (Operator::Get(_) | Operator::Ready | Operator::Read), _, _) = g.nodes[i] {
             let ghost before = list@;
             list.push(operator);
             assert(list@[before.len() as int] == operator);
@@ -153,7 +155,7 @@ fn attempt(h: &Hir, m: &Mir, scope: Scope, facts: &Facts, budget: usize) -> (ver
 {
     let mut g = Terms::new(facts, budget);
     match compare(h, m, scope, &mut g) {
-        Err(Stop::Unsupported) => Verdict::Unsupported,
+        Err(Stop::Unsupported | Stop::Shared(_)) => Verdict::Unsupported,
         Err(Stop::Budget) => Verdict::OutOfBudget,
         Ok(false) => Verdict::Different,
         Ok(true) => {
@@ -171,7 +173,11 @@ pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
     ensures holds(*h, *m, verdict)
 {
     let none = Facts { inputs: Vec::new(), answers: Vec::new() };
-    assert(includes(Scope::Every, *m, arbitrary()));
+    proof {
+        let world = World { answer: |h: History| Value::End, filled: |leaf: crate::data::Leaf| false };
+        let inputs: spec_fn(int) -> Data = |i: int| Value::End;
+        assert(includes(Scope::Every, *m, Context { inputs, world }));
+    }
     let verdict = attempt(h, m, Scope::Every, &none, budget);
     if !matches!(verdict, Verdict::Different | Verdict::OutOfBudget) { return verdict; }
     if !consistent(&m.facts) { return Verdict::Unsupported; }

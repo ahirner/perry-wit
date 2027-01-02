@@ -14,8 +14,8 @@ use perry_mir::{
     Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp,
     ErrorKind, ErrorNewOp, FieldGetOp, FieldSetOp, GlobalLoadOp, GlobalOp, IsAbsentOp, JsonBoxOp,
     NegateOp, NeverType, NotOp, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp,
-    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, WrapOp, absence, present_type,
-    stored_absence,
+    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, UndefOp, WrapOp, absence,
+    present_type, stored_absence,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -34,6 +34,10 @@ use pliron::{
 use pliron_control::schema::ResultType;
 use std::collections::{HashMap, HashSet};
 
+/// The properties of a cell. One that is always initialized lacks `READY`.
+const CELL: &str = "v";
+const READY: &str = "ready";
+
 /// A captured definition: a value of the function or a step that spells one of its operations.
 #[derive(PartialEq, Eq, Hash)]
 enum Definition {
@@ -51,6 +55,14 @@ struct Input {
 struct Environment {
     /// The position that each slot of the environment record holds, unless it is unused.
     slots: Vec<Option<usize>>,
+    /// The positions of the variables that the source keeps in a cell.
+    cells: HashSet<usize>,
+}
+
+/// What a property of a cell holds.
+enum Content {
+    Value,
+    Ready,
 }
 
 /// What the types of one operation tell.
@@ -68,6 +80,9 @@ struct Capture<'a> {
     blocks: IndexSet<Ptr<BasicBlock>>,
     values: IndexSet<Definition>,
     performed: IndexMap<Operator, Vec<Performed>>,
+    /// The values that hold a cell, and the cells that the function creates.
+    cells: HashSet<Value>,
+    created: Vec<usize>,
     /// The record types.
     layouts: IndexSet<TypeHandle>,
     /// The reads of a property that the record type lacks, by the names of both.
@@ -97,6 +112,13 @@ fn properties(ctx: &Context, ty: TypeHandle) -> Option<Vec<(String, TypeHandle)>
 
 fn pair<A, B>(a: Vec<A>, b: Vec<B>) -> Option<impl Iterator<Item = (A, B)>> {
     (a.len() == b.len()).then(|| a.into_iter().zip(b))
+}
+
+/// Whether a value holds nothing that an uninitialized cell would lose.
+fn vacant(ctx: &Context, value: Value) -> bool {
+    value.defining_op().is_some_and(|op| {
+        Operation::is_op::<UndefOp>(op, ctx) || stored_absence(ctx, op) == Some(Absent::Undefined)
+    })
 }
 
 /// Whether a value of this type is a source value and no machine integer or address.
@@ -175,26 +197,35 @@ impl Capture<'_> {
         kind: Option<Kind>,
         call: Option<(usize, Vec<Option<Kind>>)>,
     ) {
+        let (instance, captures) = match call {
+            Some((id, captures)) => (Some(id), captures),
+            None => (None, Vec::new()),
+        };
+        let row = self.typed(operator, inputs, kind, captures);
+        self.body
+            .push(MirOp::Operate(result, operator, row, instance));
+    }
+
+    /// The row of the operands. Their types and the result type tell about the operation.
+    fn typed(
+        &mut self,
+        operator: Operator,
+        inputs: Vec<Input>,
+        kind: Option<Kind>,
+        captures: Vec<Option<Kind>>,
+    ) -> usize {
         let operand = |input: &Input| {
             Some(Operand {
                 name: input.slot.name,
                 kind: input.kind?,
             })
         };
-        let operands = inputs.iter().filter_map(operand).collect();
-        let performed = self.performed.entry(operator).or_default();
-        let (instance, captures) = match call {
-            Some((id, captures)) => (Some(id), captures),
-            None => (None, Vec::new()),
-        };
-        performed.push(Performed {
-            operands,
+        self.performed.entry(operator).or_default().push(Performed {
+            operands: inputs.iter().filter_map(operand).collect(),
             kind,
             captures,
         });
-        let row = self.row(inputs.into_iter().map(|input| input.slot).collect());
-        self.body
-            .push(MirOp::Operate(result, operator, row, instance));
+        self.row(inputs.into_iter().map(|input| input.slot).collect())
     }
 
     fn create(&mut self, result: usize, inputs: Vec<Input>, kind: Option<Kind>) {
@@ -288,27 +319,39 @@ impl Capture<'_> {
 
     /// The type of a record tells what reading a property results in.
     fn reads(&mut self) -> Vec<Answer> {
-        let answer = |layout, property, kind| Answer {
-            operator: Operator::Get(property),
+        let answer = |layout, operator, kind, captures| Answer {
+            operator,
             operands: vec![Operand {
                 name: 0,
                 kind: Kind::Record(layout),
             }],
-            captures: Vec::new(),
+            captures,
             kind,
         };
         let absent = self.absent.iter();
         let mut answers: Vec<_> = absent
-            .map(|&(layout, property)| answer(layout, property, Kind::Undefined))
+            .map(|&(layout, property)| {
+                let get = Operator::Get(property);
+                answer(layout, get, Kind::Undefined, Vec::new())
+            })
             .collect();
         let mut layout = 0;
         while let Some(&ty) = self.layouts.get_index(layout) {
             let record = self.name(Name::Layout(ty));
             for (key, slot) in properties(self.ctx, ty).into_iter().flatten() {
+                let Contract {
+                    kind: Some(kind),
+                    captures,
+                } = self.contract(slot)
+                else {
+                    continue;
+                };
+                // The type does not tell a cell from an object.
+                let read = (key == CELL).then_some(Operator::Read);
                 let property = self.names.get_index_of(&Name::Property(key));
-                if let (Some(property), Some(kind)) = (property, self.kind(slot)) {
-                    answers.push(answer(record, property, kind));
-                }
+                let reads = property.map(Operator::Get).into_iter().chain(read);
+                answers
+                    .extend(reads.map(|operator| answer(record, operator, kind, captures.clone())));
             }
             layout += 1;
         }
@@ -336,8 +379,13 @@ impl Capture<'_> {
             })
             .collect::<Option<_>>()?;
         let held: HashSet<_> = slots.iter().flatten().collect();
-        (held.len() == source.len() && slots.iter().flatten().count() == held.len())
-            .then_some(Environment { slots })
+        let complete = held.len() == source.len() && slots.iter().flatten().count() == held.len();
+        let cells = source.iter().enumerate();
+        let cells = cells.filter(|(_, id)| self.interfaces.cell(**id));
+        complete.then(|| Environment {
+            cells: cells.map(|(position, _)| position).collect(),
+            slots,
+        })
     }
 
     /// Operands in insertion order. An omitted property is absent from the object.
@@ -374,8 +422,62 @@ impl Capture<'_> {
             .then_some(inputs)
     }
 
+    /// The constant that a value holds.
+    fn constant(&self, value: Value) -> Option<bool> {
+        let constant = Operation::get_op::<ConstantOp>(value.defining_op()?, self.ctx)?;
+        let attr = constant.get_attr_builtin_constant_value(self.ctx)?;
+        Some(!attr.downcast_ref::<IntegerAttr>()?.value().is_zero())
+    }
+
+    /// What a field of a cell holds if the record type has it.
+    fn content(&self, cell: Value, field: &str) -> Option<Content> {
+        let ctx = self.ctx;
+        let property = record(ctx, cell.get_type(ctx), |r| r.property(field))??;
+        match field {
+            _ if !self.cells.contains(&cell) => None,
+            CELL => Some(Content::Value),
+            READY if bit(ctx, property.ty) => Some(Content::Ready),
+            _ => None,
+        }
+    }
+
+    fn create_cell(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
+        let ctx = self.ctx;
+        let ty = result.get_type(ctx);
+        let operands: Vec<_> = op.deref(ctx).operands().collect();
+        let held: HashMap<_, _> = pair(properties(ctx, ty)?, operands)?
+            .map(|((key, _), operand)| (key, operand))
+            .collect();
+        let value = *held.get(CELL)?;
+        // A static function has no value to store.
+        (!StaticFunctionType::is(ctx, value.get_type(ctx))).then_some(())?;
+        let initialized = match held.get(READY) {
+            Some(&ready) if bit(ctx, ready.get_type(ctx)) => self.constant(ready)?,
+            Some(_) => return None,
+            None => true,
+        };
+        (initialized || vacant(ctx, value)).then_some(())?;
+        let Local(variable) = Local::of(ctx, alloc)?;
+        let (id, variable) = (self.id(result), variable as usize);
+        let initial = initialized.then(|| self.input(0, value));
+        let kind = self.kind(ty);
+        let row = self.typed(
+            Operator::Cell(variable),
+            initial.into_iter().collect(),
+            kind,
+            Vec::new(),
+        );
+        self.body.push(MirOp::Cell(id, variable, row));
+        self.cells.insert(result);
+        self.created.push(variable);
+        Some(())
+    }
+
     fn allocate(&mut self, op: Ptr<Operation>, alloc: &AllocOp, result: Value) -> Option<()> {
         let ctx = self.ctx;
+        if alloc.get_attr_perry_capture_cell(ctx).is_some() {
+            return self.create_cell(op, alloc, result);
+        }
         let ty = result.get_type(ctx);
         let id = self.id(result);
         if let Some(environment) = self.environment(ty) {
@@ -415,7 +517,18 @@ impl Capture<'_> {
         if let Some(environment) = self.environment(ty) {
             let slot = record(ctx, ty, |r| r.property(field.as_str()))??;
             let name = (*environment.slots.get(slot.index)?)?;
+            if environment.cells.contains(&name) {
+                self.cells.insert(result);
+            }
             self.body.push(MirOp::Project(id, from, name));
+            return Some(());
+        }
+        if let Some(content) = self.content(receiver, field.as_str()) {
+            let read = match content {
+                Content::Value => Operator::Read,
+                Content::Ready => Operator::Ready,
+            };
+            self.positional(id, read, &[from]);
             return Some(());
         }
         (record(ctx, ty, |r| r.kind()) == Some(RecordKind::Object)).then_some(())?;
@@ -638,8 +751,11 @@ impl Capture<'_> {
             }
             [_] if Operation::is_op::<NegateOp>(op, ctx) => self.operator(unary(UnaryOp::Neg)),
             _ if let Some(error) = Operation::get_op::<ErrorNewOp>(op, ctx) => {
-                (*error.get_attr_perry_error_kind(ctx)? == ErrorKind::Any).then_some(())?;
-                self.operator("new Error")
+                self.operator(match *error.get_attr_perry_error_kind(ctx)? {
+                    ErrorKind::Any => "new Error",
+                    ErrorKind::ReferenceError => "new ReferenceError",
+                    _ => return None,
+                })
             }
             [_] if Operation::is_op::<TruthyOp>(op, ctx) => Operator::Truthy,
             [_] if Operation::is_op::<NotOp>(op, ctx) => Operator::Not,
@@ -678,6 +794,13 @@ impl Capture<'_> {
                 let object = record(ctx, receiver.get_type(ctx), |r| r.kind());
                 (object == Some(RecordKind::Object)).then_some(())?;
                 let field = set.get_attr_perry_set_field(ctx)?;
+                if let Some(content) = self.content(receiver, field.as_str()) {
+                    return self.write_cell(receiver, content, value);
+                }
+                // A private write skips the insertion order of the object. Only cells have none.
+                set.get_attr_perry_private_field(ctx)
+                    .is_none()
+                    .then_some(())?;
                 let set = Operator::Set(self.property(field.as_str()));
                 let (result, operands) = (self.step(), [self.id(receiver), self.id(value)]);
                 self.positional(result, set, &operands);
@@ -709,6 +832,21 @@ impl Capture<'_> {
             _ => return None,
         };
         self.body.push(instruction);
+        Some(())
+    }
+
+    fn write_cell(&mut self, cell: Value, content: Content, value: Value) -> Option<()> {
+        let (result, cell) = (self.step(), self.id(cell));
+        match content {
+            Content::Value => {
+                let value = self.id(value);
+                self.positional(result, Operator::Write, &[cell, value]);
+            }
+            Content::Ready => {
+                self.constant(value)?.then_some(())?;
+                self.positional(result, Operator::Initialize, &[cell]);
+            }
+        }
         Some(())
     }
 
@@ -805,8 +943,8 @@ impl Capture<'_> {
         if Operation::is_op::<RaiseOp>(ptr, ctx) {
             return self.raise(ptr);
         }
-        // Its uses tell which variable they access.
-        if Operation::is_op::<GlobalOp>(ptr, ctx) {
+        // Its uses tell which variable they access. An undefined value has no use that matters.
+        if perry_mir::is_any::<(GlobalOp, UndefOp)>(ctx, ptr) {
             return Some(());
         }
         let op = ptr.deref(ctx);
@@ -911,6 +1049,8 @@ pub(super) fn extract(
         blocks: f.get_region(ctx).iter(ctx).collect(),
         values: IndexSet::new(),
         performed: IndexMap::new(),
+        cells: HashSet::new(),
+        created: Vec::new(),
         layouts: IndexSet::new(),
         absent: IndexSet::new(),
         body: Vec::new(),
@@ -953,6 +1093,7 @@ pub(super) fn extract(
             inputs,
             answers: results.chain(reads).collect(),
         },
+        private: capture.created,
         body: capture.body,
     }
 }

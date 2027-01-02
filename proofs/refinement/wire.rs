@@ -152,6 +152,7 @@ record!(Hir {
     symbol,
     captures,
     params,
+    private,
     body
 });
 record!(Mir {
@@ -163,6 +164,7 @@ record!(Mir {
     linkage,
     args,
     facts,
+    private,
     body
 });
 
@@ -222,6 +224,11 @@ cases!(Operator {
     9 => Apply,
     10 => Call(code),
     11 => Named(name),
+    12 => Cell(variable),
+    13 => Ready,
+    14 => Read,
+    15 => Write,
+    16 => Initialize,
 });
 
 cases!(Block {
@@ -230,8 +237,7 @@ cases!(Block {
     2 => Evaluate(value, rest),
     3 => If(test, then, other, rest),
     4 => Return(value),
-    5 => Throw(value),
-    6 => Unsupported,
+    5 => Unsupported,
 });
 
 cases!(Expr {
@@ -242,7 +248,9 @@ cases!(Expr {
     4 => Assign(id, value),
     5 => Let(id, value, body),
     6 => Conditional(test, then, other),
-    7 => Unsupported,
+    7 => Cell(declaration, initial),
+    8 => Throw(value),
+    9 => Unsupported,
 });
 
 cases!(Fields {
@@ -263,7 +271,8 @@ cases!(MirOp {
     9 => Br(edge),
     10 => Return(value),
     11 => Throw(value),
-    12 => Unsupported,
+    12 => Cell(result, variable, initial),
+    13 => Unsupported,
 });
 
 cases!(Scope {

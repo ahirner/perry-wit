@@ -54,6 +54,12 @@ pub enum Operator {
     // Call known code, with its environment at position 0.
     Call(usize),
     Named(usize),
+    // Create the cell of a variable. An empty row leaves it uninitialized.
+    Cell(usize),
+    Ready,
+    Read,
+    Write,
+    Initialize,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +102,8 @@ pub struct Hir {
     pub symbol: usize,
     pub captures: Vec<usize>,
     pub params: Vec<usize>,
+    // The variables whose cells stay in this activation. A wrong entry only loses the proof.
+    pub private: Vec<usize>,
     pub body: Block,
 }
 
@@ -105,7 +113,6 @@ pub enum Block {
     Evaluate(Box<Expr>, Box<Block>),
     If(Box<Expr>, Box<Block>, Box<Block>, Box<Block>),
     Return(Box<Expr>),
-    Throw(Box<Expr>),
     Unsupported,
 }
 
@@ -117,6 +124,9 @@ pub enum Expr {
     Assign(usize, Box<Expr>),
     Let(usize, Box<Expr>, Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    // The cell of a declaration, with its initial value.
+    Cell(usize, Box<Fields>),
+    Throw(Box<Expr>),
     Unsupported,
 }
 
@@ -181,6 +191,8 @@ pub struct Mir {
     pub linkage: Linkage,
     pub args: Vec<Argument>,
     pub facts: Facts,
+    // The variables whose cells stay in this activation. A wrong entry only loses the proof.
+    pub private: Vec<usize>,
     pub body: Vec<MirOp>,
 }
 
@@ -205,6 +217,7 @@ pub enum MirOp {
     Project(usize, usize, usize),
     Environment(usize, usize),
     Operate(usize, Operator, usize, Option<usize>),
+    Cell(usize, usize, usize),
     CondBr(usize, Edge, Edge),
     Br(Edge),
     Return(usize),

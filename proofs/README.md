@@ -66,7 +66,10 @@ for example that the MIR instruction for `+` computes the JavaScript sum of its 
 An object literal, a write and a closure with captured variables are such operations. Aliases need
 no model of the heap: a read after a write has a longer history, hence another answer. A
 read of a data property or a module variable has no effect itself. The compiler can drop it
-or repeat it while the history stays the same.
+or repeat it while the history stays the same. Creating a closure reads none of its captured
+variables, so [`called`](refinement/semantics.rs) omits them and the history names only the
+code. They belong to the function value. An operation that calls the closure or receives it
+as an operand shows them.
 
 An exception that an operation throws ends both functions at the same point, because their
 histories agree up to there.
@@ -78,15 +81,74 @@ thrown value and the condition under which execution is still running. A branch 
 arms and joins them by a choice on its condition. `return` in one arm leaves the code after
 the branch to the other arm.
 
-A captured variable lives in a cell if a closure can observe it change. The source then reads and
-writes the property of an object, as the target does. A closure observes nothing if no code
-reads the local variable that holds it. Other captured variables are values in
-the environment of the closure. The validator checks the body of each closure on its own,
-for every environment, and the creation of the closure inside the enclosing function.
+The validator checks the body of each closure on its own, for every environment, and the
+creation of the closure inside the enclosing function.
 
 A function that captures nothing is a constant. The result of comparing two closures without
 captures is an unknown answer, because the compiler can share them while the source creates
 new ones.
+
+### Captured variables
+
+A captured [variable](../docs/src/semantics.md#bindings) lives in a cell if the program assigns
+it after its declaration or if a closure captures it before its declaration. Other captured
+variables are values in the environment of the closure. A cell holds the value of the variable
+and whether its declaration has run. The [semantics](refinement/semantics.rs) creates, tests,
+reads, writes and initializes cells. An access to a `let` or `const` that a closure captures
+before its declaration tests the cell first and throws a `ReferenceError` if the declaration
+has yet to run. A declaration without an initializer stores `undefined`. Reading a private cell
+has no semantics unless it is initialized on every path that gets there, so a target that omits
+a necessary test of such a cell is Unsupported. Initializing a private cell requires that a write
+has stored a value first. Perry omits this write for a function that captures nothing, so a
+target that initializes a private cell for one is Unsupported too.
+
+The source takes its cells from HIR and the target takes them from MIR. Each creation names the
+declaration of the variable on both sides.
+
+A cell is shared if the function passes it on: inside a closure that it calls, returns,
+throws or stores, or as an operand of another operation. Operations on shared cells belong
+to the history. All other cells are private, and operations on them leave the history alone. A
+cell is also shared if its declaration runs twice in one activation, so each private cell has
+one variable and one lifetime.
+
+```ts
+let t = n;
+const unused = () => t;
+t = t + 1;
+return t;
+```
+
+The compiler keeps `t` in SSA values here. The same source also validates against a target that
+keeps `t` in a cell. With `return unused()` at the end the cell is shared, and a target
+whose closure captures the first value of `t` is Different.
+
+| | Private cells |
+| --- | --- |
+| Law | Within the scope of a proof, source and target perform the same operations on the same operands in the same order, except on private cells. They return or throw the same value. |
+| Scope | One activation. Execution stops before an operation passes a private cell on, and the source of an accepted pair never stops. The law lets the compiler omit a cell. It must still create every closure with captured variables. |
+| External contracts | Arguments and answers contain no private cell. An allocation succeeds. The program cannot observe when the collector frees a cell or what a closure keeps alive. |
+| Consistency | [`consistent`](refinement/facts.rs) constructs an execution that satisfies the contracts on arguments and answers together with the type facts. |
+| First unchecked connection | [MIR capture](refinement/extract/mir.rs) decides which values are cells. |
+| Witness | [`private_cells_have_no_effect`](refinement/extract/changes.rs) validates both targets of the program above, of one with two cells and of one with a conditional write. |
+
+The [validator](refinement/verify.rs) starts with every cell as private and shares each one that it
+finds passed on. The theorem holds for any choice, so the search needs no proof.
+
+The heap behind a shared cell, including its contents on entry to a callee, remains a primitive
+contract. The call theorem passes the reference and does not propagate a heap.
+
+```ts
+let t = n;
+const indirect = () => read;
+const read = () => t;
+t = t + 1;
+return indirect()();
+```
+
+Here `indirect` loads a closure from the cell of `read`. The [link check](refinement/links.rs)
+compares the type of what that closure captures with the input contract of `read`. It takes this
+type from the cell's record type. Which cell the closure captures and what it holds belong to
+the heap contract.
 
 ### Values without storage
 
@@ -137,7 +199,7 @@ no others. A wrong narrowing of an exported parameter is Different.
 
 A [MIR declaration and its calls](../crates/perry-mir/src/identity.rs) carry the same
 source function and specialization IDs. The extractor resolves the actual symbol and
-checks those IDs. Global slots carry local IDs. When different dispatch arms return
+checks those IDs. Global slots and cells carry local IDs. When different dispatch arms return
 different static functions, the selected arm materializes its callable value before the
 results join.
 
@@ -178,9 +240,11 @@ the value and history at the root and recursively at each reached call.
 
 The root can return or throw. The tree models normally returning internal calls.
 It makes no termination claim and does not model an exception propagating across
-a call boundary. Unresolved target calls fail the module check. Host conversion
-and the behavior and result types of primitive operations, including heap reads,
-remain assumptions.
+a call boundary. That a `ReferenceError` of a closure reaches its caller is therefore runtime
+evidence only, from the generated programs and from
+[`lexical_capture_reads_at_invocation`](../tests/integration/command_test/inference.rs).
+Unresolved target calls fail the module check. Host conversion and the behavior and result
+types of primitive operations, including heap reads, remain assumptions.
 
 ### Coverage
 
@@ -192,15 +256,15 @@ and [generated programs](../tests/support/random_records.rs) require module vali
 argument, capture and answer contracts while keeping the local verdicts unchanged.
 
 The verdict Different also covers correct compilations. Known cases are a branch on a captured
-variable with a literal type, a comparison of functions that the compiler decides by their
-types, and a variable that changes and that only a closure in unreachable code captures.
+variable with a literal type and a comparison of functions that the compiler decides by their
+types.
 
-The source capture covers declarations, assignments, `if`, `return`, `throw`, conditional
-and logical expressions, object literals with fixed keys, property access by name, direct
-and indirect calls and closures. Loops, `try`, `switch`, method calls, arrays, classes,
-async functions, generators, `typeof`, templates, `x++` and default or rest parameters
-are unsupported. So are functions above a fixed number of statements, because transport and
-validation recurse over them.
+The source capture covers declarations, accesses before initialization, assignments, `if`,
+`return`, `throw`, conditional and logical expressions, object literals with fixed keys,
+property access by name, direct and indirect calls and closures. Loops, `try`, `switch`,
+method calls, arrays, classes, async functions, generators, `typeof`, templates, `x++` and
+default or rest parameters are unsupported. So are functions above a fixed number of
+statements, because transport and validation recurse over them.
 
 ### Obligations
 
@@ -208,6 +272,7 @@ validation recurse over them.
 | --- | --- | --- |
 | Source semantics | Proven | [`execute`](refinement/source.rs) computes the behavior of the source for every admitted context. |
 | Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges, and a jump backwards is unsupported. |
+| Private cells | Proven | [`operate`](refinement/semantics.rs) stops before it passes a private cell on. [`State::operate`](refinement/state.rs) follows it on every path. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
 | Internal inputs and answers | Proven | [`exports_refine`](refinement/composition.rs) quantifies over finite call trees without assuming the internal facts of a Typed proof. |
@@ -233,13 +298,19 @@ The following reads and transport steps are outside the proof.
   The proof does not cover execution of the module initializer.
   The capture recognizes Perry's generated literal constructors by their
   field assignments and names each operation after its JavaScript operator. It decides which
-  variables need a cell and, with the reference collector of Perry's HIR, which parameters a body reads.
+  variables need a cell. Perry's HIR lists the variables whose accesses need a test for
+  initialization, and its reference collector tells which parameters a body reads.
 * [MIR capture](refinement/extract/mir.rs) reads `build_module`'s result after Pliron
   `mem2reg`. It gives each instruction its meaning. Runtime functions for property access
-  and loose equality are the operations that they implement. Unknown instructions are
-  unsupported, and so is a pending exception that the next instruction does not throw.
+  and loose equality are the operations that they implement. A cell is the result of an
+  allocation that MIR marks as one, or a captured value whose source variable lives in a cell.
+  An access to a cell counts as one only if the record type has the field. An uninitialized
+  cell must hold `UndefOp` or `undefined`. Only a write to a cell may skip the update of the
+  insertion order. Unknown instructions are unsupported, and so is a pending exception that
+  the next instruction does not throw.
 * The facts assume that MIR is well typed and that an object keeps its record type. A typed
-  property holds data and has no accessor.
+  property holds data and has no accessor. The type of a property that holds a function also
+  tells what this function captures.
 * Both captures erase the representation of a value. `JsonBoxOp`, which boxes a value as
   JSON, and `WrapOp`, which makes a value optional, are the identity. The validator therefore
   cannot detect a value that the compiler stores or reads in the wrong representation.

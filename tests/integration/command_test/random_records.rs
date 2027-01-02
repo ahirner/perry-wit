@@ -40,8 +40,12 @@ fn script(seeds: std::ops::Range<u64>) -> Result<String> {
             "{text}
 for (let m = 0; m < 8; m++) {{
     trace = 0;
-    const result = f{seed}((m & 1) !== 0, (m & 2) !== 0, (m & 4) !== 0, m - 3);
-    console.log({seed}, m, JSON.stringify(result), trace);
+    try {{
+        const result = f{seed}((m & 1) !== 0, (m & 2) !== 0, (m & 4) !== 0, m - 3);
+        console.log({seed}, m, JSON.stringify(result), trace);
+    }} catch (error) {{
+        console.log({seed}, m, String(error), trace);
+    }}
 }}"
         )?;
     }
