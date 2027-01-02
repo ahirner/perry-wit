@@ -140,7 +140,7 @@ const CHOOSE: &str = "export function choose(a: boolean, b: boolean, c: boolean)
     return c ? r.left : r.right.value;
 }";
 
-/// Every record holds the previous one twice, so its value has `2^depth` atoms.
+/// Every record holds the previous one twice, so the result has `2^depth` atoms.
 fn doubled(depth: usize) -> Hir {
     let x = Def {
         id: 0,
@@ -153,7 +153,14 @@ fn doubled(depth: usize) -> Hir {
     Hir {
         symbol: 2,
         params: vec![x],
-        body: records.chain([HirOp::Use(0)]).collect(),
+        body: records
+            .chain([
+                HirOp::Use(0),
+                HirOp::Use(depth),
+                HirOp::Use(depth),
+                HirOp::Conditional,
+            ])
+            .collect(),
     }
 }
 

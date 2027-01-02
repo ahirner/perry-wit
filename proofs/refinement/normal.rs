@@ -212,6 +212,7 @@ impl Form {
             Event::Join(c, a, b) if *c < env.len() && *a < env.len() && *b < env.len() => {
                 assert(env[*c as int].reduced(arity as int));
                 match &env[*c] {
+                    Self::Atom(_) if *a == *b => Some(env[*a].copy()),
                     Self::Atom(test) => Self::choose(test, &env[*a], &env[*b], Ghost(arity as int)),
                     _ => None,
                 }

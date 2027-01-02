@@ -61,6 +61,8 @@ an arm or remove an unused record, and the validator still accepts the
 result. In `const on = true; return on ? a : b;` both sides normalize to `a`.
 Keeping `b` instead fails validation. A tree can grow exponentially with
 the number of inputs it depends on, as the parity of many flags does.
+A join of two different records visits a part that they share once for
+every path to it.
 
 | Obligation | Status | Endpoint |
 | --- | --- | --- |
@@ -73,7 +75,8 @@ the number of inputs it depends on, as the parity of many flags does.
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
 | P7 Exactness | Proven | [`validate`](refinement/validator.rs) decides `refines`. An accepted pair agrees on every input, and every well-formed pair that agrees is accepted. |
 | P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
-| P9 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
+| P9 Bounded work | Open | A copy of a value and a join of a value with itself take one step. Joins and comparisons of different values have no bound yet. |
+| P10 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
 | Universal compiler admissibility | Witnessed | The validator accepts [2,000 random programs](../tests/support/random_records.rs), and their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. A proof for all admitted programs is open. |
 
 ### Extraction assumptions
