@@ -13,6 +13,8 @@ broadcast use group_hash_axioms;
 pub enum Stop {
     Unsupported,
     Budget,
+    // An operation would pass on the private cell in this slot.
+    Escapes(usize),
 }
 
 // The index of a term.
@@ -25,6 +27,8 @@ pub enum Node {
     Input(usize),
     // A function that captures nothing, with its identity.
     Bare(usize, Leaf),
+    // A reference to a private cell.
+    Private(usize),
     Environment(Term),
     End,
     Field(usize, Term, Term),
@@ -66,7 +70,7 @@ pub const START: Term = 3;
 impl Node {
     pub open spec fn below(self, n: int) -> bool {
         match self {
-            Self::Atom(_) | Self::Input(_) | Self::Bare(_, _) | Self::End | Self::Start => true,
+            Self::Atom(_) | Self::Input(_) | Self::Bare(_, _) | Self::Private(_) | Self::End | Self::Start => true,
             Self::Environment(a) => a < n,
             Self::Field(_, a, b) | Self::Perform(_, a, b) | Self::Result(_, a, b) => a < n && b < n,
             Self::Choose(t, a, b) => t < n && a < n && b < n,
@@ -80,6 +84,7 @@ pub open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) ->
         Node::Atom(leaf) => Meaning::Value(Value::Atom(leaf)),
         Node::Input(k) => Meaning::Value((c.inputs)(k as int)),
         Node::Bare(code, identity) => Meaning::Value(bare(code, identity)),
+        Node::Private(slot) => Meaning::Value(private(slot)),
         Node::Environment(f) => Meaning::Value(environment(at(f).value())),
         Node::End => Meaning::Value(Value::End),
         Node::Field(name, x, rest) => Meaning::Value(field(name, at(x).value(), at(rest).value())),
@@ -192,6 +197,8 @@ proof fn all_stable(a: Seq<Node>, b: Seq<Node>)
 pub struct Terms<'a> {
     pub nodes: Vec<Node>,
     pub kinds: Vec<Option<Kind>>,
+    // A private cell to which the value can refer.
+    pub mentions: Vec<Option<usize>>,
     pub facts: &'a Facts,
     pub index: HashMap<Node, Term>,
     pub chosen: HashMap<(Term, Term, Term), Term>,
@@ -221,7 +228,7 @@ impl<'a> Terms<'a> {
     }
 
     pub closed spec fn valid(self) -> bool {
-        &&& self.nodes.len() > START && self.kinds.len() == self.nodes.len()
+        &&& self.nodes.len() > START && self.kinds.len() == self.nodes.len() && self.mentions.len() == self.nodes.len()
         &&& self.nodes[FALSE as int] == Node::Atom(Leaf::Bit(false))
         &&& self.nodes[TRUE as int] == Node::Atom(Leaf::Bit(true))
         &&& self.nodes[END as int] == Node::End
@@ -230,6 +237,8 @@ impl<'a> Terms<'a> {
         &&& forall|i: int| 0 <= i < self.nodes.len() ==> (#[trigger] self.nodes[i]).below(i)
         &&& forall|i: int, c: Context| 0 <= i < self.nodes.len() && admits(self.facts, c)
                 ==> fits(#[trigger] self.kinds[i], (#[trigger] meaning(self.nodes@, i, c)).value())
+        &&& forall|i: int, c: Context| 0 <= i < self.nodes.len() && admits(self.facts, c)
+                && #[trigger] self.mentions[i] is None ==> public((#[trigger] meaning(self.nodes@, i, c)).value())
         &&& forall|k: (Term, Term, Term)| #[trigger] self.chosen@.contains_key(k)
                 ==> is_choice(self.nodes@, self.chosen@[k], k.0, k.1, k.2)
         &&& forall|k: (Term, Term)| #[trigger] self.restricted@.contains_key(k)
@@ -299,8 +308,36 @@ impl<'a> Terms<'a> {
         self.kinds[x]
     }
 
+    fn mention(&self, node: Node) -> (slot: Option<usize>)
+        requires self.valid(), node.below(self.nodes.len() as int)
+        ensures slot is None ==> forall|c: Context| admits(self.facts, c) ==>
+            public((#[trigger] denote(node, c, reads(self.nodes@, c))).value())
+    {
+        broadcast use public_part;
+        reveal_with_fuel(public, 5);
+        match node {
+            Node::Private(slot) => Some(slot),
+            Node::Environment(x) | Node::Result(Operator::Closure(_), x, _) => self.mentions[x],
+            Node::Field(_, a, b) | Node::Choose(_, a, b) => match self.mentions[a] {
+                None => self.mentions[b],
+                slot => slot,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn published(&self, x: Term) -> (out: Result<(), Stop>)
+        requires self.valid(), x < self.count()
+        ensures out is Ok ==> forall|c: Context| admits(self.facts, c) ==> public((#[trigger] self.at(x, c)).value())
+    {
+        match self.mentions[x] {
+            Some(slot) => Err(Stop::Escapes(slot)),
+            None => Ok(()),
+        }
+    }
+
     pub fn applies(&self, answer: &Answer, operator: Operator, x: Term) -> (b: bool)
-        requires self.valid(), x < self.count(), !(operator is Apply)
+        requires self.valid(), x < self.count(), !(operator is Apply || operator is Closure)
         ensures b ==> forall|c: Context| admits(self.facts, c) ==>
             applies(*answer, called(operator, (#[trigger] self.at(x, c)).value()))
     {
@@ -308,7 +345,7 @@ impl<'a> Terms<'a> {
         if answer.operator != operator { return false; }
         for i in 0..answer.operands.len()
             invariant
-                self.valid(), x < self.count(), !(operator is Apply), answer.operator == operator,
+                self.valid(), x < self.count(), !(operator is Apply || operator is Closure), answer.operator == operator,
                 forall|c: Context, k: int| admits(self.facts, c) && 0 <= k < i ==>
                     fits(Some((#[trigger] answer.operands[k]).kind),
                         called(operator, (#[trigger] self.at(x, c)).value()).operand.lookup(answer.operands[k].name as nat)),
@@ -334,7 +371,7 @@ impl<'a> Terms<'a> {
     // An unknown callee can turn out to be known code, whose answers have their own kind.
     fn answer(&self, operator: Operator, x: Term) -> (kind: Option<Kind>)
         requires self.valid(), x < self.count(),
-            !(operator is Closure || operator is Equal || operator is Compare)
+            !(operator is Closure || operator is Equal || operator is Compare || operator is Ready)
         ensures forall|c: Context, h: History| admits(self.facts, c)
             && decided(operator, self.value(x, c), c.world) is None ==>
                 fits(kind, (#[trigger] perform(operator, self.value(x, c), h, c.world)).1)
@@ -342,10 +379,11 @@ impl<'a> Terms<'a> {
         if matches!(operator, Operator::Apply) { return None; }
         for i in 0..self.facts.answers.len()
             invariant self.valid(), x < self.count(),
-                !(operator is Apply || operator is Closure || operator is Equal || operator is Compare)
+                !(operator is Apply || operator is Closure || operator is Equal || operator is Compare
+                    || operator is Ready)
         {
             let answer = &self.facts.answers[i];
-            let fitting = !matches!(operator, Operator::New(_))
+            let fitting = !matches!(operator, Operator::New(_) | Operator::Cell)
                 || matches!(answer.kind, Kind::Record(_) | Kind::AnyRecord);
             if fitting && self.applies(answer, operator, x) {
                 proof {
@@ -382,8 +420,8 @@ impl<'a> Terms<'a> {
             Node::Input(k) if k < self.facts.inputs.len() => self.facts.inputs[k].kind,
             Node::Bare(code, identity) => Some(Kind::Bare(code, identity)),
             Node::Result(Operator::Closure(code), _, _) => Some(Kind::Function(code)),
-            Node::Result(Operator::Truthy | Operator::Not | Operator::Nullish | Operator::Equal | Operator::Compare(_), _, _) =>
-                Some(Kind::Boolean),
+            Node::Result(Operator::Truthy | Operator::Not | Operator::Nullish | Operator::Equal | Operator::Compare(_)
+                | Operator::Ready, _, _) => Some(Kind::Boolean),
             Node::Result(operator, x, _) => self.answer(operator, x),
             Node::Choose(_, a, b) => match (self.kind(a), self.kind(b)) {
                 (Some(x), Some(y)) if x == y => Some(x),
@@ -420,11 +458,12 @@ impl<'a> Terms<'a> {
             }
         }
         self.spend()?;
-        let kind = self.classify(node);
+        let (kind, mention) = (self.classify(node), self.mention(node));
         let i = self.nodes.len();
         let ghost before = *self;
         self.nodes.push(node);
         self.kinds.push(kind);
+        self.mentions.push(mention);
         self.index.insert(node, i);
         proof { all_stable(before.nodes@, self.nodes@); }
         assert forall|c: Context| #[trigger] self.at(i, c) == denote(node, c, reads(before.nodes@, c)) by {
@@ -498,15 +537,23 @@ impl<'a> Terms<'a> {
         if t == FALSE { return Ok(b); }
         if let Some(&i) = self.chosen.get(&(t, a, b)) { return Ok(i); }
         self.spend()?;
-        let i = if matches!(self.nodes[t], Node::Choose(_, _, _)) {
-            let root = self.root(t).max(self.root(a)).max(self.root(b));
-            let ((t1, t0), (a1, a0), (b1, b0)) =
-                (self.branches(t, root), self.branches(a, root), self.branches(b, root));
-            let yes = self.choose(t1, a1, b1)?;
-            let no = self.choose(t0, a0, b0)?;
-            self.test(root, yes, no)?
-        } else {
-            self.test(t, a, b)?
+        proof { self.unfolds(a); self.unfolds(b); }
+        let i = match (self.nodes[t], self.nodes[a], self.nodes[b]) {
+            // A choice between rows is a row of choices, so every part of it stays known.
+            (_, Node::Field(name, x, xs), Node::Field(other, y, ys)) if name == other => {
+                let first = self.choose(t, x, y)?;
+                let rest = self.choose(t, xs, ys)?;
+                self.intern(Node::Field(name, first, rest))?
+            },
+            (Node::Choose(_, _, _), _, _) => {
+                let root = self.root(t).max(self.root(a)).max(self.root(b));
+                let ((t1, t0), (a1, a0), (b1, b0)) =
+                    (self.branches(t, root), self.branches(a, root), self.branches(b, root));
+                let yes = self.choose(t1, a1, b1)?;
+                let no = self.choose(t0, a0, b0)?;
+                self.test(root, yes, no)?
+            },
+            _ => self.test(t, a, b)?,
         };
         assert(is_choice(self.nodes@, i, t, a, b));
         self.chosen.insert((t, a, b), i);
@@ -578,6 +625,7 @@ impl<'a> Terms<'a> {
         let mut out = Self {
             nodes: vec![Node::Atom(Leaf::Bit(false)), Node::Atom(Leaf::Bit(true)), Node::End, Node::Start],
             kinds: vec![Some(Kind::Boolean), Some(Kind::Boolean), None, None],
+            mentions: vec![None, None, None, None],
             facts,
             index: HashMap::new(),
             chosen: HashMap::new(),

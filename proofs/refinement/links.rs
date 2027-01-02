@@ -63,7 +63,7 @@ fn called_in(module: &Vec<Mir>, f: &Mir) -> (yes: bool)
 pub open spec fn site(module: Seq<Mir>, f: Mir, op: MirOp, values: Values) -> bool {
     match op {
         MirOp::Operate(_, Operator::Call(code), x, Some(instance)) => {
-            &&& values.contains_key(x)
+            &&& values.contains_key(x) && public(values[x])
             &&& exists|j: int| 0 <= j < module.len() && (#[trigger] module[j]).instance == instance
                 && module[j].symbol == code && accepts(module[j], values[x]) && supplies(f.facts, module[j], values[x])
         },
@@ -75,7 +75,7 @@ pub open spec fn site(module: Seq<Mir>, f: Mir, op: MirOp, values: Values) -> bo
 
 pub open spec fn prefix(module: Seq<Mir>, f: Mir, c: Context, n: int) -> bool {
     forall|i: int| 0 <= i < n ==> {
-        let state = run(f.body@.take(i), begin(f.args@, f.captures as int, c), c.world);
+        let state = run(f.body@.take(i), begin(f.args@, f.private@, f.captures as int, c), c.world);
         state.at is Running ==> site(module, f, #[trigger] f.body[i], state.values)
     }
 }
@@ -282,6 +282,7 @@ impl Target {
         match op {
             MirOp::Operate(_, Operator::Call(code), x, Some(id)) => {
                 let row = self.lookup(g, *x)?;
+                g.published(row)?;
                 if !invoke(g, module, *code, *id, row) { return Err(Stop::Unsupported); }
             },
             MirOp::Operate(_, Operator::Call(_) | Operator::Apply, _, _) => return Err(Stop::Unsupported),
@@ -303,12 +304,12 @@ pub fn audit(module: &Vec<Mir>, f: &Mir, budget: usize) -> (out: Result<(), Stop
     if !consistent(&f.facts) { return Err(Stop::Unsupported); }
     let check_result = called_in(module, f);
     let mut g = Terms::new(&f.facts, budget);
-    let mut s = Target::start(&mut g, &f.args, f.captures)?;
+    let mut s = Target::start(&mut g, &f.args, &f.private, f.captures)?;
     for i in 0..f.body.len()
         invariant
             s.known(g), g.facts == &f.facts, callee(module@, *f) ==> check_result,
             forall|c: Context| #[trigger] admits(&f.facts, c) ==> s.tracks(g,
-                run(f.body@.take(i as int), begin(f.args@, f.captures as int, c), c.world), c),
+                run(f.body@.take(i as int), begin(f.args@, f.private@, f.captures as int, c), c.world), c),
             forall|c: Context| #[trigger] admits(&f.facts, c) && !prefix(module@, *f, c, i as int)
                 ==> exists|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c),
     {
@@ -322,7 +323,7 @@ pub fn audit(module: &Vec<Mir>, f: &Mir, budget: usize) -> (out: Result<(), Stop
             assert(more.drop_last() =~= fewer);
             assert forall|c: Context| #[trigger] admits(&f.facts, c) && !prefix(module@, *f, c, i + 1)
                 implies exists|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c) by {
-                let state = run(fewer, begin(f.args@, f.captures as int, c), c.world);
+                let state = run(fewer, begin(f.args@, f.private@, f.captures as int, c), c.world);
                 let stuck = if !prefix(module@, *f, c, i as int) {
                     choose|m: Machine| m.at is Stuck && #[trigger] before.tracks(table, m, c)
                 } else {

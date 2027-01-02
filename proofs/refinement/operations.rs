@@ -35,6 +35,16 @@ impl Terms<'_> {
         self.intern(Node::Bare(code, identity))
     }
 
+    pub fn private(&mut self, slot: usize) -> (out: Result<Term, Stop>)
+        requires old(self).valid()
+        ensures
+            final(self).extends(*old(self)),
+            out matches Ok(i) ==> i < final(self).count()
+                && forall|c: Context| #[trigger] final(self).at(i, c) == Meaning::Value(private(slot)),
+    {
+        self.intern(Node::Private(slot))
+    }
+
     pub fn field(&mut self, name: usize, x: Term, rest: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), x < old(self).count(), rest < old(self).count()
         ensures
@@ -109,7 +119,7 @@ impl Terms<'_> {
         ensures out matches Ok(i) ==> i < self.count() && forall|c: Context|
             #![trigger self.at(i, c)]
             #![trigger self.at(row, c)]
-            self.value(i, c) == self.value(row, c).lookup(name as nat),
+            self.value(i, c) == self.value(row, c).lookup(name as nat) && self.value(row, c) is Field,
         decreases row
     {
         proof { self.unfolds(row); }
@@ -141,7 +151,7 @@ impl Terms<'_> {
         }
     }
 
-    fn pair(&mut self, a: Term, b: Term) -> (out: Result<Term, Stop>)
+    pub fn pair(&mut self, a: Term, b: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), a < old(self).count(), b < old(self).count()
         ensures
             final(self).extends(*old(self)),
@@ -330,10 +340,10 @@ impl Terms<'_> {
 
     fn reads(&self, operator: Operator, x: Term) -> (b: bool)
         requires self.valid(), x < self.count()
-        ensures b ==> operator is Get && forall|c: Context| admits(self.facts, c) ==>
-            plain(operator, #[trigger] self.value(x, c)),
+        ensures b ==> forall|c: Context| admits(self.facts, c) ==> plain(operator, #[trigger] self.value(x, c)),
     {
         reveal_with_fuel(Value::lookup, 2);
+        if matches!(operator, Operator::Ready | Operator::Read) { return true; }
         if !matches!(operator, Operator::Get(_)) { return false; }
         if x == END { return true; }
         match self.part(x, 0) {
@@ -377,7 +387,13 @@ impl Terms<'_> {
         if self.reads(operator, x) {
             return Ok((history, self.typed(Node::Result(operator, x, history))?));
         }
-        let calls = self.intern(Node::Perform(operator, x, history))?;
+        // The history does not show what a function captures.
+        proof { self.unfolds(x); }
+        let shown = match (operator, self.nodes[x]) {
+            (Operator::Closure(_), Node::Field(_, _, _)) => self.field(0, END, END)?,
+            _ => x,
+        };
+        let calls = self.intern(Node::Perform(operator, shown, history))?;
         let result = self.typed(Node::Result(operator, x, history))?;
         Ok((calls, result))
     }

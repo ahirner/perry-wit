@@ -25,6 +25,7 @@ pub open spec fn matches_answer(a: Answer, x: Data) -> bool {
 
 // Whether an execution respects the types of the target.
 pub open spec fn admits(facts: &Facts, c: Context) -> bool {
+    &&& closed(c)
     &&& forall|i: int| 0 <= i < facts.inputs.len() ==> satisfies(#[trigger] facts.inputs[i], (c.inputs)(i))
     &&& forall|i: int, calls: History| 0 <= i < facts.answers.len() && calls.len() > 0
         && applies(facts.answers[i], calls.last()) ==>
@@ -110,6 +111,14 @@ spec fn witness(kind: Option<Kind>, kinds: Seq<Option<Kind>>) -> Data {
     } else { sample(kind) }
 }
 
+proof fn public_witness(kind: Option<Kind>, kinds: Seq<Option<Kind>>)
+    ensures public(row(kinds)), public(witness(kind, kinds)), public(sample(kind))
+    decreases kinds.len()
+{
+    reveal_with_fuel(public, 5);
+    if kinds.len() != 0 { public_witness(kinds.last(), kinds.drop_last()); }
+}
+
 proof fn inhabits(kind: Option<Kind>, kinds: Seq<Option<Kind>>)
     requires (kind matches Some(Kind::Function(_))) || kinds.len() == 0
     ensures fits(kind, witness(kind, kinds)), captured(kinds, witness(kind, kinds))
@@ -177,6 +186,18 @@ pub fn consistent(facts: &Facts) -> (out: bool)
         };
         assert(admits(facts, c)) by {
             reveal_with_fuel(Value::lookup, 4);
+            assert(closed(c)) by {
+                assert forall|i: int| public(#[trigger] (c.inputs)(i)) by {
+                    public_witness(None, Seq::empty());
+                    if 0 <= i < facts.inputs.len() {
+                        public_witness(facts.inputs[i].kind, facts.inputs[i].captures@);
+                    }
+                }
+                assert forall|h: History| public(#[trigger] (c.world.answer)(h)) by {
+                    let a = answers[of(h.last())];
+                    public_witness(Some(a.kind), a.captures@);
+                }
+            }
             assert forall|i: int| 0 <= i < facts.inputs.len() implies satisfies(#[trigger] facts.inputs[i], (c.inputs)(i)) by {
                 inhabits(facts.inputs[i].kind, facts.inputs[i].captures@);
             }
