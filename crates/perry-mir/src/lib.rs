@@ -32,6 +32,7 @@ mod lifetimes;
 mod literals;
 mod locals;
 mod normalize_copy;
+mod operators;
 mod optional;
 mod outline;
 mod parse_stringify;
@@ -131,6 +132,7 @@ pub use intrinsics::{
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
+pub use operators::{NegateOp, TruthyOp};
 pub use optional::{
     IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
     WrapOp, new_absent, stored_absence,

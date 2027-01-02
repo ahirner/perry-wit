@@ -364,7 +364,7 @@ fn binary(op: BinaryOp) -> &'static str {
     }
 }
 
-fn unary(op: UnaryOp) -> &'static str {
+pub(super) fn unary(op: UnaryOp) -> &'static str {
     match op {
         UnaryOp::Neg => "unary -",
         UnaryOp::Pos => "unary +",

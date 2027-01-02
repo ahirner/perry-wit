@@ -24,6 +24,7 @@ use crate::{
         PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseValueOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
+    operators::{NegateOp, TruthyOp},
     optional::{
         IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
         UnwrapOp, WrapOp,
@@ -125,6 +126,7 @@ primitive_semantics! { _ctx, _this;
         BigIntConstOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
         CallableEnvironmentOp, StringConstOp, ToStringOp, UndefOp => OperationKind::Unknown;
         VariantTagOp => OperationKind::VariantTag;
+        TruthyOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
         OptionalCastOp => OperationKind::Project(Projection::Cast);
@@ -174,6 +176,7 @@ primitive_semantics! { _ctx, _this;
     (if bigint_result(_ctx, _this) { Allocation::Atomic } else { Allocation::None },
     if bigint_result(_ctx, _this) { Some(ErrorKind::RangeError) } else { None }, false) {
         BinaryOp => OperationKind::Binary { op: _this.kind(_ctx), bigint: bigint_result(_ctx, _this) };
+        NegateOp => OperationKind::Unknown;
     }
     (Allocation::None, None, true) {
         InstallCallableMetaOp => OperationKind::Unknown;

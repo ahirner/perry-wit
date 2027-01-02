@@ -1,12 +1,13 @@
 use super::{
     data::{Def, Literal, Mir, MirOp, Operator, Relation, Scalar, Slot, Sort},
-    hir::{call, source_name, string},
+    hir::{call, source_name, string, unary},
 };
 use indexmap::IndexSet;
+use perry_hir::ir::UnaryOp;
 use perry_mir::{
-    Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, ConcatOp,
-    CondBrOp, FieldGetOp, Intrinsic, IsAbsentOp, JsonBoxOp, NeverType, RecordKind, RecordType,
-    ReturnOp, SignatureType, StringConstOp, WrapOp, present_type, stored_absence,
+    Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp,
+    FieldGetOp, Intrinsic, IsAbsentOp, JsonBoxOp, NegateOp, NeverType, RecordKind, RecordType,
+    ReturnOp, SignatureType, StringConstOp, TruthyOp, WrapOp, present_type, stored_absence,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -177,9 +178,12 @@ impl Capture<'_> {
             let operator = self.named(name, scalar);
             return Some(self.operate(ptr, result, operator, operands, types));
         }
-        if Operation::is_op::<ConcatOp>(ptr, ctx) && operands.len() == 2 {
-            let operator = self.named("+", scalar);
+        if Operation::is_op::<NegateOp>(ptr, ctx) {
+            let operator = self.named(unary(UnaryOp::Neg), scalar);
             return Some(self.operate(ptr, result, operator, operands, types));
+        }
+        if Operation::is_op::<TruthyOp>(ptr, ctx) {
+            return Some(self.operate(ptr, result, Operator::Truthy, operands, types));
         }
         if let Some(call_op) = Operation::get_op::<CallOp>(ptr, ctx) {
             let callee = call_op.get_attr_perry_callee(ctx)?.as_ref().to_string();

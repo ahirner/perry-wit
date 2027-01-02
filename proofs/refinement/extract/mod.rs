@@ -269,7 +269,7 @@ fn witnesses() {
             validator.judge(&input.h, &m),
             Verdict::ProvenExcept(operators) if !operators.is_empty()
         );
-        let operates = ["calls", "arithmetic"];
+        let operates = ["calls", "arithmetic", "converted"];
         let expected = operates
             .iter()
             .any(|name| text.contains(&format!("function {name}(")));

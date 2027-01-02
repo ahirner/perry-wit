@@ -71,9 +71,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if result == Ty::STRING && text.contains(&true) {
             let lhs = self.display_as(lhs, carriers::DisplayMode::Addition)?;
             let rhs = self.display_as(rhs, carriers::DisplayMode::Addition)?;
-            return Ok(self
-                .mir
-                .emit_value(ConcatOp::new(self.ctx, lhs, rhs), self.ctx));
+            return Ok(self.mir.binary(self.ctx, BinaryKind::Add, lhs, rhs));
         }
         let json = match operation {
             Binary::Arithmetic(_, boxed) => Some(boxed),
@@ -440,23 +438,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.convert_number(value, Intrinsic::JsonToNumber);
         }
         let [result] = self.map_numeric(value, |b, value, bigint| {
-            let value = if bigint {
-                let zero = b.bigint_constant(0);
-                let negative = b.mir.binary(b.ctx, BinaryKind::Sub, zero, value);
-                if *op == UnaryOp::BitNot {
-                    let one = b.bigint_constant(1);
-                    b.mir.binary(b.ctx, BinaryKind::Sub, negative, one)
-                } else {
-                    negative
-                }
-            } else if *op == UnaryOp::BitNot {
-                b.intrinsic(Intrinsic::BitNot, vec![value])
-            } else {
-                // Multiplication preserves the sign of a negated zero.
-                let minus_one = b.mir.number(b.ctx, -1.0);
-                b.mir.binary(b.ctx, BinaryKind::Mul, minus_one, value)
-            };
-            Ok([value])
+            if *op == UnaryOp::BitNot && !bigint {
+                return Ok([b.intrinsic(Intrinsic::BitNot, vec![value])]);
+            }
+            let negative = (b.mir).emit_value(NegateOp::new(b.ctx, value), b.ctx);
+            if *op != UnaryOp::BitNot {
+                return Ok([negative]);
+            }
+            let one = b.bigint_constant(1);
+            Ok([b.mir.binary(b.ctx, BinaryKind::Sub, negative, one)])
         })?;
         Ok(result)
     }
@@ -582,17 +572,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(b.mir.boolean(b.ctx, truth))
             }
             Some(T::Boolean) => Ok(value),
-            Some(T::String) => {
-                let length = b.mir.emit_value(StringLenOp::new(b.ctx, value), b.ctx);
-                let zero = b.mir.i32(b.ctx, 0);
-                Ok(b.mir.compare(b.ctx, CompareKind::Ne, length, zero))
+            class => {
+                let scalar = matches!(class, Some(T::String | T::Number));
+                let value = if scalar {
+                    value
+                } else {
+                    b.json_argument(value)
+                };
+                Ok((b.mir).emit_value(TruthyOp::new(b.ctx, value), b.ctx))
             }
-            Some(T::Number) => {
-                let zero = b.mir.number(b.ctx, 0.0);
-                let absolute = b.intrinsic(Intrinsic::MathAbs, vec![value]);
-                Ok(b.mir.compare(b.ctx, CompareKind::Gt, absolute, zero))
-            }
-            _ => Ok(b.intrinsic(Intrinsic::JsonTruthy, vec![value])),
         })
     }
 }
