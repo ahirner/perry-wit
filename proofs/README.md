@@ -238,10 +238,11 @@ the value and history at the root and recursively at each reached call.
 
 The root can return or throw. The tree models normally returning internal calls.
 It makes no termination claim and does not model an exception propagating across
-a call boundary. The generated programs exercise that case at run time with closures that
-read a variable before its declaration. Unresolved target calls fail the module check. Host
-conversion and the behavior and result types of primitive operations, including heap reads,
-remain assumptions.
+a call boundary. That a `ReferenceError` of a closure reaches its caller is therefore runtime
+evidence only, from the generated programs and from
+[`lexical_capture_reads_at_invocation`](../tests/integration/command_test/inference.rs).
+Unresolved target calls fail the module check. Host conversion and the behavior and result
+types of primitive operations, including heap reads, remain assumptions.
 
 ### Coverage
 
