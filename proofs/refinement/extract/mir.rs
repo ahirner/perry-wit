@@ -14,8 +14,8 @@ use perry_mir::{
     Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp,
     ErrorKind, ErrorNewOp, FieldGetOp, FieldSetOp, GlobalLoadOp, GlobalOp, IsAbsentOp, JsonBoxOp,
     NegateOp, NeverType, NotOp, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp,
-    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, UndefOp, WrapOp, absence, present_type,
-    stored_absence,
+    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, UndefOp, WrapOp, absence,
+    present_type, stored_absence,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -364,8 +364,7 @@ impl Capture<'_> {
             })
             .collect::<Option<_>>()?;
         let held: HashSet<_> = slots.iter().flatten().collect();
-        let complete =
-            held.len() == source.len() && slots.iter().flatten().count() == held.len();
+        let complete = held.len() == source.len() && slots.iter().flatten().count() == held.len();
         let cells = source.iter().enumerate();
         let cells = cells.filter(|(_, id)| self.interfaces.cell(**id));
         complete.then(|| Environment {

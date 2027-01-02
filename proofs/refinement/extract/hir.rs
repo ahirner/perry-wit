@@ -536,7 +536,11 @@ impl Capture<'_> {
 
     /// An assignment results in the value that it writes.
     fn written(&mut self, written: usize, value: Expr, write: Expr) -> Expr {
-        bind(written, value, bind(self.temporary(), write, Expr::Local(written)))
+        bind(
+            written,
+            value,
+            bind(self.temporary(), write, Expr::Local(written)),
+        )
     }
 
     fn set(&mut self, object: &ir::Expr, property: &str, value: &ir::Expr) -> Option<Expr> {

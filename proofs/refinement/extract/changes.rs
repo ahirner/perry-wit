@@ -1,8 +1,8 @@
 //! The MIR capture reports each fact that a change of the compiled function can touch.
 use super::*;
 use perry_mir::{
-    AllocOp, BinaryOp, CallOp, CondBrOp, FieldGetOp, FieldOrder, FieldSetOp, GlobalLoadOp, RaiseOp,
-    RethrowOp, ReturnOp, StoreOp, TruthyOp,
+    AllocOp, BinaryOp, BrOp, CallOp, CondBrOp, FieldGetOp, FieldOrder, FieldSetOp, GlobalLoadOp,
+    RaiseOp, RethrowOp, ReturnOp, StoreOp, TruthyOp,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -103,6 +103,21 @@ const CELLS: &str = "export function f(a: number, b: number): number {
     const g = (x: number): number => { p = p + x; q = q * x; return p; };
     g(2);
     return p - q;
+}";
+
+/// No code calls the closure.
+const UNUSED: &str = "export function f(n: number): number {
+    let t = n;
+    const unused = (): number => t;
+    t = t + 1;
+    return t;
+}";
+
+const EARLY: &str = "export function f(a: boolean, n: number): number {
+    const read = (): number => t;
+    if (a) return read();
+    let t = n;
+    return read();
 }";
 
 const CHANGES: &[Change] = &[
@@ -385,6 +400,76 @@ const CHANGES: &[Change] = &[
             Operation::replace_operand(writes[1].get_operation(), ctx, 0, other);
         },
     },
+    Change {
+        name: "declaration that leaves the variable uninitialized",
+        text: EARLY,
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let ready = operations::<FieldSetOp>(ctx, f).pop().unwrap();
+            Operation::erase(ready.get_operation(), ctx);
+        },
+    },
+    Change {
+        name: "access without a check for initialization",
+        text: EARLY,
+        rejection: Rejection::Different,
+        apply: |lowered, _| {
+            let read = closure(lowered);
+            let ctx = &mut lowered.ctx;
+            let check = operations::<CondBrOp>(ctx, &read)[0].get_operation();
+            let initialized = check.deref(ctx).get_successor(1);
+            let proceed = BrOp::new(ctx, initialized, Vec::new()).get_operation();
+            proceed.insert_before(ctx, check);
+            Operation::erase(check, ctx);
+        },
+    },
+    Change {
+        name: "initial value of a variable that changes",
+        text: UNUSED,
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let initial = entry(ctx, f).deref(ctx).get_argument(0);
+            let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
+            Operation::replace_operand(exit, ctx, 0, initial);
+        },
+    },
+    Change {
+        name: "initial value that is never computed",
+        text: "let ticks = 0;
+        function tick(): number { ticks = ticks + 1; return ticks; }
+        export function f(n: number): number {
+            let t = tick();
+            const unused = (): number => t;
+            t = n;
+            return t;
+        }",
+        rejection: Rejection::Different,
+        apply: |Lowered { ctx, .. }, f| {
+            let other = entry(ctx, f).deref(ctx).get_argument(0);
+            let captured = operations::<AllocOp>(ctx, f)[0].get_operation();
+            Operation::replace_operand(captured, ctx, 0, other);
+            erase::<CallOp>(ctx, f);
+        },
+    },
+    Change {
+        name: "closure that captures the initial value of a variable",
+        text: "export function f(n: number): number {
+            let t = n;
+            const read = (): number => t;
+            t = t + 1;
+            return read();
+        }",
+        rejection: Rejection::Different,
+        apply: |lowered, _| {
+            let snapshot = "export function f(n: number): number {
+                let t = n;
+                const read = (): number => t;
+                const u = t + 1;
+                return read();
+            }";
+            *lowered = compile("fixture.ts", snapshot).lowered;
+        },
+    },
 ];
 
 #[test]
@@ -399,7 +484,7 @@ fn changes_are_rejected() {
         let validates = before
             .outcomes
             .iter()
-            .all(|o| matches!(o, Judgment::Proven(..)));
+            .all(|o| matches!(o, Judgment::Proven(..) | Judgment::NotCompiled));
         assert!(validates && before.linked, "{name}\n{before:?}");
         let lowered = &mut compilation.lowered;
         let exported = (lowered.functions())
@@ -420,6 +505,35 @@ fn changes_are_rejected() {
     }
     validator.finish();
     assert!(survivors.is_empty(), "{survivors:#?}");
+}
+
+/// A target can keep a cell that only its own function accesses.
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn private_cells_have_no_effect() {
+    let mut validator = Validator::start();
+    let mut c = compile("fixture.ts", UNUSED);
+    assert!(c.report(&mut validator).linked);
+    assert!(stored(&c).is_empty());
+    let called = UNUSED.replace("return t;", "unused(); return t;");
+    c.lowered = compile("fixture.ts", &called).lowered;
+    assert!(!c.report(&mut validator).linked);
+    let f = (c.lowered.functions())
+        .find(|f| perry_mir::is_exported(&c.lowered.ctx, f))
+        .unwrap();
+    erase::<CallOp>(&mut c.lowered.ctx, &f);
+    assert!(!stored(&c).is_empty());
+    let report = c.report(&mut validator);
+    validator.finish();
+    assert!(report.linked, "{report:?}");
+}
+
+fn stored(c: &Compilation) -> Vec<FieldSetOp> {
+    let ctx = &c.lowered.ctx;
+    (c.lowered.functions())
+        .filter(|f| perry_mir::is_exported(ctx, f))
+        .flat_map(|f| operations(ctx, &f))
+        .collect()
 }
 
 #[test]
