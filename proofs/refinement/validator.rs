@@ -164,7 +164,7 @@ pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
     let none = Facts { inputs: Vec::new(), answers: Vec::new() };
     assert(includes(Scope::Every, *m, arbitrary()));
     let verdict = attempt(h, m, Scope::Every, &none, budget);
-    if matches!(verdict, Verdict::Proven(_) | Verdict::ProvenExcept(..)) { return verdict; }
+    if !matches!(verdict, Verdict::Different | Verdict::OutOfBudget) { return verdict; }
     if !consistent(&m.facts) { return Verdict::Unsupported; }
     assert(exists|c: Context| includes(Scope::Typed, *m, c)) by {
         let c = choose|c: Context| admits(&m.facts, c);
