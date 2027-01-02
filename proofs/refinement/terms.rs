@@ -37,6 +37,8 @@ pub enum Node {
     // The history after an operation, and its result.
     Perform(Operator, Term, Term),
     Result(Operator, Term, Term),
+    Raised(Term),
+    Payload(Term),
 }
 
 pub enum Meaning {
@@ -71,7 +73,7 @@ impl Node {
     pub open spec fn below(self, n: int) -> bool {
         match self {
             Self::Atom(_) | Self::Input(_) | Self::Bare(_, _) | Self::Private(_) | Self::End | Self::Start => true,
-            Self::Environment(a) => a < n,
+            Self::Environment(a) | Self::Raised(a) | Self::Payload(a) => a < n,
             Self::Field(_, a, b) | Self::Perform(_, a, b) | Self::Result(_, a, b) => a < n && b < n,
             Self::Choose(t, a, b) => t < n && a < n && b < n,
         }
@@ -90,6 +92,10 @@ pub open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) ->
         Node::Field(name, x, rest) => Meaning::Value(field(name, at(x).value(), at(rest).value())),
         Node::Choose(t, a, b) => if at(t).holds() { at(a) } else { at(b) },
         Node::Start => Meaning::History(Seq::empty()),
+        Node::Raised(h) => Meaning::Value(bit(exception(c.world, at(h).calls()) is Some)),
+        Node::Payload(h) => Meaning::Value(match exception(c.world, at(h).calls()) {
+            Some(x) => x, None => Value::End,
+        }),
         Node::Perform(operator, x, h) =>
             Meaning::History(perform(operator, at(x).value(), at(h).calls(), c.world).0),
         Node::Result(operator, x, h) =>

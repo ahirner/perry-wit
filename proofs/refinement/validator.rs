@@ -174,7 +174,7 @@ pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
 {
     let none = Facts { inputs: Vec::new(), answers: Vec::new() };
     proof {
-        let world = World { answer: |h: History| Value::End, filled: |leaf: crate::data::Leaf| false };
+        let world = World { exception: |_: History| None, answer: |h: History| Value::End, filled: |leaf: crate::data::Leaf| false };
         let inputs: spec_fn(int) -> Data = |i: int| Value::End;
         assert(includes(Scope::Every, *m, Context { inputs, world }));
     }

@@ -36,7 +36,7 @@ them it covers.
 | Every | All of them. |
 | Typed | Those that respect the [type facts](#type-facts). Module validation checks internal callers and results. |
 
-The validator tries Every first. [`validate_module`](refinement/module.rs) reports one local verdict for each source declaration and a separate `linked` flag. Only `linked` certifies the whole module. Local verdicts remain useful when another function is unsupported or an internal contract fails.
+The validator tries Every first. [`validate_module`](refinement/module.rs) reports one local verdict for each source declaration and a separate `linked` flag. Only `linked` certifies the extracted module. The theorem starts at a function export and excludes command bodies and module initialization. Local verdicts remain useful when another function is unsupported or an internal contract fails.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -71,8 +71,11 @@ variables, so [`called`](refinement/semantics.rs) omits them and the history nam
 code. They belong to the function value. An operation that calls the closure or receives it
 as an operand shows them.
 
-An exception that an operation throws ends both functions at the same point, because their
-histories agree up to there.
+Across internal calls, the [call model](refinement/composition.rs) propagates only
+explicit throws and exceptions raised by temporal dead zone (TDZ) guards. Primitive
+operations always return a value in the model. For example, in
+`try { return f() } catch { return 0n }`, if `f` evaluates `1n / 0n`, the theorem
+does not cover the resulting `RangeError` or its delivery to `catch`.
 
 ### Statements and closures
 
@@ -129,7 +132,7 @@ whose closure captures the first value of `t` is Different.
 | External contracts | Arguments and answers contain no private cell. An allocation succeeds. The program cannot observe when the collector frees a cell or what a closure keeps alive. |
 | Consistency | [`consistent`](refinement/facts.rs) constructs an execution that satisfies the contracts on arguments and answers together with the type facts. |
 | First unchecked connection | [MIR capture](refinement/extract/mir.rs) decides which values are cells. |
-| Witness | [`private_cells_have_no_effect`](refinement/extract/changes.rs) validates both targets of the program above, of one with two cells and of one with a conditional write. |
+| Witness | [`private_cells_have_no_effect`](refinement/extract/changes/cells.rs) validates both targets of the program above, of one with two cells and of one with a conditional write. |
 
 The [validator](refinement/verify.rs) starts with every cell as private and shares each one that it
 finds passed on. The theorem holds for any choice, so the search needs no proof.
@@ -232,19 +235,37 @@ exclude each other's conditions.
 
 The [composition theorem](refinement/composition.rs) starts with converted host inputs
 and a finite tree of MIR invocations. Each child receives the caller's actual
-environment and arguments and returns the value observed by the caller. Induction
-over the tree discharges the input and answer contracts for all internal calls.
-A [replay lemma](refinement/replay.rs) shows why completing the answer table at
-unobserved histories leaves the source behavior unchanged. The theorem compares
-the value and history at the root and recursively at each reached call.
+environment and arguments. Induction over the tree discharges the input contracts
+and, on normal return, the answer contracts. A [replay lemma](refinement/replay.rs)
+shows why completing the answer table at unobserved histories leaves the source
+behavior unchanged. A thrown value need not have the callee's return type.
 
-The root can return or throw. The tree models normally returning internal calls.
-It makes no termination claim and does not model an exception propagating across
-a call boundary. That a `ReferenceError` of a closure reaches its caller is therefore runtime
-evidence only, from the generated programs and from
-[`lexical_capture_reads_at_invocation`](../tests/integration/command_test/inference.rs).
-Unresolved target calls fail the module check. Host conversion and the behavior and result
-types of primitive operations, including heap reads, remain assumptions.
+Each frame keeps call markers for replay. Expanding a marker replaces it with the
+child's public operations, recursively and in order. At either outcome the new public
+history is the caller's prefix followed by the child's history. A normal return defines
+the result and resumes the caller. A throw leaves that result undefined and propagates
+the exact payload or passes it to the catch block. The theorem compares the outcome
+and history at the root and every reached invocation. It makes no termination claim.
+
+The [witnesses](refinement/extract/programs.rs) include a call to `read` before
+`let t = n`, a callee that calls `mark(n)` before throwing, and handlers that
+return a constant or the thrown value. Given an unready shared cell, the closure's
+`ReferenceError` reaches its caller. Host conversion, heap state (including cell
+readiness) and primitive operations still have external contracts. Unresolved target
+calls fail the module check.
+
+The [MIR capture](refinement/extract/mir/exceptions.rs) recognizes the immediate
+`caught` status check, nonzero branch, exit-status bypass and single-entry `catch`
+pad. It requires `perry_exit_only` on the bypass and rejects it on a user throw.
+Without interception a synchronous throw leaves the caller. The supported
+source shape is `try { return f(args) } catch (e) { return expr }` with a direct
+internal call, literals or unguarded local arguments, and an optional catch binding.
+General handlers, `finally`, asynchronous rejection and `process.exit` remain outside
+the model. [Mutations](refinement/extract/changes/exceptions.rs) remove the caller's
+catch, replace the thrown value with another of the same type, corrupt the exit
+marker, invert the status check, substitute the normal value in the handler and
+delete the callee's effect before the throw. Each starts from a linked module and
+changes only live MIR.
 
 ### Coverage
 
@@ -261,10 +282,90 @@ types.
 
 The source capture covers declarations, accesses before initialization, assignments, `if`,
 `return`, `throw`, conditional and logical expressions, object literals with fixed keys,
-property access by name, direct and indirect calls and closures. Loops, `try`, `switch`,
+property access by name, direct and indirect calls and closures. Loops, other `try` forms, `switch`,
 method calls, arrays, classes, async functions, generators, `typeof`, templates, `x++` and
 default or rest parameters are unsupported. So are functions above a fixed number of
 statements, because transport and validation recurse over them.
+
+### Build-path measurement
+
+Run `scripts/check.sh measure` for the default conformance campaign and the integration
+test executable. [The driver](refinement/extract/measure.py) instruments a disposable
+copy of the frontend and builds it under `target/capture`. Each call to `lower_world`
+triggers a separate capture with the same source files, world and types. The extractor
+snapshots HIR before specialization, promotes MIR with `mem2reg` and records a
+validator request. This includes generated programs and WIT bindings.
+Repeated builds count separately. Cache hits and diagnostics that
+prevent entry into the frontend produce no request.
+
+[The ignored test](refinement/extract/measure.rs) sends those requests to one verified
+validator. Under `scripts/check.sh witnesses` it measures just the checked-in
+conformance fixtures. Set `PERRY_VALIDATE_CORPUS` to an optional directory of
+standalone JavaScript or TypeScript programs. A worker with a 16 MiB stack visits
+subdirectories, loads local imports and skips declaration files. For Test262 this
+measures the individual files without a runtime harness or test oracle.
+
+Unreadable files, including invalid UTF-8, count separately from frontend rejections.
+Each successful build contributes one module. An unlinked module counts once, in
+order of precedence, by a local `Different`, an export mismatch (`NotExported` or
+an unbound export adapter), budget exhaustion, unsupported source or target, or
+failure of linking alone. The report names every `Different` declaration. A local
+`NotCompiled` can denote an unused declaration.
+
+Only named function exports of linked modules count as covered. Resource adapters
+without a matching source function prevent linking. A top-level `perry_main` without
+an initializer is a command body. With an initializer it is a separate command stub.
+The theorem covers none of these bodies. A module with no extracted functions can
+link without covering any entry point.
+
+On an arm64 Mac without an external corpus, **conformance covered 0 of 1,395
+exports**. Only one of its nine linked modules contained a source declaration.
+**Integration covered 71 of 1,132 exports** across 59 modules. Of its 86 linked
+modules, 82 contained a source declaration.
+
+| Builds | Conformance | Integration |
+| --- | ---: | ---: |
+| Attempts | 1,484 | 887 |
+| Unreadable | 0 | 0 |
+| Frontend rejections | 1 | 96 |
+| Validated modules | 1,483 | 791 |
+| Linked | 9 | 86 |
+| Unlinked, local Different | 0 | 1 |
+| Unlinked, export mismatch | 477 | 42 |
+| Unlinked, over budget | 0 | 0 |
+| Unlinked, unsupported | 961 | 644 |
+| Unlinked, link check alone | 36 | 18 |
+
+| Entry points (covered / total) | Conformance | Integration |
+| --- | ---: | ---: |
+| Exports | 0 / 1,395 | 71 / 1,132 |
+| Command bodies | 0 / 88 | 0 / 99 |
+| Initializers | 0 / 1,064 | 0 / 253 |
+| Command stubs | 0 / 1,064 | 0 / 253 |
+
+The validator proved 975 declarations in conformance and 4,383 in integration.
+All 477 conformance export mismatches involved unbound exports. The only local
+`Different` verdict was for `run` in integration.
+
+| Local verdict | Conformance | Integration |
+| --- | ---: | ---: |
+| Proven, Every | 548 | 1,016 |
+| Proven except for operations, Every | 405 | 3,231 |
+| Proven, Typed | 1 | 0 |
+| Proven except for operations, Typed | 21 | 136 |
+| Unsupported source | 6,945 | 1,694 |
+| Unsupported target | 240 | 261 |
+| NotCompiled | 1,370 | 325 |
+| NotExported | 477 | 64 |
+| Different | 0 | 1 |
+| OutOfBudget | 0 | 0 |
+| **Total** | **10,007** | **6,728** |
+
+Building, running and capturing took 75.53 s for conformance and 117.46 s for
+integration. Replaying the captures took 2.867 s, including 0.323 s for conformance
+queries and 2.480 s for integration queries. Query times include wire transport.
+Peak RSS for the validator alone was 41.19 MiB. Timings depend on build caches
+and machine load.
 
 ### Obligations
 
@@ -275,8 +376,8 @@ statements, because transport and validation recurse over them.
 | Private cells | Proven | [`operate`](refinement/semantics.rs) stops before it passes a private cell on. [`State::operate`](refinement/state.rs) follows it on every path. |
 | Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
 | Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
-| Internal inputs and answers | Proven | [`exports_refine`](refinement/composition.rs) quantifies over finite call trees without assuming the internal facts of a Typed proof. |
-| Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must respect their answer contracts. |
+| Internal inputs, returns and throws | Proven | [`exports_refine`](refinement/composition.rs) discharges internal contracts over finite call trees. [Delivery](refinement/composition.rs) preserves the child’s effects and routes its return value or exception. |
+| Host conversion and primitive operations | Open | Host arguments must have their converted kinds. Primitive operations must return normally and respect their answer contracts. |
 | Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
 | Termination | Proven | Verus checks the executable validator. |
 | Bounded work | Open | Every new term and every new choice spends from a fixed budget. The cost of a step has no proven bound. |

@@ -160,7 +160,9 @@ fn signature_matches(h: &Hir, m: &Mir) -> (ok: bool)
         invariant h.converted.len() == m.facts.inputs.len(),
             forall|k: int| 0 <= k < i ==> (#[trigger] h.converted[k]) == m.facts.inputs[k].kind && m.facts.inputs[k].captures.len() == 0
     {
-        if h.converted[i] != m.facts.inputs[i].kind || !m.facts.inputs[i].captures.is_empty() { return false; }
+        let contract = &m.facts.inputs[i];
+        if h.converted[i] != contract.kind || !contract.captures.is_empty() { return false; }
+        assert(h.converted[i as int] == m.facts.inputs[i as int].kind);
     }
     true
 }

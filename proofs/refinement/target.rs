@@ -67,6 +67,16 @@ pub open spec fn bind(values: Values, params: Seq<usize>, args: Seq<Data>) -> Va
     else { bind(values, params.drop_last(), args).insert(params.last(), args[params.len() - 1]) }
 }
 
+pub open spec fn unwind(handler: Option<usize>, s: Store, error: Data) -> At {
+    match handler {
+        Some(label) => At::Jump(label, s.push(error)),
+        None => match leave(Exit::Throw, error, s.history) {
+            Some(exit) => At::Left(exit),
+            None => At::Stuck,
+        },
+    }
+}
+
 impl Machine {
     pub open spec fn define(self, id: usize, x: Data) -> Self {
         Self { values: self.values.insert(id, x), ..self }
@@ -83,7 +93,7 @@ impl Machine {
 
     pub open spec fn effect(self, op: MirOp, s: Store, world: World) -> Option<(Store, Data)> {
         match op {
-            MirOp::Operate(_, operator, x, _) if self.values.contains_key(x) =>
+            MirOp::Operate(_, operator, x) if self.values.contains_key(x) =>
                 operate(operator, self.values[x], s, world),
             MirOp::Cell(_, id, x) if self.values.contains_key(x) =>
                 create(id, position(self.cells, Name::Cell(id)), self.values[x], s, world),
@@ -102,10 +112,11 @@ impl Machine {
             },
             MirOp::Project(id, x, name) => self.derive(id, x, |x: Data| x.lookup(name as nat)),
             MirOp::Environment(id, x) => self.derive(id, x, |x: Data| environment(x)),
-            MirOp::Operate(id, _, _, _) | MirOp::Cell(id, _, _) => match self.effect(op, s, world) {
+            MirOp::Operate(id, _, _) | MirOp::Cell(id, _, _) => match self.effect(op, s, world) {
                 Some((s, result)) => self.go(At::Running(s)).define(id, result),
                 None => self.go(At::Stuck),
             },
+            MirOp::Invoke(id, code, x, _, handler) => self.call(id, code, x, handler, world),
             MirOp::CondBr(test, yes, no) => self.go(if !self.values.contains_key(test) { At::Stuck }
                 else if truth(self.values[test], world) { jump(yes, self.values, s) }
                 else { jump(no, self.values, s) }),
@@ -113,6 +124,23 @@ impl Machine {
             MirOp::Return(x) => self.leave(Exit::Return, x, s),
             MirOp::Throw(x) => self.leave(Exit::Throw, x, s),
             MirOp::Block(_, _) | MirOp::Unsupported => self.go(At::Stuck),
+        }
+    }
+
+    pub open spec fn call(self, id: usize, code: usize, x: usize, handler: Option<usize>, w: World) -> Self {
+        match self.at {
+            At::Running(s) if self.values.contains_key(x) =>
+                self.resume(id, handler, dispatch(Operator::Call(code), self.values[x], s, w)),
+            At::Running(_) => self.go(At::Stuck),
+            _ => self,
+        }
+    }
+
+    pub open spec fn resume(self, id: usize, handler: Option<usize>, result: Option<(Store, Result<Data, Data>)>) -> Self {
+        match result {
+            Some((s, Ok(value))) => self.go(At::Running(s)).define(id, value),
+            Some((s, Err(error))) => self.go(unwind(handler, s, error)),
+            None => self.go(At::Stuck),
         }
     }
 
@@ -425,13 +453,13 @@ impl Target {
         hide(operate);
         hide(create);
         let (id, x) = match op {
-            MirOp::Operate(id, _, x, _) | MirOp::Cell(id, _, x) => (*id, self.lookup(g, *x)?),
+            MirOp::Operate(id, _, x) | MirOp::Cell(id, _, x) => (*id, self.lookup(g, *x)?),
             _ => return Err(Stop::Unsupported),
         };
         proof { self.persists(*g, *old(g)); }
         let ghost (table, before) = (*g, *self);
         let v = match op {
-            MirOp::Operate(_, operator, _, _) => self.here.operate(g, *operator, x)?,
+            MirOp::Operate(_, operator, _) => self.here.operate(g, *operator, x)?,
             MirOp::Cell(_, variable, _) =>
                 self.here.create(g, *variable, find(&self.cells, Name::Cell(*variable)), x)?,
             _ => return Err(Stop::Unsupported),
@@ -453,6 +481,78 @@ impl Target {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn route(&mut self, g: &mut Terms, handler: Option<usize>, mut caught: State, error: Term)
+        -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g)), caught.known(*old(g)), error < old(g).count()
+        ensures
+            final(g).extends(*old(g)),
+            out is Ok ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c)
+                && (caught.reached(*old(g), c) ==> m.at == unwind(handler, caught.at(*old(g), c), old(g).value(error, c)))
+                ==> final(self).tracks(*final(g), m, c),
+    {
+        hide(leave);
+        match handler {
+            Some(label) => {
+                caught.push(error);
+                self.jumps.push((label, caught));
+            },
+            None => { self.left = caught.leave(g, Exit::Throw, error)?.join(g, &self.left)?; },
+        }
+        Ok(())
+    }
+
+    fn invoke(&mut self, g: &mut Terms, id: usize, code: usize, x: usize, handler: Option<usize>)
+        -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out is Ok ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), m.call(id, code, x, handler, c.world), c),
+    {
+        hide(dispatch);
+        hide(unwind);
+        let row = self.lookup(g, x)?;
+        proof { self.persists(*g, *old(g)); }
+        let ghost (before, table) = (*self, *g);
+        let (value, caught, error) = self.here.invoke(g, Operator::Call(code), row)?;
+        proof { before.persists(*g, table); }
+        let ghost middle = *self;
+        self.define(Ghost(*g), id, value);
+        let ghost (ready, routed) = (*self, *g);
+        self.route(g, handler, caught, error)?;
+        assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c)
+            implies self.tracks(*g, m.call(id, code, x, handler, c.world), c) by {
+            assert(before.tracks(table, m, c));
+            assert(before.tracks(routed, m, c));
+            let next = m.call(id, code, x, handler, c.world);
+            if let At::Running(s) = m.at {
+                let result = dispatch(Operator::Call(code), m.values[x], s, c.world);
+                if m.values.contains_key(x) && result matches Some((_, Ok(_))) {
+                    let (after, value) = result->0;
+                    let moved = m.go(At::Running(after));
+                    assert(middle.tracks(routed, moved, c));
+                    assert(next == moved.define(id, value->Ok_0));
+                    assert(ready.tracks(routed, next, c));
+                } else {
+                    assert(!middle.here.reached(routed, c));
+                    assert(middle.tracks(routed, next, c));
+                    assert(ready.tracks(routed, next, c));
+                }
+            } else {
+                assert(!middle.here.reached(routed, c));
+                assert(middle.tracks(routed, m, c));
+            }
+            if caught.reached(routed, c) {
+                assert(before.here.reached(table, c));
+                assert(next.at == unwind(handler, caught.at(routed, c), routed.value(error, c)));
+            }
+            assert(ready.tracks(routed, next, c));
         }
         Ok(())
     }
@@ -617,7 +717,8 @@ impl Target {
         hide(truth);
         hide(jump);
         match op {
-            MirOp::Operate(_, _, _, _) | MirOp::Cell(_, _, _) => self.effect(g, op),
+            MirOp::Operate(_, _, _) | MirOp::Cell(_, _, _) => self.effect(g, op),
+            MirOp::Invoke(id, code, x, _, handler) => self.invoke(g, *id, *code, *x, *handler),
             MirOp::CondBr(test, yes, no) => self.branch(g, *test, yes, no),
             MirOp::Br(edge) => self.follow(g, edge),
             MirOp::Return(x) => self.leave(g, Exit::Return, *x),

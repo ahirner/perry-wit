@@ -148,7 +148,7 @@ fn agrees(a: &Answer, b: &Answer) -> (ok: bool)
     true
 }
 
-// Facts that contradict each other would admit no execution and prove anything.
+// Contradictory facts would rule out every execution and make any proof vacuous.
 pub fn consistent(facts: &Facts) -> (out: bool)
     ensures out ==> exists|c: Context| admits(facts, c)
 {
@@ -181,6 +181,7 @@ pub fn consistent(facts: &Facts) -> (out: bool)
             inputs: |i: int| if 0 <= i < facts.inputs.len() { witness(facts.inputs[i].kind, facts.inputs[i].captures@) } else { sample(None) },
             world: World {
                 answer: |calls: History| witness(Some(answers[of(calls.last())].kind), answers[of(calls.last())].captures@),
+                exception: |_: History| None,
                 filled: |leaf: Leaf| false,
             },
         };
