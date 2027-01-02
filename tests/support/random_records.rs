@@ -107,11 +107,13 @@ impl Generator {
     fn operation(&mut self, ty: &Type, scope: &Scope, depth: usize) -> String {
         let n = |g: &mut Self| g.expression(&Type::Number, scope, depth);
         let (a, b) = (n(self), n(self));
-        match (ty, self.below(4)) {
+        match (ty, self.below(5)) {
             (Type::Bit, 0) => format!("!{}", self.expression(&Type::Bit, scope, depth)),
             (Type::Bit, 1) => format!("odd({a})"),
+            (Type::Bit, 2) => format!("!{a}"),
             (Type::Bit, _) => format!("({a} {} {b})", ["<", ">=", "===", "!=="][self.below(4)]),
             (_, 0 | 1) => format!("next({a})"),
+            (_, 2) => format!("(-{a})"),
             _ => format!("({a} {} {b})", ["+", "-", "*"][self.below(3)]),
         }
     }

@@ -261,6 +261,7 @@ fn witnesses() {
         "export function folded(a: boolean) { return 2 < 3 ? a : 0 === -0; }",
         CALLS,
         "export function arithmetic(a: number, b: number) { return { sum: a + b, less: a < b }; }",
+        "export function converted(a: string, b: bigint) { return { a: !a, b: b ? -b : b }; }",
     ] {
         let mut input = compile(&mut validator, text);
         let m = input.validate(&mut validator, text);
