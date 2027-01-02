@@ -590,7 +590,32 @@ impl Normal {
                 Form::Atom(holds)
             }
         } else {
-            return false;
+            let next = arity + self.requests.len();
+            let request = Request { guard: reachable, operator, operand: x.copy() };
+            self.requests.push(request);
+            assert(self.requests@.drop_last() =~= past.requests@);
+            proof {
+                known.raise(0, bound, bound + 1);
+                holds.raise(0, bound, bound + 1);
+                holds.two_valued(|i: int| silent());
+                unaffected(self.forms@, bound);
+                assert forall|inputs: Inputs, unknown: Unknown| {
+                    let now = #[trigger] update(inputs, bound, unknown);
+                    known.eval(now) == known.eval(inputs) && holds.eval(now) == holds.eval(inputs)
+                } by {
+                    known.stable(0, bound, inputs, unknown);
+                    holds.stable(0, bound, inputs, unknown);
+                }
+            }
+            if opaque { Form::input(next, Scalar::Opaque) } else {
+                let answer = Tree::Test(next, Box::new(yes), Box::new(no));
+                proof {
+                    reveal_with_fuel(Tree::reduced, 2);
+                    reveal_with_fuel(Tree::decided, 2);
+                    reveal_with_fuel(Tree::eval, 2);
+                }
+                Form::Atom(Tree::choose(&known, &holds, &answer, Ghost(0), Ghost(bound + 1)))
+            }
         };
         let ghost before = self.forms@;
         self.forms.push(form);
