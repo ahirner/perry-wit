@@ -22,7 +22,7 @@ use pliron::{
 use pliron_wasm::attrs::{MemKind, NumOpcode};
 
 /// Return the non-zero status code for an exception `kind` (0 represents normal completion).
-fn status_code(kind: ErrorKind) -> i32 {
+pub(crate) fn status_code(kind: ErrorKind) -> i32 {
     match kind {
         ErrorKind::Any => 3,
         ErrorKind::TypeError => 1,

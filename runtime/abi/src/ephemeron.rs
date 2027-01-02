@@ -17,9 +17,9 @@ pub static SHAPE: [u32; 2] = [STRIDE, 0];
 pub struct Table<const N: usize> {
     pub rows: Rows<[Entry; N]>,
     /// The newest row of each bucket.
-    pub newest: Rows<u32>,
+    pub(crate) newest: Rows<u32>,
     /// The next older row in the bucket of each row.
-    pub older: Rows<u32>,
+    pub(crate) older: Rows<u32>,
 }
 
 /// The rows of a table that leaves room for as many as are `live`.
@@ -33,7 +33,9 @@ pub fn capacity(live: usize) -> usize {
 
 impl<const N: usize> Table<N> {
     fn bucket(&mut self, key: *mut u8) -> usize {
-        hash(key) & (self.newest.len() - 1)
+        let buckets = self.newest.len();
+        assert!(buckets > 0);
+        hash(key) & (buckets - 1)
     }
 
     /// The next row that `key` finds. `link` then leads to the older ones.

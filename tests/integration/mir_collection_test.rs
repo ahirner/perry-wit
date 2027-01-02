@@ -118,6 +118,35 @@ export async function later(step: number) {
     program.stress_collection(true);
     assert!((0..2).any(|step| program.throwing("run", f64::from(step)).1 == 5));
     assert_eq!(program.throwing("later", 0.0).1, 5);
+
+    for source in [
+        "process.exit(1); export async function run(x: number): Promise<number> { return x; }",
+        "process.exit(1); export function run(x: number): number { if (x < 0) throw new Error(); return x; }",
+        "let ran = 0; queueMicrotask(() => { ran = 1; }); process.exit(1); export function run(x: number): number { if (x < 0) throw new Error(); return ran + x; }",
+    ] {
+        let mut program = Program::new(source);
+        assert_eq!(program.throwing("run", 7.0), (0.0, 5), "{source}");
+        assert_eq!(program.throwing("run", 7.0), (0.0, 5), "repeat {source}");
+    }
+    for source in [
+        "throw new Error('init'); export async function run(x: number): Promise<number> { return x; }",
+        "throw new Error('init'); export function run(x: number): number { if (x < 0) throw new Error(); return x; }",
+        "const fail = true; if (fail) throw new Error('init'); else process.exit(1); export async function run(x: number): Promise<number> { return x; }",
+        "process.exit(1); export function run(x: number): number { return x; }",
+    ] {
+        let mut program = Program::new(source);
+        let run = program
+            .instance
+            .get_func(&mut program.store, "run")
+            .unwrap();
+        let mut out = vec![wasmtime::Val::I32(0); run.ty(&program.store).results().len()];
+        let call = run.call(
+            &mut program.store,
+            &[wasmtime::Val::F64(7.0_f64.to_bits())],
+            &mut out,
+        );
+        assert!(call.is_err(), "{source}");
+    }
 }
 
 #[test]

@@ -19,14 +19,14 @@ impl<T: Copy> Rows<T> {
     }
 
     pub(crate) fn read(&mut self, row: usize) -> T {
-        debug_assert!(row < self.len);
-        // SAFETY: callers prove `row < len`, and `new` requires initialized rows.
+        assert!(row < self.len);
+        // SAFETY: the bounds check guarantees `row < len`, and `new` requires initialized rows.
         unsafe { self.start.add(row).read() }
     }
 
     pub fn set(&mut self, row: usize, value: T) {
-        debug_assert!(row < self.len);
-        // SAFETY: callers prove `row < len`, and `new` requires initialized rows.
+        assert!(row < self.len);
+        // SAFETY: the bounds check guarantees `row < len`, and `new` requires initialized rows.
         unsafe { self.start.add(row).write(value) }
     }
 }

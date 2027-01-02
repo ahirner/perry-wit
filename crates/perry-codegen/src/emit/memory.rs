@@ -239,13 +239,37 @@ pub(crate) fn prepare_record_storage(
     Ok(())
 }
 
-/// Run synchronous module initialization once, trapping if initialization fails or re-enters.
-pub(crate) fn initialize_module(body: &mut Body<'_, '_>) {
+/// Run synchronous module initialization once. When `exit_payload` is supplied, a `process.exit`
+/// during initialization frees the task and returns zeroed payload values with the exit status;
+/// any other failure or a wrapper without a status traps.
+pub(crate) fn initialize_module(body: &mut Body<'_, '_>, exit_payload: Option<&[TypeHandle]>) {
+    use pliron_wasm::attrs::NumOpcode;
     let Some(status) = initialization_status(body) else {
         return;
     };
+    let effects = body
+        .state
+        .program_facts
+        .effects(&image::INITIALIZER)
+        .map(|summary| summary.effects);
     let ready = body.enter_if(status);
+    if effects.is_some_and(|effects| effects.may_suspend) {
+        body.runtime_void(Runtime::TaskCloseSet, vec![]);
+    }
     task_free(body);
+    if let Some(payload) = exit_payload
+        && effects.is_some_and(|effects| effects.exits)
+    {
+        let exit = body.i32_const(crate::value::exceptions::status_code(
+            perry_mir::ErrorKind::Exit,
+        ));
+        let exited = body.num(NumOpcode::I32Eq, vec![status, exit]);
+        let failed = body.enter_if(exited);
+        let mut returned: Vec<_> = payload.iter().map(|&ty| body.zero(ty)).collect();
+        returned.push(status);
+        body.ret(returned);
+        body.block = failed;
+    }
     body.trap();
     body.block = ready;
 }

@@ -537,7 +537,12 @@ fn export_wrapper(
     if scope == boundary::Scope::Task {
         crate::boundary::resources::task_enter(&mut b);
     }
-    memory::initialize_module(&mut b);
+    let exit_payload = b
+        .state
+        .may_throw(name)
+        .then(|| results.split_last().map(|(_, payload)| payload))
+        .flatten();
+    memory::initialize_module(&mut b, exit_payload);
     let call = CallOp::new(b.ctx, name.clone(), args, results).get_operation();
     b.insert(call);
     let mut values: Vec<_> = call.deref(b.ctx).results().collect();
@@ -585,7 +590,7 @@ fn async_export_wrapper(
     let mut b = Body::new(state, ctx, wrapper);
     let args = numeric::host_parameters(&mut b);
     crate::boundary::resources::task_enter(&mut b);
-    memory::initialize_module(&mut b);
+    memory::initialize_module(&mut b, Some(&[value_wasm]));
     let call = CallOp::new(b.ctx, name.clone(), args, vec![i32]).get_operation();
     b.insert(call);
     let promise = call.deref(b.ctx).get_result(0);
