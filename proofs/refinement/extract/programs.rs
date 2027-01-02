@@ -1,5 +1,7 @@
 //! Programs in the source fragment of the validator, and syntax outside of it.
 
+use super::loops;
+
 /// A closure that another closure loads from a cell.
 pub(super) const INDIRECT: &str = "export function run(n: number): number {
     let t = n;
@@ -23,6 +25,15 @@ pub(super) const CAUGHT: &str = "function fail(n: number): number {
     }";
 
 pub(super) const VALID: &[&str] = &[
+    loops::WHILE,
+    loops::CALLER,
+    loops::FOR,
+    loops::VALUE,
+    loops::FRESH,
+    loops::OUTER,
+    loops::VAR,
+    "export function forever(): void { while (true) {} }",
+    "export function once(n: number): number { for (let i = n; i > 0; i--) return i; return 0; }",
     AFTER_EFFECT,
     "let seen = 0;
     function mark(n: number): void { seen = n; }

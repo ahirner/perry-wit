@@ -39,6 +39,9 @@ mod changes;
 mod data;
 mod hir;
 #[cfg(test)]
+#[path = "../../../tests/support/loops.rs"]
+mod loops;
+#[cfg(test)]
 mod measure;
 mod mir;
 #[cfg(test)]

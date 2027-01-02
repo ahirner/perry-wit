@@ -22,11 +22,11 @@ impl State {
         &&& forall|i: int| 0 <= i < self.values.len() ==> #[trigger] self.values@[i] < g.count()
     }
 
-    pub open spec fn reached(self, g: Terms, c: Context) -> bool {
+    pub(super) open spec fn reached(self, g: Terms, c: Context) -> bool {
         g.holds(self.live, c)
     }
 
-    pub open spec fn at(self, g: Terms, c: Context) -> Store {
+    pub(super) open spec fn at(self, g: Terms, c: Context) -> Store {
         Store {
             values: self.values@.map_values(|x: Term| g.value(x, c)),
             history: g.at(self.history, c).calls(),
@@ -39,7 +39,7 @@ impl State {
     {
     }
 
-    pub broadcast proof fn keeps(self, g: Terms, old: Terms, c: Context)
+    pub(super) broadcast proof fn keeps(self, g: Terms, old: Terms, c: Context)
         requires g.extends(old), self.known(old)
         ensures
             #![trigger g.extends(old), self.at(g, c)]
@@ -63,7 +63,7 @@ impl State {
     }
 
     // What a function holds when it starts.
-    pub fn enter(g: &mut Terms, private: &Vec<usize>) -> (out: Result<(Vec<Name>, State), Stop>)
+    pub(super) fn enter(g: &mut Terms, private: &Vec<usize>) -> (out: Result<(Vec<Name>, State), Stop>)
         requires old(g).valid()
         ensures
             final(g).extends(*old(g)),
@@ -94,7 +94,7 @@ impl State {
     }
 
     // No path reaches this state.
-    pub fn nowhere(width: usize) -> (out: Self)
+    pub(super) fn nowhere(width: usize) -> (out: Self)
         ensures
             out.values.len() == width,
             forall|g: Terms| g.valid() ==> #[trigger] out.known(g),
@@ -109,7 +109,7 @@ impl State {
         Self { live: FALSE, history: START, values }
     }
 
-    pub fn leave(&self, g: &mut Terms, exit: Exit, x: Term) -> (out: Result<Self, Stop>)
+    pub(super) fn leave(&self, g: &mut Terms, exit: Exit, x: Term) -> (out: Result<Self, Stop>)
         requires old(g).valid(), self.known(*old(g)), x < old(g).count()
         ensures
             final(g).extends(*old(g)),
@@ -125,18 +125,18 @@ impl State {
         if self.live == FALSE { return Ok(Self { values: vec![END, END], ..*self }); }
         let x = g.restrict(x, self.live)?;
         g.published(x)?;
-        let thrown = if matches!(exit, Exit::Throw) { TRUE } else { FALSE };
-        let out = Self { values: vec![thrown, x], ..*self };
+        let tag = match exit { Exit::Throw => TRUE, Exit::Return => FALSE, Exit::Repeat => END };
+        let out = Self { values: vec![tag, x], ..*self };
         assert forall|c: Context| admits(old(g).facts, c) && self.reached(*old(g), c) implies
             leave(exit, old(g).value(before, c), self.at(*old(g), c).history)
                 == Some(#[trigger] out.at(*g, c)) by {
             assert(g.at(x, c) == old(g).at(before, c));
-            assert(out.at(*g, c).values =~= seq![g.value(thrown, c), g.value(x, c)]);
+            assert(out.at(*g, c).values =~= seq![g.value(tag, c), g.value(x, c)]);
         }
         Ok(out)
     }
 
-    pub fn push(&mut self, x: Term)
+    pub(super) fn push(&mut self, x: Term)
         ensures
             final(self).live == old(self).live, final(self).values.len() == old(self).values.len() + 1,
             forall|g: Terms| x < g.count() && #[trigger] old(self).known(g) ==> final(self).known(g),
@@ -150,7 +150,7 @@ impl State {
         }
     }
 
-    pub fn pop(&mut self) -> (x: Term)
+    pub(super) fn pop(&mut self) -> (x: Term)
         requires old(self).values.len() > 0
         ensures
             final(self).live == old(self).live, final(self).values.len() == old(self).values.len() - 1,
@@ -167,7 +167,7 @@ impl State {
         x
     }
 
-    pub fn set(&mut self, i: usize, x: Term)
+    pub(super) fn set(&mut self, i: usize, x: Term)
         requires i < old(self).values.len()
         ensures
             final(self).live == old(self).live, final(self).values.len() == old(self).values.len(),
@@ -267,7 +267,7 @@ impl State {
     }
 
     // Split the caller after recording the call, before making its result available.
-    pub fn invoke(&mut self, g: &mut Terms, op: Operator, row: Term)
+    pub(super) fn invoke(&mut self, g: &mut Terms, op: Operator, row: Term)
         -> (out: Result<(Term, State, Term), Stop>)
         requires old(g).valid(), old(self).known(*old(g)), row < old(g).count(), op is Apply || op is Call
         ensures
@@ -311,7 +311,7 @@ impl State {
         Ok((value, caught, error))
     }
 
-    pub fn operate(&mut self, g: &mut Terms, operator: Operator, x: Term) -> (out: Result<Term, Stop>)
+    pub(super) fn operate(&mut self, g: &mut Terms, operator: Operator, x: Term) -> (out: Result<Term, Stop>)
         requires old(g).valid(), old(self).known(*old(g)), x < old(g).count()
         ensures
             final(g).extends(*old(g)),
@@ -342,7 +342,7 @@ impl State {
         self.perform(g, operator, x)
     }
 
-    pub fn create(&mut self, g: &mut Terms, variable: usize, slot: Option<usize>, initial: Term)
+    pub(super) fn create(&mut self, g: &mut Terms, variable: usize, slot: Option<usize>, initial: Term)
         -> (out: Result<Term, Stop>)
         requires old(g).valid(), old(self).known(*old(g)), initial < old(g).count(),
             slot matches Some(i) ==> i < old(self).values.len()
@@ -387,7 +387,7 @@ impl State {
     }
 
     // Split the paths by the truth of a value.
-    pub fn fork(&self, g: &mut Terms, x: Term) -> (out: Result<(State, State), Stop>)
+    pub(super) fn fork(&self, g: &mut Terms, x: Term) -> (out: Result<(State, State), Stop>)
         requires old(g).valid(), self.known(*old(g)), x < old(g).count()
         ensures
             final(g).extends(*old(g)),
@@ -421,7 +421,7 @@ impl State {
         Ok((yes, no))
     }
 
-    pub fn join(self, g: &mut Terms, other: &State) -> (out: Result<State, Stop>)
+    pub(super) fn join(self, g: &mut Terms, other: &State) -> (out: Result<State, Stop>)
         requires
             old(g).valid(), self.known(*old(g)), other.known(*old(g)), self.values.len() == other.values.len(),
         ensures
@@ -469,7 +469,7 @@ impl State {
     }
 
     // Join two paths that computed a value.
-    pub fn select(mut self, g: &mut Terms, x: Term, mut other: State, y: Term)
+    pub(super) fn select(mut self, g: &mut Terms, x: Term, mut other: State, y: Term)
         -> (out: Result<(State, Term), Stop>)
         requires
             old(g).valid(), self.known(*old(g)), other.known(*old(g)), self.values.len() == other.values.len(),

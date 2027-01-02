@@ -1,4 +1,4 @@
-use crate::data::{Kind, Leaf, Operator, Relation};
+use crate::data::{Header, Kind, Leaf, Operator, Relation};
 use crate::structure::{Shape, Value};
 use vstd::prelude::*;
 
@@ -15,9 +15,23 @@ pub struct Call {
 
 pub type History = Seq<Call>;
 
-// An answer may depend on every earlier operation. Operations are opaque, so a program
-// is correct only if it is correct in every world.
+pub(super) struct Control {
+    pub(super) resuming: bool,
+    pub(super) values: spec_fn(int) -> Data,
+}
+
+pub(super) open spec fn header(input: Header, control: Control) -> Data {
+    match input {
+        Header::Resuming => bit(control.resuming),
+        Header::Slot(i) => (control.values)(i as int),
+    }
+}
+
+// An answer may depend on every earlier operation.
 pub struct World {
+    pub(super) control: Control,
+    // Length of this activation's history before the current segment.
+    pub(super) base: nat,
     pub answer: spec_fn(History) -> Data,
     // At a throwing call only the exception is observed. Return facts constrain the other channel.
     pub exception: spec_fn(History) -> Option<Data>,
@@ -100,7 +114,8 @@ pub broadcast proof fn public_part(x: Data, name: nat)
 }
 
 // Opaque code cannot name a private cell.
-pub open spec fn closed(c: Context) -> bool {
+pub(super) open spec fn closed(c: Context) -> bool {
+    &&& forall|i: int| public(#[trigger] (c.world.control.values)(i))
     &&& forall|i: int| public(#[trigger] (c.inputs)(i))
     &&& forall|h: History| public(#[trigger] (c.world.answer)(h))
 }
@@ -125,6 +140,10 @@ pub open spec fn leaf_kind(leaf: Leaf) -> Option<Kind> {
 pub open spec fn fits(kind: Option<Kind>, x: Data) -> bool {
     match (kind, x) {
         (None, _) => true,
+        (Some(Kind::AnyRecord), Value::Field(stamp, inner, _)) =>
+            stamp > usize::MAX && *inner is Atom && inner->Atom_0 is Record,
+        (Some(Kind::Record(layout)), Value::Field(stamp, inner, _)) =>
+            stamp > usize::MAX && (*inner matches Value::Atom(Leaf::Record(k, _)) && k == layout),
         (Some(Kind::AnyRecord), Value::Atom(leaf)) => leaf is Record,
         (Some(Kind::Function(code)), Value::Named(n, _)) => n == code,
         (Some(Kind::Bare(code, identity)), _) => x == bare(code, identity),
@@ -201,6 +220,7 @@ pub open spec fn strictly_equal(a: Data, b: Data) -> bool {
         (Value::Atom(Leaf::Number(x)), Value::Atom(Leaf::Number(y))) =>
             order(x) is Some && order(x) == order(y),
         (Value::Atom(x), Value::Atom(y)) => x == y,
+        (Value::Field(k, _, _), Value::Field(_, _, _)) => k > usize::MAX && a == b,
         (Value::Named(_, f), Value::Named(_, g)) => f.lookup(0) == g.lookup(0),
         _ => false,
     }
@@ -219,7 +239,7 @@ pub open spec fn nullish(a: Data) -> bool {
     a == Value::Atom(Leaf::Null) || a == Value::Atom(Leaf::Undefined)
 }
 
-pub open spec fn truth(a: Data, world: World) -> bool {
+pub(super) open spec fn truth(a: Data, world: World) -> bool {
     match a {
         Value::Atom(leaf) => match leaf {
             Leaf::Bit(b) => b,
@@ -228,6 +248,7 @@ pub open spec fn truth(a: Data, world: World) -> bool {
             Leaf::Record(_, _) | Leaf::Object(_) => true,
             _ => false,
         },
+        Value::Field(stamp, _, _) => stamp > usize::MAX,
         Value::Named(_, _) => true,
         _ => false,
     }
@@ -245,6 +266,7 @@ pub open spec fn compare(relation: Relation, a: Data, b: Data) -> bool {
 pub open spec fn reference(answer: Data) -> Data {
     match answer {
         Value::Atom(Leaf::Record(_, _) | Leaf::Object(_)) => answer,
+        Value::Field(_, inner, _) if *inner is Atom && inner->Atom_0 is Record => *inner,
         _ => Value::Atom(Leaf::Object(0)),
     }
 }
@@ -287,11 +309,11 @@ pub open spec fn called(operator: Operator, x: Data) -> Call {
     }
 }
 
-pub open spec fn exception(w: World, h: History) -> Option<Data> {
+pub(super) open spec fn exception(w: World, h: History) -> Option<Data> {
     match (w.exception)(h) { Some(x) if public(x) => Some(x), _ => None }
 }
 
-pub open spec fn dispatch(op: Operator, row: Data, s: Store, w: World) -> Option<(Store, Result<Data, Data>)> {
+pub(super) open spec fn dispatch(op: Operator, row: Data, s: Store, w: World) -> Option<(Store, Result<Data, Data>)> {
     let history = s.history.push(called(op, row));
     if public(row) {
         Some((Store { history, ..s }, match exception(w, history) {
@@ -301,7 +323,7 @@ pub open spec fn dispatch(op: Operator, row: Data, s: Store, w: World) -> Option
     } else { None }
 }
 
-pub open spec fn decided(operator: Operator, x: Data, world: World) -> Option<bool> {
+pub(super) open spec fn decided(operator: Operator, x: Data, world: World) -> Option<bool> {
     let (a, b) = (x.lookup(0), x.lookup(1));
     match operator {
         Operator::Truthy => Some(truth(a, world)),
@@ -318,10 +340,16 @@ pub open spec fn decided(operator: Operator, x: Data, world: World) -> Option<bo
 // history, but it has no effect.
 pub open spec fn plain(operator: Operator, x: Data) -> bool {
     operator is Ready || operator is Read
-        || operator is Get && (x == Value::<Leaf>::End || x.lookup(0) matches Value::Atom(Leaf::Record(_, _)))
+        || operator is Get && (x == Value::<Leaf>::End || fits(Some(Kind::AnyRecord), x.lookup(0)))
 }
 
-pub open spec fn perform(operator: Operator, x: Data, history: History, world: World)
+// A name above the range of row labels stamps the allocation event. A retained
+// reference keeps this stamp even when the same declaration executes again.
+pub(super) open spec fn fresh(base: nat, index: nat, answer: Data) -> Data {
+    Value::Field(usize::MAX as nat + 1 + base + index, Box::new(reference(answer)), Box::new(Value::End))
+}
+
+pub(super) open spec fn perform(operator: Operator, x: Data, history: History, world: World)
     -> (History, Data)
 {
     let calls = history.push(called(operator, x));
@@ -331,7 +359,8 @@ pub open spec fn perform(operator: Operator, x: Data, history: History, world: W
         (None, Operator::Ready) => (history, bit((world.answer)(calls) == bit(true))),
         (None, _) if plain(operator, x) => (history, (world.answer)(calls)),
         (None, _) => (calls, match operator {
-            Operator::New(_) | Operator::Cell(_) => reference((world.answer)(calls)),
+            Operator::New(_) => reference((world.answer)(calls)),
+            Operator::Cell(_) => fresh(world.base, history.len(), (world.answer)(calls)),
             Operator::Equal | Operator::Compare(_) => bit((world.answer)(calls) == bit(true)),
             Operator::Closure(code) => function(code, reference((world.answer)(calls)), x),
             _ => (world.answer)(calls),
@@ -389,7 +418,7 @@ pub open spec fn reserved(private: Seq<usize>) -> Seq<Data> {
 
 // The history records a cell only if other code can receive it. A slot holds one cell. If the
 // declaration runs again, the references to the first cell must keep their meaning.
-pub open spec fn create(variable: usize, slot: Option<int>, initial: Data, s: Store, world: World)
+pub(super) open spec fn create(variable: usize, slot: Option<int>, initial: Data, s: Store, world: World)
     -> Option<(Store, Data)>
 {
     match slot {
@@ -438,7 +467,7 @@ proof fn found(scope: Seq<Name>, name: Name, i: int)
 
 // No world can know what happens to a private cell, so execution stops if an operation would
 // pass it on.
-pub open spec fn operate(operator: Operator, x: Data, s: Store, world: World) -> Option<(Store, Data)> {
+pub(super) open spec fn operate(operator: Operator, x: Data, s: Store, world: World) -> Option<(Store, Data)> {
     match x.lookup(0) {
         Value::Variant(slot, _, _) if !(operator is Closure) => access(operator, slot as int, x.lookup(1), s),
         _ => if operator is Closure || public(x) {
@@ -450,13 +479,15 @@ pub open spec fn operate(operator: Operator, x: Data, s: Store, world: World) ->
 
 #[derive(Clone, Copy)]
 pub enum Exit {
+    Repeat,
     Return,
     Throw,
 }
 
-// What a function returned or threw, with its history.
+// A transfer row, return value or exception, with its history.
 pub open spec fn leave(exit: Exit, x: Data, history: History) -> Option<Store> {
-    if public(x) { Some(Store { values: seq![bit(exit is Throw), x], history }) } else { None }
+    let tag = if exit is Repeat { Value::End } else { bit(exit is Throw) };
+    if public(x) { Some(Store { values: seq![tag, x], history }) } else { None }
 }
 
 }

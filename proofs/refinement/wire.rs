@@ -146,7 +146,11 @@ record!(Answer {
     captures
 });
 record!(Contract { kind, captures });
-record!(Facts { inputs, answers });
+record!(Facts {
+    inputs,
+    answers,
+    carried
+});
 record!(Hir {
     exports,
     converted,
@@ -232,6 +236,11 @@ cases!(Operator {
     16 => Initialize,
 });
 
+cases!(Header {
+    0 => Resuming,
+    1 => Slot(position),
+});
+
 cases!(Block {
     0 => End,
     1 => Let(id, value, rest),
@@ -239,6 +248,8 @@ cases!(Block {
     3 => If(test, then, other, rest),
     4 => Return(value),
     5 => Unsupported,
+    6 => Loop(entry, iteration),
+    7 => Repeat(values),
 });
 
 cases!(Expr {
@@ -253,6 +264,7 @@ cases!(Expr {
     8 => Throw(value),
     9 => Unsupported,
     10 => Invoke(operands, handler),
+    11 => Carried(position),
 });
 
 cases!(Fields {
@@ -276,6 +288,8 @@ cases!(MirOp {
     11 => Throw(value),
     12 => Cell(result, variable, initial),
     13 => Unsupported,
+    15 => Header(id, input),
+    16 => Backedge(values),
 });
 
 cases!(Scope {

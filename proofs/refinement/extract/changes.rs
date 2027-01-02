@@ -21,6 +21,7 @@ use pliron::{
 mod cells;
 mod contracts;
 mod exceptions;
+mod loops;
 
 fn operations<O: Op>(ctx: &Context, f: &FuncOp) -> Vec<O> {
     (perry_mir::operations(ctx, f).into_iter())
@@ -369,7 +370,7 @@ const CHANGES: &[Change] = &[
 fn changes_are_rejected() -> Result<(), String> {
     let mut validator = Validator::start();
     let mut survivors = Vec::new();
-    let suites = [CHANGES, cells::CHANGES, exceptions::CHANGES];
+    let suites = [CHANGES, cells::CHANGES, exceptions::CHANGES, loops::CHANGES];
     for change in suites.into_iter().flatten() {
         let Change { name, text, .. } = change;
         let mut compilation = compile("fixture.ts", text);
