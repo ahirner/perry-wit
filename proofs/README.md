@@ -102,12 +102,21 @@ required fields fitting in `u32`, with live operands of the declared sorts,
 `preserves_record` proves equality of the complete source and target
 records at that input, including their enumeration order.
 
+The [declaration proof](lowering/declaration.rs) derives distinct names
+from successful source row construction. A layout with the same multiset
+of names determines a unique initializer rank for each slot.
+The [production search](../crates/perry-mir/src/types/selection.rs)
+returns the slot and type of each such name. Its [contract](lowering/selection.rs)
+also rules out a hit when no field compares equal. This relies on a
+sorted index covering the declaration and on string comparison agreeing
+with the lexical ordinals from HIR capture.
+
 The [proof driver](lowering/check.py) attaches [contracts](lowering/contracts.rs)
-to the four production method bodies in a temporary copy. It represents
-opaque values by SSA identities and type handles by validator sorts.
-The caller still has to supply the right layout, rank and operand at each
-step and preserve the values through fitting and collection. Dispatch,
-specialization, Pliron emission and slot promotion remain open.
+and ghost assertions to the production bodies in a temporary copy. It
+represents opaque values by SSA identities and type handles by validator
+sorts. The solver still has to supply a matching layout. Index construction,
+dispatch, initializer lowering, fitting, collection, Pliron emission and
+slot promotion remain open.
 
 ### Extraction assumptions
 

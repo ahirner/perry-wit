@@ -6,12 +6,23 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FRONTEND = HERE.parents[1] / 'crates/perry-frontend/src/lower/aggregates'
+CRATES = HERE.parents[1] / 'crates'
+FRONTEND = CRATES / 'perry-frontend/src/lower/aggregates'
+MIR = CRATES / 'perry-mir/src/types'
 REFINEMENT = HERE.parent / 'refinement'
 
 
-def annotated(source):
-    # Only insert attributes. Fail if a contract no longer has a unique target.
+def annotate(path, attributes):
+    source = path.read_text()
+    # Insert attributes and ghost assertions at unique anchors. Keep every executable line.
+    for item, attribute in attributes.items():
+        if source.count(item) != 1:
+            raise ValueError(f'Expected exactly one {item} in {path.name}')
+        source = source.replace(item, f'{attribute}\n{item}')
+    return source
+
+
+def allocation():
     attributes = {
         'pub(super) enum Operand ': '#[verus_verify]',
         'pub(super) struct Destination ': '#[verus_verify]',
@@ -32,11 +43,26 @@ def annotated(source):
     }
     for method, condition in ensures.items():
         attributes[f'pub(super) fn {method}('] = f'#[verus_spec(out => ensures {condition})]'
-    for item, attribute in attributes.items():
-        if source.count(item) != 1:
-            raise ValueError(f'Expected exactly one {item} in allocation.rs')
-        source = source.replace(item, f'{attribute}\n{item}')
-    return source + (HERE / 'contracts.rs').read_text()
+    return annotate(FRONTEND / 'allocation.rs', attributes) + (HERE / 'contracts.rs').read_text()
+
+
+def selection():
+    attributes = {
+        'pub struct RecordField ': '#[verus_verify]',
+        'pub(super) fn lookup(': '''#[verus_spec(out =>
+            requires searchable(slots@, by_name, compare)
+            ensures found(slots@, by_name, compare, out)
+        )]''',
+        'let (name, ty) = slots.get(index)?;': 'proof! { assert(index == position(by_name, mid as int)); }',
+        'while lo < hi {': '''#[verus_spec(
+            invariant
+                searchable(slots@, by_name, compare),
+                lo <= hi <= slots@.len(),
+                forall|i: int| #[trigger] seeks(slots@, by_name, compare, i) ==> lo <= i < hi,
+            decreases hi - lo
+        )]''',
+    }
+    return annotate(MIR / 'selection.rs', attributes) + (HERE / 'selection.rs').read_text()
 
 
 def main():
@@ -46,17 +72,23 @@ def main():
         work = root / 'refinement'
         work.mkdir()
         for module in REFINEMENT.glob('*.rs'):
-            if module.name != 'verify.rs':
+            if module.name == 'data.rs':
+                derives = {'pub enum Sort ': '#[derive(Debug, PartialEq, Eq)]'}
+                (work / module.name).write_text(annotate(module, derives))
+            elif module.name != 'verify.rs':
                 (work / module.name).symlink_to(module)
-        for module in ('construction.rs', 'rows.rs'):
+        for module in ('construction.rs', 'rows.rs', 'declaration.rs'):
             (work / module).symlink_to(HERE / module)
-        (work / 'allocation.rs').write_text(annotated((FRONTEND / 'allocation.rs').read_text()))
+        (work / 'allocation.rs').write_text(allocation())
+        (work / 'selection.rs').write_text(selection())
         entry = work / 'verify.rs'
-        entry.write_text((REFINEMENT / 'verify.rs').read_text() + '''
+        entry.write_text('#![feature(proc_macro_hygiene)]\n' + (REFINEMENT / 'verify.rs').read_text() + '''
 type Value = usize;
 type TypeHandle = data::Sort;
 mod allocation;
+mod selection;
 mod construction;
+mod declaration;
 ''')
         return subprocess.run(
             [sys.argv[1], '--edition=2024', '--no-cheating', '--rlimit', '30',

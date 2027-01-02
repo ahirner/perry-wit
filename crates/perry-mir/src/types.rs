@@ -25,6 +25,8 @@ mod kinds;
 pub use kinds::*;
 mod records;
 pub use records::RecordLayouts;
+mod selection;
+pub use selection::RecordField;
 
 /// `ty` as a `T` when it is one. Unlike [TypedHandle::from_handle], a mismatch does not print
 /// both types into an error, so this is the type test for hot paths.
@@ -158,12 +160,6 @@ pub struct RecordType {
     kind: RecordKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RecordField {
-    pub index: usize,
-    pub ty: TypeHandle,
-}
-
 #[derive(Debug)]
 struct RecordFields {
     slots: Box<[(String, TypeHandle)]>,
@@ -192,25 +188,6 @@ impl RecordFields {
             slots: fields.into_boxed_slice(),
             by_name,
         })
-    }
-
-    fn lookup(&self, field: &str) -> Option<RecordField> {
-        let index = match &self.by_name {
-            None => self
-                .slots
-                .binary_search_by(|(name, _)| name.as_str().cmp(field))
-                .ok()?,
-            Some(indices) => {
-                let position = indices
-                    .binary_search_by_key(&Some(field), |&i| {
-                        self.slots.get(i).map(|(name, _)| name.as_str())
-                    })
-                    .ok()?;
-                *indices.get(position)?
-            }
-        };
-        let (_, ty) = self.slots.get(index)?;
-        Some(RecordField { index, ty: *ty })
     }
 }
 
@@ -322,7 +299,10 @@ impl RecordType {
 
     /// The index follows declaration order, even when lookup uses a sorted index.
     pub fn field(&self, field: &str) -> Option<RecordField> {
-        self.fields.as_ref()?.lookup(field)
+        let fields = self.fields.as_ref()?;
+        selection::lookup(&fields.slots, fields.by_name.as_deref(), |name| {
+            name.cmp(field)
+        })
     }
 }
 
