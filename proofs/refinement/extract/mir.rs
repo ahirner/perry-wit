@@ -14,8 +14,8 @@ use perry_mir::{
     Absence, Absent, AllocOp, BinaryKind, BinaryOp, BrOp, CallOp, CompareKind, CompareOp, CondBrOp,
     ErrorKind, ErrorNewOp, FieldGetOp, FieldSetOp, GlobalLoadOp, GlobalOp, IsAbsentOp, JsonBoxOp,
     NegateOp, NeverType, NotOp, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp,
-    SignatureType, SlotType, StoreOp, StringConstOp, TruthyOp, UndefOp, WrapOp, absence,
-    present_type, stored_absence,
+    SignatureType, SlotType, StoreOp, StringConstOp, ToNumberOp, TruthyOp, UndefOp, UnwrapOp,
+    WrapOp, absence, present_type, stored_absence,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -337,6 +337,33 @@ impl Capture<'_> {
         Some(())
     }
 
+    fn absent(&mut self, result: usize, value: usize, absence: Absence) {
+        let absent = match absence {
+            Absence::Both => return self.positional(result, Operator::Nullish, &[value]),
+            Absence::Null => Leaf::Null,
+            Absence::Undefined => Leaf::Undefined,
+        };
+        let absent = self.atom(absent);
+        self.positional(result, Operator::Equal, &[value, absent]);
+    }
+
+    /// Go on only with a value. The exception for an absent one is not supported.
+    fn present(&mut self, value: usize, absence: Absence) {
+        let test = self.step();
+        self.absent(test, value, absence);
+        let [absent, present] = [self.step(), self.step()].map(|step| self.blocks.len() + step);
+        let edge = |label| Edge {
+            label,
+            args: Vec::new(),
+        };
+        self.body.extend([
+            MirOp::CondBr(test, edge(absent), edge(present)),
+            MirOp::Block(absent, Vec::new()),
+            MirOp::Unsupported,
+            MirOp::Block(present, Vec::new()),
+        ]);
+    }
+
     /// An operation that computes one value from its operands.
     fn compute(&mut self, op: Ptr<Operation>, result: Value, operands: &[Value]) -> Option<()> {
         let ctx = self.ctx;
@@ -408,19 +435,17 @@ impl Capture<'_> {
             }
             [x] if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) => {
                 let value = self.id(x);
-                match *test.get_attr_perry_absence(ctx)? {
-                    Absence::Both => self.positional(id, Operator::Nullish, &[value]),
-                    absence => {
-                        let absent = self.atom(if absence == Absence::Null {
-                            Leaf::Null
-                        } else {
-                            Leaf::Undefined
-                        });
-                        self.positional(id, Operator::Equal, &[value, absent]);
-                    }
-                }
+                self.absent(id, value, *test.get_attr_perry_absence(ctx)?);
                 return Some(());
             }
+            [from] if Operation::is_op::<UnwrapOp>(op, ctx) => {
+                let absence = absence(ctx, from.get_type(ctx))?;
+                let from = self.id(from);
+                self.present(from, absence);
+                self.body.push(MirOp::Copy(id, from));
+                return Some(());
+            }
+            [_] if Operation::is_op::<ToNumberOp>(op, ctx) => Operator::ToNumber,
             [_, _] if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx) => {
                 self.operator(match *binary.get_attr_perry_binary_kind(ctx)? {
                     BinaryKind::Add => "+",
@@ -625,7 +650,7 @@ impl Capture<'_> {
     }
 }
 
-// Block order is a serialization hint. A jump to an earlier block never lands.
+// Only a jump that closes a loop leads to an earlier block. It ends the round.
 fn postorder(
     ctx: &Context,
     block: Ptr<BasicBlock>,

@@ -5,7 +5,7 @@ use super::{
 use indexmap::IndexMap;
 use perry_hir::{
     analysis::{collect_local_refs_expr, collect_local_refs_stmt},
-    ir::{self, BinaryOp, Class, CompareOp, LogicalOp, ObjectPart, Param, Stmt, UnaryOp},
+    ir::{self, BinaryOp, Class, CompareOp, LogicalOp, ObjectPart, Param, Stmt, UnaryOp, UpdateOp},
     types::Type,
     walker::{stmt_any_expr, stmt_for_each_child, walk_expr_children},
 };
@@ -16,9 +16,10 @@ use perry_input::{
     services::Runtime,
 };
 use perry_mir::ErrorKind;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod body;
+mod loops;
 
 /// The most statements in one function. Transport and validation recurse over them.
 pub(super) const LONGEST: usize = 2_000;
@@ -124,7 +125,7 @@ impl Global {
 struct Locals<'a> {
     /// The name of each variable with a declaration.
     declared: HashMap<u32, &'a str>,
-    /// A generator repeats the declaration of a variable to assign it.
+    /// A `var` or a generator repeats the declaration of a variable to assign it.
     repeated: HashSet<u32>,
     assigned: HashSet<u32>,
     captured: HashSet<u32>,
@@ -358,6 +359,9 @@ struct Capture<'a> {
     temporaries: usize,
     statements: usize,
     cells: Vec<usize>,
+    /// The `var` variables of the function.
+    hoisted: BTreeSet<u32>,
+    jumps: Vec<loops::Jumps<'a>>,
 }
 
 pub(super) fn unary(op: UnaryOp) -> &'static str {
@@ -370,7 +374,7 @@ pub(super) fn unary(op: UnaryOp) -> &'static str {
 }
 
 /// The body is `Unsupported` if the capture does not know all of its syntax.
-pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -> Hir {
+pub(super) fn extract<'a>(module: &'a Module<'a>, code: &Code<'a>, names: &'a mut Names) -> Hir {
     let symbol = names.insert_full(Name::Function(code.id)).0;
     let mut capture = Capture {
         module,
@@ -378,6 +382,8 @@ pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -
         temporaries: 0,
         statements: 0,
         cells: Vec::new(),
+        hoisted: BTreeSet::new(),
+        jumps: Vec::new(),
     };
     let interface = module.interfaces.get(&code.id);
     let captures = interface.map_or(&[][..], |interface| &interface.captures);

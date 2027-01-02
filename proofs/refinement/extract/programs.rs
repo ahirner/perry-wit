@@ -163,10 +163,12 @@ pub(super) const VALID: &[&str] = &[
         const count = (k: number): number => k < 1 ? 0 : 1 + count(k - 1);
         return count(n);
     }",
+    "export function spins(n: number): number { while (n > 0) { } return n; }",
+    "export function redeclared(a: boolean): number { var x = 0; if (a) { var x = 1; } return x; }",
 ];
 
 /// The last function of each program uses syntax that the capture must recognize as unsupported.
-pub(super) const UNSUPPORTED: [&str; 8] = [
+pub(super) const UNSUPPORTED: [&str; 7] = [
     "export function computed(a: boolean) { return { [a ? 'x' : 'y']: a }; }",
     "export function prototype(a: { x: number }) { return { __proto__: a }; }",
     "export function inherited(a: { x: number }) { const o: any = { x: 1 }; o.__proto__ = a; return o.x; }",
@@ -175,7 +177,6 @@ pub(super) const UNSUPPORTED: [&str; 8] = [
     "export function defaulted(a: number, b: number = a) { return b; }",
     "function count(...xs: unknown[]): number { return xs.length; }
     export function counted(a: number): number { return count(a, undefined); }",
-    "export function redeclared(a: boolean): number { var x = 0; if (a) { var x = 1; } return x; }",
 ];
 
 pub(super) fn flat(statements: usize) -> String {
