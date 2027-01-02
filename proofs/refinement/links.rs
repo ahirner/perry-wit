@@ -1,7 +1,8 @@
 //! Check contracts at the actual SSA use, before stepping the target machine.
 use super::*;
-use crate::data::{Contract, Facts, Kind};
-use crate::facts::{applies, consistent, disjoint, matches_answer, satisfies};
+use crate::contracts::{check_value, slot_fits, sufficient};
+use crate::data::{Answer, Kind};
+use crate::facts::{Premises, applies, consistent, disjoint, matches_answer, satisfies};
 use vstd::prelude::*;
 
 verus! {
@@ -25,10 +26,10 @@ pub open spec fn output(m: Mir, x: Data) -> bool {
     satisfies(m.result, x)
 }
 
-pub open spec fn supplies(caller: Facts, m: Mir, row: Data) -> bool {
-    forall|i: int, x: Data| 0 <= i < caller.answers.len()
-        && applies(#[trigger] caller.answers[i], called(Operator::Call(m.symbol), row))
-        && #[trigger] output(m, x) ==> matches_answer(caller.answers[i], x)
+pub open spec fn supplies(answers: Seq<Answer>, m: Mir, row: Data) -> bool {
+    forall|i: int, x: Data| 0 <= i < answers.len()
+        && applies(#[trigger] answers[i], called(Operator::Call(m.symbol), row))
+        && #[trigger] output(m, x) ==> matches_answer(answers[i], x)
 }
 
 // The host observes the actual returned value. Only a MIR caller can
@@ -65,7 +66,7 @@ pub open spec fn site(module: Seq<Mir>, f: Mir, op: MirOp, values: Values) -> bo
         MirOp::Invoke(_, code, x, instance, _) => {
             &&& values.contains_key(x) && public(values[x])
             &&& exists|j: int| 0 <= j < module.len() && (#[trigger] module[j]).instance == instance
-                && module[j].symbol == code && accepts(module[j], values[x]) && supplies(f.facts, module[j], values[x])
+                && module[j].symbol == code && accepts(module[j], values[x]) && supplies(f.facts.answers@, module[j], values[x])
         },
         MirOp::Operate(_, Operator::Apply | Operator::Call(_), _) => false,
         MirOp::Return(x) => values.contains_key(x) && (callee(module, f) ==> output(f, values[x])),
@@ -73,103 +74,23 @@ pub open spec fn site(module: Seq<Mir>, f: Mir, op: MirOp, values: Values) -> bo
     }
 }
 
-pub open spec fn prefix(module: Seq<Mir>, f: Mir, c: Context, n: int) -> bool {
-    forall|i: int| 0 <= i < n ==> {
-        let state = run(f.body@.take(i), begin(f.args@, f.private@, f.captures as int, c), c.world);
+// The machine before instruction `i` of this pass.
+pub open spec fn at(f: Mir, c: Context, n: nat, i: int) -> Machine {
+    let captures = f.captures as int;
+    run(f.body@.take(i), if n == 0 { begin(f.args@, f.private@, captures, c) }
+        else { turn(f, captures, c, (n - 1) as nat).again() }, c.world)
+}
+
+pub open spec fn prefix(module: Seq<Mir>, f: Mir, c: Context, n: nat, k: int) -> bool {
+    forall|i: int| 0 <= i < k ==> {
+        let state = at(f, c, n, i);
         state.at is Running ==> site(module, f, #[trigger] f.body[i], state.values)
     }
 }
 
 pub open spec fn safe(module: Seq<Mir>, f: Mir) -> bool {
-    forall|c: Context| #[trigger] admits(&f.facts, c) ==> prefix(module, f, c, f.body.len() as int)
-}
-
-fn sufficient(got: Option<Kind>, need: Option<Kind>) -> (ok: bool)
-    ensures ok ==> forall|x: Data| #[trigger] fits(got, x) ==> fits(need, x)
-{
-    need.is_none() || got == need || matches!((got, need),
-        (Some(Kind::Record(_)), Some(Kind::AnyRecord)))
-}
-
-fn slot_fits(g: &Terms, env: Term, i: usize, need: Option<Kind>) -> (ok: bool)
-    requires g.valid(), env < g.count()
-    ensures ok ==> forall|c: Context| admits(g.facts, c) ==>
-        fits(need, (#[trigger] g.value(env, c)).lookup(i as nat))
-    decreases env
-{
-    if let Ok(value) = g.part(env, i) {
-        return sufficient(g.kind(value), need);
-    }
-    proof { g.unfolds(env); }
-    let Node::Environment(f) = g.nodes[env] else { return false; };
-    capture_fits(g, f, i, need)
-}
-
-fn capture_fits(g: &Terms, f: Term, i: usize, need: Option<Kind>) -> (ok: bool)
-    requires g.valid(), f < g.count()
-    ensures ok ==> forall|c: Context| admits(g.facts, c) ==>
-        fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat))
-    decreases f
-{
-    proof { g.unfolds(f); }
-    if let Node::Result(Operator::Closure(_), env, _) = g.nodes[f] {
-        if !slot_fits(g, env, i, need) { return false; }
-        assert forall|c: Context| admits(g.facts, c) implies
-            fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat)) by {
-            reveal_with_fuel(Value::lookup, 3);
-            assert(environment(g.value(f, c)) == g.value(env, c));
-        }
-        return true;
-    }
-    if let Node::Input(k) = g.nodes[f] {
-        if k >= g.facts.inputs.len() { return false; }
-        let kinds = &g.facts.inputs[k].captures;
-        if i >= kinds.len() || !sufficient(kinds[i], need) { return false; }
-        assert forall|c: Context| admits(g.facts, c) implies
-            fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat)) by {
-            assert(satisfies(g.facts.inputs[k as int], (c.inputs)(k as int)));
-            assert(fits(kinds[i as int], environment((c.inputs)(k as int)).lookup(i as nat)));
-        }
-        return true;
-    }
-    let Node::Result(op, x, h) = g.nodes[f] else { return false; };
-    if !matches!(op, Operator::Call(_) | Operator::Get(_) | Operator::Read) { return false; }
-    for j in 0..g.facts.answers.len()
-        invariant g.valid(), f < g.count(), x < f,
-            g.nodes[f as int] == Node::Result(op, x, h), op is Call || op is Get || op is Read
-    {
-        let a = &g.facts.answers[j];
-        if i < a.captures.len() && sufficient(a.captures[i], need) && g.applies(a, op, x) {
-            proof {
-                g.unfolds(f);
-                assert forall|c: Context| admits(g.facts, c) implies
-                    fits(need, environment(#[trigger] g.value(f, c)).lookup(i as nat)) by {
-                    let calls = g.at(h, c).calls().push(called(op, g.value(x, c)));
-                    assert(applies(*a, calls.last()));
-                    assert(matches_answer(*a, (c.world.answer)(calls)));
-                    assert(g.value(f, c) == (c.world.answer)(calls));
-                    assert(fits(a.captures[i as int], environment(g.value(f, c)).lookup(i as nat)));
-                }
-            }
-            return true;
-        }
-    }
-    false
-}
-
-fn check_value(g: &Terms, contract: &Contract, value: Term) -> (ok: bool)
-    requires g.valid(), value < g.count()
-    ensures ok ==> forall|c: Context| admits(g.facts, c) ==> satisfies(*contract, #[trigger] g.value(value, c))
-{
-    if !sufficient(g.kind(value), contract.kind) { return false; }
-    for i in 0..contract.captures.len()
-        invariant g.valid(), value < g.count(),
-            forall|c: Context, k: int| admits(g.facts, c) && 0 <= k < i ==>
-                fits(#[trigger] contract.captures[k], environment(#[trigger] g.value(value, c)).lookup(k as nat))
-    {
-        if !capture_fits(g, value, i, contract.captures[i]) { return false; }
-    }
-    true
+    forall|c: Context, n: nat| admits(f.facts.premises(), c) ==>
+        #[trigger] prefix(module, f, c, n, f.body.len() as int)
 }
 
 fn arguments(g: &Terms, m: &Mir, row: Term) -> (ok: bool)
@@ -232,17 +153,17 @@ fn excluded(g: &Terms, a: &crate::data::Answer, op: Operator, row: Term) -> (yes
 fn answers(g: &Terms, m: &Mir, row: Term) -> (ok: bool)
     requires g.valid(), row < g.count()
     ensures ok ==> forall|c: Context| admits(g.facts, c) ==>
-        supplies(*g.facts, *m, #[trigger] g.value(row, c))
+        supplies(g.facts.answers@, *m, #[trigger] g.value(row, c))
 {
-    let caller = g.facts;
+    let answers = g.facts.answers;
     let op = Operator::Call(m.symbol);
-    for i in 0..caller.answers.len()
-        invariant g.valid(), row < g.count(), op == Operator::Call(m.symbol), caller == g.facts,
-            forall|c: Context, k: int, x: Data| admits(caller, c) && 0 <= k < i
-            && applies(#[trigger] caller.answers[k], called(op, #[trigger] g.value(row, c)))
-            && #[trigger] output(*m, x) ==> matches_answer(caller.answers[k], x)
+    for i in 0..answers.len()
+        invariant g.valid(), row < g.count(), op == Operator::Call(m.symbol), answers == g.facts.answers,
+            forall|c: Context, k: int, x: Data| admits(g.facts, c) && 0 <= k < i
+            && applies(#[trigger] answers[k], called(op, #[trigger] g.value(row, c)))
+            && #[trigger] output(*m, x) ==> matches_answer(answers[k], x)
     {
-        let a = &caller.answers[i];
+        let a = &answers[i];
         if excluded(g, a, op, row) { continue; }
         if !sufficient(m.result.kind, Some(a.kind)) || m.result.captures.len() < a.captures.len() { return false; }
         for j in 0..a.captures.len()
@@ -267,7 +188,7 @@ fn invoke(g: &Terms, module: &Vec<Mir>, code: usize, id: usize, row: Term) -> (o
     ensures ok ==> forall|c: Context| admits(g.facts, c) ==>
         exists|j: int| 0 <= j < module.len() && (#[trigger] module[j]).instance == id
             && module[j].symbol == code && accepts(module[j], #[trigger] g.value(row, c))
-            && supplies(*g.facts, module[j], g.value(row, c))
+            && supplies(g.facts.answers@, module[j], g.value(row, c))
 {
     for j in 0..module.len()
         invariant g.valid(), row < g.count()
@@ -282,10 +203,10 @@ fn invoke(g: &Terms, module: &Vec<Mir>, code: usize, id: usize, row: Term) -> (o
 
 impl Target {
     fn check(&self, g: &mut Terms, module: &Vec<Mir>, f: &Mir, op: &MirOp, check_result: bool) -> (out: Result<(), Stop>)
-        requires self.known(*old(g)), old(g).facts == &f.facts, callee(module@, *f) ==> check_result
+        requires self.known(*old(g)), old(g).facts.answers@ == f.facts.answers@, callee(module@, *f) ==> check_result
         ensures
             final(g).extends(*old(g)),
-            out is Ok ==> forall|m: Machine, c: Context| admits(&f.facts, c)
+            out is Ok ==> forall|m: Machine, c: Context| admits(old(g).facts, c)
                 && #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c)
                 ==> site(module@, *f, *op, m.values),
     {
@@ -314,59 +235,217 @@ impl Target {
     }
 }
 
-// If a site is missed, a stuck machine also satisfies the symbolic invariant.
-// A total exit rules that out, including on paths through joins.
-pub fn audit(module: &Vec<Mir>, f: &Mir, budget: usize) -> (out: Result<(), Stop>)
-    ensures out is Ok ==> safe(module@, *f) && exists|c: Context| admits(&f.facts, c)
+// The instructions of one pass.
+spec fn sites(module: Seq<Mir>, f: Mir, start: Machine, c: Context, k: int) -> bool {
+    forall|i: int| 0 <= i < k ==> {
+        let state = run(f.body@.take(i), start, c.world);
+        state.at is Running ==> site(module, f, #[trigger] f.body[i], state.values)
+    }
+}
+
+proof fn skipped(module: Seq<Mir>, f: Mir, start: Machine, c: Context, n: int)
+    requires 0 <= n <= f.body.len(), waits(f.body@, start, c.world, n)
+    ensures sites(module, f, start, c, n), run(f.body@.take(n), start, c.world) == start
 {
-    hide(site);
-    hide(operate);
-    hide(create);
-    hide(leave);
-    if !consistent(&f.facts) { return Err(Stop::Unsupported); }
-    let check_result = called_in(module, f);
-    let mut g = Terms::new(&f.facts, budget);
-    let mut s = Target::start(&mut g, &f.args, &f.private, f.captures)?;
-    for i in 0..f.body.len()
-        invariant
-            s.known(g), g.facts == &f.facts, callee(module@, *f) ==> check_result,
-            forall|c: Context| #[trigger] admits(&f.facts, c) ==> s.tracks(g,
-                run(f.body@.take(i as int), begin(f.args@, f.private@, f.captures as int, c), c.world), c),
-            forall|c: Context| #[trigger] admits(&f.facts, c) && !prefix(module@, *f, c, i as int)
-                ==> exists|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c),
+}
+
+spec fn stands(cuts: Seq<Cut>, answers: &Vec<Answer>, world: World, m: Machine) -> bool {
+    m.at is Left || exists|k: int, next: Context| 0 <= k < cuts.len() && #[trigger] cuts[k].lands(m.cells, m, next)
+        && next.world == world && admits(cuts[k].premises(answers), next)
+}
+
+spec fn walks(module: Seq<Mir>, f: Mir, from: Option<&Cut>, cuts: Seq<Cut>, facts: Premises) -> bool {
+    forall|start: Machine, c: Context| admits(facts, c) && #[trigger] opens(f, from, f.captures as int, start, c) ==>
+        sites(module, f, start, c, f.body.len() as int)
+            && stands(cuts, facts.answers, c.world, run(f.body@, start, c.world))
+}
+
+impl Target {
+    // An instruction without its checks belongs to no machine that runs, so the symbolic state
+    // also describes one that is stuck.
+    proof fn missed(self, table: Terms, middle: Terms, next: Self, g: Terms, module: Seq<Mir>, f: Mir, start: Machine, c: Context, i: int)
+        requires
+            self.known(table), middle.extends(table), 0 <= i < f.body.len(), !sites(module, f, start, c, i + 1),
+            self.tracks(table, run(f.body@.take(i), start, c.world), c),
+            !sites(module, f, start, c, i) ==> exists|m: Machine| m.at is Stuck && #[trigger] self.tracks(table, m, c),
+            self.here.reached(table, c) ==>
+                site(module, f, f.body[i], run(f.body@.take(i), start, c.world).values),
+            forall|m: Machine| #[trigger] self.tracks(middle, m, c) ==> next.tracks(g, m.step(f.body[i], c.world), c),
+        ensures exists|m: Machine| m.at is Stuck && #[trigger] next.tracks(g, m, c)
     {
-        let ghost (before, table) = (s, g);
-        s.check(&mut g, module, f, &f.body[i], check_result)?;
-        proof { s.persists(g, table); }
-        let ghost middle = g;
-        s.step(&mut g, &f.body[i])?;
-        proof {
-            let (fewer, more) = (f.body@.take(i as int), f.body@.take(i + 1));
-            assert(more.drop_last() =~= fewer);
-            assert forall|c: Context| #[trigger] admits(&f.facts, c) && !prefix(module@, *f, c, i + 1)
-                implies exists|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c) by {
-                let state = run(fewer, begin(f.args@, f.private@, f.captures as int, c), c.world);
-                let stuck = if !prefix(module@, *f, c, i as int) {
-                    choose|m: Machine| m.at is Stuck && #[trigger] before.tracks(table, m, c)
-                } else {
-                    assert(before.tracks(table, state, c));
-                    assert(state.at is Running && !site(module@, *f, f.body[i as int], state.values));
-                    assert(!before.here.reached(table, c));
-                    state.go(At::Stuck)
-                };
-                assert(before.tracks(table, stuck, c));
-                assert(before.tracks(middle, stuck, c));
-                assert(stuck.step(f.body[i as int], c.world) == stuck);
-                assert(s.tracks(g, stuck, c));
+        hide(site);
+        let state = run(f.body@.take(i), start, c.world);
+        let stuck = if !sites(module, f, start, c, i) {
+            choose|m: Machine| m.at is Stuck && #[trigger] self.tracks(table, m, c)
+        } else {
+            assert(state.at is Running && !site(module, f, f.body[i], state.values));
+            state.go(At::Stuck)
+        };
+        assert(self.tracks(table, stuck, c));
+        self.persists(middle, table);
+        assert(stuck.step(f.body[i], c.world) == stuck);
+    }
+
+    // Step to the end of the body, and check every instruction on the way.
+    fn walk(&mut self, g: &mut Terms, module: &Vec<Mir>, f: &Mir, first: usize, check_result: bool, Ghost(opened): Ghost<spec_fn(Machine, Context) -> bool>)
+        -> (out: Result<(), Stop>)
+        requires
+            old(self).known(*old(g)), old(g).facts.answers@ == f.facts.answers@, callee(module@, *f) ==> check_result,
+            first <= f.body.len(),
+            forall|start: Machine, c: Context| admits(old(g).facts, c) && #[trigger] opened(start, c) ==>
+                old(self).tracks(*old(g), start, c) && waits(f.body@, start, c.world, first as int),
+        ensures
+            final(g).extends(*old(g)),
+            out is Ok ==> final(self).known(*final(g)) && forall|start: Machine, c: Context| admits(old(g).facts, c) && #[trigger] opened(start, c) ==> {
+                &&& final(self).tracks(*final(g), run(f.body@, start, c.world), c)
+                &&& !sites(module@, *f, start, c, f.body.len() as int) ==>
+                    exists|m: Machine| m.at is Stuck && #[trigger] final(self).tracks(*final(g), m, c)
+            },
+    {
+        hide(site);
+        hide(operate);
+        hide(create);
+        hide(leave);
+        hide(waits);
+        hide(sites);
+        assert forall|start: Machine, c: Context| admits(old(g).facts, c) && #[trigger] opened(start, c) implies
+            run(f.body@.take(first as int), start, c.world) == start && sites(module@, *f, start, c, first as int) by {
+            skipped(module@, *f, start, c, first as int);
+        }
+        for i in first..f.body.len()
+            invariant
+                self.known(*g), g.extends(*old(g)), g.facts.answers@ == f.facts.answers@, callee(module@, *f) ==> check_result,
+                forall|start: Machine, c: Context| admits(old(g).facts, c) && #[trigger] opened(start, c) ==> {
+                    &&& self.tracks(*g, run(f.body@.take(i as int), start, c.world), c)
+                    &&& !sites(module@, *f, start, c, i as int) ==>
+                        exists|m: Machine| m.at is Stuck && #[trigger] self.tracks(*g, m, c)
+                },
+        {
+            let ghost (before, table) = (*self, *g);
+            self.check(g, module, f, &f.body[i], check_result)?;
+            proof { self.persists(*g, table); }
+            let ghost middle = *g;
+            self.step(g, &f.body[i])?;
+            proof {
+                let (fewer, more) = (f.body@.take(i as int), f.body@.take(i + 1));
+                assert(more.drop_last() =~= fewer);
+                assert forall|start: Machine, c: Context| admits(old(g).facts, c) && #[trigger] opened(start, c)
+                    && !sites(module@, *f, start, c, i + 1) implies
+                        exists|m: Machine| m.at is Stuck && #[trigger] self.tracks(*g, m, c) by {
+                    before.missed(table, middle, *self, *g, module@, *f, start, c, i as int);
+                }
             }
         }
+        assert(f.body@.take(f.body.len() as int) =~= f.body@);
+        Ok(())
     }
-    if s.left.live != TRUE { return Err(Stop::Unsupported); }
-    assert forall|c: Context| #[trigger] admits(&f.facts, c) implies prefix(module@, *f, c, f.body.len() as int) by {
-        if !prefix(module@, *f, c, f.body.len() as int) {
-            let m = choose|m: Machine| m.at is Stuck && #[trigger] s.tracks(g, m, c);
-            assert(s.left.reached(g, c));
+}
+
+// If an instruction is missed, a stuck machine also satisfies the symbolic invariant. The exits
+// and the jumps back rule that out, including on paths through joins.
+fn patrol(module: &Vec<Mir>, f: &Mir, from: Option<&Cut>, cuts: &Vec<Cut>, facts: Premises, check_result: bool, budget: usize)
+    -> (out: Result<(), Stop>)
+    requires facts.answers@ == f.facts.answers@, callee(module@, *f) ==> check_result
+    ensures out is Ok ==> walks(module@, *f, from, cuts@, facts)
+{
+    hide(sites);
+    let mut g = Terms::new(facts, budget);
+    let mut s = Target::open(f, from, f.captures, &mut g)?;
+    let ghost opened = |start: Machine, c: Context| opens(*f, from, f.captures as int, start, c);
+    let ghost table = g;
+    s.walk(&mut g, module, f, first(f, from), check_result, Ghost(opened))?;
+    let mut covered = s.left();
+    let ghost (walked, first) = (s, g);
+    for k in 0..cuts.len()
+        invariant
+            first.valid(), first.facts == facts, g.extends(first), walked.known(first), s.known(g), covered < g.count(),
+            forall|m: Machine, c: Context| admits(facts, c) && #[trigger] walked.tracks(first, m, c) ==>
+                s.tracks(g, m, c) && (g.holds(covered, c) ==> stands(cuts@, facts.answers, c.world, m)),
+    {
+        let ghost (before, earlier, held) = (s, g, covered);
+        if let Some(live) = s.land(&mut g, &cuts[k], None)? {
+            let ghost middle = g;
+            covered = g.choose(covered, TRUE, live)?;
+            proof { s.persists(g, middle); }
+            assert forall|m: Machine, c: Context| admits(facts, c) && #[trigger] walked.tracks(first, m, c) implies
+                s.tracks(g, m, c) && (g.holds(covered, c) ==> stands(cuts@, facts.answers, c.world, m)) by {
+                assert(before.tracks(earlier, m, c));
+                if middle.holds(live, c) { assert(landed(cuts[k as int], None, earlier, m, c)); }
+            }
+        } else { return Err(Stop::Unsupported); }
+    }
+    if covered != TRUE { return Err(Stop::Unsupported); }
+    assert forall|start: Machine, c: Context| admits(facts, c) && #[trigger] opens(*f, from, f.captures as int, start, c) implies
+        sites(module@, *f, start, c, f.body.len() as int)
+            && stands(cuts@, facts.answers, c.world, run(f.body@, start, c.world)) by {
+        assert(opened(start, c));
+        assert(g.holds(covered, c));
+        if !sites(module@, *f, start, c, f.body.len() as int) {
+            let m = choose|m: Machine| m.at is Stuck && #[trigger] walked.tracks(first, m, c);
+            assert(stands(cuts@, facts.answers, c.world, m));
         }
+    }
+    Ok(())
+}
+
+proof fn passes(module: Seq<Mir>, f: Mir, cuts: Seq<Cut>, c: Context, n: nat)
+    requires
+        admits(f.facts.premises(), c), walks(module, f, None, cuts, f.facts.premises()),
+        forall|k: int| #![trigger cuts[k]] 0 <= k < cuts.len() ==>
+            walks(module, f, Some(&cuts[k]), cuts, cuts[k].premises(&f.facts.answers)),
+    ensures
+        prefix(module, f, c, n, f.body.len() as int),
+        stands(cuts, &f.facts.answers, c.world, turn(f, f.captures as int, c, n)),
+        turn(f, f.captures as int, c, n).cells == cells(f.private@),
+    decreases n
+{
+    hide(site);
+    let captures = f.captures as int;
+    let start = if n == 0 { begin(f.args@, f.private@, captures, c) } else { turn(f, captures, c, (n - 1) as nat).again() };
+    let length = f.body.len() as int;
+    rests(f.body@, start, c.world);
+    if n == 0 {
+        assert(opens(f, None, captures, start, c));
+        assert(sites(module, f, start, c, length));
+    } else {
+        passes(module, f, cuts, c, (n - 1) as nat);
+        let state = turn(f, captures, c, (n - 1) as nat);
+        if state.at is Left {
+            assert forall|i: int| 0 <= i < length implies !(#[trigger] at(f, c, n, i).at is Running) by {
+                rests(f.body@.take(i), start, c.world);
+            }
+        } else {
+            let (k, next) = choose|k: int, next: Context| 0 <= k < cuts.len() && #[trigger] cuts[k].lands(state.cells, state, next)
+                && next.world == c.world && admits(cuts[k].premises(&f.facts.answers), next);
+            assert(walks(module, f, Some(&cuts[k]), cuts, cuts[k].premises(&f.facts.answers)));
+            assert(opens(f, Some(&cuts[k]), captures, start, next));
+            assert(sites(module, f, start, next, length));
+        }
+    }
+    assert forall|i: int| 0 <= i < length && at(f, c, n, i).at is Running implies
+        site(module, f, #[trigger] f.body[i], at(f, c, n, i).values) by {}
+}
+
+pub fn audit(module: &Vec<Mir>, f: &Mir, cuts: &Vec<Cut>, budget: usize) -> (out: Result<(), Stop>)
+    ensures out is Ok ==> safe(module@, *f) && exists|c: Context| admits(f.facts.premises(), c)
+{
+    hide(walks);
+    hide(prefix);
+    hide(callee);
+    if !consistent(f.facts.premises()) { return Err(Stop::Unsupported); }
+    let check_result = called_in(module, f);
+    patrol(module, f, None, cuts, f.facts.premises(), check_result, budget)?;
+    for i in 0..cuts.len()
+        invariant
+            callee(module@, *f) ==> check_result,
+            forall|k: int| #![trigger cuts[k]] 0 <= k < i ==>
+                walks(module@, *f, Some(&cuts[k]), cuts@, cuts[k].premises(&f.facts.answers)),
+    {
+        patrol(module, f, Some(&cuts[i]), cuts, cuts[i].premises(&f.facts.answers), check_result, budget)?;
+    }
+    assert forall|c: Context, n: nat| admits(f.facts.premises(), c) implies
+        #[trigger] prefix(module@, *f, c, n, f.body.len() as int) by {
+        passes(module@, *f, cuts@, c, n);
     }
     Ok(())
 }

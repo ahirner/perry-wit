@@ -23,8 +23,28 @@ pub open spec fn matches_answer(a: Answer, x: Data) -> bool {
     fits(Some(a.kind), x) && captured(a.captures@, x)
 }
 
+// What a proof takes for granted.
+#[derive(Clone, Copy)]
+pub struct Premises<'a> {
+    pub inputs: &'a Vec<Contract>,
+    pub answers: &'a Vec<Answer>,
+}
+
+impl Facts {
+    pub open spec fn premises_spec(&self) -> Premises<'_> {
+        Premises { inputs: &self.inputs, answers: &self.answers }
+    }
+
+    #[verifier::when_used_as_spec(premises_spec)]
+    pub fn premises(&self) -> (out: Premises<'_>)
+        ensures out == self.premises_spec()
+    {
+        Premises { inputs: &self.inputs, answers: &self.answers }
+    }
+}
+
 // Whether an execution respects the types of the target.
-pub open spec fn admits(facts: &Facts, c: Context) -> bool {
+pub open spec fn admits(facts: Premises, c: Context) -> bool {
     &&& closed(c)
     &&& forall|i: int| 0 <= i < facts.inputs.len() ==> satisfies(#[trigger] facts.inputs[i], (c.inputs)(i))
     &&& forall|i: int, calls: History| 0 <= i < facts.answers.len() && calls.len() > 0
@@ -44,6 +64,19 @@ spec fn sample(kind: Option<Kind>) -> Data {
         Some(Kind::AnyRecord) => Value::Atom(Leaf::Record(0, 0)),
         Some(Kind::Function(code)) => bare(code, Leaf::Anonymous),
         Some(Kind::Bare(code, identity)) => bare(code, identity),
+    }
+}
+
+// What is known of a value that has one of two kinds.
+pub fn either(a: Kind, b: Kind) -> (out: Option<Kind>)
+    ensures forall|x: Data| #[trigger] fits(Some(a), x) || fits(Some(b), x) ==> fits(out, x)
+{
+    if a == b { return Some(a); }
+    match (a, b) {
+        (Kind::Record(_) | Kind::AnyRecord, Kind::Record(_) | Kind::AnyRecord) => Some(Kind::AnyRecord),
+        (Kind::Function(f) | Kind::Bare(f, _), Kind::Function(g) | Kind::Bare(g, _)) =>
+            if f == g { Some(Kind::Function(f)) } else { None },
+        _ => None,
     }
 }
 
@@ -149,7 +182,7 @@ fn agrees(a: &Answer, b: &Answer) -> (ok: bool)
 }
 
 // Contradictory facts would rule out every execution and make any proof vacuous.
-pub fn consistent(facts: &Facts) -> (out: bool)
+pub fn consistent(facts: Premises) -> (out: bool)
     ensures out ==> exists|c: Context| admits(facts, c)
 {
     for i in 0..facts.inputs.len()
@@ -160,16 +193,16 @@ pub fn consistent(facts: &Facts) -> (out: bool)
             return false;
         }
     }
-    let answers = &facts.answers;
+    let answers = facts.answers;
     for i in 0..answers.len()
-        invariant answers == &facts.answers,
+        invariant answers == facts.answers,
             forall|a: int| 0 <= a < i ==> (#[trigger] answers[a]).kind is Function || answers[a].captures.len() == 0,
             forall|a: int, b: int| 0 <= b < a < i ==>
                 agree(#[trigger] answers[a], #[trigger] answers[b]) || exclusive(answers[a], answers[b])
     {
         if !matches!(answers[i].kind, Kind::Function(_)) && !answers[i].captures.is_empty() { return false; }
         for j in 0..i
-            invariant i < answers.len(), answers == &facts.answers, forall|b: int| 0 <= b < j ==>
+            invariant i < answers.len(), answers == facts.answers, forall|b: int| 0 <= b < j ==>
                 agree(answers[i as int], #[trigger] answers[b]) || exclusive(answers[i as int], answers[b])
         {
             if !agrees(&answers[i], &answers[j]) && !excludes(&answers[i], &answers[j]) { return false; }
@@ -178,6 +211,7 @@ pub fn consistent(facts: &Facts) -> (out: bool)
     proof {
         let of = |call: Call| choose|i: int| 0 <= i < answers.len() && applies(#[trigger] answers[i], call);
         let c = Context {
+            before: Seq::empty(),
             inputs: |i: int| if 0 <= i < facts.inputs.len() { witness(facts.inputs[i].kind, facts.inputs[i].captures@) } else { sample(None) },
             world: World {
                 answer: |calls: History| witness(Some(answers[of(calls.last())].kind), answers[of(calls.last())].captures@),

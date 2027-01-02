@@ -1,5 +1,5 @@
-use crate::data::{Answer, Facts, Kind, Leaf, Operand, Operator};
-use crate::facts::{admits, applies};
+use crate::data::{Answer, Kind, Leaf, Operand, Operator};
+use crate::facts::{Premises, admits, applies, either};
 use crate::semantics::*;
 use crate::structure::Value;
 use std::collections::HashMap;
@@ -91,7 +91,7 @@ pub open spec fn denote(node: Node, c: Context, at: spec_fn(Term) -> Meaning) ->
         Node::End => Meaning::Value(Value::End),
         Node::Field(name, x, rest) => Meaning::Value(field(name, at(x).value(), at(rest).value())),
         Node::Choose(t, a, b) => if at(t).holds() { at(a) } else { at(b) },
-        Node::Start => Meaning::History(Seq::empty()),
+        Node::Start => Meaning::History(c.before),
         Node::Raised(h) => Meaning::Value(bit(exception(c.world, at(h).calls()) is Some)),
         Node::Payload(h) => Meaning::Value(match exception(c.world, at(h).calls()) {
             Some(x) => x, None => Value::End,
@@ -159,11 +159,11 @@ spec fn is_restriction(nodes: Seq<Node>, i: Term, x: Term, given: Term) -> bool 
 }
 
 pub open spec fn decides(i: Meaning, node: Node, c: Context, at: spec_fn(Term) -> Meaning) -> bool {
-    node matches Node::Result(operator, x, _) && (decided(operator, at(x).value(), c.world) matches Some(b)
-        && i == Meaning::Value(bit(b)))
+    node matches Node::Result(operator, x, _) && (decided(operator, at(x).value(), c.world) matches Some(r)
+        && i == Meaning::Value(r))
 }
 
-spec fn is_decision(nodes: Seq<Node>, facts: &Facts, i: Term, r: Term) -> bool {
+spec fn is_decision(nodes: Seq<Node>, facts: Premises, i: Term, r: Term) -> bool {
     &&& i < nodes.len() && r < nodes.len()
     &&& forall|c: Context| admits(facts, c)
             ==> decides(#[trigger] meaning(nodes, i as int, c), nodes[r as int], c, reads(nodes, c))
@@ -178,7 +178,7 @@ proof fn all_stable(a: Seq<Node>, b: Seq<Node>)
             0 <= i < a.len() ==> meaning(a, i, c) == meaning(b, i, c),
         forall|i: Term, t: Term, x: Term, y: Term| is_choice(a, i, t, x, y) ==> #[trigger] is_choice(b, i, t, x, y),
         forall|i: Term, x: Term, given: Term| is_restriction(a, i, x, given) ==> #[trigger] is_restriction(b, i, x, given),
-        forall|facts: &Facts, i: Term, r: Term| is_decision(a, facts, i, r) ==> #[trigger] is_decision(b, facts, i, r),
+        forall|facts: Premises, i: Term, r: Term| is_decision(a, facts, i, r) ==> #[trigger] is_decision(b, facts, i, r),
 {
     assert forall|i: int, c: Context|
         #![trigger meaning(a, i, c)]
@@ -188,7 +188,7 @@ proof fn all_stable(a: Seq<Node>, b: Seq<Node>)
         #[trigger] is_choice(b, i, t, x, y) by {}
     assert forall|i: Term, x: Term, given: Term| is_restriction(a, i, x, given) implies
         #[trigger] is_restriction(b, i, x, given) by {}
-    assert forall|facts: &Facts, i: Term, r: Term| is_decision(a, facts, i, r) implies
+    assert forall|facts: Premises, i: Term, r: Term| is_decision(a, facts, i, r) implies
         #[trigger] is_decision(b, facts, i, r) by {
         assert(a[r as int].below(r as int));
         assert forall|c: Context| admits(facts, c) implies
@@ -205,7 +205,7 @@ pub struct Terms<'a> {
     pub kinds: Vec<Option<Kind>>,
     // A private cell to which the value can refer.
     pub mentions: Vec<Option<usize>>,
-    pub facts: &'a Facts,
+    pub facts: Premises<'a>,
     pub index: HashMap<Node, Term>,
     pub chosen: HashMap<(Term, Term, Term), Term>,
     pub restricted: HashMap<(Term, Term), Term>,
@@ -302,7 +302,7 @@ impl<'a> Terms<'a> {
             self.at(FALSE, c) == Meaning::Value(bit(false)),
             self.at(TRUE, c) == Meaning::Value(bit(true)),
             self.at(END, c) == Meaning::Value(Value::End),
-            self.at(START, c) == Meaning::History(Seq::empty()),
+            self.at(START, c) == Meaning::History(c.before),
     {
     }
 
@@ -428,11 +428,10 @@ impl<'a> Terms<'a> {
             Node::Result(Operator::Closure(code), _, _) => Some(Kind::Function(code)),
             Node::Result(Operator::Truthy | Operator::Not | Operator::Nullish | Operator::Equal | Operator::Compare(_)
                 | Operator::Ready, _, _) => Some(Kind::Boolean),
+            Node::Result(Operator::ToNumber, _, _) => None,
             Node::Result(operator, x, _) => self.answer(operator, x),
             Node::Choose(_, a, b) => match (self.kind(a), self.kind(b)) {
-                (Some(x), Some(y)) if x == y => Some(x),
-                (Some(Kind::Record(_) | Kind::AnyRecord), Some(Kind::Record(_) | Kind::AnyRecord)) =>
-                    Some(Kind::AnyRecord),
+                (Some(x), Some(y)) => either(x, y),
                 _ => None,
             },
             _ => None,
@@ -625,7 +624,7 @@ impl<'a> Terms<'a> {
         Ok(i)
     }
 
-    pub fn new(facts: &'a Facts, budget: usize) -> (out: Self)
+    pub fn new(facts: Premises<'a>, budget: usize) -> (out: Self)
         ensures out.valid(), out.facts == facts
     {
         let mut out = Self {

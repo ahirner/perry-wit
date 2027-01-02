@@ -1,8 +1,8 @@
 //! A source execution observes answers only along the history it produces.
 //! Changing answers to internal calls elsewhere cannot affect that execution.
-use crate::data::{Block, Expr, Fields, Operator};
+use crate::data::{Block, Expr, Fields, Hir, Operator};
 use crate::semantics::*;
-use crate::source::{Completion, abrupt, eval, exec, row};
+use crate::source::{Completion, abrupt, caught, contains, entry, eval, exec, row, scope, turn};
 use vstd::prelude::*;
 
 verus! {
@@ -121,38 +121,73 @@ proof fn operands(fields: Fields, scope: Seq<Name>, s: Store, a: World, b: World
 
 pub open spec fn observed(done: Completion<Store>, a: World, b: World) -> bool {
     match done {
-        Completion::Left(after) | Completion::Next(after) => agrees(a, b, after.history),
+        Completion::Left(after) | Completion::Next(after) | Completion::Broke(_, after) | Completion::Again(_, after) =>
+            agrees(a, b, after.history),
         Completion::Stuck => false,
     }
 }
 
-pub proof fn replay(block: Block, scope: Seq<Name>, s: Store, a: World, b: World)
-    requires same_primitives(a, b), observed(exec(block, scope, s, a), a, b)
-    ensures agrees(a, b, s.history), exec(block, scope, s, a) == exec(block, scope, s, b)
+proof fn replay(block: Block, from: Option<usize>, scope: Seq<Name>, s: Store, a: World, b: World)
+    requires same_primitives(a, b), observed(exec(block, from, scope, s, a), a, b)
+    ensures agrees(a, b, s.history), exec(block, from, scope, s, a) == exec(block, from, scope, s, b)
     decreases block
 {
     match block {
-        Block::Let(id, e, rest) => {
+        Block::Let(id, e, rest) => if from is None {
             if let Completion::Next((before, x)) = eval(*e, scope, s, a) {
-                replay(*rest, scope.push(Name::Local(id)), before.push(x), a, b);
+                replay(*rest, None, scope.push(Name::Local(id)), before.push(x), a, b);
             }
             expression(*e, scope, s, a, b);
-        },
-        Block::Evaluate(e, rest) => {
-            if let Completion::Next((before, _)) = eval(*e, scope, s, a) { replay(*rest, scope, before, a, b); }
+        } else { replay(*rest, from, scope.push(Name::Local(id)), s, a, b); },
+        Block::Evaluate(e, rest) => if from is None {
+            if let Completion::Next((before, _)) = eval(*e, scope, s, a) { replay(*rest, None, scope, before, a, b); }
             expression(*e, scope, s, a, b);
+        } else { replay(*rest, from, scope, s, a, b); },
+        Block::If(test, yes, no, rest) => match from {
+            None => {
+                if let Completion::Next((before, x)) = eval(*test, scope, s, a) {
+                    let arm = if truth(x, a) { *yes } else { *no };
+                    if let Completion::Next(next) = exec(arm, None, scope, before, a) { replay(*rest, None, scope, next, a, b); }
+                    if truth(x, a) { replay(*yes, None, scope, before, a, b); }
+                    else { replay(*no, None, scope, before, a, b); }
+                }
+                expression(*test, scope, s, a, b);
+            },
+            Some(label) => {
+                let arm = if contains(*yes, label) { *yes } else { *no };
+                if !contains(*yes, label) && !contains(*no, label) { replay(*rest, from, scope, s, a, b); } else {
+                    if let Completion::Next(next) = exec(arm, from, scope, s, a) { replay(*rest, None, scope, next, a, b); }
+                    if contains(*yes, label) { replay(*yes, from, scope, s, a, b); }
+                    else { replay(*no, from, scope, s, a, b); }
+                }
+            },
         },
-        Block::If(test, yes, no, rest) => {
-            if let Completion::Next((before, x)) = eval(*test, scope, s, a) {
-                let arm = if truth(x, a) { *yes } else { *no };
-                if let Completion::Next(next) = exec(arm, scope, before, a) { replay(*rest, scope, next, a, b); }
-                if truth(x, a) { replay(*yes, scope, before, a, b); }
-                else { replay(*no, scope, before, a, b); }
+        Block::Labeled(name, body, rest) => if from matches Some(label) && !contains(*body, label) {
+            replay(*rest, from, scope, s, a, b);
+        } else {
+            if let Completion::Next(next) = caught(name, exec(*body, from, scope, s, a)) {
+                replay(*rest, None, scope, next, a, b);
             }
-            expression(*test, scope, s, a, b);
+            replay(*body, from, scope, s, a, b);
         },
-        Block::Return(e) => expression(*e, scope, s, a, b),
-        _ => {},
+        Block::Repeat(label, body) => replay(*body, if from == Some(label) { None } else { from }, scope, s, a, b),
+        Block::Return(e) => if from is None { expression(*e, scope, s, a, b); },
+        Block::End | Block::Break(_) | Block::Unsupported => {},
+    }
+}
+
+pub proof fn replay_rounds(h: Hir, a: Context, b: Context, n: nat)
+    requires
+        same_primitives(a.world, b.world), a.inputs == b.inputs, a.before == b.before,
+        observed(turn(h, a, n), a.world, b.world),
+    ensures turn(h, a, n) == turn(h, b, n)
+    decreases n
+{
+    if n == 0 { replay(h.body, None, scope(h), entry(h, a), a.world, b.world); } else {
+        if let Completion::Again(label, s) = turn(h, a, (n - 1) as nat) {
+            replay(h.body, Some(label), scope(h), s, a.world, b.world);
+        }
+        replay_rounds(h, a, b, (n - 1) as nat);
     }
 }
 

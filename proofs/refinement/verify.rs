@@ -19,6 +19,9 @@ mod facts;
 mod terms;
 mod operations;
 mod state;
+mod contracts;
+mod cuts;
+mod machine;
 mod source;
 mod target;
 mod validator;
@@ -26,6 +29,7 @@ mod module;
 mod replay;
 mod composition;
 mod wire;
+mod plans;
 
 const BUDGET: usize = 1_000_000;
 
@@ -39,15 +43,11 @@ fn main() {
         let mut h = SourceModule::read(&mut words);
         let mut m = TargetModule::read(&mut words);
         assert!(words.next().is_none(), "trailing data");
-        // A cell that other code can receive is not private. The theorem holds for any choice.
-        for f in &mut h.functions {
-            while let Some(slot) = source::shared(f, BUDGET) { f.private.remove(slot); }
-        }
-        for f in &mut m.functions {
-            while let Some(slot) = target::shared(f, BUDGET) { f.private.remove(slot); }
-        }
+        for f in &mut h.functions { plans::keep_private(f, BUDGET); }
+        for f in &mut m.functions { plans::keep_private_cells(f, BUDGET); }
+        let plans = m.functions.iter().map(|f| plans::plan(&h.functions, f, BUDGET)).collect();
         let mut reply = Vec::new();
-        module::validate_module(&h, &m, BUDGET).write(&mut reply);
+        module::validate_module(&h, &m, &plans, BUDGET).write(&mut reply);
         println!("{}", wire::line(&reply));
     }
 }

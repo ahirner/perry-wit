@@ -1,8 +1,9 @@
+use crate::cuts::{Cut, drawn, fills};
 use crate::data::{Block, Expr, Facts, Fields, Hir, Leaf, Operator};
+use crate::facts::admits;
 use crate::semantics::*;
 use crate::state::State;
 use crate::structure::Value;
-use crate::facts::admits;
 use crate::terms::*;
 use vstd::prelude::*;
 
@@ -14,11 +15,20 @@ pub enum Completion<T> {
     Next(T),
     // The values tell whether the function threw and what it returned or threw.
     Left(Store),
+    // Go on after the block with this label.
+    Broke(usize, Store),
+    // Run the loop with this label again.
+    Again(usize, Store),
     Stuck,
 }
 
 pub open spec fn abrupt<T, U>(done: Completion<T>) -> Completion<U> {
-    match done { Completion::Left(s) => Completion::Left(s), _ => Completion::Stuck }
+    match done {
+        Completion::Left(s) => Completion::Left(s),
+        Completion::Broke(label, s) => Completion::Broke(label, s),
+        Completion::Again(label, s) => Completion::Again(label, s),
+        Completion::Next(_) | Completion::Stuck => Completion::Stuck,
+    }
 }
 
 pub open spec fn resume(done: Option<(Store, Data)>) -> Completion<(Store, Data)> {
@@ -107,31 +117,81 @@ pub open spec fn row(fields: Fields, scope: Seq<Name>, s: Store, world: World) -
     }
 }
 
-pub open spec fn exec(block: Block, scope: Seq<Name>, s: Store, world: World) -> Completion<Store>
+// Whether a loop with this label starts in the block.
+pub open spec fn contains(block: Block, label: usize) -> bool
     decreases block
 {
     match block {
-        Block::End => Completion::Next(s),
-        Block::Let(id, e, rest) => match eval(*e, scope, s, world) {
-            Completion::Next((s, x)) => match exec(*rest, scope.push(Name::Local(id)), s.push(x), world) {
-                Completion::Next(s) => Completion::Next(s.pop()),
+        Block::End | Block::Return(_) | Block::Break(_) | Block::Unsupported => false,
+        Block::Let(_, _, rest) | Block::Evaluate(_, rest) => contains(*rest, label),
+        Block::If(_, a, b, rest) => contains(*a, label) || contains(*b, label) || contains(*rest, label),
+        Block::Labeled(_, body, rest) => contains(*body, label) || contains(*rest, label),
+        Block::Repeat(other, body) => other == label || contains(*body, label),
+    }
+}
+
+// The binding of a declaration ends with the block, but a loop that runs again keeps it.
+pub open spec fn close(done: Completion<Store>) -> Completion<Store> {
+    match done {
+        Completion::Next(s) => Completion::Next(s.pop()),
+        Completion::Broke(label, s) => Completion::Broke(label, s.pop()),
+        done => done,
+    }
+}
+
+// A jump out of the block with this name goes on after it.
+pub open spec fn caught(name: usize, done: Completion<Store>) -> Completion<Store> {
+    match done { Completion::Broke(label, s) if label == name => Completion::Next(s), done => done }
+}
+
+// Run a block from its start, or from the start of a loop in it. The store then holds the
+// bindings of every block around that loop. An execution stops when a loop runs again.
+pub open spec fn exec(block: Block, from: Option<usize>, scope: Seq<Name>, s: Store, world: World) -> Completion<Store>
+    decreases block
+{
+    match (block, from) {
+        (Block::Let(id, e, rest), None) => match eval(*e, scope, s, world) {
+            Completion::Next((s, x)) => close(exec(*rest, None, scope.push(Name::Local(id)), s.push(x), world)),
+            done => abrupt(done),
+        },
+        (Block::Let(id, _, rest), Some(_)) => close(exec(*rest, from, scope.push(Name::Local(id)), s, world)),
+        (Block::Evaluate(e, rest), None) => match eval(*e, scope, s, world) {
+            Completion::Next((s, _)) => exec(*rest, None, scope, s, world),
+            done => abrupt(done),
+        },
+        (Block::Evaluate(_, rest), Some(_)) => exec(*rest, from, scope, s, world),
+        (Block::If(test, a, b, rest), None) => match eval(*test, scope, s, world) {
+            Completion::Next((s, x)) => match if truth(x, world) { exec(*a, None, scope, s, world) }
+                else { exec(*b, None, scope, s, world) } {
+                Completion::Next(s) => exec(*rest, None, scope, s, world),
                 done => done,
             },
             done => abrupt(done),
         },
-        Block::Evaluate(e, rest) => match eval(*e, scope, s, world) {
-            Completion::Next((s, _)) => exec(*rest, scope, s, world),
-            done => abrupt(done),
-        },
-        Block::If(test, a, b, rest) => match eval(*test, scope, s, world) {
-            Completion::Next((s, x)) => match if truth(x, world) { exec(*a, scope, s, world) } else { exec(*b, scope, s, world) } {
-                Completion::Next(s) => exec(*rest, scope, s, world),
+        (Block::If(_, a, b, rest), Some(label)) => if !contains(*a, label) && !contains(*b, label) {
+            exec(*rest, from, scope, s, world)
+        } else {
+            match if contains(*a, label) { exec(*a, from, scope, s, world) } else { exec(*b, from, scope, s, world) } {
+                Completion::Next(s) => exec(*rest, None, scope, s, world),
                 done => done,
-            },
-            done => abrupt(done),
+            }
         },
-        Block::Return(e) => finish(Exit::Return, eval(*e, scope, s, world)),
-        Block::Unsupported => Completion::Stuck,
+        (Block::Labeled(name, body, rest), _) => if from matches Some(label) && !contains(*body, label) {
+            exec(*rest, from, scope, s, world)
+        } else {
+            match caught(name, exec(*body, from, scope, s, world)) {
+                Completion::Next(s) => exec(*rest, None, scope, s, world),
+                done => done,
+            }
+        },
+        (Block::Repeat(label, body), _) => match exec(*body, if from == Some(label) { None } else { from }, scope, s, world) {
+            Completion::Next(s) => Completion::Again(label, s),
+            done => done,
+        },
+        (Block::End, None) => Completion::Next(s),
+        (Block::Return(e), None) => finish(Exit::Return, eval(*e, scope, s, world)),
+        (Block::Break(label), None) => Completion::Broke(label, s),
+        (Block::End | Block::Return(_) | Block::Break(_), Some(_)) | (Block::Unsupported, _) => Completion::Stuck,
     }
 }
 
@@ -145,13 +205,19 @@ pub open spec fn scope(h: Hir) -> Seq<Name> {
 
 pub open spec fn entry(h: Hir, c: Context) -> Store {
     let inputs = Seq::new((h.captures.len() + h.params.len()) as nat, |i: int| (c.inputs)(i));
-    Store { values: reserved(h.private@) + inputs, history: Seq::empty() }
+    Store { values: reserved(h.private@) + inputs, history: c.before }
 }
 
-pub open spec fn behavior(h: Hir, c: Context) -> Option<Store> {
-    match exec(h.body, scope(h), entry(h, c), c.world) {
-        Completion::Left(s) => Some(s),
-        _ => None,
+// The function after a number of rounds that each ended with a loop that runs again, and one
+// more round. A function that never leaves runs a loop again after every number of rounds.
+pub open spec fn turn(h: Hir, c: Context, n: nat) -> Completion<Store>
+    decreases n
+{
+    if n == 0 { exec(h.body, None, scope(h), entry(h, c), c.world) } else {
+        match turn(h, c, (n - 1) as nat) {
+            Completion::Again(label, s) => exec(h.body, Some(label), scope(h), s, c.world),
+            done => done,
+        }
     }
 }
 
@@ -350,60 +416,369 @@ fn operands(fields: &Fields, scope: &mut Vec<Name>, s: &mut State, left: &mut St
     }
 }
 
-fn follow(block: &Block, scope: &mut Vec<Name>, mut s: State, left: &mut State, g: &mut Terms)
-    -> (out: Result<State, Stop>)
-    requires
-        old(g).valid(), s.known(*old(g)), old(left).known(*old(g)),
-        old(scope).len() == s.values.len(), old(left).values.len() == 2,
+#[derive(Clone, Copy)]
+pub enum Way {
+    Broke(usize),
+    Again(usize),
+}
+
+// The paths on which control jumps to another part of the function.
+pub struct Path {
+    pub way: Way,
+    pub state: State,
+}
+
+impl Path {
+    pub open spec fn completion(self, g: Terms, c: Context) -> Completion<Store> {
+        match self.way {
+            Way::Broke(label) => Completion::Broke(label, self.state.at(g, c)),
+            Way::Again(label) => Completion::Again(label, self.state.at(g, c)),
+        }
+    }
+}
+
+pub open spec fn mapped(paths: Seq<Path>, g: Terms) -> bool {
+    forall|i: int| 0 <= i < paths.len() ==> (#[trigger] paths[i]).state.known(g)
+}
+
+// Whether every `Broke` leaves as many values as the block has names.
+spec fn leveled(paths: Seq<Path>, width: int) -> bool {
+    forall|i: int| 0 <= i < paths.len() && (#[trigger] paths[i]).way is Broke ==> paths[i].state.values.len() == width
+}
+
+// Whether the paths that are reached tell how an execution completes.
+pub open spec fn tells(paths: Seq<Path>, g: Terms, c: Context, here: bool, done: Completion<Store>) -> bool {
+    forall|i: int| 0 <= i < paths.len() && (#[trigger] paths[i]).state.reached(g, c) ==>
+        here && done == paths[i].completion(g, c)
+}
+
+pub proof fn still_tells(paths: Seq<Path>, g: Terms, old: Terms)
+    requires g.extends(old), mapped(paths, old)
+    ensures
+        mapped(paths, g),
+        forall|c: Context, here: bool, done: Completion<Store>|
+            #[trigger] tells(paths, old, c, here, done) ==> tells(paths, g, c, here, done),
+{
+    assert forall|c: Context, here: bool, done: Completion<Store>| #[trigger] tells(paths, old, c, here, done) implies
+        tells(paths, g, c, here, done) by {
+        assert forall|i: int| 0 <= i < paths.len() && (#[trigger] paths[i]).state.reached(g, c) implies
+            here && done == paths[i].completion(g, c) by {
+            assert(paths[i].state.reached(old, c));
+        }
+    }
+}
+
+// Close a declaration on the paths that leave its block.
+fn close_paths(paths: Vec<Path>, Ghost(g): Ghost<Terms>, width: usize) -> (out: Vec<Path>)
+    requires g.valid(), mapped(paths@, g), leveled(paths@, width as int), width > 0
+    ensures
+        mapped(out@, g), leveled(out@, width - 1),
+        forall|c: Context, here: bool, done: Completion<Store>|
+            #[trigger] tells(paths@, g, c, here, done) ==> tells(out@, g, c, here, close(done)),
+{
+    let ghost all = paths@;
+    let mut paths = paths;
+    let mut out: Vec<Path> = Vec::new();
+    while let Some(mut path) = paths.pop()
+        invariant
+            g.valid(), width > 0, mapped(all, g), leveled(all, width as int), mapped(out@, g), leveled(out@, width - 1),
+            paths.len() <= all.len(), paths@ == all.take(paths.len() as int),
+            forall|c: Context, here: bool, done: Completion<Store>|
+                #[trigger] tells(all, g, c, here, done) ==> tells(out@, g, c, here, close(done)),
+        ensures paths.len() == 0
+        decreases paths.len()
+    {
+        let ghost (k, closed) = (paths.len() as int, out@);
+        assert(path == all[k]);
+        assert(paths@ =~= all.take(k));
+        if let Way::Broke(_) = path.way { path.state.pop(); }
+        let ghost last = path;
+        out.push(path);
+        assert forall|c: Context, here: bool, done: Completion<Store>| #[trigger] tells(all, g, c, here, done) implies
+            tells(out@, g, c, here, close(done)) by {
+            assert forall|i: int| 0 <= i < out.len() && (#[trigger] out[i]).state.reached(g, c) implies
+                here && close(done) == out[i].completion(g, c) by {
+                if i < closed.len() { assert(out[i] == closed[i]); }
+                else {
+                    assert(all[k].state.reached(g, c));
+                    assert(all[k].completion(g, c) == done);
+                    assert(last.state.at(g, c) == (if last.way is Broke { all[k].state.at(g, c).pop() } else { all[k].state.at(g, c) }));
+                }
+            }
+        }
+    }
+    out
+}
+
+// Join the paths that leave this block with those that reach its end.
+fn catch(name: usize, next: State, paths: Vec<Path>, g: &mut Terms) -> (out: Result<(State, Vec<Path>), Stop>)
+    requires old(g).valid(), next.known(*old(g)), mapped(paths@, *old(g)), leveled(paths@, next.values.len() as int)
     ensures
         final(g).extends(*old(g)),
-        out matches Ok(next) ==> {
-            &&& next.known(*final(g)) && next.values.len() == s.values.len()
+        out matches Ok((joined, others)) ==> {
+            &&& joined.known(*final(g)) && joined.values.len() == next.values.len()
+            &&& mapped(others@, *final(g)) && leveled(others@, next.values.len() as int)
+            &&& forall|c: Context, here: bool, done: Completion<Store>| #[trigger] tells(paths@, *old(g), c, here, done)
+                && (next.reached(*old(g), c) ==> here && done == Completion::Next(next.at(*old(g), c))) ==> {
+                    &&& joined.reached(*final(g), c) ==> here && caught(name, done) == Completion::Next(joined.at(*final(g), c))
+                    &&& tells(others@, *final(g), c, here, caught(name, done))
+                }
+        },
+{
+    let ghost (all, table, first) = (paths@, *g, next);
+    let mut joined = next;
+    let mut others: Vec<Path> = Vec::new();
+    let mut paths = paths;
+    while let Some(path) = paths.pop()
+        invariant
+            table == *old(g), g.extends(table), first == next, joined.known(*g), joined.values.len() == first.values.len(),
+            mapped(all, table), leveled(all, first.values.len() as int), first.known(table),
+            paths.len() <= all.len(), paths@ == all.take(paths.len() as int),
+            mapped(others@, *g), leveled(others@, first.values.len() as int),
+            forall|c: Context, here: bool, done: Completion<Store>| #[trigger] tells(all, table, c, here, done)
+                && (first.reached(table, c) ==> here && done == Completion::Next(first.at(table, c))) ==> {
+                    &&& joined.reached(*g, c) ==> here && caught(name, done) == Completion::Next(joined.at(*g, c))
+                    &&& tells(others@, *g, c, here, caught(name, done))
+                },
+        ensures paths.len() == 0
+        decreases paths.len()
+    {
+        let ghost (earlier, before, k) = (*g, joined, paths.len() as int);
+        assert(path == all[k]);
+        assert(paths@ =~= all.take(k));
+        let ends = match path.way { Way::Broke(label) => label == name, Way::Again(_) => false };
+        if ends {
+            joined = joined.join(g, &path.state)?;
+            proof { still_tells(others@, *g, earlier); }
+            assert forall|c: Context, here: bool, done: Completion<Store>| #[trigger] tells(all, table, c, here, done)
+                && (first.reached(table, c) ==> here && done == Completion::Next(first.at(table, c)))
+                && joined.reached(*g, c) implies here && caught(name, done) == Completion::Next(joined.at(*g, c)) by {
+                if all[k].state.reached(table, c) { assert(done == all[k].completion(table, c)); }
+                assert(joined.reached(*g, c) == (before.reached(earlier, c) || path.state.reached(earlier, c)));
+            }
+        } else {
+            let ghost kept = others@;
+            others.push(path);
+            assert forall|c: Context, here: bool, done: Completion<Store>| #[trigger] tells(all, table, c, here, done)
+                && tells(kept, *g, c, here, caught(name, done)) implies tells(others@, *g, c, here, caught(name, done)) by {
+                assert forall|i: int| 0 <= i < others.len() && (#[trigger] others[i]).state.reached(*g, c) implies
+                    here && caught(name, done) == others[i].completion(*g, c) by {
+                    if i < kept.len() { assert(others[i] == kept[i]); }
+                    else { assert(all[k].state.reached(table, c)); }
+                }
+            }
+        }
+    }
+    Ok((joined, others))
+}
+
+fn holds_loop(block: &Block, label: usize) -> (yes: bool)
+    ensures yes == contains(*block, label)
+    decreases block
+{
+    match block {
+        Block::End | Block::Return(_) | Block::Break(_) | Block::Unsupported => false,
+        Block::Let(_, _, rest) | Block::Evaluate(_, rest) => holds_loop(rest, label),
+        Block::If(_, a, b, rest) => holds_loop(a, label) || holds_loop(b, label) || holds_loop(rest, label),
+        Block::Labeled(_, body, rest) => holds_loop(body, label) || holds_loop(rest, label),
+        Block::Repeat(other, body) => *other == label || holds_loop(body, label),
+    }
+}
+
+// Run what follows a block on the paths that reach its end.
+fn proceed(rest: &Block, scope: &mut Vec<Name>, s: State, mut paths: Vec<Path>, left: &mut State, g: &mut Terms)
+    -> (out: Result<(State, Vec<Path>), Stop>)
+    requires
+        old(g).valid(), s.known(*old(g)), old(left).known(*old(g)), old(left).values.len() == 2,
+        old(scope).len() == s.values.len(), mapped(paths@, *old(g)), leveled(paths@, old(scope).len() as int),
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok((next, all)) ==> {
+            &&& next.known(*final(g)) && next.values.len() == old(scope).len()
+            &&& mapped(all@, *final(g)) && leveled(all@, old(scope).len() as int)
             &&& final(left).known(*final(g)) && final(left).values.len() == 2
             &&& final(scope)@ == old(scope)@
-            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] next.reached(*final(g), c) ==>
-                s.reached(*old(g), c) && exec(*block, old(scope)@, s.at(*old(g), c), c.world)
-                    == Completion::Next(next.at(*final(g), c))
-            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] final(left).reached(*final(g), c) ==>
-                leaves(exec(*block, old(scope)@, s.at(*old(g), c), c.world), s.reached(*old(g), c),
-                    *final(left), *final(g), *old(left), *old(g), c)
+            &&& forall|c: Context, here: bool, done: Completion<Store>| admits(old(g).facts, c)
+                && #[trigger] tells(paths@, *old(g), c, here, done)
+                && (s.reached(*old(g), c) ==> here && done == Completion::Next(s.at(*old(g), c))) ==> {
+                    let after = then(done, *rest, old(scope)@, c.world);
+                    &&& next.reached(*final(g), c) ==> here && after == Completion::Next(next.at(*final(g), c))
+                    &&& tells(all@, *final(g), c, here, after)
+                    &&& leaves(after, here, *final(left), *final(g), *old(left), *old(g), c)
+                }
         },
-    decreases block
+    decreases rest, 3int
+{
+    let ghost (before, table) = (paths@, *g);
+    let (next, mut more) = follow(rest, None, scope, s, left, g)?;
+    let ghost added = more@;
+    paths.append(&mut more);
+    proof { still_tells(before, *g, table); }
+    assert forall|i: int| 0 <= i < paths.len() implies #[trigger] paths[i] == (if i < before.len() { before[i] }
+        else { added[i - before.len()] }) by {}
+    Ok((next, paths))
+}
+
+spec fn then(done: Completion<Store>, rest: Block, scope: Seq<Name>, world: World) -> Completion<Store> {
+    match done { Completion::Next(s) => exec(rest, None, scope, s, world), done => done }
+}
+
+// What `follow` is given, and what it tells about a block.
+spec fn ready(from: Option<usize>, scope: Seq<Name>, s: State, left: State, g: Terms) -> bool {
+    &&& g.valid() && s.known(g) && left.known(g) && left.values.len() == 2
+    &&& from is None ==> scope.len() == s.values.len()
+}
+
+spec fn followed(block: Block, from: Option<usize>, scope: Seq<Name>, s: State, earlier: State, old: Terms,
+    next: State, paths: Seq<Path>, left: State, g: Terms) -> bool {
+    &&& next.known(g) && next.values.len() == scope.len()
+    &&& mapped(paths, g) && leveled(paths, scope.len() as int)
+    &&& left.known(g) && left.values.len() == 2
+    &&& forall|c: Context| #[trigger] admits(old.facts, c) ==> {
+        let done = exec(block, from, scope, s.at(old, c), c.world);
+        &&& next.reached(g, c) ==> s.reached(old, c) && done == Completion::Next(next.at(g, c))
+        &&& tells(paths, g, c, s.reached(old, c), done)
+        &&& leaves(done, s.reached(old, c), left, g, earlier, old, c)
+    }
+}
+
+fn follow(block: &Block, from: Option<usize>, scope: &mut Vec<Name>, mut s: State, left: &mut State, g: &mut Terms)
+    -> (out: Result<(State, Vec<Path>), Stop>)
+    requires ready(from, old(scope)@, s, *old(left), *old(g))
+    ensures
+        final(g).extends(*old(g)), final(scope)@ == old(scope)@ || out is Err,
+        out matches Ok((next, paths)) ==> followed(*block, from, old(scope)@, s, *old(left), *old(g),
+            next, paths@, *final(left), *final(g)),
+    decreases block, 2int
 {
     hide(eval);
     hide(leave);
-    hide(truth);
-    if s.live == FALSE { return Ok(s); }
+    if s.live == FALSE { return Ok((State::nowhere(scope.len()), Vec::new())); }
     match block {
-        Block::End => Ok(s),
-        Block::Let(id, e, rest) => {
-            let x = evaluate(e, scope, &mut s, left, g)?;
-            scope.push(Name::Local(*id));
-            s.push(x);
-            let mut next = follow(rest, scope, s, left, g)?;
-            scope.pop();
-            next.pop();
-            Ok(next)
-        },
+        Block::Let(..) => declare(block, from, scope, s, left, g),
         Block::Evaluate(e, rest) => {
-            evaluate(e, scope, &mut s, left, g)?;
-            follow(rest, scope, s, left, g)
+            if from.is_none() { evaluate(e, scope, &mut s, left, g)?; }
+            follow(rest, from, scope, s, left, g)
         },
-        Block::If(test, a, b, rest) => {
-            let x = evaluate(test, scope, &mut s, left, g)?;
-            let (yes, no) = s.fork(g, x)?;
-            let yes = follow(a, scope, yes, left, g)?;
-            let no = follow(b, scope, no, left, g)?;
-            let next = yes.join(g, &no)?;
-            follow(rest, scope, next, left, g)
+        Block::If(..) => branch(block, from, scope, s, left, g),
+        Block::Labeled(name, body, rest) => {
+            if let Some(label) = from {
+                if !holds_loop(body, label) { return follow(rest, from, scope, s, left, g); }
+            }
+            let (next, paths) = follow(body, from, scope, s, left, g)?;
+            let (next, paths) = catch(*name, next, paths, g)?;
+            proceed(rest, scope, next, paths, left, g)
         },
+        Block::Repeat(label, body) => {
+            let inner = if from == Some(*label) { None } else { from };
+            if inner.is_none() && scope.len() != s.values.len() { return Err(Stop::Unsupported); }
+            let (next, mut paths) = follow(body, inner, scope, s, left, g)?;
+            let ghost before = paths@;
+            paths.push(Path { way: Way::Again(*label), state: next });
+            assert forall|i: int| 0 <= i < before.len() implies #[trigger] paths[i] == before[i] by {}
+            Ok((State::nowhere(scope.len()), paths))
+        },
+        _ if from.is_some() => Err(Stop::Unsupported),
+        Block::End => Ok((s, Vec::new())),
+        Block::Break(label) => Ok((State::nowhere(scope.len()), vec![Path { way: Way::Broke(*label), state: s }])),
         Block::Return(e) => {
             let x = evaluate(e, scope, &mut s, left, g)?;
             depart(Exit::Return, x, &mut s, left, g)?;
-            Ok(s)
+            Ok((s, Vec::new()))
         },
         Block::Unsupported => Err(Stop::Unsupported),
     }
+}
+
+fn declare(block: &Block, from: Option<usize>, scope: &mut Vec<Name>, mut s: State, left: &mut State, g: &mut Terms)
+    -> (out: Result<(State, Vec<Path>), Stop>)
+    requires ready(from, old(scope)@, s, *old(left), *old(g))
+    ensures
+        final(g).extends(*old(g)), final(scope)@ == old(scope)@ || out is Err,
+        out matches Ok((next, paths)) ==> followed(*block, from, old(scope)@, s, *old(left), *old(g),
+            next, paths@, *final(left), *final(g)),
+    decreases block, 0int
+{
+    hide(eval);
+    let Block::Let(id, e, rest) = block else { return Err(Stop::Unsupported); };
+    if from.is_none() {
+        let x = evaluate(e, scope, &mut s, left, g)?;
+        s.push(x);
+    }
+    scope.push(Name::Local(*id));
+    let (mut next, paths) = follow(rest, from, scope, s, left, g)?;
+    scope.pop();
+    next.pop();
+    Ok((next, close_paths(paths, Ghost(*g), scope.len() + 1)))
+}
+
+spec fn selected(block: Block, scope: Seq<Name>, s: Store, world: World) -> Completion<Store> {
+    match block {
+        Block::If(test, a, b, _) => match eval(*test, scope, s, world) {
+            Completion::Next((s, x)) =>
+                if truth(x, world) { exec(*a, None, scope, s, world) } else { exec(*b, None, scope, s, world) },
+            done => abrupt(done),
+        },
+        _ => Completion::Stuck,
+    }
+}
+
+// Run the arm that the test selects.
+fn select(block: &Block, scope: &mut Vec<Name>, mut s: State, left: &mut State, g: &mut Terms)
+    -> (out: Result<(State, Vec<Path>), Stop>)
+    requires ready(None, old(scope)@, s, *old(left), *old(g))
+    ensures
+        final(g).extends(*old(g)), final(scope)@ == old(scope)@ || out is Err,
+        out matches Ok((next, paths)) ==> {
+            &&& next.known(*final(g)) && next.values.len() == old(scope).len()
+            &&& mapped(paths@, *final(g)) && leveled(paths@, old(scope).len() as int)
+            &&& final(left).known(*final(g)) && final(left).values.len() == 2
+            &&& forall|c: Context| #[trigger] admits(old(g).facts, c) ==> {
+                let here = s.reached(*old(g), c);
+                let done = selected(*block, old(scope)@, s.at(*old(g), c), c.world);
+                &&& next.reached(*final(g), c) ==> here && done == Completion::Next(next.at(*final(g), c))
+                &&& tells(paths@, *final(g), c, here, done)
+                &&& leaves(done, here, *final(left), *final(g), *old(left), *old(g), c)
+            }
+        },
+    decreases block, 0int
+{
+    hide(eval);
+    hide(truth);
+    hide(exec);
+    let Block::If(test, a, b, _) = block else { return Err(Stop::Unsupported); };
+    let x = evaluate(test, scope, &mut s, left, g)?;
+    let (yes, no) = s.fork(g, x)?;
+    let (yes, mut paths) = follow(a, None, scope, yes, left, g)?;
+    let ghost (middle, before) = (*g, paths@);
+    let (no, mut others) = follow(b, None, scope, no, left, g)?;
+    let ghost added = others@;
+    proof { still_tells(before, *g, middle); }
+    paths.append(&mut others);
+    assert forall|i: int| 0 <= i < paths.len() implies #[trigger] paths[i] == (if i < before.len() { before[i] }
+        else { added[i - before.len()] }) by {}
+    Ok((yes.join(g, &no)?, paths))
+}
+
+fn branch(block: &Block, from: Option<usize>, scope: &mut Vec<Name>, s: State, left: &mut State, g: &mut Terms)
+    -> (out: Result<(State, Vec<Path>), Stop>)
+    requires ready(from, old(scope)@, s, *old(left), *old(g))
+    ensures
+        final(g).extends(*old(g)), final(scope)@ == old(scope)@ || out is Err,
+        out matches Ok((next, paths)) ==> followed(*block, from, old(scope)@, s, *old(left), *old(g),
+            next, paths@, *final(left), *final(g)),
+    decreases block, 1int
+{
+    hide(eval);
+    hide(truth);
+    let Block::If(_, a, b, rest) = block else { return Err(Stop::Unsupported); };
+    let (next, paths) = match from {
+        Some(label) if holds_loop(a, label) => follow(a, from, scope, s, left, g)?,
+        Some(label) if holds_loop(b, label) => follow(b, from, scope, s, left, g)?,
+        Some(_) => return follow(rest, from, scope, s, left, g),
+        None => select(block, scope, s, left, g)?,
+    };
+    proceed(rest, scope, next, paths, left, g)
 }
 
 fn depart(exit: Exit, x: Term, s: &mut State, left: &mut State, g: &mut Terms) -> (out: Result<(), Stop>)
@@ -427,14 +802,24 @@ fn depart(exit: Exit, x: Term, s: &mut State, left: &mut State, g: &mut Terms) -
     Ok(())
 }
 
-pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
+// What a round starts with, either at the entry or at a loop.
+pub open spec fn opening(h: Hir, from: Option<&Cut>, c: Context) -> (Option<usize>, Store) {
+    match from { Some(cut) => (Some(cut.label), fills(cut.store@, c)), None => (None, entry(h, c)) }
+}
+
+pub open spec fn round(h: Hir, from: Option<&Cut>, c: Context) -> Completion<Store> {
+    let (label, s) = opening(h, from, c);
+    exec(h.body, label, scope(h), s, c.world)
+}
+
+fn open(h: &Hir, from: Option<&Cut>, g: &mut Terms) -> (out: Result<(Vec<Name>, State), Stop>)
     requires old(g).valid()
     ensures
         final(g).extends(*old(g)),
-        out matches Ok(left) ==> {
-            &&& left.known(*final(g)) && left.values.len() == 2
-            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*final(g), c) ==>
-                behavior(*h, c) == Some(left.at(*final(g), c))
+        out matches Ok((names, s)) ==> {
+            &&& names@ == scope(*h) && s.known(*final(g)) && s.live == TRUE
+            &&& from is None ==> names.len() == s.values.len()
+            &&& forall|c: Context| #[trigger] admits(old(g).facts, c) ==> s.at(*final(g), c) == opening(*h, from, c).1
         },
 {
     let (mut scope, mut s) = State::enter(g, &h.private)?;
@@ -445,7 +830,7 @@ pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
             g.valid(), g.extends(*old(g)), s.known(*g), s.values.len() == h.private.len() + i, s.live == TRUE,
             scope@ == cells(h.private@) + locals((h.captures@ + h.params@).take(i as int)),
             forall|c: Context| #[trigger] admits(old(g).facts, c) ==> s.at(*g, c) == (Store {
-                values: reserved(h.private@) + Seq::new(i as nat, |k: int| (c.inputs)(k)), history: Seq::empty() }),
+                values: reserved(h.private@) + Seq::new(i as nat, |k: int| (c.inputs)(k)), history: c.before }),
     {
         let ghost (before, earlier) = (s, scope@);
         let id = if i < h.captures.len() { h.captures[i] } else { h.params[i - h.captures.len()] };
@@ -457,25 +842,45 @@ pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
             assert(id == ids[i as int]);
             assert(scope@ =~= cells(h.private@) + locals(ids.take(i + 1)));
             assert forall|c: Context| #[trigger] admits(old(g).facts, c) implies s.at(*g, c) == (Store {
-                values: reserved(h.private@) + Seq::new((i + 1) as nat, |k: int| (c.inputs)(k)), history: Seq::empty() }) by {
+                values: reserved(h.private@) + Seq::new((i + 1) as nat, |k: int| (c.inputs)(k)), history: c.before }) by {
                 assert(s.at(*g, c) == before.at(*g, c).push(g.value(x, c)));
                 assert(s.at(*g, c).values =~= reserved(h.private@) + Seq::new((i + 1) as nat, |k: int| (c.inputs)(k)));
             }
         }
     }
     assert((h.captures@ + h.params@).take(inputs as int) =~= h.captures@ + h.params@);
-    let mut left = State::nowhere(2);
-    follow(&h.body, &mut scope, s, &mut left, g)?;
-    Ok(left)
+    if let Some(cut) = from {
+        let row = g.carried(cut.carried.len())?;
+        let ghost table = *g;
+        s = State::fill(g, &cut.store, &row)?;
+        assert forall|c: Context| #[trigger] admits(old(g).facts, c) implies s.at(*g, c) == opening(*h, from, c).1 by {
+            assert(drawn(table, row@, c, c));
+        }
+    } else {
+        assert forall|c: Context| #[trigger] admits(old(g).facts, c) implies s.at(*g, c) == opening(*h, from, c).1 by {
+            assert(s.at(*g, c).values =~= entry(*h, c).values);
+        }
+    }
+    Ok((scope, s))
 }
 
-// The slot of a cell that cannot be private.
-pub fn shared(h: &Hir, budget: usize) -> Option<usize> {
-    let none = Facts { inputs: Vec::new(), answers: Vec::new() };
-    match execute(h, &mut Terms::new(&none, budget)) {
-        Err(Stop::Shared(slot)) => Some(slot),
-        _ => None,
-    }
+// The paths on which the function leaves, and those on which a loop runs again.
+pub fn execute(h: &Hir, from: Option<&Cut>, g: &mut Terms) -> (out: Result<(State, Vec<Path>), Stop>)
+    requires old(g).valid()
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok((left, paths)) ==> {
+            &&& left.known(*final(g)) && left.values.len() == 2 && mapped(paths@, *final(g))
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*final(g), c) ==>
+                round(*h, from, c) == Completion::<Store>::Left(left.at(*final(g), c))
+            &&& forall|c: Context| #[trigger] admits(old(g).facts, c) ==> tells(paths@, *final(g), c, true, round(*h, from, c))
+        },
+{
+    let (mut scope, s) = open(h, from, g)?;
+    let mut left = State::nowhere(2);
+    let label = match from { Some(cut) => Some(cut.label), None => None };
+    let (_, paths) = follow(&h.body, label, &mut scope, s, &mut left, g)?;
+    Ok((left, paths))
 }
 
 }

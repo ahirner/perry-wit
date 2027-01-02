@@ -27,6 +27,8 @@ pub struct World {
 
 pub struct Context {
     pub inputs: spec_fn(int) -> Data,
+    // What happened before.
+    pub before: History,
     pub world: World,
 }
 
@@ -301,15 +303,16 @@ pub open spec fn dispatch(op: Operator, row: Data, s: Store, w: World) -> Option
     } else { None }
 }
 
-pub open spec fn decided(operator: Operator, x: Data, world: World) -> Option<bool> {
+pub open spec fn decided(operator: Operator, x: Data, world: World) -> Option<Data> {
     let (a, b) = (x.lookup(0), x.lookup(1));
     match operator {
-        Operator::Truthy => Some(truth(a, world)),
-        Operator::Not => Some(!truth(a, world)),
-        Operator::Nullish => Some(nullish(a)),
-        Operator::Equal if !anonymous(a, b) => Some(strictly_equal(a, b)),
+        Operator::Truthy => Some(bit(truth(a, world))),
+        Operator::Not => Some(bit(!truth(a, world))),
+        Operator::Nullish => Some(bit(nullish(a))),
+        Operator::Equal if !anonymous(a, b) => Some(bit(strictly_equal(a, b))),
         Operator::Compare(relation) if number(a) is Some && number(b) is Some =>
-            Some(compare(relation, a, b)),
+            Some(bit(compare(relation, a, b))),
+        Operator::ToNumber if number(a) is Some => Some(a),
         _ => None,
     }
 }
@@ -326,7 +329,7 @@ pub open spec fn perform(operator: Operator, x: Data, history: History, world: W
 {
     let calls = history.push(called(operator, x));
     match (decided(operator, x, world), operator) {
-        (Some(b), _) => (history, bit(b)),
+        (Some(result), _) => (history, result),
         (None, Operator::Closure(code)) if x == Value::<Leaf>::End => (history, bare(code, Leaf::Anonymous)),
         (None, Operator::Ready) => (history, bit((world.answer)(calls) == bit(true))),
         (None, _) if plain(operator, x) => (history, (world.answer)(calls)),
