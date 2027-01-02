@@ -416,6 +416,11 @@ function plain(f, ...xs) { return f(xs[0]); }
 function choose(count) { return count ? counted : plain; }
 const values = [4];
 console.log(choose(true)(inc, ...values), choose(false)(inc, ...values));
+function half(n: number) { return n / 2; }
+function getInc() { return inc; }
+function getHalf() { return half; }
+function getter(increments: boolean) { return increments ? getInc : getHalf; }
+console.log(getter(true)()(8), getter(false)()(8));
 let visits = 0;
 function project(item) {
     if (item == null) item = {value: 7};
@@ -454,7 +459,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n5 4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n5 4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n9 4\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
     );
     for (body, expected) in [
         (
