@@ -124,7 +124,11 @@ using operands and insertion order from the production placement methods.
 The [proof driver](lowering/check.py) attaches [contracts](lowering/contracts.rs)
 and ghost assertions to the production bodies in a temporary copy. It
 represents opaque values by SSA identities and type handles by validator
-sorts. The step proofs require matching layouts, fresh definitions and
+sorts. Three negative controls corrupt the insertion order, write to the
+wrong slot and return a search index as a physical slot. Each must fail
+its own postcondition.
+
+The step proofs require matching layouts, fresh definitions and
 the indicated instructions. The compiler still has to establish those
 premises through specialization, index construction, dispatch, fitting,
 collection, Pliron emission and slot promotion. Branches and folding also

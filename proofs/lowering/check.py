@@ -1,5 +1,6 @@
 """Check the frontend's Rust bodies and the validator in the same Verus crate."""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -10,15 +11,27 @@ CRATES = HERE.parents[1] / 'crates'
 FRONTEND = CRATES / 'perry-frontend/src/lower/aggregates'
 MIR = CRATES / 'perry-mir/src/types'
 REFINEMENT = HERE.parent / 'refinement'
+FLAGS = ['--edition=2024', '--no-cheating', '--rlimit', '30', '-D', 'warnings', '--crate-type', 'lib']
+FEATURES = '#![feature(proc_macro_hygiene)]\n'
+PRODUCTION = '''
+type Value = usize;
+type TypeHandle = data::Sort;
+mod allocation;
+mod selection;
+'''
+
+
+def replace_once(path, source, before, after):
+    if source.count(before) != 1:
+        raise ValueError(f'Expected exactly one {before} in {path.name}')
+    return source.replace(before, after)
 
 
 def annotate(path, attributes):
     source = path.read_text()
     # Insert attributes and ghost assertions at unique anchors. Keep every executable line.
     for item, attribute in attributes.items():
-        if source.count(item) != 1:
-            raise ValueError(f'Expected exactly one {item} in {path.name}')
-        source = source.replace(item, f'{attribute}\n{item}')
+        source = replace_once(path, source, item, f'{attribute}\n{item}')
     return source
 
 
@@ -65,6 +78,52 @@ def selection():
     return annotate(MIR / 'selection.rs', attributes) + (HERE / 'selection.rs').read_text()
 
 
+def failed_contracts(diagnostics):
+    failed = set()
+    for line in diagnostics.splitlines():
+        error = json.loads(line)
+        if error['level'] != 'error' or error['message'].startswith('aborting due to '):
+            continue
+        if error['message'] != 'postcondition not satisfied':
+            raise SystemExit(error['rendered'])
+        for span in error['spans']:
+            if span['is_primary']:
+                first = span['text'][0]
+                predicate = first['text'][first['highlight_start'] - 1:].partition('(')[0]
+                failed.add((Path(span['file_name']), predicate))
+    return failed
+
+
+def production_controls(verus, work):
+    # These bodies are independent. Verify all three mutations in one small crate.
+    mutations = [
+        ('allocation.rs', 'appended', '*destination = slot;', '*destination = slot ^ 1;'),
+        ('allocation.rs', 'written', 'self.slot as usize', '(self.slot ^ 1) as usize'),
+        ('selection.rs', 'found', 'RecordField { index,', 'RecordField { index: mid,'),
+    ]
+    expected = set()
+    for module, predicate, before, after in mutations:
+        path = work / module
+        path.write_text(replace_once(path, path.read_text(), before, after))
+        expected.add((path, predicate))
+
+    entry = work / 'mutants.rs'
+    entry.write_text(
+        FEATURES + '#![allow(dead_code)]\nuse vstd::prelude::verus;\nmod data;\n' + PRODUCTION
+    )
+    result = subprocess.run(
+        [verus, *FLAGS, '--error-format=json', entry],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 1:
+        print(result.stdout, result.stderr)
+        raise SystemExit('Expected Verus to reject the mutated production bodies')
+    failed = failed_contracts(result.stderr)
+    if failed != expected:
+        raise SystemExit(f'Missing failures {expected - failed}, unexpected failures {failed - expected}')
+    print('Verus rejected each production mutation at its expected postcondition')
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='perry-lowering-') as scratch:
         root = Path(scratch)
@@ -82,20 +141,14 @@ def main():
         (work / 'allocation.rs').write_text(allocation())
         (work / 'selection.rs').write_text(selection())
         entry = work / 'verify.rs'
-        entry.write_text('#![feature(proc_macro_hygiene)]\n' + (REFINEMENT / 'verify.rs').read_text() + '''
-type Value = usize;
-type TypeHandle = data::Sort;
-mod allocation;
-mod selection;
-mod construction;
-mod declaration;
-''')
-        return subprocess.run(
-            [sys.argv[1], '--edition=2024', '--no-cheating', '--rlimit', '30',
-             '-D', 'warnings', '--crate-type', 'lib', entry],
-            check=False,
-        ).returncode
+        entry.write_text(
+            FEATURES + (REFINEMENT / 'verify.rs').read_text() + PRODUCTION
+            + 'mod construction;\nmod declaration;\n'
+        )
+        verus = sys.argv[1]
+        subprocess.run([verus, *FLAGS, entry], check=True)
+        production_controls(verus, work)
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    main()
