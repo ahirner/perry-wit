@@ -1,7 +1,8 @@
 use crate::data::{Hir, Mir};
+use crate::normal::{normalize, values};
 use crate::source;
 use crate::target::{self, Pc};
-use crate::trace::{self, Event};
+use crate::trace;
 use vstd::prelude::*;
 
 verus! {
@@ -18,43 +19,27 @@ pub open spec fn refines(h: Hir, m: Mir) -> bool {
     &&& forall|input: Seq<bool>| input.len() == h.params.len() ==> #[trigger] agrees(h, m, input)
 }
 
-fn matching(a: &Vec<Event>, b: &Vec<Event>) -> (ok: bool)
-    ensures ok == (a@ == b@)
-{
-    if a.len() != b.len() { return false; }
-    let mut i = 0;
-    while i < a.len()
-        invariant
-            i <= a.len() == b.len(),
-            forall|j: int| 0 <= j < i ==> a@[j] == b@[j],
-        decreases a.len() - i
-    {
-        if !a[i].same(&b[i]) { return false; }
-        i += 1;
-    }
-    assert(a@ =~= b@);
-    true
-}
-
 pub fn validate(h: &Hir, m: &Mir) -> (ok: bool)
-    ensures
-        ok ==> refines(*h, *m),
-        refines(*h, *m) ==> ok,
+    ensures ok == refines(*h, *m)
 {
-    if h.symbol != m.symbol || h.params.len() != m.inputs.len() { return false; }
+    let arity = h.params.len();
+    if h.symbol != m.symbol || arity != m.inputs.len() { return false; }
     let Some(s) = source::interpret_hir(h) else { return false; };
-    let Some(result) = s.returned else { return false; };
-    if result >= s.code.len() || trace::check(&s.code, h.params.len()).is_none() {
-        return false;
-    }
+    let Some(i) = s.output() else { return false; };
+    let Some(source) = normalize(&s.code, arity) else { return false; };
     let Some(t) = target::interpret_mir(m) else { return false; };
-    if !matches!(t.pc, Pc::Returned(i) if i == result) { return false; }
-    if !matching(&s.code, &t.code) { return false; }
-    assert forall|input: Seq<bool>| input.len() == h.params.len()
-        implies #[trigger] agrees(*h, *m, input) by {
-        trace::preservation(s.code@, input, h.params.len());
+    let Pc::Returned(j) = t.pc else { return false; };
+    let Some(target) = normalize(&t.code, arity) else { return false; };
+    if j >= target.len() { return false; }
+    proof {
+        let (a, b) = (source@[i as int], target@[j as int]);
+        if refines(*h, *m) {
+            assert forall|input: Seq<bool>| input.len() == arity implies
+                #[trigger] a.eval(input) == b.eval(input) by { assert(agrees(*h, *m, input)); }
+            a.unique(b, arity as int);
+        }
     }
-    true
+    source[i].same(&target[j])
 }
 
 }

@@ -7,6 +7,8 @@ use vstd::prelude::verus;
 mod structure;
 mod data;
 mod records;
+mod decision;
+mod normal;
 mod trace;
 mod env;
 mod source;
@@ -20,17 +22,16 @@ mod wire;
 
 fn main() {
     use data::{Hir, Mir};
-    use wire::Wire;
+    use wire::{Query, Wire};
 
     for line in std::io::stdin().lines() {
         let line = line.expect("validator input");
         let mut words = line.split_whitespace().map(|n| n.parse::<usize>().expect("integer"));
-        let kind = words.next().expect("query");
+        let query = Query::read(&mut words);
         let h = Hir::read(&mut words);
-        let accepted = match kind {
-            wire::ADMIT => source::admit(&h),
-            wire::VALIDATE => validator::validate(&h, &Mir::read(&mut words)),
-            _ => panic!("unknown query"),
+        let accepted = match query {
+            Query::Admit => source::admit(&h),
+            Query::Validate => validator::validate(&h, &Mir::read(&mut words)),
         };
         assert!(words.next().is_none(), "trailing data");
         println!("{accepted}");

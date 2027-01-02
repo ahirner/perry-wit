@@ -1,12 +1,12 @@
 use crate::data::*;
 use crate::env::resolve;
 use crate::layout::{member, rank, slots};
-use crate::records::{Field, Leaf, Row, Ty};
+use crate::records::{Field, Leaf, Row};
 use crate::source;
-use crate::structure::Value;
+use crate::structure::{Shape, Value};
 use crate::target;
 use crate::trace::{self, Event};
-use crate::validator::validate;
+use crate::validator::{agrees, validate};
 use vstd::prelude::*;
 
 verus! {
@@ -23,12 +23,11 @@ spec fn expected(wrong: bool) -> Seq<Event> {
 proof fn meaning(wrong: bool)
     ensures
         trace::signature(expected(wrong), 2) is Some,
-        trace::evaluate(expected(wrong), seq![true, false], false)[3] == Value::Atom(Leaf::Bit(!wrong)),
-        trace::evaluate(expected(wrong), seq![true, false], true)[3] == Value::Atom(Leaf::Bit(!wrong)),
+        trace::evaluate(expected(wrong), seq![true, false])[3] == Value::Atom(Leaf::Bit(!wrong)),
 {
     reveal_with_fuel(trace::signature, 5);
     reveal_with_fuel(Row::infer, 3);
-    reveal_with_fuel(Ty::find, 2);
+    reveal_with_fuel(Shape::member, 3);
     reveal_with_fuel(trace::evaluate, 5);
     reveal_with_fuel(Row::make, 3);
     reveal_with_fuel(Value::lookup, 2);
@@ -42,7 +41,7 @@ fn source_example() -> (h: Hir)
         h.symbol == 1, h.params.len() == 2,
         source::interpret(h) is Some,
         source::interpret(h).unwrap().code == expected(false),
-        source::interpret(h).unwrap().returned == Some(3usize),
+        source::interpret(h).unwrap().output() == Some(3usize),
 {
     let a = Def { id: 11, ty: Sort::Bit };
     let b = Def { id: 12, ty: Sort::Bit };
@@ -51,19 +50,18 @@ fn source_example() -> (h: Hir)
         params: vec![a, b],
         body: vec![
             HirOp::Use(12), HirOp::Use(11), HirOp::Object(vec![2, 1]),
-            HirOp::Bind(13), HirOp::Use(13), HirOp::Get(1), HirOp::Return,
+            HirOp::Bind(13), HirOp::Use(13), HirOp::Get(1),
         ],
     };
     proof {
         reveal_with_fuel(source::parameters, 3);
-        reveal_with_fuel(source::run, 8);
+        reveal_with_fuel(source::run, 7);
         reveal_with_fuel(resolve, 3);
         reveal_with_fuel(source::fields, 3);
-        reveal_with_fuel(Row::insert, 2);
         let s = source::interpret(h);
         assert(s is Some);
         assert(s.unwrap().code =~= expected(false));
-        assert(s.unwrap().returned == Some(3usize));
+        assert(s.unwrap().output() == Some(3usize));
     }
     h
 }
@@ -114,10 +112,16 @@ fn select(wrong: bool) {
         if wrong { assert(expected(wrong)[3] != expected(false)[3]); }
         assert(source::supported(h));
         assert(target::well_formed(m));
-        assert(ok == !wrong);
         let input = seq![true, false];
         assert(source::result(h, input) == Value::Atom(Leaf::Bit(true)));
         assert(target::result(m, input) == Value::Atom(Leaf::Bit(!wrong)));
+        if wrong { assert(!agrees(h, m, input)); }
+        else {
+            assert forall|input: Seq<bool>| input.len() == 2 implies #[trigger] agrees(h, m, input) by {
+                trace::preservation(expected(false), input, 2);
+            }
+        }
+        assert(ok == !wrong);
     }
 }
 
@@ -134,12 +138,14 @@ proof fn incoming_edges(guard: bool)
     ];
     reveal_with_fuel(trace::signature, 10);
     reveal_with_fuel(Row::infer, 2);
+    reveal_with_fuel(Shape::member, 3);
     reveal_with_fuel(trace::evaluate, 10);
     reveal_with_fuel(Row::make, 2);
     reveal_with_fuel(Value::lookup, 2);
+    reveal_with_fuel(Value::shape, 5);
     assert(trace::signature(code, 1) is Some);
     trace::preservation(code, seq![guard], 1);
-    let values = trace::evaluate(code, seq![guard], true);
+    let values = trace::evaluate(code, seq![guard]);
     assert(values[5].shape() == values[6].shape());
     assert(values[7] == Value::Atom(Leaf::Bit(guard)));
     assert(values[8] == Value::Atom(Leaf::Bit(!guard)));

@@ -1,6 +1,9 @@
 use super::data::{Def, Mir, MirOp, Slot, Sort};
 use indexmap::IndexSet;
-use perry_mir::{AllocOp, BrOp, CondBrOp, FieldGetOp, RecordKind, RecordType, ReturnOp};
+use perry_mir::{
+    AllocOp, BrOp, CondBrOp, FieldGetOp, Intrinsic, JsonBoxOp, JsonType, RecordKind, RecordType,
+    ReturnOp,
+};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -39,6 +42,9 @@ impl Capture<'_> {
             && r.fields().is_ok()
         {
             return Sort::Record(self.records.insert_full(ty).0);
+        }
+        if t.is::<JsonType>() {
+            return Sort::Open;
         }
         Sort::Unsupported
     }
@@ -100,6 +106,12 @@ impl Capture<'_> {
                     let order = order.0.iter().map(|&i| i as usize).collect();
                     return MirOp::Alloc(*d, args, order);
                 }
+            }
+            ([d], [], []) if perry_mir::intrinsic_of(ctx, ptr) == Some(Intrinsic::JsonObject) => {
+                return MirOp::Open(*d);
+            }
+            ([d], [record], []) if Operation::is_op::<JsonBoxOp>(ptr, ctx) => {
+                return MirOp::Box(*d, *record);
             }
             ([d], [receiver], []) if let Some(get) = Operation::get_op::<FieldGetOp>(ptr, ctx) => {
                 if let Some(field) = get.get_attr_perry_get_field(ctx) {

@@ -37,7 +37,6 @@ impl Row {
         decreases self
     {
         reveal_with_fuel(Row::ordered, 2);
-        reveal_with_fuel(Value::lookup, 2);
         if let Self::Cons(g, r) = self {
             if f.name < g.name { r.absent(g.name as int, f.name, env); }
             else { r.inserted(g.name as int, f, key, env); }
@@ -45,7 +44,7 @@ impl Row {
     }
 }
 
-pub proof fn initializer(names: Seq<usize>, stack: Seq<usize>, base: int, i: int, env: Seq<Data>)
+proof fn initializer(names: Seq<usize>, stack: Seq<usize>, base: int, i: int, env: Seq<Data>)
     requires names.len() <= usize::MAX, fields(names, stack, base) is Some
     ensures
         fields(names, stack, base).unwrap().ordered(-1),
@@ -72,30 +71,39 @@ proof fn rank_is_inverse(order: Seq<usize>, slot: usize)
 {
     if order.len() > 0 && order.last() != slot {
         rank_is_inverse(order.drop_last(), slot);
-        let i = rank(order, slot).unwrap() as int;
-        assert(order.drop_last()[i] == order[i]);
     }
 }
 
-pub proof fn operand(
+proof fn operand(
     scope: Seq<(usize, usize)>, types: Seq<Sort>, layout: Seq<Slot>,
     args: Seq<usize>, order: Seq<usize>, start: int, slot: usize, env: Seq<Data>,
 )
     requires
-        0 <= start <= slot < layout.len(),
+        0 <= start <= layout.len(),
         order.len() <= usize::MAX,
         slots(scope, types, layout, args, order, start) is Some,
     ensures
-        rank(order, slot) is Some,
-        order[rank(order, slot).unwrap() as int] == slot,
-        resolve(scope, args[slot as int]) is Some,
-        slots(scope, types, layout, args, order, start).unwrap().make(env).slot((slot - start) as nat)
-            == property(Leaf::Rank(rank(order, slot).unwrap()),
-                env[resolve(scope, args[slot as int]).unwrap() as int]),
+        slots(scope, types, layout, args, order, start).unwrap().ordered(-1),
+        start <= slot < layout.len() ==> {
+            &&& rank(order, slot) is Some
+            &&& order[rank(order, slot).unwrap() as int] == slot
+            &&& resolve(scope, args[slot as int]) is Some
+            &&& slots(scope, types, layout, args, order, start).unwrap().make(env)
+                .lookup(layout[slot as int].name as nat)
+                == property(Leaf::Rank(rank(order, slot).unwrap()),
+                    env[resolve(scope, args[slot as int]).unwrap() as int])
+        },
     decreases layout.len() - start
 {
-    if start < slot { operand(scope, types, layout, args, order, start + 1, slot, env); }
-    else { rank_is_inverse(order, slot); }
+    if start < layout.len() {
+        operand(scope, types, layout, args, order, start + 1, slot, env);
+        rank_is_inverse(order, start as usize);
+        slots(scope, types, layout, args, order, start + 1).unwrap().inserted(-1, Field {
+            name: layout[start].name,
+            value: resolve(scope, args[start]).unwrap(),
+            rank: rank(order, start as usize).unwrap(),
+        }, layout[slot as int].name, env);
+    }
 }
 
 }

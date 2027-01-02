@@ -2,7 +2,7 @@ use crate::data::{Def, Mir, MirOp, Slot, Sort};
 use crate::env::*;
 use crate::layout;
 use crate::trace::{self, Event};
-use crate::records::Data;
+use crate::records::{Data, Row};
 use crate::structure::Value;
 use vstd::prelude::*;
 
@@ -265,6 +265,12 @@ impl Frame {
                 },
                 _ => None,
             },
+            MirOp::Open(d) if d.ty == Sort::Open => self.define(d, Event::Allocate(Row::End)),
+            MirOp::Box(d, id) if d.ty == Sort::Open => match resolve(self.live, id) {
+                Some(i) if i < self.types.len() && self.types[i as int] is Record =>
+                    self.define(d, Event::View(i)),
+                _ => None,
+            },
             MirOp::FieldGet(d, id, name) =>
                 match self.project(m.layouts@, id, name, d.ty) {
                     Some(i) => self.define(d, Event::Project(i, name)),
@@ -338,6 +344,12 @@ impl State {
                         None => None,
                     }
                 },
+                _ => None,
+            },
+            MirOp::Open(d) if matches!(d.ty, Sort::Open) => self.define(*d, Event::Allocate(Row::End)),
+            MirOp::Box(d, id) if matches!(d.ty, Sort::Open) => match lookup(&self.live, *id) {
+                Some(i) if i < self.types.len() && matches!(self.types[i], Sort::Record(_)) =>
+                    self.define(*d, Event::View(i)),
                 _ => None,
             },
             MirOp::FieldGet(d, id, name) =>
@@ -450,7 +462,7 @@ pub open spec fn result(m: Mir, input: Seq<bool>) -> Data
 {
     let target = interpret(m).unwrap();
     match target.pc {
-        Pc::Returned(i) => trace::evaluate(target.code, input, true)[i as int],
+        Pc::Returned(i) => trace::evaluate(target.code, input)[i as int],
         _ => Value::End,
     }
 }

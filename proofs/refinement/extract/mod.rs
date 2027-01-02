@@ -27,8 +27,8 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Hir, Mir};
-use wire::Wire;
+use data::{Hir, Mir, MirOp};
+use wire::{Query, Wire};
 
 struct Validator {
     child: Child,
@@ -46,16 +46,22 @@ impl Validator {
         Self { child, replies }
     }
 
-    fn accepts(&mut self, h: &Hir, m: Option<&Mir>) -> bool {
-        let mut words = vec![if m.is_some() {
-            wire::VALIDATE
-        } else {
-            wire::ADMIT
-        }];
+    fn admits(&mut self, h: &Hir) -> bool {
+        let mut words = Vec::new();
+        Query::Admit.write(&mut words);
         h.write(&mut words);
-        if let Some(m) = m {
-            m.write(&mut words);
-        }
+        self.ask(&words)
+    }
+
+    fn accepts(&mut self, h: &Hir, m: &Mir) -> bool {
+        let mut words = Vec::new();
+        Query::Validate.write(&mut words);
+        h.write(&mut words);
+        m.write(&mut words);
+        self.ask(&words)
+    }
+
+    fn ask(&mut self, words: &[usize]) -> bool {
         let line = words
             .iter()
             .map(usize::to_string)
@@ -82,7 +88,7 @@ struct Compilation {
 impl Compilation {
     fn check(&mut self, validator: &mut Validator, text: &str) -> Result<Mir, String> {
         let m = mir::extract(&self.ctx, &self.function, &mut self.names);
-        if validator.accepts(&self.h, Some(&m)) {
+        if validator.accepts(&self.h, &m) {
             return Ok(m);
         }
         let (h, names) = (&self.h, &self.names);
@@ -100,10 +106,7 @@ fn compile(validator: &mut Validator, text: &str) -> Compilation {
     let types = Default::default();
     let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
     let (h, names) = hir::extract(&program);
-    assert!(
-        validator.accepts(&h, None),
-        "admission failed for {text}\n{h:?}"
-    );
+    assert!(validator.admits(&h), "admission failed for {text}\n{h:?}");
     let Program {
         mut source,
         exports,
@@ -136,6 +139,23 @@ const CHOOSE: &str = "export function choose(a: boolean, b: boolean, c: boolean)
     const r = c ? { right: { value: a }, left: b } : { right: { value: b }, left: false };
     return c ? r.left : r.right.value;
 }";
+
+/// Code generation chooses the slot of a field, and no program can observe it.
+fn permuted_slots(validator: &mut Validator) {
+    let text = "export function stored(a: boolean, b: boolean) { return { right: b, left: a }; }";
+    let mut c = compile(validator, text);
+    let mut m = c.validate(validator, text);
+    m.layouts[0].swap(0, 1);
+    let MirOp::Alloc(_, operands, order) = &mut m.body[0] else {
+        panic!("missing allocation")
+    };
+    operands.swap(0, 1);
+    order.iter_mut().for_each(|slot| *slot = 1 - *slot);
+    assert!(
+        validator.accepts(&c.h, &m),
+        "rejected permuted slots\n{m:?}"
+    );
+}
 
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
@@ -178,6 +198,7 @@ fn witnesses() {
         assert_eq!(Mir::read(&mut words), m);
         assert_eq!(words.next(), None);
     }
+    permuted_slots(&mut validator);
     for text in [
         "export function mutable(a: boolean) { let x = a; x = false; return x; }",
         "export function getter(a: boolean) { return { get x() { return a; } }.x; }",
@@ -194,7 +215,7 @@ fn witnesses() {
         let types = Default::default();
         let program = perry_input::prepare(text, "fixture.ts", &sources, &types, None).unwrap();
         let (h, _) = hir::extract(&program);
-        assert!(!validator.accepts(&h, None), "admitted {text}\n{h:?}");
+        assert!(!validator.admits(&h), "admitted {text}\n{h:?}");
     }
     validator.finish();
 }

@@ -15,7 +15,6 @@ pub enum HirOp {
     OpenScope,
     CloseScope,
     Bind(usize),
-    Return,
     Unsupported,
 }
 
@@ -23,6 +22,7 @@ pub enum HirOp {
 pub enum Sort {
     Bit,
     Record(usize),
+    Open,
     Unsupported,
 }
 
@@ -52,6 +52,8 @@ pub enum MirOp {
     Block(usize, Vec<Def>),
     Constant(Def, bool),
     Alloc(Def, Vec<usize>, Vec<usize>),
+    Open(Def),
+    Box(Def, usize),
     FieldGet(Def, usize, usize),
     CondBr(usize, usize, usize),
     Br(usize, usize),

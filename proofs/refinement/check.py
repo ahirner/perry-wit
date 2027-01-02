@@ -15,7 +15,7 @@ RANDOM = 'lower::tests::translation::random_programs'
 MUTANTS = 'lower::tests::translation::mutants::reject'
 
 
-def tests(validator, *names, workspace=ROOT, rejection=False):
+def tests(validator, *names, workspace=ROOT, rejected=None):
     result = subprocess.run(
         [
             'cargo',
@@ -38,11 +38,11 @@ def tests(validator, *names, workspace=ROOT, rejection=False):
         stderr=subprocess.STDOUT,
         text=True,
     )
-    if rejection:
-        if result.returncode == 101 and 'rejected export function select(' in result.stdout:
+    if rejected:
+        if result.returncode == 101 and f'rejected export function {rejected}(' in result.stdout:
             return
         print(result.stdout)
-        raise SystemExit('Expected the positive select witness to reject the mutant')
+        raise SystemExit(f'Expected the positive {rejected} witness to reject the mutant')
     print(result.stdout, end='', flush=True)
     result.check_returncode()
     if f'test result: ok. {len(names)} passed' not in result.stdout:
@@ -72,7 +72,7 @@ def validator_controls(verus, scratch):
         result.returncode
         and 'postcondition not satisfied' in result.stdout
         and 'validator.rs:' in result.stdout
-        and 'agrees(' in result.stdout
+        and 'refines(' in result.stdout
     ):
         print(result.stdout)
         raise SystemExit('Always accept must fail the universal agreement postcondition')
@@ -86,7 +86,7 @@ def validator_controls(verus, scratch):
         [verus, '--edition=2024', '--compile', '--no-verify', source / 'verify.rs', '-o', reject],
         check=True,
     )
-    tests(reject, WITNESSES, rejection=True)
+    tests(reject, WITNESSES, rejected='select')
     print('Always reject failed the positive witness', flush=True)
 
 
@@ -111,7 +111,7 @@ def compiler_control(validator, workspace):
     if text.count(call) != 1:
         raise SystemExit('Missing or ambiguous record lowering mutation target')
     path.write_text(text.replace(call, call.replace('order)', 'order.into_iter().rev().collect())')))
-    tests(validator, WITNESSES, workspace=workspace, rejection=True)
+    tests(validator, WITNESSES, workspace=workspace, rejected='nested')
     print('Reversed compiler insertion order failed the positive witness', flush=True)
 
 

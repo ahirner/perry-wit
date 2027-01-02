@@ -19,7 +19,7 @@ claim. Work and space bounds need separate evidence.
 | --- | --- | --- |
 | [Module histories](model/optimal.rs) | Modeled | An eligible connector preserves observable behavior for all legal histories. The [examples](model/examples.rs) exercise a storage connector. |
 | [Structural specialization](model/structure.rs) | Modeled | Typed named projections agree with positional loads on K1 values. |
-| [Immutable records](#immutable-records) | Proven | For every accepted pair of extracted programs, the returned K1 values agree on all admitted inputs. |
+| [Immutable records](#immutable-records) | Proven | The validator accepts a well-formed pair of extracted programs exactly when both return the same K1 value for every admitted input. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
@@ -28,8 +28,10 @@ claim. Work and space bounds need separate evidence.
 
 The [executable validator](refinement/validator.rs) checks one exported
 function at a time. Its theorem quantifies over every Boolean input vector
-of the declared arity. Acceptance implies that the HIR is supported, the
-MIR is well formed, and both return the same value of the source shape.
+of the declared arity. It accepts exactly when the HIR is supported, the
+MIR is well formed, and both return the same value for every input.
+A value includes the insertion order of each record. The order of its
+physical slots is invisible.
 For example, with `a = true` and `b = false`, projecting `left` from
 `{ right: b, left: a }` returns `true`. Reading `right` instead preserves
 the type and changes the answer. The [examples](refinement/examples.rs)
@@ -48,37 +50,31 @@ to the block argument. Two returning arms select a result directly.
 
 Both interpretations build [symbolic terms](refinement/trace.rs) in
 evaluation order. A reference names an earlier term, so a change of receiver
-is visible even when the layouts coincide. Both arms are checked. The guard
-selects one value and all admitted operations are pure and total.
-Comparing the entire sequence also checks unused fields.
+is visible even when the layouts coincide. All admitted operations are pure
+and total.
+
+The validator compares [normal forms](refinement/normal.rs). Every atom of
+a value becomes a [decision tree](refinement/decision.rs) over the inputs that
+tests them in ascending order and omits redundant tests. Two such trees are equal exactly when they
+denote the same function. The compiler can therefore fold a condition, drop
+an arm or remove an unused record, and the validator still accepts the
+result. In `const on = true; return on ? a : b;` both sides normalize to `a`.
+Keeping `b` instead fails validation. A tree can grow exponentially with
+the number of inputs it depends on, as the parity of many flags does.
 
 | Obligation | Status | Endpoint |
 | --- | --- | --- |
 | P0 Admission | Proven | [`admit`](refinement/source.rs) decides `supported` using only the source view. |
 | P1 Source typing | Proven | [`type_safety`](refinement/source.rs) gives the returned K1 shape for every admitted input. |
 | P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
-| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [comparison](refinement/validator.rs) preserves argument positions and operand origins. |
-| P4 Allocation | Proven | [`allocated_field`](refinement/correspondence.rs) relates every initializer to the operand, type and value of its physical slot through the actual order attribute. |
-| P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. [K1 projection](model/structure.rs) relates named lookup to positional access. |
+| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [comparison](refinement/validator.rs) relates arguments by position. |
+| P4 Allocation | Proven | [`initializer` and `operand`](refinement/correspondence.rs) give the value and insertion rank behind every source name and every physical slot. |
+| P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [K1 projection](model/structure.rs) gives the shape of the result. |
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
-| P7 Soundness | Proven | [`validate`](refinement/validator.rs) accepts exactly matching supported traces and implies typed value agreement. |
-| P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) exercise the fragment. |
+| P7 Exactness | Proven | [`validate`](refinement/validator.rs) decides `refines`. An accepted pair agrees on every input, and every well-formed pair that agrees is accepted. |
+| P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
 | P9 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
-| Universal compiler admissibility | Open | [Counterexamples](#admitted-programs-the-validator-rejects) show that some admitted programs lower correctly and fail validation. |
-
-### Admitted programs the validator rejects
-
-Admission checks the source before specialization. The validator can then
-reject a correct translation for two known reasons.
-
-* **Constant conditions.** In `const on = true; return { x: on ? a : b };`,
-  the solver determines that the condition is true. Lowering emits only
-  the selected value `a`. The source trace still contains the join, so the
-  traces differ.
-* **Empty records.** In `const v = {}; return v;`, admission treats `{}` as
-  a closed record. Lowering emits `JsonObject`, an open object outside the
-  target fragment. In `return { y: {} };`, the field supplies a record
-  layout for the empty literal and validation succeeds.
+| Universal compiler admissibility | Witnessed | The validator accepts [2,000 random programs](../tests/support/random_records.rs), and their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. A proof for all admitted programs is open. |
 
 ### Extraction assumptions
 
@@ -97,6 +93,9 @@ The following reads and transport steps are outside the proof.
   and successors after `build_module` and Pliron `mem2reg`. The traversal
   must preserve all operations and distinct identities. The validator
   checks the serialized block order against the edges.
+* The [target interpreter](refinement/target.rs) gives each MIR operation its
+  meaning. A `{}` without a record layout is an open object without
+  properties. Boxing a record gives the same object a dynamic type.
 * The [wire format](refinement/wire.rs) must transmit the views and
   return the correct decision. The witness harness checks round trips.
   The [mutations](refinement/extract/mutants.rs) exercise both live Pliron
