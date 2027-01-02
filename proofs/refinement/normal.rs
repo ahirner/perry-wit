@@ -2,6 +2,7 @@ use crate::decision::Tree;
 use crate::records::{Data, Leaf, Row};
 use crate::structure::{Shape, Value};
 use crate::trace::{self, Event, evaluate, signature};
+use std::rc::Rc;
 use vstd::prelude::*;
 
 verus! {
@@ -10,7 +11,7 @@ verus! {
 pub enum Form {
     Atom(Tree),
     End,
-    Field(usize, Box<Form>, Box<Form>),
+    Field(usize, Rc<Form>, Rc<Form>),
 }
 
 impl Form {
@@ -46,7 +47,7 @@ impl Form {
         }
     }
 
-    pub proof fn unique(self, other: Form, arity: int)
+    pub proof fn unique(&self, other: &Form, arity: int)
         requires
             0 <= arity, self.reduced(arity), other.reduced(arity),
             forall|input: Seq<bool>| input.len() == arity
@@ -73,8 +74,8 @@ impl Form {
                     implies #[trigger] xs.eval(input) == ys.eval(input) by {
                     assert(self.eval(input) == other.eval(input));
                 }
-                x.unique(*y, arity);
-                xs.unique(*ys, arity);
+                x.unique(y, arity);
+                xs.unique(ys, arity);
             },
             _ => (),
         }
@@ -94,12 +95,11 @@ impl Form {
 
     fn copy(&self) -> (form: Self)
         ensures form == *self
-        decreases self
     {
         match self {
             Self::Atom(tree) => Self::Atom(tree.copy()),
             Self::End => Self::End,
-            Self::Field(k, x, rest) => Self::Field(*k, Box::new(x.copy()), Box::new(rest.copy())),
+            Self::Field(k, x, rest) => Self::Field(*k, x.clone(), rest.clone()),
         }
     }
 
@@ -138,7 +138,7 @@ impl Form {
             (Self::Field(k, x, xs), Self::Field(l, y, ys)) if *k == *l => {
                 let Some(content) = Self::choose(test, x, y, Ghost(arity)) else { return None; };
                 let Some(rest) = Self::choose(test, xs, ys, Ghost(arity)) else { return None; };
-                let field = Self::Field(*k, Box::new(content), Box::new(rest));
+                let field = Self::Field(*k, Rc::new(content), Rc::new(rest));
                 assert forall|input: Seq<bool>| input.len() == arity
                     implies #[trigger] field.eval(input) == if test.eval(input) == Leaf::Bit(true) {
                         a.eval(input)
@@ -171,10 +171,10 @@ impl Form {
                 if f.value >= env.len() { return None; }
                 let value = env[f.value].copy();
                 assert(value.reduced(arity));
-                let content = Self::Field(1, Box::new(value), Box::new(Self::End));
+                let content = Self::Field(1, Rc::new(value), Rc::new(Self::End));
                 let rank = Self::Atom(Tree::Leaf(Leaf::Rank(f.rank)));
-                let property = Self::Field(0, Box::new(rank), Box::new(content));
-                let form = Self::Field(f.name, Box::new(property), Box::new(others));
+                let property = Self::Field(0, Rc::new(rank), Rc::new(content));
+                let form = Self::Field(f.name, Rc::new(property), Rc::new(others));
                 assert forall|input: Seq<bool>|
                     #[trigger] form.eval(input) == row.make(values(env@, input)) by {}
                 Some(form)
@@ -196,7 +196,7 @@ impl Form {
                 reveal_with_fuel(Tree::eval, 2);
                 reveal_with_fuel(Tree::reduced, 2);
                 let (yes, no) = (Tree::Leaf(Leaf::Bit(true)), Tree::Leaf(Leaf::Bit(false)));
-                Some(Self::Atom(Tree::Test(*i, Box::new(yes), Box::new(no))))
+                Some(Self::Atom(Tree::Test(*i, Rc::new(yes), Rc::new(no))))
             },
             Event::Literal(b) => Some(Self::Atom(Tree::Leaf(Leaf::Bit(*b)))),
             Event::Allocate(row) => Self::record(row, env, Ghost(arity as int)),

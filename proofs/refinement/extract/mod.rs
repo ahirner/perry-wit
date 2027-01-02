@@ -27,7 +27,7 @@ mod random_records;
 #[path = "../wire.rs"]
 mod wire;
 
-use data::{Hir, Mir, MirOp};
+use data::{Def, Hir, HirOp, Mir, MirOp, Sort};
 use wire::{Query, Wire};
 
 struct Validator {
@@ -140,6 +140,23 @@ const CHOOSE: &str = "export function choose(a: boolean, b: boolean, c: boolean)
     return c ? r.left : r.right.value;
 }";
 
+/// Every record holds the previous one twice, so its value has `2^depth` atoms.
+fn doubled(depth: usize) -> Hir {
+    let x = Def {
+        id: 0,
+        ty: Sort::Bit,
+    };
+    let records = (0..depth).flat_map(|i| {
+        let pair = HirOp::Object(vec![0, 1]);
+        [HirOp::Use(i), HirOp::Use(i), pair, HirOp::Bind(i + 1)]
+    });
+    Hir {
+        symbol: 2,
+        params: vec![x],
+        body: records.chain([HirOp::Use(0)]).collect(),
+    }
+}
+
 /// Code generation chooses the slot of a field, and no program can observe it.
 fn permuted_slots(validator: &mut Validator) {
     let text = "export function stored(a: boolean, b: boolean) { return { right: b, left: a }; }";
@@ -202,6 +219,7 @@ fn witnesses() {
         assert_eq!(words.next(), None);
     }
     permuted_slots(&mut validator);
+    assert!(validator.admits(&doubled(60)));
     for text in [
         "export function mutable(a: boolean) { let x = a; x = false; return x; }",
         "export function getter(a: boolean) { return { get x() { return a; } }.x; }",

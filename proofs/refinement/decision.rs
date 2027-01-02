@@ -1,4 +1,5 @@
 use crate::records::Leaf;
+use std::rc::Rc;
 use vstd::prelude::*;
 
 verus! {
@@ -7,7 +8,7 @@ verus! {
 // trees denote the same function only if they are equal.
 pub enum Tree {
     Leaf(Leaf),
-    Test(usize, Box<Tree>, Box<Tree>),
+    Test(usize, Rc<Tree>, Rc<Tree>),
 }
 
 impl Tree {
@@ -41,7 +42,7 @@ impl Tree {
         match self { Self::Leaf(_) => usize::MAX as int, Self::Test(i, _, _) => i as int }
     }
 
-    proof fn independent(self, low: int, arity: int, input: Seq<bool>, i: int, answer: bool)
+    proof fn independent(&self, low: int, arity: int, input: Seq<bool>, i: int, answer: bool)
         requires self.reduced(low, arity), 0 <= i < low, input.len() == arity
         ensures self.eval(input.update(i, answer)) == self.eval(input)
         decreases self
@@ -52,7 +53,7 @@ impl Tree {
         }
     }
 
-    pub proof fn unique(self, other: Tree, low: int, arity: int)
+    pub proof fn unique(&self, other: &Tree, low: int, arity: int)
         requires
             0 <= low, 0 <= arity,
             self.reduced(low, arity), other.reduced(low, arity),
@@ -75,7 +76,7 @@ impl Tree {
                     b.independent(i + 1, arity, input, i, answer);
                     assert(self.eval(fixed) == other.eval(fixed));
                 }
-                a.unique(b, i + 1, arity);
+                a.unique(&b, i + 1, arity);
             }
             assert(self.given(i, true) == other.given(i, true));
             assert(self.given(i, false) == other.given(i, false));
@@ -96,11 +97,10 @@ impl Tree {
 
     pub fn copy(&self) -> (tree: Self)
         ensures tree == *self
-        decreases self
     {
         match self {
             Self::Leaf(leaf) => Self::Leaf(*leaf),
-            Self::Test(i, yes, no) => Self::Test(*i, Box::new(yes.copy()), Box::new(no.copy())),
+            Self::Test(i, yes, no) => Self::Test(*i, yes.clone(), no.clone()),
         }
     }
 
@@ -138,7 +138,7 @@ impl Tree {
             b.assume_answer(i, true), Ghost(i + 1), Ghost(arity));
         let no = Self::choose(test.assume_answer(i, false), a.assume_answer(i, false),
             b.assume_answer(i, false), Ghost(i + 1), Ghost(arity));
-        if yes.same(&no) { yes } else { Tree::Test(i, Box::new(yes), Box::new(no)) }
+        if yes.same(&no) { yes } else { Tree::Test(i, Rc::new(yes), Rc::new(no)) }
     }
 }
 

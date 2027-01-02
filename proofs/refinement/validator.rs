@@ -36,7 +36,7 @@ pub fn validate(h: &Hir, m: &Mir) -> (ok: bool)
         if refines(*h, *m) {
             assert forall|input: Seq<bool>| input.len() == arity implies
                 #[trigger] a.eval(input) == b.eval(input) by { assert(agrees(*h, *m, input)); }
-            a.unique(b, arity as int);
+            a.unique(&b, arity as int);
         }
     }
     source[i].same(&target[j])
