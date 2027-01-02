@@ -1,5 +1,6 @@
 mod structure;
 mod schemes;
+mod demand;
 mod logical;
 
 use logical::{Presence, field};

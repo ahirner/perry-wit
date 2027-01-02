@@ -8,6 +8,7 @@ Looking up a field returns its payload without deciding when to evaluate it.
 | --- | --- |
 | [Structure](structure.rs) | For a typed term, specializing names to slots preserves the result and its shape. Lookup uses the first matching label. |
 | [Schemes](schemes.rs) | Each applicable substitution of a typed scheme preserves its result. An open row can require a member while leaving other fields unconstrained. Tuple positions depend on actual argument counts. |
+| [Lazy demand](demand.rs) | Reading a projected field forces only the addressed thunk and leaves sibling diverging fields unevaluated. |
 | [Logical types](logical.rs) | Sets of values describe unions, refinements, field presence and variable-length sequences. Specialization preserves membership. |
 
 `Value::lookup` returns `End` on a miss. An empty row also has that
