@@ -517,6 +517,49 @@ impl<'a> Terms<'a> {
         x == no && y == yes && matches!(self.nodes[yes], Node::Atom(Leaf::Undefined | Leaf::Null))
     }
 
+    // The value that is null or undefined if the test holds.
+    fn missing(&self, t: Term) -> (x: Option<Term>)
+        requires self.valid(), t < self.count()
+        ensures x matches Some(x) ==> x < self.count()
+            && forall|c: Context| #[trigger] self.holds(t, c) ==> nullish(self.value(x, c))
+    {
+        reveal_with_fuel(Value::lookup, 3);
+        proof { self.unfolds(t); }
+        let Node::Result(operator, row, _) = self.nodes[t] else { return None; };
+        proof { self.unfolds(row); }
+        let Node::Field(0, x, rest) = self.nodes[row] else { return None; };
+        if matches!(operator, Operator::Nullish) { return Some(x); }
+        proof { self.unfolds(rest); }
+        let Node::Field(1, y, _) = self.nodes[rest] else { return None; };
+        proof { self.unfolds(y); }
+        let constant = matches!(self.nodes[y], Node::Atom(Leaf::Undefined | Leaf::Null));
+        if matches!(operator, Operator::Equal) && constant { Some(x) } else { None }
+    }
+
+    // Whether `i` is a choice that gives `other` if `x` is not truthy.
+    fn defaults(&self, i: Term, x: Term, other: Term) -> (b: bool)
+        requires self.valid(), i < self.count(), other < self.count(), x < self.count()
+        ensures b ==> forall|c: Context| !truth(self.value(x, c), c.world) ==> #[trigger] self.at(i, c) == self.at(other, c)
+    {
+        reveal_with_fuel(Value::lookup, 3);
+        proof { self.unfolds(i); }
+        let Node::Choose(test, _, b) = self.nodes[i] else { return false; };
+        proof { self.unfolds(test); }
+        let Node::Result(Operator::Truthy, row, _) = self.nodes[test] else { return false; };
+        proof { self.unfolds(row); }
+        let Node::Field(0, tested, _) = self.nodes[row] else { return false; };
+        b == other && tested == x
+    }
+
+    // Whether `no` equals `yes` wherever the test holds.
+    fn redundant(&self, t: Term, yes: Term, no: Term) -> (b: bool)
+        requires self.valid(), t < self.count(), yes < self.count(), no < self.count()
+        ensures b ==> forall|c: Context| #[trigger] self.holds(t, c) ==> self.at(yes, c) == self.at(no, c)
+    {
+        yes == no || self.reveals(t, yes, no)
+            || if let Some(x) = self.missing(t) { self.defaults(no, x, yes) } else { false }
+    }
+
     pub fn test(&mut self, t: Term, yes: Term, no: Term) -> (out: Result<Term, Stop>)
         requires old(self).valid(), t < old(self).count(), yes < old(self).count(), no < old(self).count()
         ensures
@@ -525,7 +568,7 @@ impl<'a> Terms<'a> {
                 == if old(self).holds(t, c) { old(self).at(yes, c) } else { old(self).at(no, c) },
     {
         broadcast use {Terms::keeps, Terms::same};
-        if yes == no || self.reveals(t, yes, no) { return Ok(no); }
+        if self.redundant(t, yes, no) { return Ok(no); }
         self.intern(Node::Choose(t, yes, no))
     }
 

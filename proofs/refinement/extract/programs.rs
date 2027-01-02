@@ -163,6 +163,7 @@ pub(super) const VALID: &[&str] = &[
         const count = (k: number): number => k < 1 ? 0 : 1 + count(k - 1);
         return count(n);
     }",
+    "export function flags(m: { a?: boolean; b?: boolean | null }): number { return (m.a ? 1 : 0) + (m.b ? 2 : 0); }",
     "export function spins(n: number): number { while (n > 0) { } return n; }",
     "export function redeclared(a: boolean): number { var x = 0; if (a) { var x = 1; } return x; }",
 ];
