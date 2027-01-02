@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FLAGS = ['--edition=2024', '--no-cheating', '--rlimit', '30']
 WITNESSES = 'lower::tests::translation::witnesses'
+PROGRAMS = 'lower::tests::translation::every_function_validates'
 RANDOM = 'lower::tests::translation::random_programs'
 CENSUS = 'lower::tests::translation::census::conformance_programs'
 MUTANTS = 'lower::tests::translation::mutants::reject'
@@ -128,7 +129,7 @@ def main():
             check=True,
         )
         if args.stage == 'witnesses':
-            tests(validator, WITNESSES, RANDOM, CENSUS)
+            tests(validator, WITNESSES, PROGRAMS, RANDOM, CENSUS)
         else:
             tests(validator, MUTANTS)
             validator_controls(args.verus, scratch)

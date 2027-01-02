@@ -371,6 +371,80 @@ fn witnesses() {
     validator.finish();
 }
 
+/// A specialization decides an operation by a type that the source leaves open.
+const SPECIALIZED: [&str; 3] = [
+    "function choose(x): number { return x ? 1 : 2; }
+    export function run(a: boolean): number { return choose({ k: a }) + choose(3); }",
+    "function is(x): boolean { return x === true; }
+    function eq(x, y): boolean { return x === y; }
+    export function run(a: boolean): boolean { return is(a) ? is(3) : eq(a, 1) ? eq(a, a) : a; }",
+    "function size(x): number { return x ? 1 : 0; }
+    export function run(a: string): number { return size(a) + size(null) + size(undefined); }",
+];
+
+const STATEMENTS: [&str; 6] = [
+    "export function assigned(n: number): number {
+        let s = 0;
+        if (n > 2) { s = n; } else { s = s + 1; }
+        return s;
+    }",
+    "export function early(a: boolean, n: number): number {
+        let r = n;
+        if (a) { r = r + 1; if (n > 3) return r; }
+        r = r * 2;
+        return r;
+    }",
+    "export function written(a: number): number {
+        const o = { x: a, y: 2 };
+        o.x = a + 1;
+        return o.x;
+    }",
+    "function raise(o: { x: number }): void { o.x = o.x + 1; }
+    export function shared(a: number): number { const o = { x: a }; raise(o); return o.x; }",
+    "export function logical(a: boolean, b: boolean): boolean { return a && b || !a; }",
+    "let trace = 0;
+    function mark(n: number): number { trace = trace * 3 + n; return trace; }
+    export function ordered(n: number): number {
+        let x = n;
+        mark(x);
+        const y = x + (x = mark(2));
+        return y - x;
+    }",
+];
+
+const CLOSURES: [&str; 3] = [
+    "function adder(n: number) { return (x: number): number => x + n; }
+    export function run(a: number): number { return adder(a)(3); }",
+    "function counter(): () => number { let c = 0; return () => { c = c + 1; return c; }; }
+    export function run(): number { const next = counter(); next(); return next(); }",
+    "export function run(n: number): number {
+        let t = 1;
+        const add = (x: number): number => { t = t + x; return t; };
+        add(n);
+        return add(2) + t;
+    }",
+];
+
+#[test]
+#[ignore = "scripts/check.sh witnesses supplies the verified executable"]
+fn every_function_validates() {
+    let programs = [&SPECIALIZED[..], &STATEMENTS, &CLOSURES].concat();
+    let failures: Vec<_> = distribute(programs, |validator, text| {
+        let outcomes = census::outcomes(validator, "fixture.ts", text);
+        (!outcomes.iter().all(|(_, outcome)| outcome.validates()))
+            .then(|| format!("{text:.400}\n{outcomes:.400?}"))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(
+        failures.is_empty(),
+        "{} programs failed\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn random_programs() {

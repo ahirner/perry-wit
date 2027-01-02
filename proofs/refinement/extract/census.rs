@@ -4,10 +4,7 @@ use pliron::builtin::op_interfaces::SymbolOpInterface;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The functions that compile correctly as far as the validator can tell. Raise it with coverage.
-const VALIDATED: usize = 23;
-
-/// A specialization decides these by a type that the source leaves open. A record is always true.
-const REJECTED: [&str; 1] = ["specialized_calls.ts present"];
+const VALIDATED: usize = 24;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Outcome {
@@ -171,7 +168,7 @@ fn conformance_programs() {
         }
     }
     println!("Functions of the conformance programs: {count:?}");
-    assert_eq!(rejected, REJECTED);
+    assert!(rejected.is_empty(), "rejected {rejected:?}");
     assert!(
         validated >= VALIDATED,
         "{validated} of {VALIDATED} functions"
