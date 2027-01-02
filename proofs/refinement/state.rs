@@ -215,13 +215,13 @@ impl State {
         broadcast use {State::lasts, State::keeps};
         if slot >= self.values.len() { return Err(Stop::Unsupported); }
         let held = self.values[slot];
-        let (ready, value) = (g.part(held, 0)?, g.part(held, 1)?);
+        let (ready, written) = (g.part(held, 0)?, g.part(held, 1)?);
         proof {
             assert forall|c: Context| true implies {
                 let s = #[trigger] self.at(*old(g), c);
                 &&& s.values.len() == self.values.len()
                 &&& s.values[slot as int].lookup(0) == g.value(ready, c)
-                &&& s.values[slot as int].lookup(1) == g.value(value, c)
+                &&& s.values[slot as int].lookup(1) == g.value(written, c)
             } by { assert(self.at(*old(g), c).values[slot as int] == g.value(held, c)); }
         }
         let cell = match operator {
@@ -229,18 +229,33 @@ impl State {
             Operator::Read => {
                 let initialized = g.restrict(ready, self.live)?;
                 if initialized != TRUE { return Err(Stop::Unsupported); }
-                assert forall|c: Context| self.reached(*old(g), c) implies
-                    (#[trigger] self.at(*old(g), c)).values[slot as int].lookup(0) == bit(true) by {
+                let row = g.restrict(written, self.live)?;
+                let value = g.part(row, 0)?;
+                assert forall|c: Context| self.reached(*old(g), c) implies {
+                    let held = (#[trigger] self.at(*old(g), c)).values[slot as int];
+                    held.lookup(0) == bit(true) && held.lookup(1) == g.value(row, c)
+                } by {
                     assert(old(g).holds(self.live, c));
                     assert(g.at(initialized, c) == old(g).at(ready, c));
+                    assert(g.at(row, c) == old(g).at(written, c));
                 }
                 return Ok(value);
             },
             Operator::Write => {
                 let x = g.part(x, 1)?;
-                g.pair(ready, x)?
+                let row = g.field(0, x, END)?;
+                g.pair(ready, row)?
             },
-            Operator::Initialize => g.pair(TRUE, value)?,
+            Operator::Initialize => {
+                let row = g.restrict(written, self.live)?;
+                g.part(row, 0)?;
+                assert forall|c: Context| self.reached(*old(g), c) implies
+                    (#[trigger] self.at(*old(g), c)).values[slot as int].lookup(1) == g.value(row, c) by {
+                    assert(old(g).holds(self.live, c));
+                    assert(g.at(row, c) == old(g).at(written, c));
+                }
+                g.pair(TRUE, row)?
+            },
             _ => return Err(Stop::Shared(slot)),
         };
         self.set(slot, cell);
@@ -309,8 +324,13 @@ impl State {
             assert(g.at(empty, c) == old(g).at(held, c));
             assert(self.at(*old(g), c).values[i as int] == old(g).value(held, c));
         }
-        let (ready, value) = if initial == END { (FALSE, END) } else { (TRUE, g.part(initial, 0)?) };
-        let content = g.pair(ready, value)?;
+        let ready = if initial == END {
+            FALSE
+        } else {
+            g.part(initial, 0)?;
+            TRUE
+        };
+        let content = g.pair(ready, initial)?;
         self.set(i, content);
         let reference = g.private(i)?;
         assert forall|c: Context| true implies

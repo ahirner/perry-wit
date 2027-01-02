@@ -92,22 +92,26 @@ fn fill_reserved_cells(Lowered { ctx, .. }: &mut Lowered, f: &FuncOp) {
     }
 }
 
-/// Before the declarations, test whether both or none of the cells hold the first argument.
-fn compare_reserved_cells(Lowered { ctx, .. }: &mut Lowered, f: &FuncOp) {
+/// Return whether both or none of the two cells hold the first argument at an operation.
+fn compare_cells(ctx: &mut Context, f: &FuncOp, at: Ptr<Operation>) {
     let cells = [0, 1].map(|cell| operations::<AllocOp>(ctx, f)[cell].get_result(ctx));
     let first = entry(ctx, f).deref(ctx).get_argument(0);
-    let declaration = operations::<FieldSetOp>(ctx, f)[0].get_operation();
     let [p, q] = cells.map(|cell| {
         let read = FieldGetOp::new(ctx, cell, "v".into()).unwrap();
-        read.get_operation().insert_before(ctx, declaration);
+        read.get_operation().insert_before(ctx, at);
         let held = CompareOp::new(ctx, CompareKind::Eq, read.get_result(ctx), first);
-        held.get_operation().insert_before(ctx, declaration);
+        held.get_operation().insert_before(ctx, at);
         held.get_result(ctx)
     });
     let same = CompareOp::new(ctx, CompareKind::Eq, p, q);
-    same.get_operation().insert_before(ctx, declaration);
+    same.get_operation().insert_before(ctx, at);
     let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
     Operation::replace_operand(exit, ctx, 0, same.get_result(ctx));
+}
+
+fn compare_reserved_cells(Lowered { ctx, .. }: &mut Lowered, f: &FuncOp) {
+    let declaration = operations::<FieldSetOp>(ctx, f)[0].get_operation();
+    compare_cells(ctx, f, declaration);
 }
 
 #[derive(Clone, Copy)]
@@ -556,6 +560,20 @@ const CHANGES: &[Change] = &[
         text: RESERVED,
         rejection: Rejection::Unsupported,
         apply: fill_reserved_cells,
+    },
+    Change {
+        name: "declarations that initialize cells without a value",
+        text: RESERVED,
+        rejection: Rejection::Unsupported,
+        apply: |Lowered { ctx, .. }, f| {
+            for declaration in operations::<FieldSetOp>(ctx, f) {
+                if *declaration.get_attr_perry_set_field(ctx).unwrap() == "v".into() {
+                    Operation::erase(declaration.get_operation(), ctx);
+                }
+            }
+            let exit = operations::<ReturnOp>(ctx, f)[0].get_operation();
+            compare_cells(ctx, f, exit);
+        },
     },
     Change {
         name: "check for initialization of a cell without one",

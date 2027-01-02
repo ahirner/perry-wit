@@ -362,9 +362,9 @@ pub open spec fn cells(private: Seq<usize>) -> Seq<Name> {
     private.map_values(|id: usize| Name::Cell(id))
 }
 
-// Whether a cell is initialized, and its value.
+// Whether a cell is initialized, and a row with its value. The row is empty until the first write.
 pub open spec fn cell(initial: Data) -> Data {
-    pair(bit(initial != Value::<Leaf>::End), initial.lookup(0))
+    pair(bit(initial != Value::<Leaf>::End), initial)
 }
 
 pub open spec fn reserved(private: Seq<usize>) -> Seq<Data> {
@@ -385,13 +385,13 @@ pub open spec fn create(variable: usize, slot: Option<int>, initial: Data, s: St
 }
 
 pub open spec fn access(operator: Operator, slot: int, x: Data, s: Store) -> Option<(Store, Data)> {
-    let (ready, value) = (s.values[slot].lookup(0), s.values[slot].lookup(1));
+    let (ready, written) = (s.values[slot].lookup(0), s.values[slot].lookup(1));
     if slot >= s.values.len() { None } else {
         match operator {
             Operator::Ready => Some((s, ready)),
-            Operator::Read if ready == bit(true) => Some((s, value)),
-            Operator::Write => Some((s.set(slot, pair(ready, x)), Value::End)),
-            Operator::Initialize => Some((s.set(slot, pair(bit(true), value)), Value::End)),
+            Operator::Read if ready == bit(true) && written is Field => Some((s, written.lookup(0))),
+            Operator::Write => Some((s.set(slot, pair(ready, field(0, x, Value::End))), Value::End)),
+            Operator::Initialize if written is Field => Some((s.set(slot, pair(bit(true), written)), Value::End)),
             _ => None,
         }
     }
@@ -404,7 +404,7 @@ proof fn separate(private: Seq<usize>, a: usize, b: usize, x: Data, s: Store)
         ({
             let slot = |id: usize| position(cells(private), Name::Cell(id))->0;
             let (after, _) = access(Operator::Write, slot(a), x, s)->0;
-            after.values[slot(a)].lookup(1) == x && after.values[slot(b)] == s.values[slot(b)]
+            after.values[slot(a)].lookup(1).lookup(0) == x && after.values[slot(b)] == s.values[slot(b)]
         }),
 {
     reveal_with_fuel(Value::lookup, 3);

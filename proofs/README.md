@@ -98,7 +98,9 @@ reads, writes and initializes cells. An access to a `let` or `const` that a clos
 before its declaration tests the cell first and throws a `ReferenceError` if the declaration
 has yet to run. A declaration without an initializer stores `undefined`. Reading a private cell
 has no semantics unless it is initialized on every path that gets there, so a target that omits
-a necessary test of such a cell is Unsupported.
+a necessary test of such a cell is Unsupported. Initializing a private cell requires that a write
+has stored a value first. Perry omits this write for a function that captures nothing, so a
+target that initializes a private cell for one is Unsupported too.
 
 The source takes its cells from HIR and the target takes them from MIR. Each creation names the
 declaration of the variable on both sides.
