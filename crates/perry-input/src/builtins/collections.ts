@@ -1,5 +1,6 @@
 export function incompatibleReceiver<T>(receiver: T, member: string): never {
-  throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
+  const label = isObject(receiver) ? json_receiver_label(receiver) : String(receiver);
+  throw new TypeError("Method " + member + " called on incompatible receiver " + label);
 }
 
 export function initializeMap<I>(this: unknown, entries: I): void {
@@ -389,4 +390,28 @@ export function weakRefCall(): never { throw new TypeError("Constructor WeakRef 
 
 export function weakRefDeref(this: unknown) {
   return weak_ref_deref(this);
+}
+
+export function finalizationRegistryNew(callback: unknown) {
+  if (typeof callback !== "function") throw new TypeError("FinalizationRegistry: cleanup must be callable");
+  return finalization_new(callback);
+}
+export function finalizationRegistryCall(): never {
+  throw new TypeError("Constructor FinalizationRegistry requires 'new'");
+}
+
+function requireUnregisterToken(token: unknown): void {
+  if (!can_be_held_weakly(token)) throw new TypeError("Invalid unregisterToken ('" + String(token) + "')");
+}
+
+export function finalizationRegister(this: unknown, target: unknown, held: unknown, token: unknown = undefined): void {
+  if (!can_be_held_weakly(target)) throw new TypeError("FinalizationRegistry.prototype.register: invalid target");
+  if (target === held) throw new TypeError("FinalizationRegistry.prototype.register: target and holdings must not be same");
+  if (token !== undefined) requireUnregisterToken(token);
+  finalization_register(this, target, held, token);
+}
+
+export function finalizationUnregister(this: unknown, token: unknown): boolean {
+  requireUnregisterToken(token);
+  return finalization_unregister(this, token);
 }

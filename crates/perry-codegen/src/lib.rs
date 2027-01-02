@@ -43,6 +43,7 @@ pub mod abi;
 mod analysis;
 mod boundary;
 mod emit;
+mod entry;
 mod function;
 mod lease;
 mod module;

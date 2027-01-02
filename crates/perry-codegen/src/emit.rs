@@ -507,6 +507,13 @@ impl Body<'_, '_> {
         self.insert(op);
     }
 
+    /// Continue only when `condition` is false; otherwise trap.
+    pub(crate) fn trap_if(&mut self, condition: Value) {
+        let valid = self.enter_if(condition);
+        self.trap();
+        self.block = valid;
+    }
+
     /// Preserve the low bits when moving a core value between Wasm numeric carriers.
     pub(crate) fn repack_bits(&mut self, value: Value, target: TypeHandle) -> Value {
         let from = value.get_type(self.ctx);

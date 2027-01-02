@@ -7383,7 +7383,6 @@
       "proxy-with-defineProperty-handler.js",
       "seal-aggregateerror.js",
       "seal-evalerror.js",
-      "seal-finalizationregistry.js",
       "seal-proxy.js",
       "seal-sharedarraybuffer.js",
       "seal-urierror.js",
@@ -15426,54 +15425,10 @@
   },
   "ecma.weak_reference": {
     "built-ins/FinalizationRegistry": [
-      "constructor.js",
-      "instance-extensible.js",
-      "is-a-constructor.js",
-      "newtarget-prototype-is-not-object.js",
-      "prop-desc.js",
-      "proto.js",
-      "prototype-from-newtarget-abrupt.js",
-      "prototype-from-newtarget-custom.js",
-      "prototype-from-newtarget.js",
-      "returns-new-object-from-constructor.js",
-      "target-not-callable-throws.js",
-      "undefined-newtarget-throws.js",
-      "unnaffected-by-poisoned-cleanupCallback.js"
-    ],
-    "built-ins/FinalizationRegistry/prototype": [
-      "prop-desc.js",
-      "proto.js"
-    ],
-    "built-ins/FinalizationRegistry/prototype/register": [
-      "custom-this.js",
-      "heldValue-same-as-target.js",
-      "holdings-any-value-type.js",
-      "not-a-constructor.js",
-      "return-undefined-register-itself.js",
-      "return-undefined-register-object.js",
-      "return-undefined-register-symbol.js",
-      "this-does-not-have-internal-target-throws.js",
-      "this-not-object-throws.js",
-      "throws-when-target-cannot-be-held-weakly.js",
-      "throws-when-unregisterToken-not-undefined-and-cannot-be-held-weakly.js",
-      "unregisterToken-same-as-holdings-and-target.js",
-      "unregisterToken-same-as-holdings.js",
-      "unregisterToken-same-as-target.js"
-    ],
-    "built-ins/FinalizationRegistry/prototype/unregister": [
-      "custom-this.js",
-      "not-a-constructor.js",
-      "this-does-not-have-internal-cells-throws.js",
-      "this-not-object-throws.js",
-      "throws-when-unregisterToken-cannot-be-held-weakly.js",
-      "unregister-object-token.js",
-      "unregister-symbol-token.js"
+      "prop-desc.js"
     ],
     "built-ins/WeakRef": [
       "prop-desc.js"
-    ],
-    "built-ins/WeakRef/prototype/deref": [
-      "this-does-not-have-internal-target-throws.js"
     ]
   }
 }

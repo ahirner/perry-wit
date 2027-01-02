@@ -41,6 +41,17 @@ export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
+export function runFinalizers(): void {
+  for (let job = finalization_next(undefined); job !== undefined; job = finalization_next(job)) {
+    const callback = job[0];
+    try {
+      callback(job[1]);
+    } catch {
+      // The host isolates each cleanup exception from the export and later jobs.
+    }
+  }
+}
+
 
 export function promiseCall() {
   throw new TypeError("Promise constructor requires 'new'");

@@ -10,6 +10,7 @@ use crate::{
         jobs, memory,
         runtime::{Helper, Runtime, ThrownNumber},
     },
+    entry::EntryPoint,
     function::async_split,
     lease,
     records::RecordLayouts,
@@ -104,6 +105,10 @@ pub(crate) fn lower(
         resources: &resources,
         foreign_transfers: Vec::new(),
         async_functions,
+        finalization_job: functions
+            .iter()
+            .find(|f| perry_mir::is_finalization_job(ctx, f))
+            .map(|f| f.get_symbol_name(ctx)),
         drains_jobs: false,
         uses_io: false,
         reports_rejection: false,
@@ -391,13 +396,19 @@ fn bind_exports(
         {
             return false;
         }
-        let init_name = state
-            .initializer
-            .is_some()
-            .then_some(perry_mir::INITIALIZER);
+        let entry = EntryPoint {
+            export: e.function.as_str(),
+            initializer: state
+                .initializer
+                .is_some()
+                .then_some(perry_mir::INITIALIZER),
+            cleanup: state.finalization_job.as_ref().map(AsRef::as_ref),
+        };
         perry_mir::reachable_functions(ctx, mir, |f| {
             let name = f.get_symbol_name(ctx);
-            (name.as_ref() == e.function || init_name == Some(name.as_ref())).then_some(name)
+            entry
+                .any(|function| function == name.as_ref())
+                .then_some(name)
         })
         .iter()
         .any(|func| {
@@ -455,6 +466,9 @@ fn bind_exports(
             .function_summary(ctx, &lowered.mir)
             .to_diag(ctx)?
             .effects;
+        let starts_host_work = state
+            .entry_point(&lowered.mir.get_symbol_name(ctx))?
+            .any(|effects| effects.host_work);
         if !export.is_async() && matches!(state.initializer, Some(Initializer::Async(_))) {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
@@ -466,8 +480,7 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        let host_work = effects.host_work || initialization.host_work;
-        if !export.is_async() && host_work {
+        if !export.is_async() && starts_host_work {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
                 "{} can start asynchronous host work from a synchronous export",
@@ -491,7 +504,7 @@ fn bind_exports(
                 ));
             }
             // Task completion can reject detached host work even without a suspending await.
-            state.reports_rejection |= stderr && (escapes || host_work);
+            state.reports_rejection |= stderr && (escapes || starts_host_work);
         }
         resolved.push((export, lowered));
     }
@@ -524,12 +537,23 @@ fn export_wrapper(
     if scope == boundary::Scope::Task {
         crate::boundary::resources::task_enter(&mut b);
     }
-    memory::initialize_module(&mut b);
+    let exit_payload = b
+        .state
+        .may_throw(name)
+        .then(|| results.split_last().map(|(_, payload)| payload))
+        .flatten();
+    memory::initialize_module(&mut b, exit_payload);
     let call = CallOp::new(b.ctx, name.clone(), args, results).get_operation();
     b.insert(call);
-    let values: Vec<_> = call.deref(b.ctx).results().collect();
+    let mut values: Vec<_> = call.deref(b.ctx).results().collect();
     if scope == boundary::Scope::Task {
-        jobs::finish_sync_jobs(&mut b, name);
+        jobs::finish_sync_jobs(&mut b, name)?;
+        let status = if b.state.may_throw(name) {
+            values.pop()
+        } else {
+            None
+        };
+        values.extend(jobs::report_exit(&mut b, name, status)?);
         memory::task_free(&mut b);
     }
     b.ret(values);
@@ -566,12 +590,12 @@ fn async_export_wrapper(
     let mut b = Body::new(state, ctx, wrapper);
     let args = numeric::host_parameters(&mut b);
     crate::boundary::resources::task_enter(&mut b);
-    memory::initialize_module(&mut b);
+    memory::initialize_module(&mut b, Some(&[value_wasm]));
     let call = CallOp::new(b.ctx, name.clone(), args, vec![i32]).get_operation();
     b.insert(call);
     let promise = call.deref(b.ctx).get_result(0);
     b.runtime_void(Runtime::TaskSetResult, vec![promise]);
-    jobs::finish_sync_jobs(&mut b, name);
+    jobs::finish_sync_jobs(&mut b, name)?;
     let settled = b.load(MemKind::I32, promise, perry_abi::layout::promise::STATE);
     let fulfilled_state = b.i32_const(perry_abi::layout::promise::FULFILLED as i32);
     let rejected_state = b.i32_const(perry_abi::layout::promise::REJECTED as i32);
@@ -587,7 +611,9 @@ fn async_export_wrapper(
         promise,
         perry_abi::layout::promise::VALUE,
     );
+    let mut values = vec![value];
+    values.extend(jobs::report_exit(&mut b, name, Some(status))?);
     memory::task_free(&mut b);
-    b.ret(vec![value, status]);
+    b.ret(values);
     Ok(wrapper)
 }

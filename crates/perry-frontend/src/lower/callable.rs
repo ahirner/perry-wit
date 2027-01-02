@@ -270,7 +270,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.mir
                 .named_global_slot(self.ctx, "globalThis".into(), global.get_type(self.ctx))?;
         self.mir.store(self.ctx, slot, global);
-        let mut install_to_string_tags = spec.flags.observes(Observation::ToStringTag);
+        let mut install_to_string_tags = spec.flags.installs_to_string_tags();
         let mut typed_array_tag_getter = None;
         let mut statics = std::collections::HashMap::from([(Home::Global.name(), global)]);
         let freeze = spec.freezes_intrinsics();
