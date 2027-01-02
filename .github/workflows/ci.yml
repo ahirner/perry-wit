@@ -83,9 +83,6 @@ jobs:
     - name: Check compilation witnesses
       if: matrix.name == 'translation-validation'
       run: scripts/check.sh witnesses
-    - name: Reject semantic mutations
-      if: "!cancelled() && matrix.name == 'translation-validation' && steps.vendor.outcome == 'success'"
-      run: scripts/check.sh mutants
     - name: Report build size and free space before caching
       if: matrix.name == 'conformance-and-tests'
       run: |

@@ -3,11 +3,6 @@
 //! explicit tag.
 use super::data::*;
 
-pub(super) enum Query {
-    Admit,
-    Validate,
-}
-
 pub(super) trait Wire: Sized {
     fn write(&self, out: &mut Vec<usize>);
     fn read(words: &mut impl Iterator<Item = usize>) -> Self;
@@ -69,6 +64,29 @@ impl<T: Wire> Wire for Vec<T> {
     }
 }
 
+impl<T: Wire> Wire for Box<T> {
+    fn write(&self, out: &mut Vec<usize>) {
+        (**self).write(out);
+    }
+
+    fn read(words: &mut impl Iterator<Item = usize>) -> Self {
+        Self::new(T::read(words))
+    }
+}
+
+impl<T: Wire> Wire for Option<T> {
+    fn write(&self, out: &mut Vec<usize>) {
+        out.push(usize::from(self.is_some()));
+        if let Some(item) = self {
+            item.write(out);
+        }
+    }
+
+    fn read(words: &mut impl Iterator<Item = usize>) -> Self {
+        bool::read(words).then(|| T::read(words))
+    }
+}
+
 macro_rules! record {
     ($name:ident { $($field:ident),* }) => {
         impl Wire for $name {
@@ -106,28 +124,28 @@ macro_rules! cases {
     }
 }
 
-record!(Def { id, ty });
-record!(Slot { name, ty });
+record!(Slot { name, value });
+record!(Edge { label, args });
+record!(Argument { id, held });
+record!(Operand { name, kind });
+record!(Answer {
+    operator,
+    operands,
+    kind
+});
+record!(Facts { inputs, answers });
 record!(Hir {
     symbol,
+    captures,
     params,
     body
 });
 record!(Mir {
     symbol,
     linkage,
-    parameters,
-    inputs,
-    output,
-    entry,
     args,
-    layouts,
+    facts,
     body
-});
-
-cases!(Query {
-    0 => Admit,
-    1 => Validate,
 });
 
 cases!(Linkage {
@@ -135,67 +153,110 @@ cases!(Linkage {
     1 => Internal,
 });
 
-cases!(Scalar {
-    0 => Bit,
-    1 => Opaque,
+cases!(Held {
+    0 => Environment,
+    1 => Parameter(position),
 });
 
-cases!(Literal {
-    0 => Bit(value),
-    1 => Number(bits),
-    2 => Named(name),
+cases!(Leaf {
+    0 => Undefined,
+    1 => Null,
+    2 => Bit(value),
+    3 => Number(bits),
+    4 => Text(name),
+    5 => BigInt(name),
+    6 => Record(layout, reference),
+    7 => Object(reference),
+    8 => Function(code),
+    9 => Anonymous,
+});
+
+cases!(Kind {
+    0 => Undefined,
+    1 => Null,
+    2 => Boolean,
+    3 => Number,
+    4 => Text,
+    5 => BigInt,
+    6 => Record(layout),
+    7 => AnyRecord,
+    8 => Function(code),
+    9 => Bare(code, identity),
 });
 
 cases!(Relation {
-    0 => Equal,
-    1 => Less,
-    2 => LessEqual,
-    3 => Greater,
-    4 => GreaterEqual,
+    0 => Less,
+    1 => LessEqual,
+    2 => Greater,
+    3 => GreaterEqual,
 });
 
 cases!(Operator {
-    0 => Compare(relation),
-    1 => Truthy,
-    2 => Named(name, result),
+    0 => Truthy,
+    1 => Not,
+    2 => Nullish,
+    3 => Equal,
+    4 => Compare(relation),
+    5 => New(shape),
+    6 => Get(name),
+    7 => Set(name),
+    8 => Closure(code),
+    9 => Apply,
+    10 => Call(code),
+    11 => Named(name),
 });
 
-cases!(Sort {
-    0 => Bit,
-    1 => Opaque,
-    2 => Record(layout),
-    3 => Unsupported,
+cases!(Block {
+    0 => End,
+    1 => Let(id, value, rest),
+    2 => Evaluate(value, rest),
+    3 => If(test, then, other, rest),
+    4 => Return(value),
+    5 => Throw(value),
+    6 => Unsupported,
 });
 
-cases!(HirOp {
-    0 => Use(id),
-    1 => Literal(value),
-    2 => Object(names),
-    3 => Get(name),
-    4 => Operate(operator),
-    5 => Then,
-    6 => Else,
-    7 => Conditional,
-    8 => Bind(id),
-    9 => Unsupported,
+cases!(Expr {
+    0 => Local(id),
+    1 => Atom(leaf),
+    2 => Function(code),
+    3 => Operate(operator, operands),
+    4 => Assign(id, value),
+    5 => Let(id, value, body),
+    6 => Conditional(test, then, other),
+    7 => Unsupported,
+});
+
+cases!(Fields {
+    0 => End,
+    1 => Field(name, value, rest),
 });
 
 cases!(MirOp {
-    0 => Block(label, args),
-    1 => Constant(result, value),
-    2 => Alloc(result, operands, order),
-    3 => Open(result),
-    4 => View(result, value),
-    5 => FieldGet(result, receiver, name),
-    6 => Operate(result, operator, operand),
-    7 => CondBr(test, left, right),
-    8 => Br(target, arg),
-    9 => Return(value),
-    10 => Unsupported,
+    0 => Block(label, params),
+    1 => Atom(result, leaf),
+    2 => Function(result, code),
+    3 => Copy(result, value),
+    4 => Row(result, slots),
+    5 => Project(result, row, name),
+    6 => Environment(result, function),
+    7 => Operate(result, operator, row),
+    8 => CondBr(test, then, other),
+    9 => Br(edge),
+    10 => Return(value),
+    11 => Throw(value),
+    12 => Unsupported,
+});
+
+cases!(Scope {
+    0 => Every,
+    1 => Typed,
 });
 
 cases!(Verdict {
-    0 => Rejected,
-    1 => Proven,
-    2 => ProvenExcept(operators),
+    0 => Unsupported,
+    1 => OutOfBudget,
+    2 => Different,
+    3 => Proven(scope),
+    4 => ProvenExcept(scope, operators),
 });

@@ -28,13 +28,13 @@ and prove any semantic correspondence inside the validator.
 ## Challenge the claim
 
 Use a reachable example with an independent expected result. For example,
-the [wrong field](../../../proofs/refinement/examples.rs) has the right type
-but returns the other Boolean. Two interpretations can share the same mistake.
+a [read of another property](../../../proofs/refinement/extract/changes.rs) has the right type
+but returns the other value. Two interpretations can share the same mistake.
 
 - Run `scripts/check.sh model refinement` for both roots. For the [model alone](../../../proofs/model/README.md#verification)
   change one structural decision in a scratch copy and keep its oracle fixed.
-- Use `scripts/check.sh witnesses mutants` for real compilations. Every
-  mutation needs a positive witness and must fail at the intended boundary.
+- Use `scripts/check.sh witnesses` for real compilations. A change of emitted MIR
+  tests the unproven capture. Verus covers the validator itself.
   Let CI report a failing law before pushing a
   repair because another push cancels the run.
 - Update the affected guarantee, witness and coverage rows. Retire a weaker

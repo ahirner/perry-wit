@@ -33,6 +33,14 @@ fn direct_export(
     .then_some(id)
 }
 
+fn capture_free(
+    specialization: &crate::engine::Specialization,
+    identity: crate::engine::types::FuncIdentity,
+) -> Option<FuncId> {
+    (identity.zero_sized(&specialization.capture_free))
+        .then(|| specialization.templates[identity.template].func_id)
+}
+
 fn declaration(
     signature: &Signature<'_>,
     specialization: &crate::engine::Specialization,
@@ -41,16 +49,81 @@ fn declaration(
         return None;
     };
     let template = &specialization.templates[function.template];
-    if !matches!(template.kind, TemplateKind::Function) {
-        return None;
-    }
-    let source = |param: &ParamSig<'_>| {
-        matches!(param.origin, Parameter::Source(_)).then_some(param.position)
+    let environment = usize::from(function.environment.is_some());
+    let argument = |param: &ParamSig<'_>| match param.origin {
+        Parameter::Environment(_) => Some(Argument::Environment),
+        Parameter::Source(_) => Some(Argument::Parameter(param.position - environment)),
+        _ => None,
     };
+    matches!(
+        template.kind,
+        TemplateKind::Function | TemplateKind::Closure(_)
+    )
+    .then_some(())?;
+    let functions = (template.params.iter().enumerate())
+        .filter_map(|(position, param)| {
+            let owner = BodyOwner::Function(function.id);
+            match specialization.instances.storage(owner, param.id)? {
+                crate::engine::Storage::ErasedFunction { identity, .. } => {
+                    Some((position, capture_free(specialization, identity)?))
+                }
+                _ => None,
+            }
+        })
+        .collect();
     Some(Declaration {
         id: template.func_id,
-        parameters: signature.params.iter().map(source).collect::<Option<_>>()?,
+        functions,
+        result: match function.result {
+            crate::engine::InstanceResult::ErasedFunction(identity) => {
+                capture_free(specialization, identity)
+            }
+            crate::engine::InstanceResult::Value(_) => None,
+        },
+        arguments: signature
+            .params
+            .iter()
+            .map(argument)
+            .collect::<Option<_>>()?,
     })
+}
+
+/// The closures whose environment holds only captured variables.
+fn closures(specialization: &crate::engine::Specialization) -> HashMap<TypeHandle, Closure> {
+    use crate::engine::EnvironmentField;
+    let plans = &specialization.instances;
+    (plans.environments.iter())
+        .filter_map(|(identity, layout)| {
+            let template = &specialization.templates[identity.template];
+            let captured = |field: &EnvironmentField| match field {
+                EnvironmentField::Capture { local, .. } => Some(Some(*local)),
+                EnvironmentField::Unit => Some(None),
+                _ => None,
+            };
+            let fields = plans.environment_fields[layout.fields].iter();
+            let captures = fields.map(captured).collect::<Option<_>>()?;
+            matches!(template.kind, TemplateKind::Closure(_)).then(|| {
+                let functions = (layout.functions.iter()).filter_map(|&(local, identity)| {
+                    Some((local, capture_free(specialization, identity)?))
+                });
+                let closure = Closure {
+                    id: template.func_id,
+                    captures,
+                    functions: functions.collect(),
+                };
+                (layout.record.into(), closure)
+            })
+        })
+        .collect()
+}
+
+fn variables(specialization: &crate::engine::Specialization) -> HashMap<LocalId, FuncId> {
+    let initializer = (specialization.templates.iter_enumerated())
+        .find(|(_, template)| matches!(template.kind, TemplateKind::ModuleInit));
+    (initializer.into_iter())
+        .flat_map(|(id, _)| specialization.instances.erased_variables(id))
+        .filter_map(|(local, identity)| Some((local, capture_free(specialization, identity)?)))
+        .collect()
 }
 
 pub(crate) fn build_module<'r>(
@@ -417,6 +490,8 @@ pub(crate) fn build_module<'r>(
         module,
         exports,
         declarations,
+        closures: closures(specialization),
+        functions: variables(specialization),
     })
 }
 

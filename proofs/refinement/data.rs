@@ -1,73 +1,108 @@
-super::verus! {
-
-pub struct Hir {
-    pub symbol: usize,
-    pub params: Vec<Def>,
-    pub body: Vec<HirOp>,
-}
-
-pub enum HirOp {
-    Use(usize),
-    Literal(Literal),
-    Object(Vec<usize>),
-    Get(usize),
-    Operate(Operator),
-    Then,
-    Else,
-    Conditional,
-    Bind(usize),
-    Unsupported,
-}
+super::scalars! {
 
 #[derive(Clone, Copy)]
-pub enum Scalar {
-    Bit,
-    Opaque,
-}
-
-#[derive(Clone, Copy)]
-pub enum Literal {
+pub enum Leaf {
+    Undefined,
+    Null,
     Bit(bool),
     // The bits of an IEEE 754 double.
     Number(u64),
-    Named(usize),
+    Text(usize),
+    BigInt(usize),
+    // An object whose properties hold data, with its layout and identity. Only the types of
+    // the target can tell.
+    Record(usize, usize),
+    // Any other object.
+    Object(usize),
+    // The identity of a declared function.
+    Function(usize),
+    // The identity of a function that captures nothing. Every evaluation creates a new one,
+    // but only a comparison of two such functions could tell.
+    Anonymous,
 }
 
 #[derive(Clone, Copy)]
 pub enum Relation {
-    Equal,
     Less,
     LessEqual,
     Greater,
     GreaterEqual,
 }
 
-// An operation takes one record that holds its operands by position.
+// An operation takes one row that holds its operands by position or by property.
 #[derive(Clone, Copy)]
 pub enum Operator {
-    Compare(Relation),
     Truthy,
-    Named(usize, Scalar),
+    Not,
+    Nullish,
+    Equal,
+    Compare(Relation),
+    // Create an object from a literal of one shape.
+    New(usize),
+    Get(usize),
+    Set(usize),
+    // Create a function that captures the row.
+    Closure(usize),
+    // Call the value at position 0.
+    Apply,
+    // Call known code, with its environment at position 0.
+    Call(usize),
+    Named(usize),
 }
 
 #[derive(Clone, Copy)]
-pub enum Sort {
-    Bit,
-    Opaque,
+pub enum Kind {
+    Undefined,
+    Null,
+    Boolean,
+    Number,
+    Text,
+    BigInt,
+    // A record with its layout.
     Record(usize),
+    // A record with any layout.
+    AnyRecord,
+    Function(usize),
+    // The function that captures nothing and has this identity.
+    Bare(usize, Leaf),
+}
+
+}
+
+super::verus! {
+
+// Parameters follow the captured values in the scope of the body.
+pub struct Hir {
+    pub symbol: usize,
+    pub captures: Vec<usize>,
+    pub params: Vec<usize>,
+    pub body: Block,
+}
+
+pub enum Block {
+    End,
+    Let(usize, Box<Expr>, Box<Block>),
+    Evaluate(Box<Expr>, Box<Block>),
+    If(Box<Expr>, Box<Block>, Box<Block>, Box<Block>),
+    Return(Box<Expr>),
+    Throw(Box<Expr>),
     Unsupported,
 }
 
-#[derive(Clone, Copy)]
-pub struct Slot {
-    pub name: usize,
-    pub ty: Sort,
+pub enum Expr {
+    Local(usize),
+    Atom(Leaf),
+    Function(usize),
+    Operate(Operator, Box<Fields>),
+    Assign(usize, Box<Expr>),
+    Let(usize, Box<Expr>, Box<Expr>),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    Unsupported,
 }
 
-#[derive(Clone, Copy)]
-pub struct Def {
-    pub id: usize,
-    pub ty: Sort,
+pub enum Fields {
+    End,
+    Field(usize, Box<Expr>, Box<Fields>),
 }
 
 // The host passes the arguments of an export by position.
@@ -77,38 +112,90 @@ pub enum Linkage {
     Internal,
 }
 
+#[derive(Clone, Copy)]
+pub enum Held {
+    Environment,
+    Parameter(usize),
+}
+
+#[derive(Clone, Copy)]
+pub struct Argument {
+    pub id: usize,
+    pub held: Held,
+}
+
+#[derive(Clone, Copy)]
+pub struct Operand {
+    pub name: usize,
+    pub kind: Kind,
+}
+
+// What an operation results in if its operands have these kinds.
+pub struct Answer {
+    pub operator: Operator,
+    pub operands: Vec<Operand>,
+    pub kind: Kind,
+}
+
+// What the types of a well-typed target tell about the source.
+pub struct Facts {
+    // The captured values, then the parameters.
+    pub inputs: Vec<Option<Kind>>,
+    // What operations result in.
+    pub answers: Vec<Answer>,
+}
+
 pub struct Mir {
     pub symbol: usize,
     pub linkage: Linkage,
-    // The source parameter that each argument holds.
-    pub parameters: Vec<usize>,
-    pub inputs: Vec<Sort>,
-    pub output: Sort,
-    pub entry: usize,
-    pub args: Vec<Def>,
-    pub layouts: Vec<Vec<Slot>>,
+    pub args: Vec<Argument>,
+    pub facts: Facts,
     pub body: Vec<MirOp>,
 }
 
+#[derive(Clone, Copy)]
+pub struct Slot {
+    pub name: usize,
+    pub value: usize,
+}
+
+pub struct Edge {
+    pub label: usize,
+    pub args: Vec<usize>,
+}
+
 pub enum MirOp {
-    Block(usize, Vec<Def>),
-    Constant(Def, Literal),
-    Alloc(Def, Vec<usize>, Vec<usize>),
-    Open(Def),
-    View(Def, usize),
-    FieldGet(Def, usize, usize),
-    Operate(Def, Operator, usize),
-    CondBr(usize, usize, usize),
-    Br(usize, usize),
+    Block(usize, Vec<usize>),
+    Atom(usize, Leaf),
+    // A declared function.
+    Function(usize, usize),
+    Copy(usize, usize),
+    Row(usize, Vec<Slot>),
+    Project(usize, usize, usize),
+    Environment(usize, usize),
+    Operate(usize, Operator, usize),
+    CondBr(usize, Edge, Edge),
+    Br(Edge),
     Return(usize),
+    Throw(usize),
     Unsupported,
 }
 
+// Which executions a proof covers.
+#[derive(Clone, Copy)]
+pub enum Scope {
+    Every,
+    // Those that respect the facts of the target. No proof shows that its types are right.
+    Typed,
+}
+
 pub enum Verdict {
-    Rejected,
-    Proven,
+    Unsupported,
+    OutOfBudget,
+    Different,
+    Proven(Scope),
     // The proof assumes that these operations mean the same in source and target.
-    ProvenExcept(Vec<Operator>),
+    ProvenExcept(Scope, Vec<Operator>),
 }
 
 }

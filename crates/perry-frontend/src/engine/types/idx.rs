@@ -166,7 +166,7 @@ pub(crate) struct FuncIdentity {
 }
 
 impl FuncIdentity {
-    pub(in crate::engine) fn zero_sized(self, capture_free: &Bitmap) -> bool {
+    pub(crate) fn zero_sized(self, capture_free: &Bitmap) -> bool {
         self.capture_owner.is_none() && capture_free.contains(self.template.index())
     }
 }

@@ -18,164 +18,182 @@ claim. Work and space bounds need separate evidence.
 | Endpoint | Status | Scope |
 | --- | --- | --- |
 | [Structural specialization](model/README.md) | Modeled | Typed specialization preserves values, shapes and membership in logical types. |
-| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted programs performs the same operations in the same order and returns the same structural value for every admitted input. |
+| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted functions performs the same operations in the same order and returns or throws the same value for every input in the scope of its verdict. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
 
 ## Translation validation
 
-The [executable validator](refinement/validator.rs) compares one source
-function with one compiled function. Its theorem quantifies over every input
-vector of the declared arity and over every possible behavior of the operations
-that the functions perform. The verdict has three cases.
+The [executable validator](refinement/validator.rs) compares one source function or
+closure with one compiled function. Its theorem quantifies over inputs, captured values
+and possible behaviors of the operations that the functions perform. Each proof states which of
+them it covers.
+
+| Scope | Executions |
+| --- | --- |
+| Every | All of them. |
+| Typed | Those that respect the [type facts](#type-facts). That callers respect them is unproven. |
+
+The validator reports the scope Typed only if it finds no proof for every execution.
 
 | Verdict | Meaning |
 | --- | --- |
-| Proven | The HIR is supported, the MIR is well formed, both return the same value for every input, and no execution performs an operation. |
-| Proven except for operations | Both perform the same operations on the same operands in the same order, and both return the same value. The verdict lists the operations. |
-| Rejected | The validator has no proof. The compilation can still be correct. |
+| Proven | Within the scope both functions return or throw the same value. No execution performs an operation. |
+| Proven except for operations | Within the scope both also perform the same operations on the same operands in the same order. The verdict lists the operations. |
+| Different | The validator found no proof. The compilation can still be correct. |
+| Unsupported | One of the programs uses a construct without a semantics, or the types of the target contradict each other. |
+| Out of budget | The comparison needs more terms than the budget allows. |
 
-A value includes the insertion order of each record. The order of its
-physical slots is invisible.
-For example, with `a = true` and `b = false`, projecting `left` from
-`{ right: b, left: a }` returns `true`. Reading `right` instead preserves
-the type and changes the answer. The [examples](refinement/examples.rs)
-prove that the validator rejects it.
-
-The fragment admits scalar parameters and literals, immutable local
-bindings, closed records with distinct required fields, named projections,
-shape-compatible ternaries, returning branches, arithmetic, comparisons and
-direct calls. It excludes mutation of local state, closures, accessors, optional
-fields, dynamic keys, exceptions and records as operands.
+A value includes the insertion order of each object literal. The order of its physical
+slots is invisible. With `a = true` and `b = false`, projecting `left` from
+`{ right: b, left: a }` returns `true`. Reading `right` instead preserves the type and
+changes the answer, so the verdict is Different.
 
 ### Operations
 
-An operation is a name applied to a record of scalar operands, such as `+` or
-`call f`. Its answer is an unknown value that may depend on every earlier
-operation. In `const x = f(n); const y = g(n); return x;` the validator
-therefore rejects a compilation that swaps the calls, drops the call of `g` or
-repeats the call of `f`. An operation in an arm happens only if control
-reaches that arm.
+The [semantics](refinement/semantics.rs) decides truthiness, `!`, `== null`, `===`, order
+comparisons of numbers, calls of known functions and projections from captured values. Every
+other operation is a name applied to a row of operands, such as `+`, `get .x` or `call f`.
+It appends itself to a history, and its answer is an unknown value that can depend on the
+whole history. In `const x = f(n); const y = g(n); return x;` the validator therefore
+rejects a compilation that swaps the calls, drops the call of `g` or repeats the call of `f`.
 
-Booleans and numeric literals have an [exact meaning](refinement/known.rs) under
-comparison and truthiness, including NaN and signed zero. Both programs
-may decide `2 < 3` at different times and still agree.
+The verdict assumes that each listed operation has the same meaning in source and target,
+for example that the MIR instruction for `+` computes the JavaScript sum of its operands.
 
-"Proven except for operations" assumes that an operation has the same meaning
-in source and target. The assumption covers each listed name, for example that
-the MIR instruction for `+` computes the JavaScript sum of its operands.
+An object literal, a write and a closure with captured variables are such operations. Aliases need
+no model of the heap: a read after a write has a longer history, hence another answer. A
+read of a data property or a module variable has no effect itself. The compiler can drop it
+or repeat it while the history stays the same.
+
+An exception that an operation throws ends both functions at the same point, because their
+histories agree up to there.
+
+### Statements and closures
+
+Both programs run [symbolically](refinement/state.rs). A state holds the history, the variables, the returned or
+thrown value and the condition under which execution is still running. A branch runs both
+arms and joins them by a choice on its condition. `return` in one arm leaves the code after
+the branch to the other arm.
+
+A captured variable lives in a cell if a closure can observe it change. The source then reads and
+writes the property of an object, as the target does. Other captured variables are values in
+the environment of the closure. The validator checks the body of each closure on its own,
+for every environment, and the creation of the closure inside the enclosing function.
+
+A function that captures nothing is a constant. The compiler passes none at run time and
+calls its code directly. The result of comparing two closures without captures is an
+unknown answer, because the compiler can share them while the source creates new ones.
+
+### Shared terms
+
+Source and target build their values in one [table](refinement/terms.rs) that stores each
+term once. Two values are equal if they have the same index. A choice between values is an
+ordered test, as in a binary decision diagram, so equal choices get the same index
+however the programs nest their conditions. The compiler can therefore fold a condition, drop
+an arm or remove an unused record. In `const on = true; return on ? a : b;` both sides are
+the term `a`.
+
+An operation that the semantics decides distributes over the choices in its operands. Both
+programs then agree on `s || t ? a : b`, whether they join `s` and `t` first or test each of
+them.
+
+Sharing keeps the table small for a parity of 60 flags and for records that join
+repeatedly. A condition whose decision diagram grows exponentially in this order of tests exhausts the
+budget. An example is `a1 && b1 || … || an && bn` if all `a` come first.
+
+### Type facts
+
+A specialization decides operations by types that the source leaves open. For `x ? 1 : 2`
+with an object `x` it returns 1 without a test. The capture passes the types of
+the target as [facts](refinement/facts.rs): the kind of each input, and the kind of an
+answer if the operands have given kinds.
+
+The solver inferred these types. A proof that needs them therefore has the scope Typed. The
+validator also proves that an execution respects all facts. Facts that contradict each
+other would prove anything and make the program unsupported.
+
+The host knows only the signature in the source and converts its arguments to scalar
+annotations. An export therefore has facts about parameters with such an annotation and about
+no others. A wrong narrowing of an exported parameter is Different.
 
 ### Calls of specialized functions
 
 A MIR symbol is only a display name. Lowering therefore returns the
-[declaration](../crates/perry-frontend/src/lower/mod.rs) behind each symbol: the
-ID of the source function and the source parameter that each MIR argument holds.
-Both captures name a callee by this ID. A call of a symbol without a declaration
-is unsupported.
-
-The source gives each argument and answer its kind, and the target chooses how to
-store it. In `function same<T>(x: T): T { return x; }` the parameter is opaque, even if
-one specialization stores it as a Boolean and another as a record. A branch on a stored
-Boolean tests the truth of the value, as the source does.
+[declaration](../crates/perry-frontend/src/lower/mod.rs) behind each symbol. It holds the
+ID of the source function, the source parameter in each MIR argument and the capture-free
+functions that MIR omits. The same applies to captured variables and to variables of the
+module.
 
 The compiler omits a parameter that the body never reads. Such an argument is still
-evaluated, and it is no operand of the call.
+evaluated, and it is no operand of the call. A missing argument is `undefined`.
+
+Each export of the source needs a MIR function with its name. Without one the function
+fails before any body is compared. A function with several specializations is Different if
+one of them is, whatever the verdict on the others.
 
 The host passes the arguments of an export by position. An export therefore holds every
 source parameter at its own position, and the [entry](refinement/target.rs) rejects an
 export that omits or permutes one.
 
-### Interpretation
-
-The [source interpreter](refinement/source.rs) resolves lexical identities
-and records both the name and insertion rank of each initializer.
-The [target interpreter](refinement/target.rs) resolves actual SSA operands
-in the current scope. At a branch exit it reads the outgoing argument before
-discarding branch-local definitions. The join binds the selected value
-to the block argument. Two returning arms select a result directly.
-
-Both interpretations build [symbolic terms](refinement/trace.rs) in
-evaluation order. A reference names an earlier term, so a change of receiver
-is visible even when the layouts coincide.
-
-The validator compares [normal forms](refinement/normal.rs). Every atom of
-a value becomes a [decision tree](refinement/decision.rs) over the inputs and
-answers that tests them in ascending order and omits redundant tests. Equal trees
-denote the same function. Each operation
-becomes a request with its operands and the tree of the condition that
-reaches it. The compiler can therefore fold a condition, drop
-an arm or remove an unused record, and the validator still accepts the
-result. In `const on = true; return on ? a : b;` both sides normalize to `a`.
-Keeping `b` instead fails validation. A tree can grow exponentially with
-the number of inputs it depends on, as the parity of many flags does.
-A join of two different records visits a part that they share once for
-every path to it.
-
 ### Coverage
 
-The [census](refinement/extract/census.rs) validates every function of the
-[conformance programs](../crates/conformance/cases) and prints the number of
-functions per verdict. CI fails if fewer functions validate or if the rejected functions
-differ from the list in the census.
+The [census](refinement/extract/census.rs) validates every function and closure of the
+[conformance programs](../crates/conformance/cases) and prints the number per verdict.
+CI fails if fewer functions validate, if one is different or if an export is missing.
 
-A specialization can decide an operation by a type that the source leaves open. For
-`x ? 1 : 2` with a record `x` it returns 1 without a test. The validator has no type
-facts about arguments and rejects this. The list contains one such function.
+The verdict Different also covers correct compilations. Known cases are record types, which
+omit properties that hold a capture-free function or that no value has, a branch on a
+captured constant, and a variable that only an unreachable closure captures.
+
+The source capture covers declarations, assignments, `if`, `return`, `throw`, conditional
+and logical expressions, object literals with fixed keys, property access by name, direct
+and indirect calls and closures. Loops, `try`, `switch`, method calls, arrays, classes,
+async functions, generators, `typeof`, templates, `x++` and default or rest parameters
+are unsupported. So are functions above a fixed number of statements, because transport and
+validation recurse over them.
 
 ### Obligations
 
 | Obligation | Status | Endpoint |
 | --- | --- | --- |
-| P0 Admission | Proven | [`admit`](refinement/source.rs) uses only the source view, and every function that it admits is supported. |
-| P1 Source typing | Proven | [`type_safety`](refinement/source.rs) gives the returned K1 shape for every admitted input. |
-| P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
-| P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [entry](refinement/target.rs) binds each MIR argument to the source parameter that it holds. |
-| P4 Allocation | Proven | [`initializer` and `operand`](refinement/correspondence.rs) give the value and insertion rank behind every source name and every physical slot. |
-| P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [structural projection](model/structure.rs) gives the shape of the result. |
-| P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
-| P7 Soundness | Proven | A pair that [`validate`](refinement/validator.rs) accepts agrees on every input in every [world](refinement/trace.rs), and its verdict lists every operation that an execution performs. |
-| P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
-| P9 Bounded work | Open | [Admission](refinement/types.rs) visits every operation once and compares types by index. Normalization stops at a fixed budget, and its verdict distinguishes an exhausted budget from a rejection. |
-| P10 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
-| Universal compiler admissibility | Witnessed | The validator accepts [2,000 random programs](../tests/support/random_records.rs), and their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. A proof for all admitted programs is open. |
+| Source semantics | Proven | [`execute`](refinement/source.rs) computes the behavior of the source for every admitted context. |
+| Target semantics | Proven | [`execute`](refinement/target.rs) computes the behavior of the target. It checks definitions, block arguments and edges, and a jump backwards is unsupported. |
+| Shared terms | Proven | Each operation on the [table](refinement/terms.rs) preserves the meaning of all earlier terms, and its result has the stated meaning. |
+| Type facts | Proven | [`consistent`](refinement/facts.rs) gives an execution that satisfies all facts. |
+| Types of inputs and answers | Open | Every caller and every operation must respect the facts that a Typed proof assumes. |
+| Soundness | Proven | If [`validate`](refinement/validator.rs) accepts, both behaviors are equal in every context of the scope, and the verdict lists every operation in the history. |
+| Termination | Proven | Verus checks the executable validator. |
+| Bounded work | Open | Every new term and every new choice spends from a fixed budget. The cost of a step has no proven bound. |
+| Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) captures the source before specialization and the target after slot promotion. |
+| Compiler completeness | Witnessed | The validator accepts [random programs](../tests/support/random_records.rs) with writes, closures and early returns. Their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. |
 
 ### Extraction assumptions
 
-The [standalone Verus root](refinement/verify.rs) imports [structural values and projection](model/structure.rs) directly.
+The [standalone Verus root](refinement/verify.rs) imports [structural values](model/structure.rs) directly.
 The compiler has no dependency on Verus or on the model. The guarantee
 starts at the [plain data](refinement/data.rs) supplied to the validator.
 The following reads and transport steps are outside the proof.
 
-* [HIR capture](refinement/extract/hir.rs) reads the source export,
-  parameter annotations, binding IDs and expression order from
-  `perry_input::prepare`. It recognizes Perry's generated literal
-  constructors by their field assignments. It names each operation after
-  its JavaScript operator or the ID of its callee. The reference collector of
-  Perry's HIR tells which parameters a body reads.
-* [MIR capture](refinement/extract/mir.rs) reads the exported symbol,
-  signatures, identities, layouts, attributes, operands, block arguments
-  and successors after `build_module` and Pliron `mem2reg`. It reads the
-  declaration behind each symbol from the result of `build_module`. The traversal
-  must preserve all operations and distinct identities. The validator
-  checks the serialized block order against the edges.
-* The [target interpreter](refinement/target.rs) gives each MIR operation its
-  meaning. A `{}` without a record layout is an open object without
-  properties. Instructions that can throw or convert a value are unsupported.
-* Both captures erase the representation of a value. Numbers, strings, BigInts, JSON
-  values, the empty type and optional forms of these all have the sort `Opaque`.
-  `JsonBoxOp`, which boxes a value as JSON, and `WrapOp`, which makes a value optional,
-  are the identity. The validator therefore cannot detect a value that the compiler
-  stores or reads in the wrong representation.
-* The [wire format](refinement/wire.rs) must transmit the views and
-  return the correct decision. The witness harness checks round trips.
-  The [mutations](refinement/extract/mutants.rs) exercise both live Pliron
-  edits and changes to extracted programs. [Negative controls](refinement/check.py)
-  challenge the proof, the witness and a scratch copy of record lowering.
+* [HIR capture](refinement/extract/hir.rs) reads the functions and closures from
+  `perry_input::prepare`. It recognizes Perry's generated literal constructors by their
+  field assignments and names each operation after its JavaScript operator. It decides which
+  variables need a cell and, with the reference collector of Perry's HIR, which parameters a body reads.
+* [MIR capture](refinement/extract/mir.rs) reads `build_module`'s result after Pliron
+  `mem2reg`. It gives each instruction its meaning. Runtime functions for property access
+  and loose equality are the operations that they implement. Unknown instructions are
+  unsupported, and so is a pending exception that the next instruction does not throw.
+* The facts assume that MIR is well typed and that an object keeps its record type. A typed
+  property holds data and has no accessor.
+* Both captures erase the representation of a value. `JsonBoxOp`, which boxes a value as
+  JSON, and `WrapOp`, which makes a value optional, are the identity. The validator therefore
+  cannot detect a value that the compiler stores or reads in the wrong representation.
+* The [wire format](refinement/wire.rs) must transmit both programs and return the verdict.
+  The [changes](refinement/extract/changes.rs) edit live MIR and expect the verdict Different.
 
-The theorem assumes no solver result, field selection or correspondence
-between a source expression and an emitted instruction. It ends before
-later MIR optimizations, code generation, runtime and host execution.
+The theorem assumes no correspondence between a source expression and an emitted
+instruction. It ends before later MIR optimizations, code generation, runtime and host execution.
 
 ## Production obligations
 

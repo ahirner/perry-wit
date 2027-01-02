@@ -19,10 +19,9 @@ opposite field orders and both outcomes of a variant case.
 ## Perry-WIT contracts
 
 The [validator](../refinement/verify.rs) imports `structure.rs` directly.
-Its [record representation](../refinement/records.rs) pairs each value
-with its insertion rank. The [trace](../refinement/trace.rs) uses
-`projection` when reading the property and then its content. Evaluation
-order and operation requests belong to the validator.
+Its [semantics](../refinement/semantics.rs) represents operands, environments
+and functions as structural values and reads them with `Value::lookup`. Evaluation
+order and operations belong to the validator.
 
 The [syntax inventory](../COVERAGE.md) maps Perry operations to these
 structural laws. [Production obligations](../README.md#production-obligations)

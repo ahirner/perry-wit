@@ -176,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Stmt::Return(value, _) => {
                 let erased = matches!(self.frame.owner, BodyOwner::Function(id) if self.definitions.named.get(&id).and_then(Signature::source)
-                    .is_some_and(|s| matches!(s.result, crate::engine::InstanceResult::ErasedFunction)));
+                    .is_some_and(|s| matches!(s.result, crate::engine::InstanceResult::ErasedFunction(_))));
                 let value = if erased {
                     if let Some(expr) = value {
                         self.discard_function_operand(expr)?;

@@ -34,7 +34,7 @@ impl Shapes<'_> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
-            crate::engine::InstanceResult::ErasedFunction => Ty::VOID,
+            crate::engine::InstanceResult::ErasedFunction(_) => Ty::VOID,
         };
         self.solved_result(ty, declaration.is_async)
     }
