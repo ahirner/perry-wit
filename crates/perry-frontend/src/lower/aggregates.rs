@@ -1,4 +1,5 @@
 //! Arrays and records: literals, element and field writes.
+mod allocation;
 mod literal;
 mod records;
 

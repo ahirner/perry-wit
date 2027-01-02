@@ -1,3 +1,4 @@
+use super::allocation::{Allocation, Destination, Operand};
 use super::*;
 use indexmap::IndexMap;
 use smallvec::SmallVec;
@@ -7,34 +8,12 @@ enum Key<'s> {
     Position(usize),
 }
 
-#[derive(Clone, Copy)]
-enum Operand {
-    Omitted,
-    Pending,
-    Written(Value),
-}
-
 struct RecordOperands {
     slots: SmallVec<[(TypeHandle, Operand); 4]>,
     order: Vec<u32>,
 }
 
 impl RecordOperands {
-    fn slot(&mut self, i: usize) -> Result<&mut (TypeHandle, Operand)> {
-        self.slots
-            .get_mut(i)
-            .ok_or_else(|| internal!("missing record slot {i}"))
-    }
-
-    fn reserve(&mut self, i: usize) -> Result<()> {
-        let (_, operand) = self.slot(i)?;
-        if matches!(operand, Operand::Omitted) {
-            *operand = Operand::Pending;
-            self.order.push(i as u32);
-        }
-        Ok(())
-    }
-
     fn check_required(&self, ctx: &Context, fields: &[(String, TypeHandle)]) -> Result<()> {
         let missing: Vec<_> = fields
             .iter()
@@ -128,25 +107,33 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Key::Position(i) => (i < layout.len()).then_some(i),
                 };
                 let erased = self.erased_operand(expr)?;
-                if let Some(i) = slot {
-                    operands.reserve(i)?;
-                } else if !erased {
-                    fits = false;
-                }
-                writes.push((erased, slot));
+                let destination = match slot {
+                    Some(index) => Some(
+                        Destination::reserve(&mut operands.slots, &mut operands.order, index)
+                            .ok_or_else(|| internal!("invalid record slot {index}"))?,
+                    ),
+                    None => {
+                        fits &= erased;
+                        None
+                    }
+                };
+                writes.push((erased, destination));
             }
             operands.check_required(self.ctx, layout)?;
             drop(definition);
             if fits {
-                for ((_, expr), (_, slot)) in fields.zip(writes) {
-                    if let Some(i) = slot {
-                        let (ty, value) = operands.slot(i)?;
-                        *value = Operand::Written(self.expression_with(expr, Some(*ty))?);
+                for ((_, expr), (_, destination)) in fields.zip(writes) {
+                    if let Some(field) = destination {
+                        let value = self.expression_with(expr, Some(field.ty))?;
+                        field
+                            .write(&mut operands.slots, value)
+                            .ok_or_else(|| internal!("lost reserved record slot"))?;
                     } else {
                         self.discard_function_operand(expr)?;
                     }
                 }
-                return self.allocate_record(record, operands);
+                let allocation = self.fit_fields(record, operands)?;
+                return Ok(self.allocate_record(record, allocation));
             }
         }
         let mut values = IndexMap::new();
@@ -173,33 +160,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         let record = self
             .shapes
             .mir_record(self.ctx, RecordKind::Object, fields)?;
-        let mut order = vec![0; values.len()];
-        let mut args = Vec::with_capacity(values.len());
-        for (slot, (name, _)) in record
-            .deref(self.ctx)
-            .fields()
-            .to_diag(self.ctx)?
-            .iter()
-            .enumerate()
-        {
+        let mut allocation = Allocation::new(values.len());
+        for (name, _) in record.deref(self.ctx).fields().to_diag(self.ctx)? {
             let Some((insertion, _, value)) = values.get_full(name.as_str()) else {
                 bail_internal!("missing field {name}");
             };
-            *order
-                .get_mut(insertion)
-                .ok_or_else(|| internal!("missing insertion index"))? = slot as u32;
-            args.push(*value);
+            allocation
+                .push(insertion, *value)
+                .ok_or_else(|| internal!("invalid placement for record field {name}"))?;
         }
-        Ok(self
-            .mir
-            .emit_value(AllocOp::ordered(self.ctx, record, args, order), self.ctx))
+        Ok(self.allocate_record(record, allocation))
     }
 
-    fn allocate_record(
+    fn fit_fields(
         &mut self,
         record: TypedHandle<RecordType>,
         operands: RecordOperands,
-    ) -> Result<Value> {
+    ) -> Result<Allocation> {
         let RecordOperands { mut slots, order } = operands;
         // Fit only the final writes, after evaluating the entire literal.
         for &index in &order {
@@ -224,8 +201,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Operand::Pending => bail_internal!("uninitialized record field"),
             });
         }
-        Ok(self
-            .mir
-            .emit_value(AllocOp::ordered(self.ctx, record, values, order), self.ctx))
+        Ok(Allocation { values, order })
+    }
+
+    fn allocate_record(
+        &mut self,
+        record: TypedHandle<RecordType>,
+        Allocation { values, order }: Allocation,
+    ) -> Value {
+        self.mir
+            .emit_value(AllocOp::ordered(self.ctx, record, values, order), self.ctx)
     }
 }

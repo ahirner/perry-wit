@@ -20,6 +20,7 @@ claim. Work and space bounds need separate evidence.
 | [Module histories](model/optimal.rs) | Modeled | An eligible connector preserves observable behavior for all legal histories. The [examples](model/examples.rs) exercise a storage connector. |
 | [Structural specialization](model/structure.rs) | Modeled | Typed named projections agree with positional loads on K1 values. |
 | [Immutable records](#immutable-records) | Proven | The validator accepts a well-formed pair of extracted programs exactly when both return the same K1 value for every admitted input. |
+| [Record operand placement](#record-operand-placement) | Proven | Given the field positions and live operands, the frontend's placement steps succeed and preserve each value and insertion rank. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
@@ -79,6 +80,35 @@ every path to it.
 | P10 Production capture | Witnessed | The [test module](../crates/perry-frontend/src/lower/tests.rs) invokes the validator before specialization and after slot promotion. |
 | Universal compiler admissibility | Witnessed | The validator accepts [2,000 random programs](../tests/support/random_records.rs), and their components [agree with Node](../tests/integration/command_test/random_records.rs) on every input. A proof for all admitted programs is open. |
 
+### Record operand placement
+
+The open compiler theorem starts with a prepared program `p`, including
+its declaration identities and original export names.
+
+```text
+capture(p) = Some(h) ∧ supported(h)
+    ⇒ ∃ m. lower_to_ssa(p) = Ok(m) ∧ refines(h, extract_mir(m))
+```
+
+For `{ right: b, left: a }` with slots `[left, right]`, the allocation
+needs operands `[a, b]` and insertion order `[1, 0]`. The
+[frontend](../crates/perry-frontend/src/lower/aggregates/allocation.rs)
+reserves slots and writes to them in source order when the layout is
+known. For an inferred layout it appends the final operands in slot order.
+The [construction proof](lowering/construction.rs) establishes the same
+placement invariant for both paths. For any permutation of distinct
+required fields fitting in `u32`, with live operands of the declared sorts,
+`layout::slots` succeeds. Given equal initializer values at an input,
+`preserves_record` proves equality of the complete source and target
+records at that input, including their enumeration order.
+
+The [proof driver](lowering/check.py) attaches [contracts](lowering/contracts.rs)
+to the four production method bodies in a temporary copy. It represents
+opaque values by SSA identities and type handles by validator sorts.
+The caller still has to supply the right layout, rank and operand at each
+step and preserve the values through fitting and collection. Dispatch,
+specialization, Pliron emission and slot promotion remain open.
+
 ### Extraction assumptions
 
 The [standalone Verus root](refinement/verify.rs) imports K1 directly.
@@ -105,7 +135,7 @@ The following reads and transport steps are outside the proof.
   edits and changes to extracted programs. [Negative controls](refinement/check.py)
   challenge the proof, the witness and a scratch copy of record lowering.
 
-The theorem assumes no solver result, field selection or correspondence
+The validator theorem assumes no solver result, field selection or correspondence
 between a source expression and an emitted instruction. It ends before
 later MIR optimizations, code generation, runtime and host execution.
 

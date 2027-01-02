@@ -26,7 +26,7 @@ model() {
 }
 
 refinement() {
-  nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 -D warnings --crate-type lib proofs/refinement/verify.rs
+  nix shell --inputs-from . .#verus nixpkgs#python3 -c python3 proofs/lowering/check.py rust_verify
 }
 
 translation() {

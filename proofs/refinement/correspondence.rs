@@ -18,7 +18,7 @@ impl Row {
         }
     }
 
-    proof fn absent(self, low: int, key: usize, env: Seq<Data>)
+    pub(crate) proof fn absent(self, low: int, key: usize, env: Seq<Data>)
         requires self.ordered(low), key <= low
         ensures self.make(env).lookup(key as nat) == Value::<_>::End
         decreases self
@@ -26,7 +26,7 @@ impl Row {
         if let Self::Cons(g, r) = self { r.absent(g.name as int, key, env); }
     }
 
-    proof fn inserted(self, low: int, f: Field, key: usize, env: Seq<Data>)
+    pub(crate) proof fn inserted(self, low: int, f: Field, key: usize, env: Seq<Data>)
         requires self.ordered(low), f.name > low, self.insert(f) is Some
         ensures
             self.insert(f).unwrap().ordered(low),
@@ -44,7 +44,7 @@ impl Row {
     }
 }
 
-proof fn initializer(names: Seq<usize>, stack: Seq<usize>, base: int, i: int, env: Seq<Data>)
+pub(crate) proof fn initializer(names: Seq<usize>, stack: Seq<usize>, base: int, i: int, env: Seq<Data>)
     requires names.len() <= usize::MAX, fields(names, stack, base) is Some
     ensures
         fields(names, stack, base).unwrap().ordered(-1),
@@ -74,7 +74,7 @@ proof fn rank_is_inverse(order: Seq<usize>, slot: usize)
     }
 }
 
-proof fn operand(
+pub(crate) proof fn operand(
     scope: Seq<(usize, usize)>, types: Seq<Sort>, layout: Seq<Slot>,
     args: Seq<usize>, order: Seq<usize>, start: int, slot: usize, env: Seq<Data>,
 )
