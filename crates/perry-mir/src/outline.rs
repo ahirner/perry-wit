@@ -17,7 +17,7 @@
 //! takes only the status rethrow it instead, and the call observes it to branch there.
 use crate::{
     block_operations,
-    calls::{CallOp, is_atomic_construction},
+    calls::CallOp,
     contracts::OperationKind,
     control::{BrOp, BrTableOp, ReturnOp},
     diagnostics::internal,
@@ -80,9 +80,7 @@ pub(crate) fn split_functions(
     let mut result = PassResult::default();
     let mut symbols = SymbolTableCollection::new();
     for function in functions(root, ctx) {
-        if is_atomic_construction(ctx, &function)
-            || block_operations(ctx, &function).nth(LIMIT).is_none()
-        {
+        if block_operations(ctx, &function).nth(LIMIT).is_none() {
             continue;
         }
         if split(ctx, &function, &mut symbols)? {

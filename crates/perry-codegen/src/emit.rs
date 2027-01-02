@@ -95,7 +95,6 @@ pub(crate) struct Roots {
 
 #[derive(Default)]
 pub(crate) struct Records {
-    pub(crate) atomic: bool,
     pub(crate) local: Option<Value>,
     pub(crate) slots: HashMap<Ptr<Operation>, RecordStorage>,
 }

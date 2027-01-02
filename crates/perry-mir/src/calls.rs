@@ -212,18 +212,6 @@ pub(crate) fn is_specialized_entry(ctx: &Context, function: &FuncOp) -> bool {
     function_meta(ctx, function).specialized_entry
 }
 
-/// Request one uninterrupted construction scope. ProgramFacts verifies the closed
-/// synchronous call group and each operation before codegen omits internal safe points.
-#[cfg(test)]
-pub(crate) fn set_atomic_construction(ctx: &mut Context, function: &FuncOp) {
-    update_meta(ctx, function, |m| m.atomic_construction = true);
-}
-
-/// Whether `function` requested an uninterrupted construction scope.
-pub(crate) fn is_atomic_construction(ctx: &Context, function: &FuncOp) -> bool {
-    function_meta(ctx, function).atomic_construction
-}
-
 /// Mark `function` as an `async` function. Its body may use `perry.await`, callers start it
 /// with `perry.async_call`, and codegen splits it into a ramp and a state machine.
 pub fn set_async(ctx: &mut Context, function: &FuncOp) {

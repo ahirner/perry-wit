@@ -7,13 +7,10 @@ use crate::{
     rows::Rows,
 };
 use pliron::{
-    builtin::{
-        op_interfaces::{OneRegionInterface, SymbolOpInterface},
-        ops::FuncOp,
-    },
+    builtin::{op_interfaces::OneRegionInterface, ops::FuncOp},
     context::{Context, Ptr},
     graph::traversals::region::sccs_in_topological_order,
-    op::{Op, op_cast},
+    op::op_cast,
     operation::Operation,
     result::Result,
     r#type::{TypeHandle, Typed},
@@ -75,7 +72,6 @@ enum Retention {
 pub struct Effects {
     retention: Retention,
     pub allocates: bool,
-    pub atomic_construction: bool,
     pub may_suspend: bool,
     pub may_reenter: bool,
     /// A host operation can remain pending when the source function returns.
@@ -122,9 +118,8 @@ impl Effects {
         self.may_suspend || self.may_reenter
     }
 
-    /// The caller checks before entering an allocating atomic constructor.
     pub fn may_collect(&self) -> bool {
-        self.yields_control() || self.allocates && !self.atomic_construction
+        self.yields_control() || self.allocates
     }
 
     /// Whether a function with these effects, callees included, may change `observed` state.
@@ -169,13 +164,6 @@ impl Effects {
     pub fn requires_task(&self) -> bool {
         self.task_state || self.allocates || self.yields_control() || self.failure != Failure::None
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{function} contains {operation} outside its atomic construction group")]
-struct AtomicConstructionError {
-    function: String,
-    operation: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -324,18 +312,7 @@ pub(crate) fn prepare(
     for index in functions.ids() {
         let function = &functions[index];
         let meta = crate::calls::function_meta(ctx, function);
-        let atomic = meta.atomic_construction;
-        if atomic && meta.asynchronous {
-            return pliron::verify_err!(
-                function.loc(ctx),
-                AtomicConstructionError {
-                    function: function.get_symbol_name(ctx).to_string(),
-                    operation: "async function".into()
-                }
-            );
-        }
         let mut effects = Effects {
-            atomic_construction: atomic,
             allocates: meta.asynchronous,
             may_suspend: meta.asynchronous,
             ..Effects::default()
@@ -361,26 +338,6 @@ pub(crate) fn prepare(
             };
             let wait = kind == OperationKind::Await;
             let foreign = matches!(kind, OperationKind::Foreign(_));
-            if atomic {
-                let closed = !call
-                    || target
-                        .is_some_and(|i| crate::calls::is_atomic_construction(ctx, &functions[i]));
-                let unsafe_effect =
-                    allocation == Allocation::Conservative || async_call || wait || foreign;
-                if !closed || unsafe_effect {
-                    let operation = intrinsic.map_or_else(
-                        || Operation::get_opid(op, ctx).to_string(),
-                        |i| i.name().to_owned(),
-                    );
-                    return pliron::verify_err!(
-                        dynamic.loc(ctx),
-                        AtomicConstructionError {
-                            function: function.get_symbol_name(ctx).to_string(),
-                            operation
-                        }
-                    );
-                }
-            }
             effects.writes_record |= matches!(kind, OperationKind::Mutate(Mutation::Field { .. }));
             effects.writes_state |= matches!(kind, OperationKind::Mutate(_)) || foreign;
             effects.shrinks_arrays |= kind == OperationKind::Mutate(Mutation::Truncate);
@@ -479,7 +436,6 @@ pub(crate) fn prepare(
                 })
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
             if call && target.is_none() {
-                // An unknown callee may do anything but break atomic construction.
                 effects = Effects {
                     allocates: true,
                     may_suspend: true,

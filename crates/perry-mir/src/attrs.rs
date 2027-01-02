@@ -223,14 +223,13 @@ pub(crate) fn set_attribute(
     op.deref_mut(ctx).attributes.set(key.clone(), value);
 }
 
-/// Per-function metadata flags for exports, async splitting, entry specialization, and atomic construction.
+/// Per-function metadata flags for exports, async splitting and entry specialization.
 #[pliron_attr(name = "perry.function_meta", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default, Hash)]
 pub(crate) struct FunctionMeta {
     pub(crate) exported: bool,
     pub(crate) asynchronous: bool,
     pub(crate) specialized_entry: bool,
-    pub(crate) atomic_construction: bool,
 }
 
 #[pliron_attr(
