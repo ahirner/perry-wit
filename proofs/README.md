@@ -111,12 +111,24 @@ also rules out a hit when no field compares equal. This relies on a
 sorted index covering the declaration and on string comparison agreeing
 with the lexical ordinals from HIR capture.
 
+The [initializer proof](lowering/initializers.rs) relates source bindings
+and pending initializers to live SSA operands. Each admitted HIR prefix
+supplies the next source step. Boolean parameters correspond by position.
+Literals, immutable bindings, local reads, named projections and record
+allocations preserve the relation for each input. A nested allocation
+consumes only its own operands. The straight-line return rule derives
+`refines` from the aligned prefix and the final return instruction.
+`return_record` composes those rules for `return { right: b, left: a }`
+using operands and insertion order from the production placement methods.
+
 The [proof driver](lowering/check.py) attaches [contracts](lowering/contracts.rs)
 and ghost assertions to the production bodies in a temporary copy. It
 represents opaque values by SSA identities and type handles by validator
-sorts. The solver still has to supply a matching layout. Index construction,
-dispatch, initializer lowering, fitting, collection, Pliron emission and
-slot promotion remain open.
+sorts. The step proofs require matching layouts, fresh definitions and
+the indicated instructions. The compiler still has to establish those
+premises through specialization, index construction, dispatch, fitting,
+collection, Pliron emission and slot promotion. Branches and folding also
+need construction proofs.
 
 ### Extraction assumptions
 

@@ -3,11 +3,13 @@ use crate::correspondence::{initializer, operand};
 use crate::data::{Slot, Sort};
 use crate::env::resolve;
 use crate::layout::{rank, slots};
-use crate::records::{Data, Field, Row};
+use crate::records::{Data, Field, Row, shapes};
 use crate::source::fields;
 use crate::structure::Value;
 use vstd::prelude::*;
 
+#[path = "initializers.rs"]
+mod initializers;
 #[path = "rows.rs"]
 mod rows;
 
@@ -198,6 +200,7 @@ impl Layout {
         ensures
             self.build(row, s) matches Some(r) && {
                 &&& r.ordered(-1)
+                &&& env.len() == self.types.len() ==> r.infer(shapes(env)) is Some
                 &&& forall|k: usize| #[trigger] self.absent(s, k) ==>
                     r.make(env).lookup(k as nat) == Value::<_>::End
             },
@@ -213,6 +216,7 @@ impl Layout {
                 let f = Field { name: self.fields[s].name, value, rank: pos };
                 assert(self.absent(s + 1, f.name));
                 tail.fresh(f, env);
+                if env.len() == self.types.len() { tail.typed_insert(f, shapes(env)); }
                 tail.inserted(-1, f, f.name, env);
                 if let Some(result) = tail.insert(f) {
                     assert forall|k: usize| #[trigger] self.absent(s, k) implies
@@ -228,44 +232,45 @@ impl Layout {
     // The induction hypothesis for an initializer is pointwise value equality
     // between its HIR result and its live SSA operand, at the same input.
     proof fn preserves_record(
-        self, row: Allocation, names: Seq<usize>, stack: Seq<usize>,
+        self, row: Allocation, names: Seq<usize>, stack: Seq<usize>, base: int,
         source: Seq<Data>, target: Seq<Data>,
     )
         requires
             self.ready(row),
-            names.len() == stack.len() == self.fields.len(),
-            fields(names, stack, 0) is Some,
+            0 <= base, base + names.len() == stack.len(), names.len() == self.fields.len(),
+            fields(names, stack, base) is Some,
             forall|i: int| 0 <= i < self.fields.len() ==> {
                 let r = #[trigger] self.ranks[i] as int;
                 &&& self.fields[i].name == names[r]
-                &&& stack[r] < source.len()
+                &&& stack[base + r] < source.len()
                 &&& match resolve(self.scope, self.operands[r]) {
-                    Some(v) => v < target.len() && target[v as int] == source[stack[r] as int],
+                    Some(v) => v < target.len() && target[v as int] == source[stack[base + r] as int],
                     None => false,
                 }
             },
         ensures
-            self.build(row, 0) is Some,
-            match (fields(names, stack, 0), self.build(row, 0)) {
+            self.build(row, 0) matches Some(result)
+                && (target.len() == self.types.len() ==> result.infer(shapes(target)) is Some),
+            match (fields(names, stack, base), self.build(row, 0)) {
                 (Some(a), Some(b)) => a.make(source) == b.make(target),
                 _ => false,
             },
     {
         self.succeeds(row, 0, target);
-        initializer(names, stack, 0, 0, source);
-        if let (Some(a), Some(b)) = (fields(names, stack, 0), self.build(row, 0)) {
+        initializer(names, stack, base, 0, source);
+        if let (Some(a), Some(b)) = (fields(names, stack, base), self.build(row, 0)) {
             assert forall|k: usize| #[trigger] a.make(source).lookup(k as nat)
                 == b.make(target).lookup(k as nat) by {
                 if names.contains(k) {
                     let r = names.index_of(k);
                     assert(self.ranks.contains(r as usize));
                     let s = self.ranks.index_of(r as usize);
-                    initializer(names, stack, 0, r, source);
+                    initializer(names, stack, base, r, source);
                     inverse(row, self.operands, self.ranks, s, self.operands.len() as int);
                     assert(order(row).take(self.operands.len() as int) =~= order(row));
                     operand(self.scope, self.types, self.fields, row.values@, order(row), 0, s as usize, target);
                 } else {
-                    rows::missing(names, stack, source, k);
+                    rows::missing(names, stack, base, source, k);
                     assert(self.absent(0, k)) by {
                         assert forall|s: int| 0 <= s < self.fields.len() implies #[trigger] self.fields[s].name != k by {
                             assert(names[self.ranks[s] as int] != k);
@@ -279,8 +284,7 @@ impl Layout {
 }
 
 // Both placement paths reach the validator's { right: b, left: a } example.
-fn reversed_fields(Ghost(env): Ghost<Seq<Data>>) -> (out: Option<Allocation>)
-    requires env.len() == 2
+fn reversed_fields() -> (out: Option<Allocation>)
     ensures out matches Some(row) &&
         row.values@ == seq![21usize, 22usize] && row.order@ == seq![1u32, 0u32],
 {
@@ -305,16 +309,6 @@ fn reversed_fields(Ghost(env): Ghost<Seq<Data>>) -> (out: Option<Allocation>)
         assert(row.order@ =~= seq![1u32, 0u32]);
         assert(order@ =~= row.order@);
         finish(fields@, row, inputs, ranks);
-
-        let layout = Layout {
-            fields: seq![Slot { name: 1, ty: Sort::Bit }, Slot { name: 2, ty: Sort::Bit }],
-            ranks, operands: inputs, scope: seq![(21usize, 0usize), (22usize, 1usize)],
-            types: seq![Sort::Bit, Sort::Bit],
-        };
-        reveal_with_fuel(resolve, 3);
-        reveal_with_fuel(crate::source::fields, 3);
-        layout.preserves_record(row, seq![2usize, 1usize], seq![0usize, 1usize],
-            seq![env[1], env[0]], env);
     }
     Some(row)
 }

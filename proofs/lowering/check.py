@@ -77,7 +77,7 @@ def main():
                 (work / module.name).write_text(annotate(module, derives))
             elif module.name != 'verify.rs':
                 (work / module.name).symlink_to(module)
-        for module in ('construction.rs', 'rows.rs', 'declaration.rs'):
+        for module in ('construction.rs', 'rows.rs', 'declaration.rs', 'initializers.rs'):
             (work / module).symlink_to(HERE / module)
         (work / 'allocation.rs').write_text(allocation())
         (work / 'selection.rs').write_text(selection())

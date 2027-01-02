@@ -1,12 +1,22 @@
 use crate::correspondence::initializer;
 use crate::records::{Data, Field, Row};
 use crate::source::fields;
-use crate::structure::Value;
+use crate::structure::{Shape, Value};
 use vstd::prelude::*;
 
 verus! {
 
 impl Row {
+    pub(super) proof fn typed_insert(self, f: Field, types: Seq<Shape>)
+        requires self.infer(types) is Some, f.value < types.len(), self.insert(f) is Some
+        ensures self.insert(f) matches Some(r) && r.infer(types) is Some
+        decreases self
+    {
+        if let Self::Cons(g, tail) = self {
+            if g.name < f.name { tail.typed_insert(f, types); }
+        }
+    }
+
     pub(super) proof fn fresh(self, f: Field, env: Seq<Data>)
         requires self.make(env).lookup(f.name as nat) == Value::<_>::End
         ensures self.insert(f) is Some
@@ -53,9 +63,9 @@ impl Row {
     }
 }
 
-pub(super) proof fn missing(names: Seq<usize>, stack: Seq<usize>, env: Seq<Data>, key: usize)
-    requires names.len() <= usize::MAX, fields(names, stack, 0) is Some, !names.contains(key)
-    ensures fields(names, stack, 0) matches Some(r) && r.make(env).lookup(key as nat) == Value::<_>::End
+pub(super) proof fn missing(names: Seq<usize>, stack: Seq<usize>, base: int, env: Seq<Data>, key: usize)
+    requires names.len() <= usize::MAX, fields(names, stack, base) is Some, !names.contains(key)
+    ensures fields(names, stack, base) matches Some(r) && r.make(env).lookup(key as nat) == Value::<_>::End
     decreases names.len()
 {
     if names.len() > 0 {
@@ -67,10 +77,10 @@ pub(super) proof fn missing(names: Seq<usize>, stack: Seq<usize>, env: Seq<Data>
                 assert(names[j] == key);
             }
         }
-        missing(names.drop_last(), stack, env, key);
-        initializer(names.drop_last(), stack, 0, i, env);
-        if let Some(prefix) = fields(names.drop_last(), stack, 0) {
-            prefix.inserted(-1, Field { name: names[i], value: stack[i], rank: i as usize }, key, env);
+        missing(names.drop_last(), stack, base, env, key);
+        initializer(names.drop_last(), stack, base, i, env);
+        if let Some(prefix) = fields(names.drop_last(), stack, base) {
+            prefix.inserted(-1, Field { name: names[i], value: stack[base + i], rank: i as usize }, key, env);
         }
     }
 }
