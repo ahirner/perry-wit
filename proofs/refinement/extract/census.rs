@@ -21,7 +21,7 @@ fn conformance_programs() {
             .collect::<Vec<_>>()
     });
     let mut count = BTreeMap::new();
-    let (mut different, mut validated) = (Vec::new(), 0);
+    let (mut wrong, mut validated) = (Vec::new(), 0);
     for (name, outcome) in found.into_iter().flatten() {
         validated += usize::from(outcome.validates());
         let kind = match &outcome {
@@ -31,26 +31,26 @@ fn conformance_programs() {
             Outcome::UnsupportedTarget => "unsupported target",
             Outcome::OutOfBudget => "out of budget",
             Outcome::Different(_) => "different",
-            Outcome::ProvenExcept(Scope::Every, _) => "proven except for operations",
-            Outcome::ProvenExcept(Scope::Typed, _) => {
-                "proven for typed inputs except for operations"
-            }
-            Outcome::Proven(Scope::Every) => "proven",
-            Outcome::Proven(Scope::Typed) => "proven for typed inputs",
+            Outcome::Proven(scope, operations) => match (scope, operations.is_empty()) {
+                (Scope::Every, true) => "proven",
+                (Scope::Every, false) => "proven except for operations",
+                (Scope::Typed, true) => "proven for typed inputs",
+                (Scope::Typed, false) => "proven for typed inputs except for operations",
+            },
         };
         *count.entry(kind).or_insert(0) += 1;
         match outcome {
-            Outcome::Proven(_) => println!("{name}: {kind}"),
-            Outcome::ProvenExcept(_, assumed) => println!("{name}: {kind} {assumed:?}"),
+            Outcome::Proven(_, operations) => println!("{name}: {kind} {operations:?}"),
             Outcome::Different(detail) => {
                 println!("{name}: different\n{detail}");
-                different.push(name);
+                wrong.push(name);
             }
+            Outcome::NotExported => wrong.push(name),
             _ => {}
         }
     }
     println!("Functions of the conformance programs: {count:?}");
-    assert!(different.is_empty(), "different {different:?}");
+    assert!(wrong.is_empty(), "different or not exported: {wrong:?}");
     assert!(
         validated >= VALIDATED,
         "{validated} of {VALIDATED} functions"

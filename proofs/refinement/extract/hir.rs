@@ -11,6 +11,9 @@ use perry_hir::{
 use perry_input::{Program, names::runtime_member, services::Runtime};
 use std::collections::{HashMap, HashSet};
 
+/// The most statements in one function. Transport and validation recurse over them.
+pub(super) const LONGEST: usize = 2_000;
+
 /// The property of a heap cell that holds a captured variable.
 pub(super) const CELL: &str = "v";
 
@@ -353,6 +356,7 @@ struct Capture<'a> {
     module: &'a Module<'a>,
     names: &'a mut Names,
     temporaries: usize,
+    statements: usize,
 }
 
 impl Capture<'_> {
@@ -622,11 +626,17 @@ impl Capture<'_> {
         })
     }
 
-    /// The statements, then `end`.
+    /// The statements up to the first that always leaves, then `end`.
     fn block(&mut self, body: &[Stmt], end: Block) -> Option<Block> {
-        let Some((stmt, rest)) = body.split_first() else {
-            return Some(end);
-        };
+        let leaves = |stmt: &Stmt| matches!(stmt, Stmt::Return(..) | Stmt::Throw(_));
+        let reached = (body.iter().position(leaves)).map_or(body, |last| &body[..=last]);
+        self.statements += reached.len();
+        (self.statements <= LONGEST).then_some(())?;
+        (reached.iter().rev()).try_fold(end, |rest, stmt| self.statement(stmt, rest))
+    }
+
+    fn statement(&mut self, stmt: &Stmt, rest: Block) -> Option<Block> {
+        let rest = Box::new(rest);
         Some(match stmt {
             Stmt::Let { id, .. } if self.module.locals.repeated.contains(id) => return None,
             Stmt::Let { id, init, .. } => {
@@ -634,16 +644,9 @@ impl Capture<'_> {
                     Some(init) => self.expr(init)?,
                     None => Expr::Atom(Leaf::Undefined),
                 };
-                let value = self.stored(*id, value);
-                Block::Let(
-                    *id as usize,
-                    Box::new(value),
-                    Box::new(self.block(rest, end)?),
-                )
+                Block::Let(*id as usize, Box::new(self.stored(*id, value)), rest)
             }
-            Stmt::Expr(expr) => {
-                Block::Evaluate(Box::new(self.expr(expr)?), Box::new(self.block(rest, end)?))
-            }
+            Stmt::Expr(expr) => Block::Evaluate(Box::new(self.expr(expr)?), rest),
             Stmt::Return(value, _) => Block::Return(Box::new(match value {
                 Some(value) => self.expr(value)?,
                 None => Expr::Atom(Leaf::Undefined),
@@ -657,7 +660,7 @@ impl Capture<'_> {
                 Box::new(self.expr(condition)?),
                 Box::new(self.block(then_branch, Block::End)?),
                 Box::new(self.block(else_branch.as_deref().unwrap_or_default(), Block::End)?),
-                Box::new(self.block(rest, end)?),
+                rest,
             ),
             _ => return None,
         })
@@ -680,7 +683,7 @@ impl Capture<'_> {
         let end = Block::Return(Box::new(Expr::Atom(Leaf::Undefined)));
         let body = self.block(code.body, end)?;
         let cells = (code.params.iter()).filter(|p| self.module.interfaces.cell(p.id));
-        Some(cells.fold(body, |body, p| {
+        Some(cells.rev().fold(body, |body, p| {
             let cell = self.stored(p.id, Expr::Local(p.id as usize));
             Block::Let(p.id as usize, Box::new(cell), Box::new(body))
         }))
@@ -720,6 +723,7 @@ pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -
         module,
         names,
         temporaries: 0,
+        statements: 0,
     };
     let interface = module.interfaces.get(&code.id);
     let captures = interface.map_or(&[][..], |interface| &interface.captures);

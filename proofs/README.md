@@ -129,6 +129,10 @@ module.
 The compiler omits a parameter that the body never reads. Such an argument is still
 evaluated, and it is no operand of the call. A missing argument is `undefined`.
 
+Each export of the source needs a MIR function with its name. Without one the function
+fails before any body is compared. A function with several specializations is Different if
+one of them is, whatever the verdict on the others.
+
 The host passes the arguments of an export by position. An export therefore holds every
 source parameter at its own position, and the [entry](refinement/target.rs) rejects an
 export that omits or permutes one.
@@ -137,7 +141,7 @@ export that omits or permutes one.
 
 The [census](refinement/extract/census.rs) validates every function and closure of the
 [conformance programs](../crates/conformance/cases) and prints the number per verdict.
-CI fails if fewer functions validate or if one is different.
+CI fails if fewer functions validate, if one is different or if an export is missing.
 
 The verdict Different also covers correct compilations. Known cases are record types, which
 omit properties that hold a capture-free function or that no value has, a branch on a
@@ -147,7 +151,8 @@ The source capture covers declarations, assignments, `if`, `return`, `throw`, co
 and logical expressions, object literals with fixed keys, property access by name, direct
 and indirect calls and closures. Loops, `try`, `switch`, method calls, arrays, classes,
 async functions, generators, `typeof`, templates, `x++` and default or rest parameters
-are unsupported.
+are unsupported. So are functions above a fixed number of statements, because transport and
+validation recurse over them.
 
 ### Obligations
 

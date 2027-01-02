@@ -81,6 +81,11 @@ pub(super) const UNSUPPORTED: [&str; 8] = [
     "export function redeclared(a: boolean): number { var x = 0; if (a) { var x = 1; } return x; }",
 ];
 
+pub(super) fn flat(statements: usize) -> String {
+    let unused = "true; ".repeat(statements - 1);
+    format!("export function flat(x: boolean) {{ {unused} return x; }}")
+}
+
 /// Shared terms keep the first two linear. Separate decision trees would need `2^60` leaves.
 pub(super) fn large() -> [String; 3] {
     let flags: Vec<_> = (0..60).map(|i| format!("p{i}")).collect();
@@ -99,9 +104,6 @@ pub(super) fn large() -> [String; 3] {
             "export function steps({params}): number {{ let n = 0; {} return n; }}",
             steps.join(" ")
         ),
-        format!(
-            "export function flat(x: boolean) {{ {} return x; }}",
-            "true; ".repeat(1000)
-        ),
+        flat(super::hir::LONGEST),
     ]
 }

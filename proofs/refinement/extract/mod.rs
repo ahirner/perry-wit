@@ -115,7 +115,7 @@ struct Source {
 
 struct Compilation {
     sources: Vec<Source>,
-    exports: HashMap<u32, String>,
+    exports: HashMap<u32, Vec<String>>,
     interfaces: hir::Interfaces,
     lowered: Lowered,
 }
@@ -127,14 +127,12 @@ fn compile(path: &str, text: &str) -> Compilation {
     let program = perry_input::prepare(text, path, &sources, &types, None).unwrap();
     let functions = &program.source.bodies.functions;
     let display: HashMap<_, _> = functions.iter().map(|f| (f.id, f.name.clone())).collect();
-    let exports = (program.exports.iter())
-        .filter_map(|witness| match witness {
-            Witness::Export(ExportDeclaration::Source(name), Target::Function(id)) => {
-                Some((*id, name.clone()))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut exports: HashMap<_, Vec<_>> = HashMap::new();
+    for witness in &program.exports {
+        if let Witness::Export(ExportDeclaration::Source(name), Target::Function(id)) = witness {
+            exports.entry(*id).or_default().push(name.clone());
+        }
+    }
     let module = hir::Module::new(&program);
     let sources = (module.codes.iter())
         .filter(|code| !program.source.locations.is_embedded(code.offset))
@@ -259,14 +257,13 @@ fn every_function_validates() {
 #[test]
 #[ignore = "scripts/check.sh witnesses supplies the verified executable"]
 fn unsupported_sources() {
-    check(
-        programs::UNSUPPORTED.map(str::to_owned).into(),
-        |outcomes| {
-            let last = outcomes.into_iter().last().into_iter();
-            last.filter(|(_, outcome)| *outcome != Outcome::UnsupportedSource)
-                .collect()
-        },
-    );
+    let mut programs: Vec<_> = programs::UNSUPPORTED.map(str::to_owned).into();
+    programs.push(programs::flat(hir::LONGEST + 1));
+    check(programs, |outcomes| {
+        let last = outcomes.into_iter().last().into_iter();
+        last.filter(|(_, outcome)| *outcome != Outcome::UnsupportedSource)
+            .collect()
+    });
 }
 
 #[test]

@@ -9,22 +9,35 @@ use std::collections::BTreeSet;
 pub(super) enum Outcome {
     UnsupportedSource,
     NotCompiled,
+    /// The target lacks an entry that the host can call.
     NotExported,
     UnsupportedTarget,
     OutOfBudget,
     Different(String),
-    ProvenExcept(Scope, BTreeSet<String>),
-    Proven(Scope),
+    /// The proof assumes that each of the operations means the same in source and target.
+    Proven(Scope, BTreeSet<String>),
 }
 
 impl Outcome {
     pub(super) fn validates(&self) -> bool {
-        matches!(self, Self::Proven(_) | Self::ProvenExcept(..))
+        matches!(self, Self::Proven(..))
     }
 
     /// An unused function has no target that could be wrong.
     pub(super) fn fails(&self) -> bool {
         !self.validates() && *self != Self::NotCompiled
+    }
+
+    /// The outcome of two specializations. Nothing hides a difference.
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (different @ Self::Different(_), _) | (_, different @ Self::Different(_)) => different,
+            (Self::Proven(a, mut operations), Self::Proven(b, more)) => {
+                operations.extend(more);
+                Self::Proven(if a == b { a } else { Scope::Typed }, operations)
+            }
+            (Self::Proven(..), undecided) | (undecided, _) => undecided,
+        }
     }
 }
 
@@ -43,37 +56,41 @@ impl Compilation {
         }
         (self.sources.iter_mut())
             .map(|source| {
-                let export = self.exports.get(&source.id);
+                let exports = self.exports.get(&source.id).map_or(&[][..], Vec::as_slice);
                 let targets = compiled.remove(&source.id).unwrap_or_default();
-                let targets = (targets.iter())
-                    .map(|f| |names: &mut Names| mir::extract(lowered, interfaces, f, names));
-                let outcome = judge(validator, source, export, targets, &display);
+                let exported: Vec<_> = (targets.iter())
+                    .flat_map(|f| perry_mir::export_names(&lowered.ctx, f))
+                    .collect();
+                let callable = |name: &String| exported.iter().any(|entry| entry.as_str() == name);
+                let outcome = if exports.iter().all(callable) {
+                    let targets = (targets.iter())
+                        .map(|f| |names: &mut Names| mir::extract(lowered, interfaces, f, names));
+                    judge(validator, source, exports, targets, &display)
+                } else {
+                    Outcome::NotExported
+                };
                 (source.display.clone(), outcome)
             })
             .collect()
     }
 }
 
-/// The weakest outcome of all specializations of a function.
+/// The outcome of all specializations of a function.
 fn judge(
     validator: &mut Validator,
     source: &mut Source,
-    export: Option<&String>,
-    targets: impl ExactSizeIterator<Item = impl FnOnce(&mut Names) -> Mir>,
+    exports: &[String],
+    targets: impl Iterator<Item = impl FnOnce(&mut Names) -> Mir>,
     display: &HashMap<u32, String>,
 ) -> Outcome {
     let (h, names) = (&mut source.hir, &mut source.names);
     if h.body == Block::Unsupported {
         return Outcome::UnsupportedSource;
     }
-    if targets.len() == 0 {
-        return Outcome::NotCompiled;
-    }
-    let (mut covered, mut assumed) = (Scope::Every, BTreeSet::new());
-    for extract in targets {
+    let outcomes = targets.map(|extract| {
         let m = extract(names);
-        let symbol = match (m.linkage, export) {
-            (Linkage::Export, Some(name)) => Name::Export(name.clone()),
+        let symbol = match (m.linkage, exports) {
+            (Linkage::Export, [name]) => Name::Export(name.clone()),
             _ => Name::Function(source.id),
         };
         h.symbol = names.insert_full(symbol).0;
@@ -84,17 +101,12 @@ fn judge(
             Verdict::Proven(scope) => (scope, Vec::new()),
             Verdict::ProvenExcept(scope, operators) => (scope, operators),
         };
-        if scope == Scope::Typed {
-            covered = Scope::Typed;
-        }
         let describe = |operator| describe(operator, names, display);
-        assumed.extend(operators.into_iter().map(describe));
-    }
-    if assumed.is_empty() {
-        Outcome::Proven(covered)
-    } else {
-        Outcome::ProvenExcept(covered, assumed)
-    }
+        Outcome::Proven(scope, operators.into_iter().map(describe).collect())
+    });
+    outcomes
+        .reduce(Outcome::and)
+        .unwrap_or(Outcome::NotCompiled)
 }
 
 fn describe(operator: Operator, names: &Names, display: &HashMap<u32, String>) -> String {
