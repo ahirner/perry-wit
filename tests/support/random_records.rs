@@ -1,6 +1,4 @@
-//! Well-typed programs over immutable records and effectful calls, reproducible from a seed.
-use std::fmt::Write;
-
+//! Well-typed programs over records, closures, writes and effectful calls, reproducible from a seed.
 #[derive(Clone, PartialEq)]
 enum Type {
     Bit,
@@ -15,7 +13,13 @@ struct Generator {
     locals: usize,
 }
 
-type Scope = Vec<(String, Type)>;
+#[derive(Clone)]
+struct Scope {
+    values: Vec<(String, Type)>,
+    variables: Vec<(String, Type)>,
+    /// Closures from a number to a number.
+    closures: Vec<String>,
+}
 
 impl Generator {
     fn below(&mut self, n: usize) -> usize {
@@ -76,7 +80,7 @@ impl Generator {
 
     fn expression(&mut self, ty: &Type, scope: &Scope, depth: usize) -> String {
         let mut places = Vec::new();
-        for (name, root) in scope {
+        for (name, root) in &scope.values {
             collect_places(name.clone(), root, ty, &mut places);
         }
         let inner = depth.saturating_sub(1);
@@ -106,6 +110,10 @@ impl Generator {
 
     fn operation(&mut self, ty: &Type, scope: &Scope, depth: usize) -> String {
         let n = |g: &mut Self| g.expression(&Type::Number, scope, depth);
+        if *ty == Type::Number && !scope.closures.is_empty() && self.chance(40) {
+            let closure = &scope.closures[self.below(scope.closures.len())];
+            return format!("{closure}({})", n(self));
+        }
         let (a, b) = (n(self), n(self));
         match (ty, self.below(7)) {
             (Type::Bit, 5) => format!(
@@ -125,20 +133,74 @@ impl Generator {
         }
     }
 
-    fn body(&mut self, result: &Type, mut scope: Scope, depth: usize) -> String {
-        let mut text = String::new();
-        for _ in 0..self.below(4) {
-            let ty = self.ty(2);
-            let value = self.expression(&ty, &scope, 2);
-            let name = format!("v{}", self.locals);
-            self.locals += 1;
-            let annotation = if self.chance(35) {
-                format!(": {}", self.annotation(&ty))
+    fn fresh(&mut self) -> String {
+        self.locals += 1;
+        format!("v{}", self.locals)
+    }
+
+    fn declaration(&mut self, scope: &mut Scope) -> String {
+        let name = self.fresh();
+        if self.chance(15) {
+            let mut inner = scope.clone();
+            inner.values.push(("x".into(), Type::Number));
+            let write = if self.chance(50) {
+                self.write(&inner)
             } else {
                 String::new()
             };
-            write!(text, "const {name}{annotation} = {value}; ").unwrap();
-            scope.push((name, ty));
+            let result = self.expression(&Type::Number, &inner, 1);
+            let argument = self.expression(&Type::Number, scope, 1);
+            scope.closures.push(name.clone());
+            return format!(
+                "const {name} = (x: number): number => {{ {write}return {result}; }}; \
+                 {name}({argument}); "
+            );
+        }
+        let ty = self.ty(2);
+        let value = self.expression(&ty, scope, 2);
+        let annotation = if self.chance(35) {
+            format!(": {}", self.annotation(&ty))
+        } else {
+            String::new()
+        };
+        let keyword = if self.chance(30) { "let" } else { "const" };
+        if keyword == "let" {
+            scope.variables.push((name.clone(), ty.clone()));
+        }
+        scope.values.push((name.clone(), ty));
+        format!("{keyword} {name}{annotation} = {value}; ")
+    }
+
+    /// Assign a variable or a property that other names can share.
+    fn write(&mut self, scope: &Scope) -> String {
+        let mut places = scope.variables.clone();
+        for (name, root) in &scope.values {
+            for ty in [Type::Bit, Type::Number] {
+                let mut found = Vec::new();
+                collect_places(name.clone(), root, &ty, &mut found);
+                let properties = found.into_iter().filter(|place| place.contains('.'));
+                places.extend(properties.map(|place| (place, ty.clone())));
+            }
+        }
+        if places.is_empty() {
+            return String::new();
+        }
+        let (place, ty) = places.swap_remove(self.below(places.len()));
+        format!("{place} = {}; ", self.expression(&ty, scope, 1))
+    }
+
+    fn body(&mut self, result: &Type, mut scope: Scope, depth: usize) -> String {
+        let mut text = String::new();
+        for _ in 0..self.below(5) {
+            text += &match self.below(10) {
+                0..6 => self.declaration(&mut scope),
+                6..8 => self.write(&scope),
+                _ => {
+                    let test = self.expression(&Type::Bit, &scope, 1);
+                    let (then, other) = (self.write(&scope), self.write(&scope));
+                    format!("if ({test}) {{ {then}}} else {{ {other}}} ")
+                }
+            };
         }
         if depth == 0 || self.chance(55) {
             let value = self.expression(result, &scope, 2);
@@ -182,8 +244,13 @@ pub(crate) fn program(name: &str, seed: u64) -> String {
         state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
         locals: 0,
     };
-    let mut scope = ["p0", "p1", "p2"].map(|p| (p.into(), Type::Bit)).to_vec();
-    scope.push(("n".into(), Type::Number));
+    let mut values = ["p0", "p1", "p2"].map(|p| (p.into(), Type::Bit)).to_vec();
+    values.push(("n".into(), Type::Number));
+    let scope = Scope {
+        values,
+        variables: Vec::new(),
+        closures: Vec::new(),
+    };
     let result = g.ty(2);
     let annotation = if g.chance(40) {
         format!(": {}", g.annotation(&result))

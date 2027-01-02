@@ -1,96 +1,262 @@
 use super::{
     Name, Names,
-    data::{Def, Hir, HirOp, Literal, Operator, Relation, Scalar, Sort},
+    data::{Block, Expr, Fields, Hir, Leaf, Operator, Relation},
 };
 use perry_hir::{
-    analysis::collect_local_refs_stmt,
-    ir::{BinaryOp, Class, CompareOp, Expr, Function, ObjectPart, Param, Stmt, UnaryOp},
-    types::{Type, TypeParam},
+    analysis::{collect_local_refs_expr, collect_local_refs_stmt},
+    ir::{self, BinaryOp, Class, CompareOp, LogicalOp, ObjectPart, Param, Stmt, UnaryOp},
+    walker::{stmt_any_expr, stmt_for_each_child, walk_expr_children},
 };
-use perry_input::{
-    Program,
-    hir_compat::{ExportDeclaration, Target, Witness},
-};
+use perry_input::{Program, names::runtime_member, services::Runtime};
 use std::collections::{HashMap, HashSet};
 
-/// The part of a declaration that its callers depend on.
-pub(super) struct Callee {
-    /// Whether the body reads each parameter. An answer cannot depend on any other argument.
-    pub(super) reads: Vec<bool>,
-    pub(super) answer: Scalar,
+/// The property of a heap cell that holds a captured variable.
+pub(super) const CELL: &str = "v";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Declared,
+    /// A function of the embedded library that implements an operation of the language.
+    Operation(Runtime),
+    Closure,
 }
 
-/// The declarations by ID. One that no capture can call, or that shares its ID, has no entry.
-pub(super) type Callees = HashMap<u32, Callee>;
-
-pub(super) fn callees(functions: &[Function]) -> Callees {
-    let mut count = HashMap::new();
-    for f in functions {
-        *count.entry(f.id).or_insert(0) += 1;
-    }
-    (functions.iter().filter(|f| count[&f.id] == 1))
-        .filter_map(|f| Some((f.id, callee(f)?)))
-        .collect()
+/// The part of a function or closure that other functions depend on.
+pub(super) struct Interface {
+    pub(super) origin: Origin,
+    /// The variables of enclosing functions that the body uses, except module variables.
+    pub(super) captures: Vec<u32>,
+    /// Whether the value of each parameter matters. Calls omit every other argument.
+    /// A function that can tell how many arguments it gets has no list.
+    pub(super) reads: Option<Vec<bool>>,
 }
 
-fn callee(f: &Function) -> Option<Callee> {
-    if f.is_async || f.is_generator || !f.params.iter().all(plain) {
-        return None;
+#[derive(Default)]
+pub(super) struct Interfaces {
+    /// By ID. A shared ID has no entry.
+    codes: HashMap<u32, Interface>,
+    /// The variables that a closure can see change after it is created.
+    cells: HashSet<u32>,
+}
+
+impl Interfaces {
+    pub(super) fn get(&self, id: &u32) -> Option<&Interface> {
+        self.codes.get(id)
     }
+
+    pub(super) fn cell(&self, id: u32) -> bool {
+        self.cells.contains(&id)
+    }
+}
+
+pub(super) struct Code<'a> {
+    pub(super) id: u32,
+    pub(super) offset: u32,
+    params: &'a [Param],
+    body: &'a [Stmt],
+    synchronous: bool,
+}
+
+pub(super) struct Module<'a> {
+    classes: &'a [Class],
+    pub(super) codes: Vec<Code<'a>>,
+    pub(super) interfaces: Interfaces,
+    variables: HashSet<u32>,
+    locals: Locals,
+}
+
+#[derive(Default)]
+struct Locals {
+    declared: HashSet<u32>,
+    /// A generator repeats the declaration of a variable to assign it.
+    repeated: HashSet<u32>,
+    assigned: HashSet<u32>,
+    captured: HashSet<u32>,
+    captured_early: HashSet<u32>,
+}
+
+impl Locals {
+    fn declare(&mut self, stmt: &Stmt) {
+        if let Stmt::Let { id, .. } = stmt
+            && !self.declared.insert(*id)
+        {
+            self.repeated.insert(*id);
+        }
+    }
+
+    fn declare_nested(&mut self, stmt: &Stmt) {
+        stmt_for_each_child(stmt, &mut |child| {
+            self.declare(child);
+            self.declare_nested(child);
+        });
+    }
+
+    fn capture(&mut self, captures: &[u32]) {
+        for &id in captures {
+            self.captured.insert(id);
+            if !self.declared.contains(&id) {
+                self.captured_early.insert(id);
+            }
+        }
+    }
+
+    fn cells(&self) -> HashSet<u32> {
+        let changes = |id: &u32| self.assigned.contains(id) || self.repeated.contains(id);
+        let early = |id: &u32| self.captured_early.contains(id) && self.declared.contains(id);
+        let captured = self.captured.iter().copied();
+        captured.filter(|id| changes(id) || early(id)).collect()
+    }
+}
+
+impl<'a> Module<'a> {
+    pub(super) fn new(program: &'a Program<'_, '_>) -> Self {
+        let bodies = &program.source.bodies;
+        let declared = |stmt: &Stmt| match stmt {
+            Stmt::Let { id, .. } => Some(*id),
+            _ => None,
+        };
+        let mut module = Self {
+            classes: &bodies.classes,
+            codes: Vec::new(),
+            interfaces: Interfaces::default(),
+            variables: bodies.init.iter().filter_map(declared).collect(),
+            locals: Locals::default(),
+        };
+        for f in &bodies.functions {
+            let code = Code {
+                id: f.id,
+                offset: f.byte_offset,
+                params: &f.params,
+                body: &f.body,
+                synchronous: !f.is_async && !f.is_generator,
+            };
+            let operation = [
+                Runtime::OrdinaryGet,
+                Runtime::AssignProperty,
+                Runtime::AssignIndexedProperty,
+                Runtime::LooseEqual,
+            ]
+            .into_iter()
+            .find(|operation| runtime_member(&f.name) == Some(operation.name()));
+            let interface = Interface {
+                origin: operation.map_or(Origin::Declared, Origin::Operation),
+                captures: module.outer(&f.captures),
+                reads: reads(&f.params, &f.body),
+            };
+            module.define(code, interface);
+        }
+        module.nested(&bodies.init);
+        let mut uses = HashMap::new();
+        for code in &module.codes {
+            *uses.entry(code.id).or_insert(0) += 1;
+        }
+        module.interfaces.codes.retain(|id, _| uses[id] == 1);
+        module.interfaces.cells = module.locals.cells();
+        module
+    }
+
+    fn outer(&self, captures: &[u32]) -> Vec<u32> {
+        let outer = |id: &u32| !self.variables.contains(id);
+        captures.iter().copied().filter(outer).collect()
+    }
+
+    fn define(&mut self, code: Code<'a>, interface: Interface) {
+        self.interfaces.codes.insert(code.id, interface);
+        let body = code.body;
+        self.codes.push(code);
+        self.nested(body);
+    }
+
+    fn nested(&mut self, body: &'a [Stmt]) {
+        for stmt in body {
+            self.locals.declare_nested(stmt);
+            stmt_any_expr(stmt, &mut |expr| {
+                self.expression(expr);
+                false
+            });
+            self.locals.declare(stmt);
+        }
+    }
+
+    fn expression(&mut self, expr: &'a ir::Expr) {
+        if let ir::Expr::LocalSet(id, _) | ir::Expr::Update { id, .. } = expr {
+            self.locals.assigned.insert(*id);
+        }
+        if let ir::Expr::Closure {
+            func_id,
+            byte_offset,
+            params,
+            body,
+            captures,
+            captures_this,
+            captures_new_target,
+            is_async,
+            is_generator,
+            ..
+        } = expr
+        {
+            self.locals.capture(captures);
+            let code = Code {
+                id: *func_id,
+                offset: *byte_offset,
+                params,
+                body,
+                synchronous: !is_async && !is_generator && !captures_this && !captures_new_target,
+            };
+            let interface = Interface {
+                origin: Origin::Closure,
+                captures: self.outer(captures),
+                reads: (!params.iter().any(counts)).then(|| vec![true; params.len()]),
+            };
+            self.define(code, interface);
+        }
+        walk_expr_children(expr, &mut |child| self.expression(child));
+    }
+}
+
+fn counts(p: &Param) -> bool {
+    p.is_rest || p.arguments_object.is_some()
+}
+
+/// The default value of a parameter. Perry gives an optional parameter the default `undefined`.
+fn default(p: &Param) -> Option<&ir::Expr> {
+    p.default.as_ref().filter(|_| !p.optional)
+}
+
+fn reads(params: &[Param], body: &[Stmt]) -> Option<Vec<bool>> {
     let (mut read, mut visited) = (Vec::new(), HashSet::new());
-    for stmt in &f.body {
+    for default in params.iter().filter_map(default) {
+        collect_local_refs_expr(default, &mut read, &mut visited);
+    }
+    for stmt in body {
         collect_local_refs_stmt(stmt, &mut read, &mut visited);
     }
-    Some(Callee {
-        reads: f.params.iter().map(|p| read.contains(&p.id)).collect(),
-        answer: scalar(&f.type_params, &f.return_type)?,
-    })
+    let matters = |p: &Param| default(p).is_some() || read.contains(&p.id);
+    (!params.iter().any(counts)).then(|| params.iter().map(matters).collect())
 }
 
 /// Whether a parameter holds exactly the argument of its position.
 fn plain(p: &Param) -> bool {
-    p.default.is_none()
-        && !p.optional
-        && !p.is_rest
-        && p.decorators.is_empty()
-        && p.arguments_object.is_none()
+    !counts(p) && default(p).is_none() && p.decorators.is_empty()
 }
 
-/// The kind of a value, where a type parameter in `generics` is opaque like `unknown`.
-fn scalar(generics: &[TypeParam], ty: &Type) -> Option<Scalar> {
-    match ty {
-        Type::Boolean => Some(Scalar::Bit),
-        Type::Any
-        | Type::Unknown
-        | Type::Number
-        | Type::String
-        | Type::StringLiteral(_)
-        | Type::BigInt
-        | Type::Null
-        | Type::Void => Some(Scalar::Opaque),
-        Type::Union(cases) => cases
-            .iter()
-            .all(|ty| scalar(generics, ty).is_some())
-            .then_some(Scalar::Opaque),
-        Type::Named(name) | Type::TypeVar(name) => generics
-            .iter()
-            .any(|generic| generic.name == *name)
-            .then_some(Scalar::Opaque),
-        _ => None,
-    }
-}
-
-/// Whether a binding of this type stores a value without converting it.
-fn closed(generics: &[TypeParam], ty: &Type) -> bool {
-    match ty {
-        Type::Object(record) => {
-            record.index_signature.is_none()
-                && record
-                    .properties
-                    .values()
-                    .all(|p| !p.optional && closed(generics, &p.ty))
-        }
-        _ => scalar(generics, ty).is_some(),
+/// Whether an assignment repeats the object as its receiver. It evaluates the object once.
+fn same_place(target: &ir::Expr, receiver: &ir::Expr) -> bool {
+    match (target, receiver) {
+        (ir::Expr::LocalGet(a), ir::Expr::LocalGet(b)) => a == b,
+        (
+            ir::Expr::PropertyGet {
+                object: a,
+                property: p,
+                ..
+            },
+            ir::Expr::PropertyGet {
+                object: b,
+                property: q,
+                ..
+            },
+        ) => p == q && same_place(a, b),
+        _ => false,
     }
 }
 
@@ -119,7 +285,7 @@ fn literal(class: &Class) -> Option<Vec<&str>> {
         .zip(&constructor.params)
         .zip(&constructor.body)
         .map(|((field, param), stmt)| {
-            let Stmt::Expr(Expr::PropertySet {
+            let Stmt::Expr(ir::Expr::PropertySet {
                 object,
                 property,
                 value,
@@ -128,247 +294,377 @@ fn literal(class: &Class) -> Option<Vec<&str>> {
             else {
                 return None;
             };
-            (matches!(**object, Expr::This)
-                && matches!(**value, Expr::LocalGet(id) if id == param.id)
+            (matches!(**object, ir::Expr::This)
+                && matches!(**value, ir::Expr::LocalGet(id) if id == param.id)
                 && field.name == *property
                 && field.key_expr.is_none()
                 && field.init.is_none()
                 && field.decorators.is_empty()
                 && !field.is_private
-                && param.default.is_none()
-                && !param.is_rest)
-                .then_some(property.as_str())
+                && plain(param))
+            .then_some(property.as_str())
         })
         .collect()
 }
 
+fn row(
+    operands: impl IntoIterator<Item = (usize, Expr), IntoIter: DoubleEndedIterator>,
+) -> Box<Fields> {
+    let field = |rest, (name, operand)| Box::new(Fields::Field(name, Box::new(operand), rest));
+    operands
+        .into_iter()
+        .rev()
+        .fold(Box::new(Fields::End), field)
+}
+
+/// Pass the operands to an operation by position.
+fn operate(
+    operator: Operator,
+    operands: impl IntoIterator<Item = Expr, IntoIter: ExactSizeIterator + DoubleEndedIterator>,
+) -> Expr {
+    Expr::Operate(operator, row(operands.into_iter().enumerate()))
+}
+
+fn bind(id: usize, value: Expr, body: Expr) -> Expr {
+    Expr::Let(id, Box::new(value), Box::new(body))
+}
+
+fn choose(test: Expr, then: Expr, other: Expr) -> Expr {
+    Expr::Conditional(Box::new(test), Box::new(then), Box::new(other))
+}
+
 struct Capture<'a> {
-    classes: &'a [Class],
-    callees: &'a Callees,
-    generics: &'a [TypeParam],
+    module: &'a Module<'a>,
     names: &'a mut Names,
-    ops: Vec<HirOp>,
+    temporaries: usize,
 }
 
 impl Capture<'_> {
+    fn name(&mut self, name: Name) -> usize {
+        self.names.insert_full(name).0
+    }
+
     fn property(&mut self, key: &str) -> usize {
-        self.names.insert_full(Name::Property(key.to_owned())).0
+        self.name(Name::Property(key.to_owned()))
     }
 
-    fn constant(&mut self, name: Name) -> HirOp {
-        HirOp::Literal(Literal::Named(self.names.insert_full(name).0))
+    /// A binding that no source variable can have.
+    fn temporary(&mut self) -> usize {
+        self.temporaries += 1;
+        u32::MAX as usize + self.temporaries
     }
 
-    fn named(&mut self, name: Name, result: Scalar) -> Operator {
-        Operator::Named(self.names.insert_full(name).0, result)
-    }
-
-    /// Operations take one record of their operands by position.
-    fn operate(&mut self, operator: Operator, operands: usize) -> HirOp {
-        self.ops.push(HirOp::Object((0..operands).collect()));
-        HirOp::Operate(operator)
-    }
-
-    fn truth(&mut self, condition: &Expr) -> Option<()> {
-        self.expr(condition)?;
-        let operation = self.operate(Operator::Truthy, 1);
-        self.ops.push(operation);
-        Some(())
-    }
-
-    fn negate(&mut self) -> HirOp {
-        self.ops.extend([
-            HirOp::Then,
-            HirOp::Literal(Literal::Bit(false)),
-            HirOp::Else,
-            HirOp::Literal(Literal::Bit(true)),
-        ]);
-        HirOp::Conditional
-    }
-
-    fn compare(&mut self, op: CompareOp) -> HirOp {
-        let (operator, holds) = match op {
-            CompareOp::Eq => (Operator::Compare(Relation::Equal), true),
-            CompareOp::Ne => (Operator::Compare(Relation::Equal), false),
-            CompareOp::LooseEq => (self.named(Name::Operator("=="), Scalar::Bit), true),
-            CompareOp::LooseNe => (self.named(Name::Operator("=="), Scalar::Bit), false),
-            CompareOp::Lt => (Operator::Compare(Relation::Less), true),
-            CompareOp::Le => (Operator::Compare(Relation::LessEqual), true),
-            CompareOp::Gt => (Operator::Compare(Relation::Greater), true),
-            CompareOp::Ge => (Operator::Compare(Relation::GreaterEqual), true),
-        };
-        let operation = self.operate(operator, 2);
-        if holds {
-            return operation;
+    fn read(&mut self, id: u32) -> Expr {
+        let local = Expr::Local(id as usize);
+        if self.module.variables.contains(&id) {
+            operate(Operator::Get(self.name(Name::Variable(id))), [])
+        } else if self.module.interfaces.cell(id) {
+            operate(Operator::Get(self.property(CELL)), [local])
+        } else {
+            local
         }
-        self.ops.push(operation);
-        self.negate()
     }
 
-    fn call(&mut self, id: u32, args: &[Expr]) -> Option<HirOp> {
-        let callee = self.callees.get(&id)?;
-        if args.len() != callee.reads.len() {
-            return None;
+    fn assign(&mut self, id: u32, value: Expr) -> Expr {
+        if self.module.variables.contains(&id) {
+            let set = Operator::Set(self.name(Name::Variable(id)));
+            self.store(value, |value| operate(set, [value]))
+        } else if self.module.interfaces.cell(id) {
+            let set = Operator::Set(self.property(CELL));
+            self.store(value, |value| {
+                operate(set, [Expr::Local(id as usize), value])
+            })
+        } else {
+            Expr::Assign(id as usize, Box::new(value))
         }
-        for (arg, &read) in args.iter().zip(&callee.reads) {
-            self.expr(arg)?;
-            if !read {
-                // `(arg, unread)` as `{ 0: arg, 1: unread }[1]`.
-                let unread = self.constant(Name::Unread);
-                self.ops
-                    .extend([unread, HirOp::Object(vec![0, 1]), HirOp::Get(1)]);
+    }
+
+    /// An assignment results in the value that it writes.
+    fn store(&mut self, value: Expr, write: impl FnOnce(Expr) -> Expr) -> Expr {
+        let (written, done) = (self.temporary(), self.temporary());
+        let write = write(Expr::Local(written));
+        bind(written, value, bind(done, write, Expr::Local(written)))
+    }
+
+    fn set(&mut self, object: &ir::Expr, property: &str, value: &ir::Expr) -> Option<Expr> {
+        let (object, value) = (self.expr(object)?, self.expr(value)?);
+        let (target, set) = (self.temporary(), Operator::Set(self.property(property)));
+        let store = self.store(value, |value| operate(set, [Expr::Local(target), value]));
+        Some(bind(target, object, store))
+    }
+
+    fn compare(&mut self, op: CompareOp, left: Expr, right: Expr) -> Expr {
+        let absent = |e: &Expr| matches!(e, Expr::Atom(Leaf::Null | Leaf::Undefined));
+        let (operator, operands) = match op {
+            CompareOp::LooseEq | CompareOp::LooseNe if absent(&right) => {
+                (Operator::Nullish, vec![left])
             }
+            CompareOp::LooseEq | CompareOp::LooseNe if absent(&left) => {
+                (Operator::Nullish, vec![right])
+            }
+            CompareOp::LooseEq | CompareOp::LooseNe => {
+                let loose = Operator::Named(self.name(Name::Operator("==")));
+                (loose, vec![left, right])
+            }
+            CompareOp::Eq | CompareOp::Ne => (Operator::Equal, vec![left, right]),
+            CompareOp::Lt => (Operator::Compare(Relation::Less), vec![left, right]),
+            CompareOp::Le => (Operator::Compare(Relation::LessEqual), vec![left, right]),
+            CompareOp::Gt => (Operator::Compare(Relation::Greater), vec![left, right]),
+            CompareOp::Ge => (Operator::Compare(Relation::GreaterEqual), vec![left, right]),
+        };
+        let compared = operate(operator, operands);
+        match op {
+            CompareOp::Ne | CompareOp::LooseNe => operate(Operator::Not, [compared]),
+            _ => compared,
         }
-        let operator = self.named(Name::Function(id), callee.answer);
-        Some(self.operate(operator, args.len()))
     }
 
-    fn object<'a>(
+    fn call(&mut self, callee: &ir::Expr, args: &[ir::Expr]) -> Option<Expr> {
+        let (function, reads) = match callee {
+            ir::Expr::FuncRef(id) => {
+                let reads = self.module.interfaces.get(id)?.reads.as_ref()?;
+                let function = Expr::Function(self.name(Name::Function(*id)));
+                (function, Some(reads))
+            }
+            // A method call also passes its receiver.
+            ir::Expr::PropertyGet { .. } | ir::Expr::IndexGet { .. } => return None,
+            callee => (self.expr(callee)?, None),
+        };
+        let mut operands = vec![function];
+        for (position, arg) in args.iter().enumerate() {
+            let arg = self.expr(arg)?;
+            let read = reads.is_none_or(|reads| reads.get(position) == Some(&true));
+            operands.push(if read {
+                arg
+            } else {
+                bind(self.temporary(), arg, Expr::Atom(Leaf::Undefined))
+            });
+        }
+        Some(operate(Operator::Apply, operands))
+    }
+
+    fn create(&mut self, operands: Vec<(usize, Expr)>) -> Expr {
+        let shape = operands.iter().map(|(name, _)| *name).collect();
+        Expr::Operate(Operator::New(self.name(Name::Object(shape))), row(operands))
+    }
+
+    fn object<'e>(
         &mut self,
-        fields: impl Iterator<Item = Option<(&'a str, &'a Expr)>>,
-    ) -> Option<HirOp> {
-        let mut names = Vec::new();
+        fields: impl Iterator<Item = Option<(&'e str, &'e ir::Expr)>>,
+    ) -> Option<Expr> {
+        let (mut operands, mut keys) = (Vec::new(), HashSet::new());
         for field in fields {
             let (key, value) = field?;
-            names.push(self.property(key));
-            self.expr(value)?;
+            if key == "__proto__" || !keys.insert(key) {
+                return None;
+            }
+            operands.push((self.property(key), self.expr(value)?));
         }
-        Some(HirOp::Object(names))
+        Some(self.create(operands))
     }
 
-    fn expr(&mut self, expr: &Expr) -> Option<()> {
-        let op = match expr {
-            Expr::LocalGet(id) => HirOp::Use(*id as usize),
-            Expr::Bool(b) => HirOp::Literal(Literal::Bit(*b)),
-            Expr::Number(n) => HirOp::Literal(Literal::Number(n.to_bits())),
-            Expr::Integer(n) => HirOp::Literal(Literal::Number((*n as f64).to_bits())),
-            Expr::String(text) => self.constant(Name::Text(text.clone())),
-            Expr::Null => self.constant(Name::Null),
-            Expr::Undefined => self.constant(Name::Undefined),
-            Expr::Binary {
+    fn logical(&mut self, op: LogicalOp, left: &ir::Expr, right: &ir::Expr) -> Option<Expr> {
+        let (left, right) = (self.expr(left)?, self.expr(right)?);
+        let id = self.temporary();
+        let decided = || Expr::Local(id);
+        let body = match op {
+            LogicalOp::And => choose(decided(), right, decided()),
+            LogicalOp::Or => choose(decided(), decided(), right),
+            LogicalOp::Coalesce => {
+                choose(operate(Operator::Nullish, [decided()]), right, decided())
+            }
+        };
+        Some(bind(id, left, body))
+    }
+
+    fn expr(&mut self, expr: &ir::Expr) -> Option<Expr> {
+        Some(match expr {
+            ir::Expr::LocalGet(id) => self.read(*id),
+            ir::Expr::LocalSet(id, value) => {
+                let value = self.expr(value)?;
+                self.assign(*id, value)
+            }
+            ir::Expr::Bool(b) => Expr::Atom(Leaf::Bit(*b)),
+            ir::Expr::Number(n) => Expr::Atom(Leaf::Number(n.to_bits())),
+            ir::Expr::Integer(n) => Expr::Atom(Leaf::Number((*n as f64).to_bits())),
+            ir::Expr::String(text) => Expr::Atom(Leaf::Text(self.name(Name::Text(text.clone())))),
+            ir::Expr::Null => Expr::Atom(Leaf::Null),
+            ir::Expr::Undefined => Expr::Atom(Leaf::Undefined),
+            ir::Expr::FuncRef(id) => Expr::Function(self.name(Name::Function(*id))),
+            ir::Expr::Binary {
                 op, left, right, ..
             } => {
-                self.expr(left)?;
-                self.expr(right)?;
-                let operator = self.named(Name::Operator(binary(*op)), Scalar::Opaque);
-                self.operate(operator, 2)
+                let operator = Operator::Named(self.name(Name::Operator(binary(*op))));
+                operate(operator, [self.expr(left)?, self.expr(right)?])
             }
-            Expr::Compare {
+            ir::Expr::Compare {
                 op, left, right, ..
             } => {
-                self.expr(left)?;
-                self.expr(right)?;
-                self.compare(*op)
+                let (left, right) = (self.expr(left)?, self.expr(right)?);
+                self.compare(*op, left, right)
             }
-            Expr::Unary {
+            ir::Expr::Unary {
                 op: UnaryOp::Not,
                 operand,
+            } => operate(Operator::Not, [self.expr(operand)?]),
+            ir::Expr::Unary { op, operand } => {
+                let operator = Operator::Named(self.name(Name::Operator(unary(*op))));
+                operate(operator, [self.expr(operand)?])
+            }
+            ir::Expr::Logical {
+                op, left, right, ..
+            } => self.logical(*op, left, right)?,
+            ir::Expr::Sequence(exprs) => {
+                let (last, first) = exprs.split_last()?;
+                let first = first
+                    .iter()
+                    .map(|e| self.expr(e))
+                    .collect::<Option<Vec<_>>>()?;
+                let last = self.expr(last)?;
+                (first.into_iter().rev()).fold(last, |body, e| bind(self.temporary(), e, body))
+            }
+            ir::Expr::Call { callee, args, .. } => self.call(callee, args)?,
+            ir::Expr::Closure {
+                func_id,
+                captures_this: false,
+                captures_new_target: false,
+                ..
             } => {
-                self.truth(operand)?;
-                self.negate()
+                let captures = &self.module.interfaces.get(func_id)?.captures;
+                let operands = captures.iter().map(|&id| Expr::Local(id as usize));
+                operate(
+                    Operator::Closure(self.name(Name::Function(*func_id))),
+                    operands,
+                )
             }
-            Expr::Unary { op, operand } => {
-                self.expr(operand)?;
-                let operator = self.named(Name::Operator(unary(*op)), Scalar::Opaque);
-                self.operate(operator, 1)
-            }
-            Expr::Call { callee, args, .. } => {
-                let Expr::FuncRef(id) = **callee else {
-                    return None;
-                };
-                self.call(id, args)?
-            }
-            Expr::Object(fields) => self.object(
+            ir::Expr::Object(fields) => self.object(
                 fields
                     .iter()
                     .map(|(key, value)| Some((key.as_str(), value))),
             )?,
-            Expr::ObjectSpread { parts } => self.object(parts.iter().map(|part| match part {
-                ObjectPart::Define(key, value) => Some((key.as_str(), value)),
-                _ => None,
-            }))?,
-            Expr::New {
+            ir::Expr::ObjectSpread { parts } => {
+                self.object(parts.iter().map(|part| match part {
+                    ObjectPart::Define(key, value) => Some((key.as_str(), value)),
+                    _ => None,
+                }))?
+            }
+            ir::Expr::New {
                 class_name,
                 args,
                 type_args,
                 cap_args_appended: 0,
                 ..
             } if type_args.is_empty() => {
-                let class = self
-                    .classes
-                    .iter()
-                    .find(|class| class.name == *class_name)?;
+                let class = (self.module.classes.iter()).find(|class| class.name == *class_name)?;
                 let fields = literal(class)?;
                 if fields.len() != args.len() {
                     return None;
                 }
                 self.object(fields.into_iter().zip(args).map(Some))?
             }
-            Expr::PropertyGet {
+            ir::Expr::PropertyGet {
                 object, property, ..
-            } => {
-                self.expr(object)?;
-                HirOp::Get(self.property(property))
+            } => operate(Operator::Get(self.property(property)), [self.expr(object)?]),
+            ir::Expr::PropertySet {
+                object,
+                property,
+                value,
+                ..
+            } => self.set(object, property, value)?,
+            ir::Expr::PutValueSet {
+                target,
+                key,
+                value,
+                receiver,
+                ..
+            } if same_place(target, receiver) => match &**key {
+                ir::Expr::String(key) => self.set(target, key, value)?,
+                _ => return None,
+            },
+            ir::Expr::ErrorNew(message, _) => {
+                let error = Operator::Named(self.name(Name::Operator("new Error")));
+                let message = match message {
+                    Some(message) => self.expr(message)?,
+                    None => Expr::Atom(Leaf::Undefined),
+                };
+                operate(error, [message])
             }
-            Expr::Conditional {
+            ir::Expr::Conditional {
                 condition,
                 then_expr,
                 else_expr,
                 ..
-            } => {
-                self.truth(condition)?;
-                self.ops.push(HirOp::Then);
-                self.expr(then_expr)?;
-                self.ops.push(HirOp::Else);
-                self.expr(else_expr)?;
-                HirOp::Conditional
-            }
+            } => choose(
+                self.expr(condition)?,
+                self.expr(then_expr)?,
+                self.expr(else_expr)?,
+            ),
             _ => return None,
-        };
-        self.ops.push(op);
-        Some(())
+        })
     }
 
-    fn tail(&mut self, mut body: &[Stmt]) -> Option<()> {
-        while let Some((stmt, rest)) = body.split_first() {
-            match stmt {
-                Stmt::Let {
-                    id,
-                    mutable: false,
-                    lexical: true,
-                    init: Some(expr),
-                    ty,
-                    ..
-                } if closed(self.generics, ty) => {
-                    self.expr(expr)?;
-                    self.ops.push(HirOp::Bind(*id as usize));
-                }
-                Stmt::Return(Some(expr), _) if rest.is_empty() => return self.expr(expr),
-                Stmt::If {
-                    condition,
-                    then_branch,
-                    else_branch,
-                } => {
-                    let other = match else_branch {
-                        Some(branch) if rest.is_empty() => branch,
-                        None => rest,
-                        _ => return None,
-                    };
-                    self.truth(condition)?;
-                    for (enter, arm) in
-                        [(HirOp::Then, then_branch.as_slice()), (HirOp::Else, other)]
-                    {
-                        self.ops.push(enter);
-                        self.tail(arm)?;
-                    }
-                    self.ops.push(HirOp::Conditional);
-                    return Some(());
-                }
-                _ => return None,
+    /// The statements, then `end`.
+    fn block(&mut self, body: &[Stmt], end: Block) -> Option<Block> {
+        let Some((stmt, rest)) = body.split_first() else {
+            return Some(end);
+        };
+        Some(match stmt {
+            Stmt::Let { id, .. } if self.module.locals.repeated.contains(id) => return None,
+            Stmt::Let { id, init, .. } => {
+                let value = match init {
+                    Some(init) => self.expr(init)?,
+                    None => Expr::Atom(Leaf::Undefined),
+                };
+                let value = self.stored(*id, value);
+                Block::Let(
+                    *id as usize,
+                    Box::new(value),
+                    Box::new(self.block(rest, end)?),
+                )
             }
-            body = rest;
+            Stmt::Expr(expr) => {
+                Block::Evaluate(Box::new(self.expr(expr)?), Box::new(self.block(rest, end)?))
+            }
+            Stmt::Return(value, _) => Block::Return(Box::new(match value {
+                Some(value) => self.expr(value)?,
+                None => Expr::Atom(Leaf::Undefined),
+            })),
+            Stmt::Throw(value) => Block::Throw(Box::new(self.expr(value)?)),
+            Stmt::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => Block::If(
+                Box::new(self.expr(condition)?),
+                Box::new(self.block(then_branch, Block::End)?),
+                Box::new(self.block(else_branch.as_deref().unwrap_or_default(), Block::End)?),
+                Box::new(self.block(rest, end)?),
+            ),
+            _ => return None,
+        })
+    }
+
+    /// The initial value of a variable or a fresh cell that holds it.
+    fn stored(&mut self, id: u32, value: Expr) -> Expr {
+        if self.module.interfaces.cell(id) {
+            let property = self.property(CELL);
+            self.create(vec![(property, value)])
+        } else {
+            value
         }
-        None
+    }
+
+    fn body(&mut self, code: &Code<'_>) -> Option<Block> {
+        if !code.synchronous || !code.params.iter().all(plain) {
+            return None;
+        }
+        let end = Block::Return(Box::new(Expr::Atom(Leaf::Undefined)));
+        let body = self.block(code.body, end)?;
+        let cells = (code.params.iter()).filter(|p| self.module.interfaces.cell(p.id));
+        Some(cells.fold(body, |body, p| {
+            let cell = self.stored(p.id, Expr::Local(p.id as usize));
+            Block::Let(p.id as usize, Box::new(cell), Box::new(body))
+        }))
     }
 }
 
@@ -398,58 +694,21 @@ pub(super) fn unary(op: UnaryOp) -> &'static str {
     }
 }
 
-pub(super) fn exported<'p>(program: &'p Program<'_, '_>) -> (Name, &'p Function) {
-    let [Witness::Export(ExportDeclaration::Source(name), Target::Function(id))] =
-        program.exports.as_slice()
-    else {
-        panic!("expected a single source function export")
-    };
-    let function = (program.source.bodies.functions.iter())
-        .find(|f| f.id == *id)
-        .expect("exported function");
-    (Name::Export(name.clone()), function)
-}
-
-pub(super) fn extract(
-    program: &Program<'_, '_>,
-    callees: &Callees,
-    (name, f): (Name, &Function),
-    names: &mut Names,
-) -> Hir {
-    let params = f
-        .params
-        .iter()
-        .map(|p| {
-            let ty = match scalar(&f.type_params, &p.ty) {
-                Some(Scalar::Bit) if plain(p) => Sort::Bit,
-                Some(Scalar::Opaque) if plain(p) => Sort::Opaque,
-                _ => Sort::Unsupported,
-            };
-            Def {
-                id: p.id as usize,
-                ty,
-            }
-        })
-        .collect();
-    let symbol = names.insert_full(name).0;
+/// The body is `Unsupported` if the capture does not know all of its syntax.
+pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -> Hir {
+    let symbol = names.insert_full(Name::Function(code.id)).0;
     let mut capture = Capture {
-        classes: &program.source.bodies.classes,
-        callees,
-        generics: &f.type_params,
+        module,
         names,
-        ops: Vec::new(),
+        temporaries: 0,
     };
-    if f.is_async
-        || f.is_generator
-        || !f.captures.is_empty()
-        || !closed(&f.type_params, &f.return_type)
-        || capture.tail(&f.body).is_none()
-    {
-        capture.ops.push(HirOp::Unsupported);
-    }
+    let interface = module.interfaces.get(&code.id);
+    let captures = interface.map_or(&[][..], |interface| &interface.captures);
+    let body = interface.and_then(|_| capture.body(code));
     Hir {
         symbol,
-        params,
-        body: capture.ops,
+        captures: captures.iter().map(|&id| id as usize).collect(),
+        params: code.params.iter().map(|p| p.id as usize).collect(),
+        body: body.unwrap_or(Block::Unsupported),
     }
 }

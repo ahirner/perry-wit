@@ -1,548 +1,682 @@
-use crate::data::{Def, Linkage, Literal, Mir, MirOp, Slot, Sort};
-use crate::env::*;
-use crate::layout;
-use crate::trace::{self, Call, Event, Inputs, World};
-use crate::records::{Data, Row};
+use crate::data::{Argument, Edge, Held, Leaf, Linkage, Mir, MirOp, Operator, Slot};
+use crate::semantics::*;
+use crate::state::State;
 use crate::structure::Value;
+use crate::facts::admits;
+use crate::terms::*;
+use std::collections::HashMap;
 use vstd::prelude::*;
+use vstd::std_specs::hash::{group_hash_axioms, hash_map_wf};
 
 verus! {
 
-#[derive(Clone, Copy)]
-pub enum Pc {
-    Running,
-    Arm(usize),
-    Join(usize, usize, usize, usize),
-    Returned(usize),
+broadcast use {
+    group_hash_axioms, Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants,
+    State::lasts, State::keeps,
+};
+
+pub type Values = Map<usize, Data>;
+
+pub enum At {
+    Running(History),
+    // Control is on its way to the block with this label.
+    Jump(usize, Store),
+    Left(Store),
+    Stuck,
 }
 
-#[derive(Clone, Copy)]
-pub enum Path {
-    Then(usize),
-    Else(usize, usize),
-    Return(usize),
+pub struct Machine {
+    pub values: Values,
+    pub at: At,
 }
 
-#[derive(Clone, Copy)]
-pub struct Fork {
-    pub test: usize,
-    pub guard: usize,
-    pub depth: usize,
-    pub path: Path,
-}
-
-pub struct State {
-    pub pc: Pc,
-    pub guard: usize,
-    pub forks: Vec<Fork>,
-    pub blocks: Vec<usize>,
-    pub defined: Vec<usize>,
-    pub live: Bindings,
-    pub types: Vec<Sort>,
-    pub code: Vec<Event>,
-}
-
-pub struct Frame {
-    pub pc: Pc,
-    pub guard: usize,
-    pub forks: Seq<Fork>,
-    pub blocks: Seq<usize>,
-    pub defined: Seq<usize>,
-    pub live: Seq<(usize, usize)>,
-    pub types: Seq<Sort>,
-    pub code: Seq<Event>,
-}
-
-impl View for State {
-    type V = Frame;
-    open spec fn view(&self) -> Frame {
-        Frame {
-            pc: self.pc, guard: self.guard, forks: self.forks@, blocks: self.blocks@,
-            defined: self.defined@, live: self.live@, types: self.types@, code: self.code@,
-        }
-    }
-}
-
-spec fn view(result: Option<State>) -> Option<Frame> {
-    match result { None => None, Some(s) => Some(s@) }
-}
-
-impl Frame {
-    pub open spec fn has(self, index: usize, ty: Sort) -> bool {
-        index < self.types.len() && self.types[index as int] == ty
-    }
-
-    // Enter the next arm of a fork.
-    pub open spec fn reach(self, fork: Fork) -> Self {
-        let never = self.code.len() as usize;
-        let arm = match fork.path {
-            Path::Then(_) => Event::Join(fork.test, fork.guard, never),
-            _ => Event::Join(fork.test, never, fork.guard),
-        };
-        Self {
-            forks: self.forks.push(fork),
-            guard: (never + 1) as usize,
-            types: self.types.push(Sort::Bit).push(Sort::Bit),
-            code: self.code.push(Event::Literal(Literal::Bit(false))).push(arm),
-            ..self
-        }
-    }
-
-    pub open spec fn define(self, def: Def, op: Event) -> Option<Self> {
-        if self.defined.contains(def.id) || def.ty is Unsupported { None }
-        else {
-            Some(Self {
-                defined: self.defined.push(def.id),
-                live: self.live.push((def.id, self.code.len() as usize)),
-                types: self.types.push(def.ty),
-                code: self.code.push(op),
-                ..self
-            })
-        }
-    }
-
-    pub open spec fn enter(self, label: usize, args: Seq<Def>) -> Option<Self> {
-        let start = Self { pc: Pc::Running, blocks: self.blocks.push(label), ..self };
-        if self.blocks.contains(label) { None }
-        else {
-            match self.pc {
-                Pc::Arm(dst) if label == dst && args.len() == 0 => Some(start),
-                Pc::Join(dst, c, a, b) if label == dst && args.len() == 1
-                    && self.has(a, args[0].ty) && self.has(b, args[0].ty) =>
-                        start.define(args[0], Event::Join(c, a, b)),
-                _ => None,
-            }
-        }
-    }
-
-    pub open spec fn fork(self, id: usize, left: usize, right: usize) -> Option<Self> {
-        match resolve(self.live, id) {
-            Some(test) if self.has(test, Sort::Bit) => Some(Self { pc: Pc::Arm(left), ..self }.reach(
-                Fork { test, guard: self.guard, depth: self.live.len() as usize, path: Path::Then(right) },
-            )),
-            _ => None,
-        }
-    }
-
-    pub open spec fn transfer(self, dst: usize, id: usize) -> Option<Self> {
-        if self.forks.len() == 0 { None }
-        else {
-            let fork = self.forks.last();
-            let base = Self {
-                live: self.live.take(fork.depth as int),
-                forks: self.forks.drop_last(),
-                ..self
-            };
-            match resolve(self.live, id) {
-                Some(value) if fork.depth <= self.live.len() => match fork.path {
-                    Path::Then(right) => Some(Self { pc: Pc::Arm(right), ..base }
-                        .reach(Fork { path: Path::Else(dst, value), ..fork })),
-                    Path::Else(join, first) if join == dst => Some(Self {
-                        pc: Pc::Join(join, fork.test, first, value), guard: fork.guard, ..base
-                    }),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
-    }
-}
-
-impl State {
-    fn has(&self, index: usize, ty: Sort) -> (b: bool)
-        ensures b == self@.has(index, ty)
-    {
-        index < self.types.len() && self.types[index].same(ty)
-    }
-
-    fn reach(&mut self, fork: Fork)
-        ensures final(self)@ == old(self)@.reach(fork)
-    {
-        let never = self.code.len();
-        self.types.push(Sort::Bit);
-        self.types.push(Sort::Bit);
-        self.code.push(Event::Literal(Literal::Bit(false)));
-        self.guard = self.code.len();
-        self.code.push(match fork.path {
-            Path::Then(_) => Event::Join(fork.test, fork.guard, never),
-            _ => Event::Join(fork.test, never, fork.guard),
-        });
-        self.forks.push(fork);
-    }
-
-    fn define(mut self, def: Def, op: Event) -> (out: Option<State>)
-        ensures view(out) == self@.define(def, op)
-    {
-        if self.defined.contains(&def.id) || matches!(def.ty, Sort::Unsupported) {
-            return None;
-        }
-        self.defined.push(def.id);
-        self.live.push((def.id, self.code.len()));
-        self.types.push(def.ty);
-        self.code.push(op);
-        Some(self)
-    }
-
-    fn enter(mut self, label: usize, args: &Vec<Def>) -> (out: Option<State>)
-        ensures view(out) == self@.enter(label, args@)
-    {
-        if self.blocks.contains(&label) { return None; }
-        self.blocks.push(label);
-        let pc = self.pc;
-        self.pc = Pc::Running;
-        match pc {
-            Pc::Arm(dst) if label == dst && args.len() == 0 => Some(self),
-            Pc::Join(dst, c, a, b) if label == dst && args.len() == 1
-                && self.has(a, args[0].ty) && self.has(b, args[0].ty) =>
-                    self.define(args[0], Event::Join(c, a, b)),
-            _ => None,
-        }
-    }
-
-    fn fork(mut self, id: usize, left: usize, right: usize) -> (out: Option<State>)
-        ensures view(out) == self@.fork(id, left, right)
-    {
-        match lookup(&self.live, id) {
-            Some(test) if self.has(test, Sort::Bit) => {
-                self.pc = Pc::Arm(left);
-                let (guard, depth) = (self.guard, self.live.len());
-                self.reach(Fork { test, guard, depth, path: Path::Then(right) });
-                Some(self)
-            },
-            _ => None,
-        }
-    }
-
-    // Discard branch-local definitions after reading the outgoing argument.
-    // The global definition set still prevents rebinding an SSA identity.
-    fn transfer(mut self, dst: usize, id: usize) -> (out: Option<State>)
-        ensures view(out) == self@.transfer(dst, id)
-    {
-        let Some(fork) = self.forks.pop() else { return None; };
-        let Some(value) = lookup(&self.live, id) else { return None; };
-        if fork.depth > self.live.len() { return None; }
-        self.live.truncate(fork.depth);
-        self.pc = match fork.path {
-            Path::Then(right) => {
-                self.reach(Fork { path: Path::Else(dst, value), ..fork });
-                Pc::Arm(right)
-            },
-            Path::Else(join, first) if join == dst => {
-                self.guard = fork.guard;
-                Pc::Join(join, fork.test, first, value)
-            },
-            _ => return None,
-        };
-        Some(self)
-    }
-}
-
-impl Frame {
-    pub open spec fn finish(self, value: usize, ty: Sort) -> Option<Self>
-        decreases self.forks.len()
-    {
-        if self.forks.len() == 0 { Some(Self { pc: Pc::Returned(value), ..self }) }
-        else {
-            let fork = self.forks.last();
-            if fork.depth > self.live.len() { None }
-            else {
-                let base = Self {
-                    live: self.live.take(fork.depth as int),
-                    forks: self.forks.drop_last(),
-                    ..self
-                };
-                match fork.path {
-                    Path::Then(other) => Some(Self { pc: Pc::Arm(other), ..base }
-                        .reach(Fork { path: Path::Return(value), ..fork })),
-                    Path::Return(first) => Self {
-                        guard: fork.guard,
-                        types: self.types.push(ty),
-                        code: self.code.push(Event::Join(fork.test, first, value)),
-                        ..base
-                    }.finish(self.code.len() as usize, ty),
-                    Path::Else(_, _) => None,
-                }
-            }
-        }
-    }
-
-    pub open spec fn project(self, layouts: Seq<Vec<Slot>>, id: usize, name: usize, ty: Sort)
-        -> Option<usize>
-    {
-        match resolve(self.live, id) {
-            Some(i) if i < self.types.len() => match self.types[i as int] {
-                Sort::Record(r) if r < layouts.len()
-                    && layout::member(layouts[r as int]@, name) == Some(ty) => Some(i),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    pub open spec fn step(self, m: Mir, op: MirOp) -> Option<Self> {
-        match op {
-            MirOp::Block(label, args) => self.enter(label, args@),
-            _ if !(self.pc is Running) => None,
-            MirOp::Constant(d, x) if d.ty.kind() == Some(trace::literal_kind(x)) =>
-                self.define(d, Event::Literal(x)),
-            MirOp::Alloc(d, args, order) => match d.ty {
-                Sort::Record(r) if r < m.layouts.len() => {
-                    let fields = m.layouts@[r as int]@;
-                    match layout::slots(self.live, self.types, fields, args@, order@, 0) {
-                        Some(row) => self.define(d, Event::Allocate(row)),
-                        None => None,
-                    }
-                },
-                _ => None,
-            },
-            MirOp::Open(d) if d.ty == Sort::Opaque => self.define(d, Event::Allocate(Row::End)),
-            MirOp::View(d, id) if d.ty == Sort::Opaque => match resolve(self.live, id) {
-                Some(i) => self.define(d, Event::View(i)),
-                None => None,
-            },
-            MirOp::Operate(d, operator, id) => match resolve(self.live, id) {
-                Some(i) => self.define(d, Event::Operate(self.guard, operator, i)),
-                None => None,
-            },
-            MirOp::FieldGet(d, id, name) =>
-                match self.project(m.layouts@, id, name, d.ty) {
-                    Some(i) => self.define(d, Event::Project(i, name)),
-                    None => None,
-                },
-            MirOp::CondBr(id, left, right) => self.fork(id, left, right),
-            MirOp::Br(dst, id) => self.transfer(dst, id),
-            MirOp::Return(id) => match resolve(self.live, id) {
-                Some(i) if self.has(i, m.output) => self.finish(i, m.output),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-impl State {
-    // Two terminal arms select a result without an explicit join block.
-    fn finish(mut self, value: usize, ty: Sort) -> (out: Option<State>)
-        ensures view(out) == self@.finish(value, ty)
-        decreases self.forks.len()
-    {
-        let Some(fork) = self.forks.pop() else {
-            self.pc = Pc::Returned(value);
-            return Some(self);
-        };
-        if fork.depth > self.live.len() { return None; }
-        self.live.truncate(fork.depth);
-        match fork.path {
-            Path::Then(other) => {
-                self.reach(Fork { path: Path::Return(value), ..fork });
-                self.pc = Pc::Arm(other);
-                Some(self)
-            },
-            Path::Return(first) => {
-                let result = self.code.len();
-                self.guard = fork.guard;
-                self.types.push(ty);
-                self.code.push(Event::Join(fork.test, first, value));
-                self.finish(result, ty)
-            },
-            Path::Else(_, _) => None,
-        }
-    }
-
-    fn project(&self, layouts: &Vec<Vec<Slot>>, id: usize, name: usize, ty: Sort)
-        -> (out: Option<usize>)
-        ensures out == self@.project(layouts@, id, name, ty)
-    {
-        match lookup(&self.live, id) {
-            Some(i) if i < self.types.len() => match self.types[i] {
-                Sort::Record(r) if r < layouts.len()
-                    && layout::declared(&layouts[r], name, ty) => Some(i),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    fn step(self, m: &Mir, op: &MirOp) -> (out: Option<State>)
-        ensures view(out) == self@.step(*m, *op)
-    {
-        match op {
-            MirOp::Block(label, args) => self.enter(*label, args),
-            _ if !matches!(self.pc, Pc::Running) => None,
-            MirOp::Constant(d, x) if matches!(
-                (d.ty, x), (Sort::Bit, Literal::Bit(_)) | (Sort::Opaque, Literal::Number(_) | Literal::Named(_))
-            ) => self.define(*d, Event::Literal(*x)),
-            MirOp::Alloc(d, args, order) => match d.ty {
-                Sort::Record(r) if r < m.layouts.len() => {
-                    let fields = &m.layouts[r];
-                    match layout::allocate(&self.live, &self.types, fields, args, order) {
-                        Some(row) => self.define(*d, Event::Allocate(row)),
-                        None => None,
-                    }
-                },
-                _ => None,
-            },
-            MirOp::Open(d) if matches!(d.ty, Sort::Opaque) => self.define(*d, Event::Allocate(Row::End)),
-            MirOp::View(d, id) if matches!(d.ty, Sort::Opaque) => match lookup(&self.live, *id) {
-                Some(i) => self.define(*d, Event::View(i)),
-                None => None,
-            },
-            MirOp::Operate(d, operator, id) => match lookup(&self.live, *id) {
-                Some(i) => {
-                    let operation = Event::Operate(self.guard, *operator, i);
-                    self.define(*d, operation)
-                },
-                None => None,
-            },
-            MirOp::FieldGet(d, id, name) =>
-                match self.project(&m.layouts, *id, *name, d.ty) {
-                    Some(i) => self.define(*d, Event::Project(i, *name)),
-                    None => None,
-                },
-            MirOp::CondBr(id, left, right) => self.fork(*id, *left, *right),
-            MirOp::Br(dst, id) => self.transfer(*dst, *id),
-            MirOp::Return(id) => match lookup(&self.live, *id) {
-                Some(i) if self.has(i, m.output) => self.finish(i, m.output),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-pub open spec fn positional(parameters: Seq<usize>, arity: nat) -> bool {
-    parameters.len() == arity && forall|i: int| 0 <= i < arity ==> #[trigger] parameters[i] == i
-}
-
-fn in_order(parameters: &Vec<usize>, arity: usize) -> (ok: bool)
-    ensures ok == positional(parameters@, arity as nat)
-{
-    if parameters.len() != arity { return false; }
-    for i in 0..arity
-        invariant
-            parameters.len() == arity,
-            forall|k: int| 0 <= k < i ==> #[trigger] parameters@[k] == k,
-    {
-        if parameters[i] != i { return false; }
-    }
-    true
-}
-
-// Each argument holds a source parameter, which for an export is the one at its position.
-pub open spec fn bound(m: Mir, arity: nat) -> bool {
-    &&& m.inputs.len() == m.args.len() && m.parameters.len() == m.args.len()
-    &&& m.linkage is Export ==> positional(m.parameters@, arity)
-}
-
-// The source gives a value its kind and the target only chooses how to store it.
-pub open spec fn input(m: Mir, params: Seq<Def>, i: int) -> Option<Event> {
-    let k = m.parameters@[i];
-    if k < params.len() && m.inputs@[i] == m.args@[i].ty {
-        match params[k as int].ty.kind() { Some(kind) => Some(Event::Argument(k, kind)), None => None }
+pub open spec fn all(ids: Seq<usize>, values: Values) -> Option<Seq<Data>> {
+    if forall|i: int| 0 <= i < ids.len() ==> values.contains_key(#[trigger] ids[i]) {
+        Some(ids.map_values(|id: usize| values[id]))
     } else { None }
 }
 
-pub open spec fn entry(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
-    decreases n
-{
-    if !bound(m, params.len()) { None }
-    else if n <= 0 {
-        Some(Frame {
-            pc: Pc::Running, guard: 0, forks: Seq::empty(), blocks: Seq::empty().push(m.entry), defined: Seq::empty(),
-            live: Seq::empty(), types: Seq::empty(), code: Seq::empty(),
-        })
-    } else {
-        match (entry(m, params, n - 1), input(m, params, n - 1)) {
-            (Some(s), Some(argument)) => s.define(m.args@[n - 1], argument),
-            _ => None,
-        }
+pub open spec fn jump(edge: Edge, values: Values, history: History) -> At {
+    match all(edge.args@, values) {
+        Some(args) => At::Jump(edge.label, Store { values: args, history }),
+        None => At::Stuck,
     }
 }
 
-pub open spec fn start(m: Mir, params: Seq<Def>) -> Option<Frame> {
-    match entry(m, params, m.args.len() as int) {
-        Some(s) => Some(Frame {
-            guard: s.code.len() as usize, types: s.types.push(Sort::Bit),
-            code: s.code.push(Event::Literal(Literal::Bit(true))), ..s
-        }),
-        None => None,
-    }
-}
-
-fn initial(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
-    ensures out matches Some(s) ==> start(*m, params@) == Some(s@)
+// The fields from position `i` on.
+pub open spec fn slots(slots: Seq<Slot>, i: int, values: Values) -> Option<Data>
+    decreases slots.len() - i
 {
-    if m.inputs.len() != m.args.len() || m.parameters.len() != m.args.len()
-        || matches!(m.linkage, Linkage::Export) && !in_order(&m.parameters, params.len()) {
-        return None;
-    }
-    let mut blocks = Vec::new();
-    blocks.push(m.entry);
-    let mut state = State {
-        pc: Pc::Running, guard: 0, forks: Vec::new(), blocks, defined: Vec::new(),
-        live: Vec::new(), types: Vec::new(), code: Vec::new(),
-    };
-    for i in 0..m.args.len()
-        invariant bound(*m, params@.len()), entry(*m, params@, i as int) == Some(state@)
-    {
-        let (k, arg) = (m.parameters[i], m.args[i]);
-        if k >= params.len() || !m.inputs[i].same(arg.ty) { return None; }
-        state = state.define(arg, Event::Argument(k, params[k].ty.scalar()?))?;
-    }
-    state.guard = state.code.len();
-    state.types.push(Sort::Bit);
-    state.code.push(Event::Literal(Literal::Bit(true)));
-    Some(state)
-}
-
-pub open spec fn run(m: Mir, params: Seq<Def>, n: int) -> Option<Frame>
-    decreases n
-{
-    if n <= 0 { start(m, params) }
+    if i >= slots.len() { Some(Value::End) }
+    else if !values.contains_key(slots[i].value) { None }
     else {
-        match run(m, params, n - 1) {
-            Some(s) => s.step(m, m.body@[n - 1]),
+        match self::slots(slots, i + 1, values) {
+            Some(rest) => Some(field(slots[i].name, values[slots[i].value], rest)),
             None => None,
         }
     }
 }
 
-pub open spec fn interpret(m: Mir, params: Seq<Def>) -> Option<Frame> {
-    run(m, params, m.body.len() as int)
+// The step checks that there is an argument for every parameter.
+pub open spec fn bind(values: Values, params: Seq<usize>, args: Seq<Data>) -> Values
+    decreases params.len()
+{
+    if params.len() == 0 { values }
+    else { bind(values, params.drop_last(), args).insert(params.last(), args[params.len() - 1]) }
 }
 
-pub fn interpret_mir(m: &Mir, params: &Vec<Def>) -> (out: Option<State>)
-    ensures out matches Some(s) ==> interpret(*m, params@) == Some(s@)
-{
-    let mut state = initial(m, params)?;
-    for i in 0..m.body.len()
-        invariant run(*m, params@, i as int) == Some(state@)
+impl Machine {
+    pub open spec fn define(self, id: usize, x: Data) -> Self {
+        Self { values: self.values.insert(id, x), ..self }
+    }
+
+    pub open spec fn go(self, at: At) -> Self {
+        Self { at, ..self }
+    }
+
+    // `f` computes a value from the one with this name.
+    pub open spec fn derive(self, id: usize, from: usize, f: spec_fn(Data) -> Data) -> Self {
+        if self.values.contains_key(from) { self.define(id, f(self.values[from])) } else { self.go(At::Stuck) }
+    }
+
+    pub open spec fn instruction(self, op: MirOp, history: History, world: World) -> Self {
+        match op {
+            MirOp::Atom(id, leaf) => self.define(id, Value::Atom(leaf)),
+            MirOp::Function(id, code) => self.define(id, bare(code, Leaf::Function(code))),
+            MirOp::Copy(id, x) => self.derive(id, x, |x: Data| x),
+            MirOp::Row(id, fields) => match slots(fields@, 0, self.values) {
+                Some(row) => self.define(id, row),
+                None => self.go(At::Stuck),
+            },
+            MirOp::Project(id, x, name) => self.derive(id, x, |x: Data| x.lookup(name as nat)),
+            MirOp::Environment(id, x) => self.derive(id, x, |x: Data| environment(x)),
+            MirOp::Operate(id, operator, x) => if self.values.contains_key(x) {
+                let (history, result) = perform(operator, self.values[x], history, world);
+                self.go(At::Running(history)).define(id, result)
+            } else { self.go(At::Stuck) },
+            MirOp::CondBr(test, yes, no) => self.go(if !self.values.contains_key(test) { At::Stuck }
+                else if truth(self.values[test], world) { jump(yes, self.values, history) }
+                else { jump(no, self.values, history) }),
+            MirOp::Br(edge) => self.go(jump(edge, self.values, history)),
+            MirOp::Return(x) => self.leave(Exit::Return, x, history),
+            MirOp::Throw(x) => self.leave(Exit::Throw, x, history),
+            MirOp::Block(_, _) | MirOp::Unsupported => self.go(At::Stuck),
+        }
+    }
+
+    pub open spec fn leave(self, exit: Exit, x: usize, history: History) -> Self {
+        self.go(if self.values.contains_key(x) { At::Left(leave(exit, self.values[x], history)) } else { At::Stuck })
+    }
+
+    // Bind these parameters when control is on its way to the block.
+    pub open spec fn entering(self, label: usize, params: Seq<usize>) -> Self {
+        match self.at {
+            At::Jump(to, s) if to == label => Self {
+                values: bind(self.values, params, s.values),
+                at: At::Running(s.history),
+            },
+            At::Running(_) => self.go(At::Stuck),
+            _ => self,
+        }
+    }
+
+    proof fn enters(self, label: usize, params: Seq<usize>, i: int)
+        requires 0 <= i < params.len()
+        ensures self.entering(label, params.take(i + 1)) == match self.at {
+            At::Jump(to, s) if to == label => self.entering(label, params.take(i)).define(params[i], s.values[i]),
+            _ => self.entering(label, params.take(i)),
+        }
     {
-        state = state.step(m, &m.body[i])?;
+        assert(params.take(i + 1).drop_last() =~= params.take(i));
     }
-    Some(state)
+
+    // Blocks are in topological order, so a jump skips everything before its target.
+    pub open spec fn step(self, op: MirOp, world: World) -> Self {
+        match (self.at, op) {
+            (At::Running(history), _) => self.instruction(op, history, world),
+            (At::Jump(to, s), MirOp::Block(label, params)) => if to != label || params.len() == s.values.len() {
+                self.entering(label, params@)
+            } else { self.entering(label, params@).go(At::Stuck) },
+            _ => self,
+        }
+    }
 }
 
-pub open spec fn well_formed(m: Mir, params: Seq<Def>) -> bool {
-    match interpret(m, params) {
-        Some(s) => match s.pc {
-            Pc::Returned(i) => i < s.code.len() && params.len() + s.code.len() <= usize::MAX
-                && trace::signature(s.code, params.len() as usize) is Some,
-            _ => false,
-        },
-        None => false,
-    }
-}
-
-pub open spec fn behavior(m: Mir, params: Seq<Def>, inputs: Inputs, world: World) -> (Seq<Call>, Data)
-    recommends well_formed(m, params)
+// The environment of a function holds its captured values by position.
+pub open spec fn captured(i: int, captures: int, c: Context) -> Data
+    decreases captures - i
 {
-    let target = interpret(m, params).unwrap();
-    let run = trace::evaluate(target.code, inputs, world);
-    match target.pc {
-        Pc::Returned(i) => (run.calls, run.env[i as int]),
-        _ => (run.calls, Value::End),
+    if i >= captures { Value::End } else { field(i as usize, (c.inputs)(i), captured(i + 1, captures, c)) }
+}
+
+pub open spec fn held(held: Held, captures: int, c: Context) -> Data {
+    match held {
+        Held::Environment => captured(0, captures, c),
+        Held::Parameter(p) => (c.inputs)(captures + p),
     }
+}
+
+pub open spec fn entry(args: Seq<Argument>, captures: int, c: Context) -> Values
+    decreases args.len()
+{
+    if args.len() == 0 { Map::empty() }
+    else { entry(args.drop_last(), captures, c).insert(args.last().id, held(args.last().held, captures, c)) }
+}
+
+// An export holds every source parameter at its own position.
+pub open spec fn bound(m: Mir, arity: int) -> bool {
+    &&& forall|i: int| 0 <= i < m.args.len() ==> ((#[trigger] m.args@[i]).held matches Held::Parameter(p) ==> p < arity)
+    &&& m.linkage is Export ==> m.args.len() == arity
+        && forall|i: int| 0 <= i < arity ==> (#[trigger] m.args@[i]).held == Held::Parameter(i as usize)
+}
+
+pub open spec fn run(body: Seq<MirOp>, start: Machine, world: World) -> Machine
+    decreases body.len()
+{
+    if body.len() == 0 { start } else { run(body.drop_last(), start, world).step(body.last(), world) }
+}
+
+pub open spec fn begin(args: Seq<Argument>, captures: int, c: Context) -> Machine {
+    Machine { values: entry(args, captures, c), at: At::Running(Seq::empty()) }
+}
+
+pub open spec fn behavior(m: Mir, captures: int, arity: int, c: Context) -> Option<Store> {
+    match run(m.body@, begin(m.args@, captures, c), c.world).at {
+        At::Left(s) if bound(m, arity) => Some(s),
+        _ => None,
+    }
+}
+
+// A value is defined on the paths where its condition holds.
+struct Definition {
+    on: Term,
+    value: Term,
+}
+
+struct Target {
+    here: State,
+    defined: HashMap<usize, Definition>,
+    jumps: Vec<(usize, State)>,
+    left: State,
+}
+
+impl Target {
+    spec fn known(self, g: Terms) -> bool {
+        &&& g.valid() && hash_map_wf(&self.defined)
+        &&& self.here.known(g) && self.here.values.len() == 0
+        &&& self.left.known(g) && self.left.values.len() == 2
+        &&& forall|i: int| 0 <= i < self.jumps.len() ==> (#[trigger] self.jumps@[i]).1.known(g)
+        &&& forall|id: usize| #[trigger] self.defined@.contains_key(id) ==>
+            self.defined@[id].on < g.count() && self.defined@[id].value < g.count()
+    }
+
+    // The symbolic state describes the machine on every path that it claims to know.
+    spec fn tracks(self, g: Terms, m: Machine, c: Context) -> bool {
+        &&& self.here.reached(g, c) ==> m.at == At::Running(self.here.at(g, c).history)
+        &&& self.left.reached(g, c) ==> m.at == At::Left(self.left.at(g, c))
+        &&& forall|i: int| 0 <= i < self.jumps.len() && (#[trigger] self.jumps@[i]).1.reached(g, c) ==>
+            m.at == At::Jump(self.jumps@[i].0, self.jumps@[i].1.at(g, c))
+        &&& forall|id: usize| #[trigger] self.defined@.contains_key(id) && g.holds(self.defined@[id].on, c) ==>
+            m.values.contains_key(id) && m.values[id] == g.value(self.defined@[id].value, c)
+    }
+
+    proof fn persists(self, g: Terms, old: Terms)
+        requires g.extends(old), self.known(old)
+        ensures
+            self.known(g),
+            forall|m: Machine, c: Context| #[trigger] self.tracks(old, m, c) ==> self.tracks(g, m, c),
+    {
+    }
+
+    fn lookup(&self, g: &mut Terms, id: usize) -> (out: Result<Term, Stop>)
+        requires self.known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(v) ==> v < final(g).count() && forall|m: Machine, c: Context|
+                #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) ==>
+                    m.values.contains_key(id) && m.values[id] == final(g).value(v, c),
+    {
+        let Some(found) = self.defined.get(&id) else { return Err(Stop::Unsupported); };
+        if found.on != self.here.live {
+            let covers = g.choose(self.here.live, found.on, TRUE)?;
+            if covers != TRUE { return Err(Stop::Unsupported); }
+            assert forall|c: Context| #[trigger] self.here.reached(*old(g), c) implies old(g).holds(found.on, c) by {
+                assert(g.at(covers, c) == g.at(TRUE, c));
+            }
+        }
+        Ok(found.value)
+    }
+
+    // Where control does not reach this point, only values defined elsewhere matter.
+    fn define(&mut self, Ghost(g): Ghost<Terms>, id: usize, v: Term)
+        requires old(self).known(g), v < g.count()
+        ensures
+            final(self).known(g), final(self).here == old(self).here,
+            forall|m: Machine, x: Data, c: Context|
+                #![trigger old(self).tracks(g, m, c), m.define(id, x)]
+                old(self).tracks(g, m, c) && (old(self).here.reached(g, c) ==> x == g.value(v, c))
+                    ==> final(self).tracks(g, m.define(id, x), c),
+            forall|m: Machine, c: Context|
+                #[trigger] old(self).tracks(g, m, c) && !old(self).here.reached(g, c) ==> final(self).tracks(g, m, c)
+                    && (m.at is Running ==> final(self).tracks(g, m.go(At::Stuck), c)),
+    {
+        self.defined.insert(id, Definition { on: self.here.live, value: v });
+    }
+
+    fn row(&self, g: &mut Terms, fields: &Vec<Slot>) -> (out: Result<Term, Stop>)
+        requires self.known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(v) ==> v < final(g).count() && forall|m: Machine, c: Context|
+                #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) ==>
+                    slots(fields@, 0, m.values) == Some(final(g).value(v, c)),
+    {
+        let mut row = END;
+        let mut i = fields.len();
+        while i != 0
+            invariant
+                i <= fields.len(), self.known(*old(g)), self.known(*g), g.extends(*old(g)), row < g.count(),
+                forall|m: Machine, c: Context|
+                    #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) ==>
+                        slots(fields@, i as int, m.values) == Some(g.value(row, c)),
+            decreases i
+        {
+            i -= 1;
+            proof { self.persists(*g, *old(g)); }
+            let x = self.lookup(g, fields[i].value)?;
+            let x = g.restrict(x, self.here.live)?;
+            row = g.field(fields[i].name, x, row)?;
+        }
+        Ok(row)
+    }
+
+    fn edge(&self, g: &mut Terms, edge: &Edge, live: Term) -> (out: Result<State, Stop>)
+        requires self.known(*old(g)), live < old(g).count()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(s) ==> s.known(*final(g)) && s.live == live && forall|m: Machine, c: Context|
+                #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) ==>
+                    jump(*edge, m.values, self.here.at(*old(g), c).history)
+                        == At::Jump(edge.label, s.at(*final(g), c)),
+    {
+        let mut values: Vec<Term> = Vec::new();
+        for i in 0..edge.args.len()
+            invariant
+                self.known(*old(g)), g.extends(*old(g)), values.len() == i,
+                forall|k: int| 0 <= k < i ==> #[trigger] values@[k] < g.count(),
+                forall|k: int, m: Machine, c: Context|
+                    0 <= k < i && #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) ==>
+                        m.values.contains_key(edge.args@[k])
+                            && m.values[edge.args@[k]] == g.value(#[trigger] values@[k], c),
+        {
+            proof { self.persists(*g, *old(g)); }
+            let x = self.lookup(g, edge.args[i])?;
+            values.push(x);
+        }
+        let s = State { live, history: self.here.history, values };
+        proof {
+            assert forall|m: Machine, c: Context|
+                #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c) implies
+                    jump(*edge, m.values, self.here.at(*old(g), c).history)
+                        == At::Jump(edge.label, s.at(*g, c)) by {
+                let args = edge.args@.map_values(|id: usize| m.values[id]);
+                assert forall|i: int| 0 <= i < edge.args.len() implies
+                    m.values.contains_key(#[trigger] edge.args@[i]) by { assert(values@[i] < g.count()); }
+                assert(args =~= s.at(*g, c).values) by {
+                    assert forall|i: int| 0 <= i < args.len() implies
+                        args[i] == #[trigger] s.at(*g, c).values[i] by { assert(values@[i] < g.count()); }
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    fn leave(&mut self, g: &mut Terms, exit: Exit, x: usize) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                #[trigger] old(self).tracks(*old(g), m, c) ==> final(self).tracks(*final(g),
+                    match m.at { At::Running(history) => m.leave(exit, x, history), _ => m }, c),
+    {
+        let x = self.lookup(g, x)?;
+        proof { self.persists(*g, *old(g)); }
+        self.left = self.here.leave(exit, x).join(g, &self.left)?;
+        self.here.live = FALSE;
+        Ok(())
+    }
+
+    fn compute(&mut self, g: &mut Terms, op: &MirOp) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g)), !(op is Operate)
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), m.step(*op, c.world), c),
+    {
+        hide(slots);
+        let (id, v) = match op {
+            MirOp::Atom(id, leaf) => (*id, g.atom(*leaf)?),
+            MirOp::Function(id, code) => (*id, g.bare(*code, Leaf::Function(*code))?),
+            MirOp::Copy(id, x) => (*id, self.lookup(g, *x)?),
+            MirOp::Row(id, fields) => (*id, self.row(g, fields)?),
+            MirOp::Project(id, x, name) => {
+                let x = self.lookup(g, *x)?;
+                (*id, g.part(x, *name)?)
+            },
+            MirOp::Environment(id, x) => {
+                let x = self.lookup(g, *x)?;
+                (*id, g.environment(x)?)
+            },
+            _ => return Err(Stop::Unsupported),
+        };
+        proof { self.persists(*g, *old(g)); }
+        let ghost before = *self;
+        self.define(Ghost(*g), id, v);
+        proof {
+            assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c)
+                implies self.tracks(*g, m.step(*op, c.world), c) by {
+                assert(before.tracks(*g, m, c));
+                match m.at {
+                    At::Running(history) => assert(m.step(*op, c.world) == m.instruction(*op, history, c.world)),
+                    _ => assert(m.step(*op, c.world) == m),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn operate(&mut self, g: &mut Terms, id: usize, operator: Operator, x: usize) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), m.step(MirOp::Operate(id, operator, x), c.world), c),
+    {
+        hide(perform);
+        let ghost named = x;
+        let x = self.lookup(g, x)?;
+        proof { self.persists(*g, *old(g)); }
+        let ghost (table, before) = (*g, *self);
+        let v = self.here.perform(g, operator, x)?;
+        proof { before.persists(*g, table); }
+        let ghost middle = *self;
+        self.define(Ghost(*g), id, v);
+        proof {
+            assert forall|m: Machine, c: Context| admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c)
+                implies self.tracks(*g, m.step(MirOp::Operate(id, operator, named), c.world), c) by {
+                assert(before.tracks(table, m, c));
+                assert(before.tracks(*g, m, c));
+                if !before.here.reached(*g, c) { assert(middle.tracks(*g, m, c)); }
+                if let At::Running(history) = m.at {
+                    let (after, result) = perform(operator, m.values[named], history, c.world);
+                    let moved = m.go(At::Running(after));
+                    assert(before.here.at(table, c).history == before.here.at(*g, c).history);
+                    assert(middle.tracks(*g, moved, c));
+                    assert(moved.define(id, result).at == At::Running(after));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn branch(&mut self, g: &mut Terms, test: usize, yes: &Edge, no: &Edge) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), match m.at {
+                        At::Running(history) => m.go(if !m.values.contains_key(test) { At::Stuck }
+                            else if truth(m.values[test], c.world) { jump(*yes, m.values, history) }
+                            else { jump(*no, m.values, history) }),
+                        _ => m,
+                    }, c),
+    {
+        hide(truth);
+        hide(jump);
+        let test = self.lookup(g, test)?;
+        proof { self.persists(*g, *old(g)); }
+        let (to_yes, to_no) = self.here.fork(g, test)?;
+        proof { self.persists(*g, *old(g)); }
+        let to_yes = self.edge(g, yes, to_yes.live)?;
+        proof { self.persists(*g, *old(g)); }
+        let to_no = self.edge(g, no, to_no.live)?;
+        proof { self.persists(*g, *old(g)); }
+        self.jumps.push((yes.label, to_yes));
+        self.jumps.push((no.label, to_no));
+        self.here.live = FALSE;
+        Ok(())
+    }
+
+    fn follow(&mut self, g: &mut Terms, edge: &Edge) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), match m.at {
+                        At::Running(history) => m.go(jump(*edge, m.values, history)),
+                        _ => m,
+                    }, c),
+    {
+        hide(jump);
+        let next = self.edge(g, edge, self.here.live)?;
+        proof { self.persists(*g, *old(g)); }
+        self.jumps.push((edge.label, next));
+        self.here.live = FALSE;
+        Ok(())
+    }
+
+    // Take the paths that jump to this block.
+    fn arrive(&mut self, g: &mut Terms, label: usize, width: usize) -> (out: Result<State, Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(s) ==> {
+                &&& final(self).known(*final(g)) && final(self).here == old(self).here
+                &&& s.known(*final(g)) && s.values.len() == width
+                &&& forall|m: Machine, c: Context| #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), m, c)
+                    && (s.reached(*final(g), c) ==> m.at == At::Jump(label, s.at(*final(g), c)))
+                &&& forall|i: int| 0 <= i < final(self).jumps.len() ==> (#[trigger] final(self).jumps@[i]).0 != label
+            },
+    {
+        let mut arrived = State::nowhere(width);
+        let mut others: Vec<(usize, State)> = Vec::new();
+        let ghost (before, table) = (*self, *g);
+        while let Some((to, s)) = self.jumps.pop()
+            invariant
+                self.known(*g), self.here == before.here, before.known(table),
+                table == *old(g), g.extends(table),
+                arrived.known(*g), arrived.values.len() == width,
+                forall|k: int| 0 <= k < others.len() ==> (#[trigger] others@[k]).1.known(*g) && others@[k].0 != label,
+                forall|m: Machine, c: Context| #[trigger] before.tracks(table, m, c) ==> self.tracks(*g, m, c)
+                    && (arrived.reached(*g, c) ==> m.at == At::Jump(label, arrived.at(*g, c)))
+                    && forall|k: int| 0 <= k < others.len() && (#[trigger] others@[k]).1.reached(*g, c) ==>
+                        m.at == At::Jump(others@[k].0, others@[k].1.at(*g, c)),
+            ensures self.jumps.len() == 0
+            decreases self.jumps.len()
+        {
+            if to != label {
+                others.push((to, s));
+            } else if s.values.len() == width {
+                let ghost earlier = *g;
+                arrived = arrived.join(g, &s)?;
+                proof { self.persists(*g, earlier); }
+            } else {
+                return Err(Stop::Unsupported);
+            }
+        }
+        self.jumps = others;
+        Ok(arrived)
+    }
+
+    fn enter(&mut self, g: &mut Terms, label: usize, params: &Vec<usize>) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), m.step(MirOp::Block(label, *params), c.world), c),
+    {
+        if self.here.live != FALSE { return Err(Stop::Unsupported); }
+        let State { live, history, values } = self.arrive(g, label, params.len())?;
+        self.here = State { live, history, values: Vec::new() };
+        for i in 0..params.len()
+            invariant
+                self.known(*g), g.extends(*old(g)), values.len() == params.len(), self.here.live == live,
+                self.here.history == history,
+                forall|k: int| 0 <= k < values.len() ==> #[trigger] values@[k] < g.count(),
+                forall|m: Machine, c: Context| #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    self.tracks(*g, m.entering(label, params@.take(i as int)), c)
+                    && (self.here.reached(*g, c) ==> (m.at matches At::Jump(to, s) && to == label
+                        && s.values.len() == values.len()
+                        && forall|k: int| 0 <= k < values.len() ==> s.values[k] == g.value(#[trigger] values@[k], c))),
+        {
+            let ghost before = *self;
+            self.define(Ghost(*g), params[i], values[i]);
+            proof {
+                assert forall|m: Machine, c: Context| #[trigger] old(self).tracks(*old(g), m, c) implies
+                    self.tracks(*g, m.entering(label, params@.take(i + 1)), c) by {
+                    assert(before.tracks(*g, m.entering(label, params@.take(i as int)), c));
+                    m.enters(label, params@, i as int);
+                }
+            }
+        }
+        proof {
+            assert(params@.take(params.len() as int) =~= params@);
+            assert forall|m: Machine, c: Context| #[trigger] old(self).tracks(*old(g), m, c) implies
+                self.tracks(*g, m.step(MirOp::Block(label, *params), c.world), c) by {
+                assert(self.tracks(*g, m.entering(label, params@), c));
+            }
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, g: &mut Terms, op: &MirOp) -> (out: Result<(), Stop>)
+        requires old(self).known(*old(g))
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(_) ==> final(self).known(*final(g)) && forall|m: Machine, c: Context|
+                admits(old(g).facts, c) && #[trigger] old(self).tracks(*old(g), m, c) ==>
+                    final(self).tracks(*final(g), m.step(*op, c.world), c),
+    {
+        hide(perform);
+        hide(truth);
+        hide(jump);
+        match op {
+            MirOp::Operate(id, operator, x) => self.operate(g, *id, *operator, *x),
+            MirOp::CondBr(test, yes, no) => self.branch(g, *test, yes, no),
+            MirOp::Br(edge) => self.follow(g, edge),
+            MirOp::Return(x) => self.leave(g, Exit::Return, *x),
+            MirOp::Throw(x) => self.leave(g, Exit::Throw, *x),
+            MirOp::Block(label, params) => self.enter(g, *label, params),
+            _ => self.compute(g, op),
+        }
+    }
+
+    fn start(g: &mut Terms, args: &Vec<Argument>, captures: usize) -> (out: Result<Self, Stop>)
+        requires old(g).valid()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(s) ==> s.known(*final(g)) && forall|c: Context| #[trigger] admits(old(g).facts, c) ==>
+                s.tracks(*final(g), begin(args@, captures as int, c), c),
+    {
+        let mut environment = END;
+        let mut i = captures;
+        while i != 0
+            invariant
+                i <= captures, g.valid(), g.extends(*old(g)), environment < g.count(),
+                forall|c: Context| admits(old(g).facts, c) ==>
+                    #[trigger] g.value(environment, c) == captured(i as int, captures as int, c),
+            decreases i
+        {
+            i -= 1;
+            let x = g.input(i)?;
+            environment = g.field(i, x, environment)?;
+        }
+        let here = State { live: TRUE, history: START, values: Vec::new() };
+        let mut s = Self { here, defined: HashMap::new(), jumps: Vec::new(), left: State::nowhere(2) };
+        for i in 0..args.len()
+            invariant
+                s.known(*g), g.extends(*old(g)), environment < g.count(), s.here.live == TRUE,
+                forall|c: Context| admits(old(g).facts, c) ==>
+                    #[trigger] g.value(environment, c) == captured(0, captures as int, c),
+                forall|c: Context| #[trigger] admits(old(g).facts, c) ==>
+                    s.tracks(*g, begin(args@.take(i as int), captures as int, c), c),
+        {
+            let ghost (before, table) = (s, *g);
+            let x = match args[i].held {
+                Held::Environment => environment,
+                Held::Parameter(p) => {
+                    let Some(k) = captures.checked_add(p) else { return Err(Stop::Unsupported); };
+                    g.input(k)?
+                },
+            };
+            proof { s.persists(*g, table); }
+            s.define(Ghost(*g), args[i].id, x);
+            proof {
+                let (fewer, more) = (args@.take(i as int), args@.take(i + 1));
+                assert(more.drop_last() =~= fewer);
+                assert forall|c: Context| #[trigger] admits(old(g).facts, c) implies
+                    s.tracks(*g, begin(more, captures as int, c), c) by {
+                    assert(begin(more, captures as int, c) == begin(fewer, captures as int, c)
+                        .define(args@[i as int].id, held(args@[i as int].held, captures as int, c)));
+                }
+            }
+        }
+        proof { assert(args@.take(args.len() as int) =~= args@); }
+        Ok(s)
+    }
+}
+
+fn binds(m: &Mir, arity: usize) -> (b: bool)
+    ensures b == bound(*m, arity as int)
+{
+    let exports = matches!(m.linkage, Linkage::Export);
+    if exports && m.args.len() != arity { return false; }
+    for i in 0..m.args.len()
+        invariant
+            exports == (m.linkage is Export), exports ==> m.args.len() == arity,
+            forall|k: int| 0 <= k < i ==> ((#[trigger] m.args@[k]).held matches Held::Parameter(p) ==> p < arity)
+                && (exports ==> m.args@[k].held == Held::Parameter(k as usize)),
+    {
+        match m.args[i].held {
+            Held::Parameter(p) => if p >= arity || exports && p != i { return false; },
+            Held::Environment => if exports { return false; },
+        }
+    }
+    true
+}
+
+pub fn execute(m: &Mir, captures: usize, arity: usize, g: &mut Terms) -> (out: Result<State, Stop>)
+    requires old(g).valid()
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(left) ==> {
+            &&& left.known(*final(g)) && left.values.len() == 2
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*final(g), c) ==>
+                behavior(*m, captures as int, arity as int, c) == Some(left.at(*final(g), c))
+        },
+{
+    if !binds(m, arity) { return Err(Stop::Unsupported); }
+    let mut s = Target::start(g, &m.args, captures)?;
+    for i in 0..m.body.len()
+        invariant
+            s.known(*g), g.extends(*old(g)),
+            forall|c: Context| #[trigger] admits(old(g).facts, c) ==> s.tracks(*g,
+                run(m.body@.take(i as int), begin(m.args@, captures as int, c), c.world), c),
+    {
+        s.step(g, &m.body[i])?;
+        proof {
+            let (fewer, more) = (m.body@.take(i as int), m.body@.take(i + 1));
+            assert(more.drop_last() =~= fewer);
+        }
+    }
+    proof { assert(m.body@.take(m.body.len() as int) =~= m.body@); }
+    Ok(s.left)
 }
 
 }

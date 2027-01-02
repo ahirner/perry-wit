@@ -49,7 +49,7 @@ pub(crate) enum Storage {
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceResult {
     Value(types::Ty),
-    ErasedFunction,
+    ErasedFunction(types::FuncIdentity),
 }
 
 #[derive(Clone, Copy)]
@@ -123,11 +123,14 @@ impl EnvironmentField {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(crate) struct Environment {
     pub(crate) record: pliron::r#type::TypedHandle<perry_mir::RecordType>,
     pub(crate) fields: types::EnvFieldSpan,
+    pub(crate) functions: CapturedFunctions,
 }
+
+/// The captured variables without a field because each can only hold one capture-free function.
+pub(crate) type CapturedFunctions = Vec<(LocalId, types::FuncIdentity)>;
 
 #[derive(Default)]
 pub(crate) struct CallTargets<T> {
@@ -363,6 +366,20 @@ impl<'s> InstancePlans<'s> {
             Expr::FuncRef(id) => Some(id),
             _ => None,
         }
+    }
+
+    /// The module variables that can only hold one function without run-time data.
+    pub(crate) fn erased_variables(
+        &self,
+        initializer: types::TemplateId,
+    ) -> impl Iterator<Item = (LocalId, types::FuncIdentity)> {
+        let variables = (self.locals.iter()).filter(move |l| l.address.owner == initializer);
+        variables.filter_map(
+            |local| match self.storage(BodyOwner::Initializer, local.id)? {
+                Storage::ErasedFunction { identity, .. } => Some((local.id, identity)),
+                _ => None,
+            },
+        )
     }
 
     pub(crate) fn static_fields(&self) -> impl Iterator<Item = LocalId> {

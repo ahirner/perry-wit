@@ -54,7 +54,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     }
                     Some(SiteResolution::Closure(ident)) => {
                         site.resolution = if self.is_env_template(ident.template) {
-                            self.environment(ident)?;
+                            self.plan_environment(ident)?;
                             Some(SiteResolution::Environment(ident))
                         } else {
                             None
@@ -69,7 +69,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             self.builtin_value_reads.insert(arm.index());
                         }
                         let env = if self.is_env_template(identity.template) {
-                            self.environment(identity)?;
+                            self.plan_environment(identity)?;
                             Some(identity)
                         } else {
                             None
@@ -79,7 +79,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     Some(SiteResolution::Promise { executor, .. }) => {
                         for handle in executor.handles.into_iter().flatten() {
                             if let FunctionValue::Typed(identity) = handle {
-                                self.environment(identity)?;
+                                self.plan_environment(identity)?;
                             }
                         }
                     }

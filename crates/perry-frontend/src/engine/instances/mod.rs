@@ -397,7 +397,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let self_ident = inst.identity();
         let environment = is_env_fn.then_some(self_ident);
         if let Some(identity) = environment {
-            self.environment(identity)?;
+            self.plan_environment(identity)?;
         }
         let receiver = match inst.receiver.filter(|_| !view.captures_this) {
             Some(Receiver::Class(id)) if self.solved.class_insts[id].mode.reflective() => {
@@ -411,11 +411,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         };
 
         let ret_ty = self.solved.locations[inst.return_loc];
-        let void_return = self.is_zero_sized_func(ret_ty);
         let result = if let Some(class) = constructed {
             super::InstanceResult::Value(class)
-        } else if void_return {
-            super::InstanceResult::ErasedFunction
+        } else if let Some(function) = self.zero_sized_func(ret_ty) {
+            super::InstanceResult::ErasedFunction(function)
         } else if self.is_resolved(ret_ty) {
             super::InstanceResult::Value(ret_ty)
         } else if let Some(partial) = inst.partial_record_result {

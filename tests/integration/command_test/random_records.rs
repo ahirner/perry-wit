@@ -7,7 +7,7 @@ use anyhow::Result;
 use std::fmt::Write;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn random_immutable_records_agree_with_node_on_every_input() -> Result<()> {
+async fn random_programs_agree_with_node_on_every_input() -> Result<()> {
     const BATCH: u64 = 100;
     let batches: Vec<_> = (0..PROGRAMS)
         .step_by(BATCH as usize)

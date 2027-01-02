@@ -1,410 +1,349 @@
-use crate::data::{Def, Hir, HirOp, Literal};
-use crate::env::*;
-use crate::records::{Data, Field, Row};
-use crate::trace::{self, Call, Event, Inputs, World};
-use crate::structure::Shape;
-use crate::types::typed;
+use crate::data::{Block, Expr, Fields, Hir, Leaf};
+use crate::semantics::*;
+use crate::state::State;
+use crate::structure::Value;
+use crate::facts::admits;
+use crate::terms::*;
 use vstd::prelude::*;
 
 verus! {
 
-// HIR operands are visited left to right. Rank survives canonicalization, even
-// when the declaration layout and the evaluation order differ.
-pub open spec fn fields(names: Seq<usize>, stack: Seq<usize>, base: int) -> Option<Row>
-    decreases names.len()
+broadcast use {Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants, State::lasts, State::keeps};
+
+// The innermost binding of a name.
+pub open spec fn position(scope: Seq<usize>, id: usize) -> Option<int>
+    decreases scope.len()
 {
-    if names.len() == 0 { Some(Row::End) }
-    else {
-        match fields(names.drop_last(), stack, base) {
+    if scope.len() == 0 { None }
+    else if scope.last() == id { Some(scope.len() - 1) }
+    else { position(scope.drop_last(), id) }
+}
+
+fn find(scope: &Vec<usize>, id: usize) -> (out: Result<usize, Stop>)
+    ensures out matches Ok(i) ==> i < scope.len() && position(scope@, id) == Some(i as int)
+{
+    let mut i = scope.len();
+    assert(scope@.take(i as int) =~= scope@);
+    while i != 0
+        invariant i <= scope.len(), position(scope@.take(i as int), id) == position(scope@, id)
+        decreases i
+    {
+        assert(scope@.take(i as int).drop_last() =~= scope@.take(i - 1));
+        i -= 1;
+        if scope[i] == id { return Ok(i); }
+    }
+    Err(Stop::Unsupported)
+}
+
+// `values` holds the value of each binding in `scope`.
+pub open spec fn eval(e: Expr, scope: Seq<usize>, s: Store, world: World) -> Option<(Store, Data)>
+    decreases e
+{
+    match e {
+        Expr::Local(id) => match position(scope, id) {
+            Some(i) => Some((s, s.values[i])),
             None => None,
-            Some(r) => r.insert(Field {
-                name: names.last(),
-                value: stack[base + names.len() - 1],
-                rank: (names.len() - 1) as usize,
-            }),
-        }
+        },
+        Expr::Atom(leaf) => Some((s, Value::Atom(leaf))),
+        Expr::Function(code) => Some((s, bare(code, Leaf::Function(code)))),
+        Expr::Operate(operator, fields) => match row(*fields, scope, s, world) {
+            Some((s, x)) => {
+                let (history, result) = perform(operator, x, s.history, world);
+                Some((Store { history, ..s }, result))
+            },
+            None => None,
+        },
+        Expr::Assign(id, e) => match (position(scope, id), eval(*e, scope, s, world)) {
+            (Some(i), Some((s, x))) => Some((s.set(i, x), x)),
+            _ => None,
+        },
+        Expr::Let(id, e, body) => match eval(*e, scope, s, world) {
+            Some((s, x)) => match eval(*body, scope.push(id), s.push(x), world) {
+                Some((s, result)) => Some((s.pop(), result)),
+                None => None,
+            },
+            None => None,
+        },
+        Expr::Conditional(test, a, b) => match eval(*test, scope, s, world) {
+            Some((s, x)) => if truth(x, world) { eval(*a, scope, s, world) } else { eval(*b, scope, s, world) },
+            None => None,
+        },
+        Expr::Unsupported => None,
     }
 }
 
-fn object(names: &Vec<usize>, stack: &Vec<usize>, base: usize) -> (row: Option<Row>)
-    requires base + names.len() == stack.len()
-    ensures row == fields(names@, stack@, base as int)
+// Operands are evaluated from left to right.
+pub open spec fn row(fields: Fields, scope: Seq<usize>, s: Store, world: World) -> Option<(Store, Data)>
+    decreases fields
 {
-    let mut row = Some(Row::End);
-    let mut i = 0;
-    while i < names.len()
+    match fields {
+        Fields::End => Some((s, Value::End)),
+        Fields::Field(name, e, rest) => match eval(*e, scope, s, world) {
+            Some((s, x)) => match row(*rest, scope, s, world) {
+                Some((s, others)) => Some((s, field(name, x, others))),
+                None => None,
+            },
+            None => None,
+        },
+    }
+}
+
+pub enum Completion {
+    Next(Store),
+    // The values tell whether the function threw and what it returned or threw.
+    Left(Store),
+    Stuck,
+}
+
+pub open spec fn exec(block: Block, scope: Seq<usize>, s: Store, world: World) -> Completion
+    decreases block
+{
+    match block {
+        Block::End => Completion::Next(s),
+        Block::Let(id, e, rest) => match eval(*e, scope, s, world) {
+            Some((s, x)) => match exec(*rest, scope.push(id), s.push(x), world) {
+                Completion::Next(s) => Completion::Next(s.pop()),
+                left => left,
+            },
+            None => Completion::Stuck,
+        },
+        Block::Evaluate(e, rest) => match eval(*e, scope, s, world) {
+            Some((s, _)) => exec(*rest, scope, s, world),
+            None => Completion::Stuck,
+        },
+        Block::If(test, a, b, rest) => match eval(*test, scope, s, world) {
+            Some((s, x)) => match if truth(x, world) { exec(*a, scope, s, world) } else { exec(*b, scope, s, world) } {
+                Completion::Next(s) => exec(*rest, scope, s, world),
+                left => left,
+            },
+            None => Completion::Stuck,
+        },
+        Block::Return(e) => finish(Exit::Return, eval(*e, scope, s, world)),
+        Block::Throw(e) => finish(Exit::Throw, eval(*e, scope, s, world)),
+        Block::Unsupported => Completion::Stuck,
+    }
+}
+
+pub open spec fn finish(exit: Exit, result: Option<(Store, Data)>) -> Completion {
+    match result {
+        Some((s, x)) => Completion::Left(leave(exit, x, s.history)),
+        None => Completion::Stuck,
+    }
+}
+
+pub open spec fn scope(h: Hir) -> Seq<usize> {
+    h.captures@ + h.params@
+}
+
+pub open spec fn behavior(h: Hir, c: Context) -> Option<Store> {
+    let values = Seq::new(scope(h).len(), |i: int| (c.inputs)(i));
+    match exec(h.body, scope(h), Store { values, history: Seq::empty() }, c.world) {
+        Completion::Left(s) => Some(s),
+        _ => None,
+    }
+}
+
+// The symbolic state follows the semantics on every path that reaches it.
+spec fn follows(result: Option<(Store, Data)>, s: State, v: Term, g: Terms, c: Context) -> bool {
+    result == Some((s.at(g, c), g.value(v, c)))
+}
+
+fn evaluate(e: &Expr, scope: &mut Vec<usize>, s: &mut State, g: &mut Terms) -> (out: Result<Term, Stop>)
+    requires old(g).valid(), old(s).known(*old(g)), old(scope).len() == old(s).values.len()
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(v) ==> {
+            &&& final(s).known(*final(g)) && v < final(g).count()
+            &&& final(scope)@ == old(scope)@ && final(s).live == old(s).live
+            &&& final(s).values.len() == old(s).values.len()
+            &&& forall|c: Context| admits(old(g).facts, c) && old(s).reached(*old(g), c) ==>
+                follows(eval(*e, old(scope)@, #[trigger] old(s).at(*old(g), c), c.world), *final(s), v, *final(g), c)
+        },
+    decreases e
+{
+    hide(perform);
+    hide(truth);
+    match e {
+        Expr::Local(id) => {
+            let i = find(scope, *id)?;
+            Ok(s.values[i])
+        },
+        Expr::Atom(leaf) => g.atom(*leaf),
+        Expr::Function(code) => g.bare(*code, Leaf::Function(*code)),
+        Expr::Operate(operator, fields) => {
+            let x = operands(fields, scope, s, g)?;
+            s.perform(g, *operator, x)
+        },
+        Expr::Assign(id, e) => {
+            let i = find(scope, *id)?;
+            let x = evaluate(e, scope, s, g)?;
+            s.set(i, x);
+            Ok(x)
+        },
+        Expr::Let(id, e, body) => {
+            let x = evaluate(e, scope, s, g)?;
+            scope.push(*id);
+            s.push(x);
+            let result = evaluate(body, scope, s, g)?;
+            scope.pop();
+            s.pop();
+            Ok(result)
+        },
+        Expr::Conditional(test, a, b) => {
+            let x = evaluate(test, scope, s, g)?;
+            let (mut yes, mut no) = s.fork(g, x)?;
+            let a = evaluate(a, scope, &mut yes, g)?;
+            let b = evaluate(b, scope, &mut no, g)?;
+            let (joined, result) = yes.select(g, a, no, b)?;
+            *s = State { live: s.live, ..joined };
+            Ok(result)
+        },
+        Expr::Unsupported => Err(Stop::Unsupported),
+    }
+}
+
+fn operands(fields: &Fields, scope: &mut Vec<usize>, s: &mut State, g: &mut Terms) -> (out: Result<Term, Stop>)
+    requires old(g).valid(), old(s).known(*old(g)), old(scope).len() == old(s).values.len()
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(v) ==> {
+            &&& final(s).known(*final(g)) && v < final(g).count()
+            &&& final(scope)@ == old(scope)@ && final(s).live == old(s).live
+            &&& final(s).values.len() == old(s).values.len()
+            &&& forall|c: Context| admits(old(g).facts, c) && old(s).reached(*old(g), c) ==>
+                follows(row(*fields, old(scope)@, #[trigger] old(s).at(*old(g), c), c.world), *final(s), v, *final(g), c)
+        },
+    decreases fields
+{
+    match fields {
+        Fields::End => Ok(END),
+        Fields::Field(name, e, rest) => {
+            let x = evaluate(e, scope, s, g)?;
+            let x = g.restrict(x, s.live)?;
+            let others = operands(rest, scope, s, g)?;
+            g.field(*name, x, others)
+        },
+    }
+}
+
+// The paths in `left` returned or threw, either earlier or in this block.
+spec fn leaves(done: Completion, here: bool, left: State, g: Terms, earlier: State, old: Terms, c: Context) -> bool {
+    left.reached(g, c) ==> earlier.reached(old, c) && left.at(g, c) == earlier.at(old, c)
+        || here && done == Completion::Left(left.at(g, c))
+}
+
+fn follow(block: &Block, scope: &mut Vec<usize>, mut s: State, left: &mut State, g: &mut Terms)
+    -> (out: Result<State, Stop>)
+    requires
+        old(g).valid(), s.known(*old(g)), old(left).known(*old(g)),
+        old(scope).len() == s.values.len(), old(left).values.len() == 2,
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(next) ==> {
+            &&& next.known(*final(g)) && next.values.len() == s.values.len()
+            &&& final(left).known(*final(g)) && final(left).values.len() == 2
+            &&& final(scope)@ == old(scope)@
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] next.reached(*final(g), c) ==>
+                s.reached(*old(g), c) && exec(*block, old(scope)@, s.at(*old(g), c), c.world)
+                    == Completion::Next(next.at(*final(g), c))
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] final(left).reached(*final(g), c) ==>
+                leaves(exec(*block, old(scope)@, s.at(*old(g), c), c.world), s.reached(*old(g), c),
+                    *final(left), *final(g), *old(left), *old(g), c)
+        },
+    decreases block
+{
+    hide(eval);
+    hide(truth);
+    if s.live == FALSE { return Ok(s); }
+    match block {
+        Block::End => Ok(s),
+        Block::Let(id, e, rest) => {
+            let x = evaluate(e, scope, &mut s, g)?;
+            scope.push(*id);
+            s.push(x);
+            let mut next = follow(rest, scope, s, left, g)?;
+            scope.pop();
+            next.pop();
+            Ok(next)
+        },
+        Block::Evaluate(e, rest) => {
+            evaluate(e, scope, &mut s, g)?;
+            follow(rest, scope, s, left, g)
+        },
+        Block::If(test, a, b, rest) => {
+            let x = evaluate(test, scope, &mut s, g)?;
+            let (yes, no) = s.fork(g, x)?;
+            let yes = follow(a, scope, yes, left, g)?;
+            let no = follow(b, scope, no, left, g)?;
+            let next = yes.join(g, &no)?;
+            follow(rest, scope, next, left, g)
+        },
+        Block::Return(e) => depart(Exit::Return, e, scope, s, left, g),
+        Block::Throw(e) => depart(Exit::Throw, e, scope, s, left, g),
+        Block::Unsupported => Err(Stop::Unsupported),
+    }
+}
+
+fn depart(exit: Exit, e: &Expr, scope: &mut Vec<usize>, mut s: State, left: &mut State, g: &mut Terms)
+    -> (out: Result<State, Stop>)
+    requires
+        old(g).valid(), s.known(*old(g)), old(left).known(*old(g)),
+        old(scope).len() == s.values.len(), old(left).values.len() == 2,
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(next) ==> {
+            &&& next.known(*final(g)) && next.values.len() == s.values.len() && next.live == FALSE
+            &&& final(left).known(*final(g)) && final(left).values.len() == 2
+            &&& final(scope)@ == old(scope)@
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] final(left).reached(*final(g), c) ==>
+                leaves(finish(exit, eval(*e, old(scope)@, s.at(*old(g), c), c.world)), s.reached(*old(g), c),
+                    *final(left), *final(g), *old(left), *old(g), c)
+        },
+{
+    hide(eval);
+    let x = evaluate(e, scope, &mut s, g)?;
+    *left = s.leave(exit, x).join(g, left)?;
+    Ok(State { live: FALSE, ..s })
+}
+
+pub fn execute(h: &Hir, g: &mut Terms) -> (out: Result<State, Stop>)
+    requires old(g).valid()
+    ensures
+        final(g).extends(*old(g)),
+        out matches Ok(left) ==> {
+            &&& left.known(*final(g)) && left.values.len() == 2
+            &&& forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*final(g), c) ==>
+                behavior(*h, c) == Some(left.at(*final(g), c))
+        },
+{
+    let mut scope = h.captures.clone();
+    for i in 0..h.params.len()
+        invariant scope@ == h.captures@ + h.params@.take(i as int)
+    {
+        scope.push(h.params[i]);
+    }
+    assert(scope@ =~= self::scope(*h));
+    let mut s = State { live: TRUE, history: START, values: Vec::new() };
+    for i in 0..scope.len()
         invariant
-            base + names.len() == stack.len(),
-            i <= names.len(),
-            row == fields(names@.take(i as int), stack@, base as int),
-        decreases names.len() - i
+            g.valid(), g.extends(*old(g)), s.known(*g), s.values.len() == i, s.live == TRUE, s.history == START,
+            forall|k: int, c: Context| 0 <= k < i && admits(old(g).facts, c) ==>
+                #[trigger] g.value(s.values@[k], c) == (c.inputs)(k),
     {
-        assert(names@.take(i + 1).drop_last() =~= names@.take(i as int));
-        row = match row {
-            None => None,
-            Some(r) => r.put(Field { name: names[i], value: stack[base + i], rank: i }),
-        };
-        i += 1;
+        let x = g.input(i)?;
+        s.values.push(x);
     }
-    assert(names@.take(i as int) =~= names@);
-    row
-}
-
-#[derive(Clone, Copy)]
-pub enum Branch {
-    Then,
-    Else(usize),
-}
-
-#[derive(Clone, Copy)]
-pub struct Arm {
-    pub test: usize,
-    pub guard: usize,
-    pub scope: usize,
-    pub stack: usize,
-    pub branch: Branch,
-}
-
-pub struct State {
-    pub scope: Bindings,
-    pub stack: Vec<usize>,
-    pub arms: Vec<Arm>,
-    pub guard: usize,
-    pub code: Vec<Event>,
-}
-
-pub struct Frame {
-    pub scope: Seq<(usize, usize)>,
-    pub stack: Seq<usize>,
-    pub arms: Seq<Arm>,
-    pub guard: usize,
-    pub code: Seq<Event>,
-}
-
-impl View for State {
-    type V = Frame;
-    open spec fn view(&self) -> Frame {
-        Frame {
-            scope: self.scope@, stack: self.stack@, arms: self.arms@, guard: self.guard,
-            code: self.code@,
+    let mut left = State::nowhere(2);
+    let ghost (before, start) = (*g, s);
+    follow(&h.body, &mut scope, s, &mut left, g)?;
+    proof {
+        assert forall|c: Context| admits(old(g).facts, c) && #[trigger] left.reached(*g, c) implies
+            behavior(*h, c) == Some(left.at(*g, c)) by {
+            let values = Seq::new(self::scope(*h).len(), |i: int| (c.inputs)(i));
+            assert(start.at(before, c).values =~= values);
         }
     }
-}
-
-spec fn view(result: Option<State>) -> Option<Frame> {
-    match result { None => None, Some(s) => Some(s@) }
-}
-
-impl Frame {
-    pub open spec fn emit(self, count: int, op: Event) -> Self {
-        Self {
-            stack: self.stack.take(self.stack.len() - count).push(self.code.len() as usize),
-            code: self.code.push(op),
-            ..self
-        }
-    }
-
-    pub open spec fn enter(self, arm: Arm) -> Self {
-        let never = self.code.len() as usize;
-        let guard = match arm.branch {
-            Branch::Then => Event::Join(arm.test, arm.guard, never),
-            Branch::Else(_) => Event::Join(arm.test, never, arm.guard),
-        };
-        Self {
-            scope: self.scope.take(arm.scope as int),
-            stack: self.stack.drop_last(),
-            arms: self.arms.push(arm),
-            guard: (never + 1) as usize,
-            code: self.code.push(Event::Literal(Literal::Bit(false))).push(guard),
-        }
-    }
-
-    pub open spec fn step(self, op: HirOp) -> Option<Self> {
-        let stack = self.stack;
-        let n = stack.len();
-        let base = if self.arms.len() == 0 { 0 } else { self.arms.last().stack as int };
-        match op {
-            HirOp::Use(id) => match resolve(self.scope, id) {
-                Some(i) => Some(Self { stack: stack.push(i), ..self }),
-                None => None,
-            },
-            HirOp::Literal(x) => Some(self.emit(0, Event::Literal(x))),
-            HirOp::Object(names) if base + names.len() <= n =>
-                match fields(names@, stack, n - names.len()) {
-                    Some(r) => Some(self.emit(names.len() as int, Event::Allocate(r))),
-                    None => None,
-                },
-            HirOp::Get(name) if n > base => Some(self.emit(1, Event::Project(stack.last(), name))),
-            HirOp::Operate(operator) if n > base =>
-                Some(self.emit(1, Event::Operate(self.guard, operator, stack.last()))),
-            HirOp::Then if n > base => Some(self.enter(Arm {
-                test: stack.last(), guard: self.guard, scope: self.scope.len() as usize,
-                stack: (n - 1) as usize, branch: Branch::Then,
-            })),
-            HirOp::Else if self.arms.len() > 0 && n == base + 1 => {
-                let arm = self.arms.last();
-                if arm.branch is Then && arm.scope <= self.scope.len() {
-                    Some(Self { arms: self.arms.drop_last(), ..self }
-                        .enter(Arm { branch: Branch::Else(stack.last()), ..arm }))
-                } else { None }
-            },
-            HirOp::Conditional if self.arms.len() > 0 && n == base + 1 => {
-                let arm = self.arms.last();
-                match arm.branch {
-                    Branch::Else(first) if arm.scope <= self.scope.len() => Some(Self {
-                        scope: self.scope.take(arm.scope as int),
-                        arms: self.arms.drop_last(), guard: arm.guard, ..self
-                    }.emit(1, Event::Join(arm.test, first, stack.last()))),
-                    _ => None,
-                }
-            },
-            HirOp::Bind(id) if n == base + 1 && resolve(self.scope, id) is None => Some(Self {
-                scope: self.scope.push((id, stack.last())), stack: stack.drop_last(), ..self
-            }),
-            _ => None,
-        }
-    }
-
-    // The one value left on the stack once every arm is closed.
-    pub open spec fn output(self) -> Option<usize> {
-        if self.stack.len() == 1 && self.arms.len() == 0 && self.stack[0] < self.code.len() {
-            Some(self.stack[0])
-        } else { None }
-    }
-}
-
-impl State {
-    pub fn output(&self) -> (out: Option<usize>)
-        ensures out == self@.output()
-    {
-        if self.stack.len() == 1 && self.arms.len() == 0 && self.stack[0] < self.code.len() {
-            Some(self.stack[0])
-        } else { None }
-    }
-
-    fn emit(mut self, count: usize, op: Event) -> (out: State)
-        requires count <= self.stack.len()
-        ensures out@ == self@.emit(count as int, op)
-    {
-        self.stack.truncate(self.stack.len() - count);
-        self.stack.push(self.code.len());
-        self.code.push(op);
-        self
-    }
-
-    fn enter(mut self, arm: Arm) -> (out: State)
-        requires self.stack.len() > 0, arm.scope <= self.scope.len()
-        ensures out@ == self@.enter(arm)
-    {
-        let never = self.code.len();
-        self.scope.truncate(arm.scope);
-        self.stack.truncate(self.stack.len() - 1);
-        self.arms.push(arm);
-        self.code.push(Event::Literal(Literal::Bit(false)));
-        self.guard = self.code.len();
-        self.code.push(match arm.branch {
-            Branch::Then => Event::Join(arm.test, arm.guard, never),
-            Branch::Else(_) => Event::Join(arm.test, never, arm.guard),
-        });
-        self
-    }
-
-    fn step(mut self, op: &HirOp) -> (out: Option<State>)
-        ensures view(out) == self@.step(*op)
-    {
-        let n = self.stack.len();
-        let base = match self.arms.last() { Some(arm) => arm.stack, None => 0 };
-        let available = n.saturating_sub(base);
-        match op {
-            HirOp::Use(id) => match lookup(&self.scope, *id) {
-                Some(i) => {
-                    self.stack.push(i);
-                    Some(self)
-                },
-                None => None,
-            },
-            HirOp::Literal(x) => Some(self.emit(0, Event::Literal(*x))),
-            HirOp::Object(names) if base <= n && names.len() <= available =>
-                match object(names, &self.stack, n - names.len()) {
-                    Some(r) => Some(self.emit(names.len(), Event::Allocate(r))),
-                    None => None,
-                },
-            HirOp::Get(name) if n > base => {
-                let x = self.stack[n - 1];
-                Some(self.emit(1, Event::Project(x, *name)))
-            },
-            HirOp::Operate(operator) if n > base => {
-                let operation = Event::Operate(self.guard, *operator, self.stack[n - 1]);
-                Some(self.emit(1, operation))
-            },
-            HirOp::Then if n > base => {
-                let arm = Arm {
-                    test: self.stack[n - 1], guard: self.guard, scope: self.scope.len(),
-                    stack: n - 1, branch: Branch::Then,
-                };
-                Some(self.enter(arm))
-            },
-            HirOp::Else if available == 1 => match self.arms.pop() {
-                Some(arm) if matches!(arm.branch, Branch::Then) && arm.scope <= self.scope.len() => {
-                    let first = self.stack[n - 1];
-                    Some(self.enter(Arm { branch: Branch::Else(first), ..arm }))
-                },
-                _ => None,
-            },
-            HirOp::Conditional if available == 1 => match self.arms.pop() {
-                Some(arm) if arm.scope <= self.scope.len() => match arm.branch {
-                    Branch::Else(first) => {
-                        let second = self.stack[n - 1];
-                        self.scope.truncate(arm.scope);
-                        self.guard = arm.guard;
-                        Some(self.emit(1, Event::Join(arm.test, first, second)))
-                    },
-                    Branch::Then => None,
-                },
-                _ => None,
-            },
-            HirOp::Bind(id) if available == 1 && lookup(&self.scope, *id).is_none() => {
-                let value = self.stack[n - 1];
-                self.stack.truncate(n - 1);
-                self.scope.push((*id, value));
-                Some(self)
-            },
-            _ => None,
-        }
-    }
-}
-
-pub open spec fn parameters(params: Seq<Def>) -> Option<Frame>
-    decreases params.len()
-{
-    if params.len() == 0 {
-        Some(Frame {
-            scope: Seq::empty(), stack: Seq::empty(), arms: Seq::empty(), guard: 0,
-            code: Seq::empty(),
-        })
-    } else {
-        match (parameters(params.drop_last()), params.last().ty.kind()) {
-            (Some(s), Some(kind)) if resolve(s.scope, params.last().id) is None => {
-                let i = (params.len() - 1) as usize;
-                Some(Frame {
-                    scope: s.scope.push((params.last().id, i)),
-                    code: s.code.push(Event::Argument(i, kind)), ..s
-                })
-            },
-            _ => None,
-        }
-    }
-}
-
-// Control always reaches the start of a function.
-pub open spec fn start(params: Seq<Def>) -> Option<Frame> {
-    match parameters(params) {
-        Some(s) => Some(Frame {
-            guard: s.code.len() as usize, code: s.code.push(Event::Literal(Literal::Bit(true))), ..s
-        }),
-        None => None,
-    }
-}
-
-fn initial(params: &Vec<Def>) -> (out: Option<State>)
-    ensures out matches Some(s) ==> start(params@) == Some(s@)
-{
-    let mut state = State {
-        scope: Vec::new(), stack: Vec::new(), arms: Vec::new(), guard: 0, code: Vec::new(),
-    };
-    let mut i = 0;
-    while i < params.len()
-        invariant i <= params.len(), parameters(params@.take(i as int)) == Some(state@)
-        decreases params.len() - i
-    {
-        assert(params@.take(i + 1).drop_last() =~= params@.take(i as int));
-        let kind = params[i].ty.scalar();
-        match kind {
-            Some(kind) if lookup(&state.scope, params[i].id).is_none() => {
-                state.scope.push((params[i].id, i));
-                state.code.push(Event::Argument(i, kind));
-            },
-            _ => return None,
-        }
-        i += 1;
-    }
-    assert(params@.take(i as int) =~= params@);
-    state.guard = state.code.len();
-    state.code.push(Event::Literal(Literal::Bit(true)));
-    Some(state)
-}
-
-pub open spec fn run(params: Seq<Def>, body: Seq<HirOp>) -> Option<Frame>
-    decreases body.len()
-{
-    if body.len() == 0 { start(params) }
-    else {
-        match run(params, body.drop_last()) {
-            Some(s) => s.step(body.last()),
-            None => None,
-        }
-    }
-}
-
-pub open spec fn interpret(h: Hir) -> Option<Frame> {
-    run(h.params@, h.body@)
-}
-
-pub open spec fn supported(h: Hir) -> bool {
-    match interpret(h) {
-        Some(s) => s.output() is Some && h.params.len() + s.code.len() <= usize::MAX
-            && trace::signature(s.code, h.params.len()) is Some,
-        None => false,
-    }
-}
-
-pub fn interpret_hir(h: &Hir) -> (out: Option<State>)
-    ensures out matches Some(s) ==> interpret(*h) == Some(s@)
-{
-    let mut state = initial(&h.params)?;
-    let mut i = 0;
-    while i < h.body.len()
-        invariant i <= h.body.len(), run(h.params@, h.body@.take(i as int)) == Some(state@)
-        decreases h.body.len() - i
-    {
-        assert(h.body@.take(i + 1).drop_last() =~= h.body@.take(i as int));
-        state = state.step(&h.body[i])?;
-        i += 1;
-    }
-    assert(h.body@.take(i as int) =~= h.body@);
-    Some(state)
-}
-
-pub fn admit(h: &Hir) -> (ok: bool)
-    ensures ok ==> supported(*h)
-{
-    match interpret_hir(h) {
-        Some(s) => s.output().is_some() && h.params.len() <= usize::MAX - s.code.len()
-            && typed(&s.code, h.params.len()),
-        None => false,
-    }
-}
-
-pub open spec fn behavior(h: Hir, inputs: Inputs, world: World) -> (Seq<Call>, Data)
-    recommends supported(h)
-{
-    let source = interpret(h).unwrap();
-    let run = trace::evaluate(source.code, inputs, world);
-    (run.calls, run.env[source.output().unwrap() as int])
-}
-
-spec fn result_type(h: Hir) -> Shape
-    recommends supported(h)
-{
-    let s = interpret(h).unwrap();
-    trace::signature(s.code, h.params.len()).unwrap()[s.output().unwrap() as int]
-}
-
-proof fn type_safety(h: Hir, inputs: Inputs, world: World)
-    requires supported(h)
-    ensures behavior(h, inputs, world).1.shape() == result_type(h)
-{
-    trace::preservation(interpret(h).unwrap().code, inputs, world, h.params.len());
+    Ok(left)
 }
 
 }

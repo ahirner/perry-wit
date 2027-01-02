@@ -1,107 +1,145 @@
 use crate::data::{Hir, Mir, Operator, Verdict};
-use crate::normal::{Request, normalize, requested};
+use crate::semantics::{Context, Store, called, decided};
 use crate::source;
-use crate::target::{self, Pc};
-use crate::trace::{Inputs, World, evaluate};
-use crate::types::typed;
+use crate::state::State;
+use crate::target;
+use crate::facts::{admits, consistent};
+use crate::terms::*;
 use vstd::prelude::*;
 
 verus! {
 
-pub open spec fn agrees(h: Hir, m: Mir, inputs: Inputs, world: World) -> bool {
-    source::behavior(h, inputs, world) == target::behavior(m, h.params@, inputs, world)
-}
+broadcast use {Terms::extended, Terms::keeps, Terms::grows, Terms::same, Terms::constants, State::lasts, State::keeps};
 
+// Both programs finish, and they agree on every operation and on what they return or throw.
 pub open spec fn refines(h: Hir, m: Mir) -> bool {
-    &&& source::supported(h)
-    &&& target::well_formed(m, h.params@)
     &&& h.symbol == m.symbol
-    &&& forall|inputs: Inputs, world: World| #[trigger] agrees(h, m, inputs, world)
+    &&& forall|c: Context| admits(&m.facts, c) ==> {
+        &&& #[trigger] source::behavior(h, c) is Some
+        &&& target::behavior(m, h.captures.len() as int, h.params.len() as int, c) == source::behavior(h, c)
+    }
 }
 
-// No execution performs an operation.
-pub open spec fn quiet(h: Hir) -> bool {
-    forall|inputs: Inputs, world: World| (#[trigger] source::behavior(h, inputs, world)).0.len() == 0
+// An unknown callee can turn out to be known code.
+pub open spec fn covers(list: Seq<Operator>, operator: Operator) -> bool {
+    list.contains(operator) || operator is Call && list.contains(Operator::Apply)
 }
 
 // Every operation that an execution performs is in the list.
-pub open spec fn assumes(h: Hir, operators: Seq<Operator>) -> bool {
-    forall|inputs: Inputs, world: World, k: int|
-        0 <= k < source::behavior(h, inputs, world).0.len() ==>
-            operators.contains(#[trigger] source::behavior(h, inputs, world).0[k].operator)
+pub open spec fn assumes(h: Hir, m: Mir, list: Seq<Operator>) -> bool {
+    forall|c: Context, k: int| admits(&m.facts, c) && (source::behavior(h, c) matches Some(s)
+        && 0 <= k < s.history.len()) ==>
+            covers(list, (#[trigger] source::behavior(h, c)->0.history[k]).operator)
 }
 
-fn matched(a: &Vec<Request>, b: &Vec<Request>) -> (same: bool)
-    ensures same == (a@ == b@)
+spec fn lists(list: Seq<Operator>, nodes: Seq<Node>) -> bool {
+    forall|i: int| 0 <= i < nodes.len() ==>
+        ((#[trigger] nodes[i]) matches Node::Perform(operator, _, _) ==> list.contains(operator))
+}
+
+proof fn recorded(g: Terms, list: Seq<Operator>, i: Term, c: Context)
+    requires g.valid(), i < g.count(), lists(list, g.nodes@)
+    ensures forall|k: int| 0 <= k < g.at(i, c).calls().len() ==> covers(list, (#[trigger] g.at(i, c).calls()[k]).operator)
+    decreases i
 {
-    if a.len() != b.len() { return false; }
-    let mut i = 0;
-    while i < a.len()
-        invariant i <= a.len() == b.len(), a@.take(i as int) == b@.take(i as int)
-        decreases a.len() - i
+    hide(decided);
+    g.unfolds(i);
+    match g.nodes@[i as int] {
+        Node::Choose(_, a, b) => {
+            recorded(g, list, a, c);
+            recorded(g, list, b, c);
+        },
+        Node::Perform(operator, _, h) => {
+            recorded(g, list, h, c);
+            assert(list.contains(operator));
+        },
+        _ => {},
+    }
+}
+
+fn operators(g: &Terms) -> (list: Vec<Operator>)
+    ensures lists(list@, g.nodes@)
+{
+    let mut list: Vec<Operator> = Vec::new();
+    for i in 0..g.nodes.len()
+        invariant lists(list@, g.nodes@.take(i as int))
     {
-        if !a[i].same(&b[i]) {
-            return false;
+        // A read without an effect still has the meaning that both programs give it.
+        if let Node::Perform(operator, _, _) | Node::Result(operator @ Operator::Get(_), _, _) = g.nodes[i] {
+            let ghost before = list@;
+            list.push(operator);
+            assert(list@[before.len() as int] == operator);
+            assert forall|other: Operator| before.contains(other) implies #[trigger] list@.contains(other) by {
+                let k = before.index_of(other);
+                assert(list@[k] == other);
+            }
         }
-        i += 1;
+        assert forall|k: int| 0 <= k < i + 1 implies ((#[trigger] g.nodes@.take(i + 1)[k])
+            matches Node::Perform(operator, _, _) ==> list@.contains(operator)) by {
+            if k < i { assert(g.nodes@.take(i as int)[k] == g.nodes@[k]); }
+        }
     }
-    assert(a@.take(i as int) =~= a@ && b@.take(i as int) =~= b@);
-    true
-}
-
-fn operators(requests: &Vec<Request>) -> (list: Vec<Operator>)
-    ensures
-        list.len() == requests.len(),
-        forall|i: int| 0 <= i < list.len() ==> #[trigger] list[i] == requests[i].operator,
-{
-    let mut list = Vec::new();
-    for i in 0..requests.len()
-        invariant
-            list.len() == i,
-            forall|k: int| 0 <= k < i ==> #[trigger] list[k] == requests[k].operator,
-    {
-        list.push(requests[i].operator);
-    }
+    assert(g.nodes@.take(g.nodes.len() as int) =~= g.nodes@);
     list
 }
 
-pub fn validate(h: &Hir, m: &Mir) -> (verdict: Verdict)
+fn compare(h: &Hir, m: &Mir, g: &mut Terms) -> (out: Result<bool, Stop>)
+    requires old(g).valid(), forall|c: Context| #[trigger] admits(old(g).facts, c) == admits(&m.facts, c)
     ensures
-        verdict is Proven ==> refines(*h, *m) && quiet(*h),
-        verdict matches Verdict::ProvenExcept(list) ==> refines(*h, *m) && assumes(*h, list@),
+        final(g).valid(),
+        out matches Ok(same) && same ==> refines(*h, *m)
+            && forall|list: Seq<Operator>| lists(list, final(g).nodes@) ==> #[trigger] assumes(*h, *m, list),
 {
-    let arity = h.params.len();
-    if h.symbol != m.symbol { return Verdict::Rejected; }
-    let Some(s) = source::interpret_hir(h) else { return Verdict::Rejected; };
-    let Some(i) = s.output() else { return Verdict::Rejected; };
-    let Some(t) = target::interpret_mir(m, &h.params) else { return Verdict::Rejected; };
-    let Pc::Returned(j) = t.pc else { return Verdict::Rejected; };
-    if arity > usize::MAX - s.code.len() || arity > usize::MAX - t.code.len() || j >= t.code.len()
-        || !typed(&s.code, arity) || !typed(&t.code, arity) {
-        return Verdict::Rejected;
-    }
-    let Some(source) = normalize(&s.code, arity) else { return Verdict::Rejected; };
-    let Some(target) = normalize(&t.code, arity) else { return Verdict::Rejected; };
-    if !source.forms[i].same(&target.forms[j]) || !matched(&source.requests, &target.requests) {
-        return Verdict::Rejected;
-    }
-    let list = operators(&source.requests);
-    proof {
-        assert forall|inputs: Inputs, world: World| {
-            let run = source.run(arity as int, inputs, world);
-            #[trigger] source::behavior(*h, inputs, world) == (run.calls, run.env[i as int])
-        } by { assert(evaluate(s.code@, inputs, world) == source.run(arity as int, inputs, world)); }
-        assert forall|inputs: Inputs, world: World, k: int|
-            0 <= k < source::behavior(*h, inputs, world).0.len() implies
-                list@.contains(#[trigger] source::behavior(*h, inputs, world).0[k].operator) by {
-            requested(source.requests@, arity as int, inputs, world, k);
-            let i = choose|i: int| 0 <= i < source.requests.len()
-                && #[trigger] source.requests@[i].operator
-                    == source::behavior(*h, inputs, world).0[k].operator;
-            assert(list@[i] == source.requests@[i].operator);
+    let source = source::execute(h, g)?;
+    let ghost middle = *g;
+    let target = target::execute(m, h.captures.len(), h.params.len(), g)?;
+    if source.live != TRUE || target.live != TRUE { return Err(Stop::Unsupported); }
+    let same = h.symbol == m.symbol && source.history == target.history && source.values[0] == target.values[0]
+        && source.values[1] == target.values[1];
+    if same {
+        proof {
+            assert(source.values@ =~= target.values@);
+            assert forall|c: Context| admits(&m.facts, c) implies {
+                &&& #[trigger] source::behavior(*h, c) == Some(source.at(*g, c))
+                &&& target::behavior(*m, h.captures.len() as int, h.params.len() as int, c) == Some(source.at(*g, c))
+            } by {
+                assert(source.reached(middle, c));
+                assert(target.reached(*g, c));
+                assert(source.at(*g, c) == target.at(*g, c));
+            }
+            assert forall|list: Seq<Operator>| lists(list, g.nodes@) implies #[trigger] assumes(*h, *m, list) by {
+                assert forall|c: Context, k: int| admits(&m.facts, c) && (source::behavior(*h, c) matches Some(s)
+                    && 0 <= k < s.history.len()) implies
+                        covers(list, (#[trigger] source::behavior(*h, c)->0.history[k]).operator) by {
+                    recorded(*g, list, source.history, c);
+                }
+            }
         }
     }
-    if list.len() == 0 { Verdict::Proven } else { Verdict::ProvenExcept(list) }
+    Ok(same)
+}
+
+pub fn validate(h: &Hir, m: &Mir, budget: usize) -> (verdict: Verdict)
+    ensures
+        verdict is Proven || verdict is ProvenExcept ==>
+            refines(*h, *m) && exists|c: Context| admits(&m.facts, c),
+        verdict is Proven ==> assumes(*h, *m, Seq::empty()),
+        verdict matches Verdict::ProvenExcept(list) ==> assumes(*h, *m, list@),
+{
+    if !consistent(&m.facts) { return Verdict::Unsupported; }
+    let mut g = Terms::new(&m.facts, budget);
+    match compare(h, m, &mut g) {
+        Err(Stop::Unsupported) => Verdict::Unsupported,
+        Err(Stop::Budget) => Verdict::OutOfBudget,
+        Ok(false) => Verdict::Different,
+        Ok(true) => {
+            let list = operators(&g);
+            if list.len() == 0 {
+                assert(list@ =~= Seq::empty());
+                Verdict::Proven
+            } else { Verdict::ProvenExcept(list) }
+        },
+    }
 }
 
 }

@@ -1,42 +1,43 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "the specification has no callers at run time")]
 #![crate_name = "perry_refinement"]
 
 use vstd::prelude::verus;
 
+macro_rules! scalars {
+    ($($item:item)*) => {
+        vstd::prelude::verus! { $(#[derive(vstd::prelude::Structural, PartialEq, Eq, Hash)] $item)* }
+    };
+}
+
+pub(crate) use scalars;
+
 #[path = "../model/structure.rs"]
 mod structure;
 mod data;
-mod records;
-mod known;
-mod decision;
-mod normal;
-mod trace;
-mod env;
-mod types;
+mod semantics;
+mod facts;
+mod terms;
+mod operations;
+mod state;
 mod source;
-mod layout;
 mod target;
-mod correspondence;
 mod validator;
-mod examples;
-
 mod wire;
+
+const BUDGET: usize = 1_000_000;
 
 fn main() {
     use data::{Hir, Mir};
-    use wire::{Query, Wire};
+    use wire::Wire;
 
     for line in std::io::stdin().lines() {
         let line = line.expect("validator input");
         let mut words = line.split_whitespace().map(|n| n.parse::<usize>().expect("integer"));
-        let query = Query::read(&mut words);
         let h = Hir::read(&mut words);
-        let mut reply = Vec::new();
-        match query {
-            Query::Admit => source::admit(&h).write(&mut reply),
-            Query::Validate => validator::validate(&h, &Mir::read(&mut words)).write(&mut reply),
-        }
+        let m = Mir::read(&mut words);
         assert!(words.next().is_none(), "trailing data");
+        let mut reply = Vec::new();
+        validator::validate(&h, &m, BUDGET).write(&mut reply);
         println!("{}", wire::line(&reply));
     }
 }

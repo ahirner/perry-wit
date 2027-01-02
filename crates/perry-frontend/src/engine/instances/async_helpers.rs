@@ -8,7 +8,7 @@ use perry_wit_diagnostics::Result;
 impl<'h> InstancePlanner<'h, '_, '_> {
     pub(super) fn promise_handle_function(&mut self, inst: &Instance, body: Settler) -> Result<()> {
         let identity = inst.identity();
-        self.environment(identity)?;
+        self.plan_environment(identity)?;
         let mut params = vec![NativeParam::Environment(identity)];
         if let [ty] = self.types.tuple_slice(inst.args) {
             params.push(NativeParam::Value(*ty));

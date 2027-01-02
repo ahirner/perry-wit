@@ -1,9 +1,9 @@
 //! Closure environments, callback bindings, and finite function dispatch.
 use super::InstancePlanner;
-use crate::engine::EnvironmentField;
 use crate::engine::boundary::TemplateKind;
 use crate::engine::iteration::Binding;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
+use crate::engine::{CapturedFunctions, EnvironmentField};
 use perry_wit_diagnostics::{Result, codes, diag, unsupported};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
@@ -27,9 +27,13 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         Some((loc, ty))
     }
 
-    fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
+    fn capture_fields(
+        &self,
+        ident: FuncIdentity,
+    ) -> Result<(Vec<EnvironmentField>, CapturedFunctions)> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
+        let mut functions = Vec::new();
         for &local in caps {
             let binding = self.index.local(local);
             let cap_id = binding.id;
@@ -62,7 +66,8 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             {
                 // A direct call still observes whether the binding has been initialized.
                 Ty::VOID
-            } else if self.is_zero_sized_func(cap_ty) {
+            } else if let Some(function) = self.zero_sized_func(cap_ty) {
+                functions.push((cap_id, function));
                 continue;
             } else {
                 cap_ty
@@ -92,22 +97,19 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         if fields.is_empty() {
             fields.push(EnvironmentField::Unit);
         }
-        Ok(fields)
+        Ok((fields, functions))
     }
 
-    pub(super) fn environment(
-        &mut self,
-        ident: FuncIdentity,
-    ) -> Result<crate::engine::Environment> {
+    pub(super) fn plan_environment(&mut self, ident: FuncIdentity) -> Result<()> {
         use perry_mir::PlironResultExt;
-        if let Some(layout) = self.environments.get(&ident) {
-            return Ok(*layout);
+        if self.environments.contains_key(&ident) {
+            return Ok(());
         }
-        let fields = match self.index.view(ident.template).kind {
+        let (fields, functions) = match self.index.view(ident.template).kind {
             TemplateKind::Settler { site, .. } => {
                 let promise =
                     super::SiteEntry::promise(&self.solved.inst_sites, ident.capture_owner, site)?;
-                vec![EnvironmentField::Settler(promise)]
+                (vec![EnvironmentField::Settler(promise)], Vec::new())
             }
             _ => self.capture_fields(ident)?,
         };
@@ -118,14 +120,21 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         let layout = crate::engine::Environment {
             record,
             fields: self.environment_fields.extend(fields),
+            functions,
         };
         self.environments.insert(ident, layout);
-        Ok(layout)
+        Ok(())
     }
 
     pub(super) fn is_zero_sized_func(&self, ty: Ty) -> bool {
-        self.types
-            .is_zero_sized_func(ty, &self.index.capture_free_templates)
+        self.zero_sized_func(ty).is_some()
+    }
+
+    pub(super) fn zero_sized_func(&self, ty: Ty) -> Option<FuncIdentity> {
+        let function = self.types.kind(ty).function()?;
+        function
+            .zero_sized(&self.index.capture_free_templates)
+            .then_some(function)
     }
 
     pub(super) fn is_env_template(&self, tid: TemplateId) -> bool {
