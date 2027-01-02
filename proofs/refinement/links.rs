@@ -279,6 +279,7 @@ impl Target {
                 && #[trigger] self.tracks(*old(g), m, c) && self.here.reached(*old(g), c)
                 ==> site(module@, *f, *op, m.values),
     {
+        if self.here.live == FALSE { return Ok(()); }
         match op {
             MirOp::Operate(_, Operator::Call(code), x, Some(id)) => {
                 let row = self.lookup(g, *x)?;

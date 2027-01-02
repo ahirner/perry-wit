@@ -9,14 +9,17 @@ use perry_hir::{
     types::Type,
     walker::{stmt_any_expr, stmt_for_each_child, walk_expr_children},
 };
-use perry_input::{Program, names::runtime_member, services::Runtime};
+use perry_input::{
+    Program,
+    hir_compat::{RuntimeCall, checked_local, runtime_call, tdz_message},
+    names::{runtime_member, strip_module_prefix},
+    services::Runtime,
+};
+use perry_mir::ErrorKind;
 use std::collections::{HashMap, HashSet};
 
 /// The most statements in one function. Transport and validation recurse over them.
 pub(super) const LONGEST: usize = 2_000;
-
-/// The property of a heap cell that holds a captured variable.
-pub(super) const CELL: &str = "v";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
@@ -42,7 +45,7 @@ pub(super) struct Interface {
 pub(super) struct Interfaces {
     /// By ID. A shared ID has no entry.
     codes: HashMap<u32, Interface>,
-    /// The variables that a closure can see change after it is created.
+    /// The variables that a closure captures before they have their last value.
     cells: HashSet<u32>,
 }
 
@@ -69,7 +72,7 @@ pub(super) struct Module<'a> {
     pub(super) codes: Vec<Code<'a>>,
     pub(super) interfaces: Interfaces,
     globals: IndexMap<u32, Global>,
-    locals: Locals,
+    locals: Locals<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,68 +119,62 @@ impl Global {
 }
 
 #[derive(Default)]
-struct Locals {
-    declared: HashSet<u32>,
+struct Locals<'a> {
+    /// The name of each variable with a declaration.
+    declared: HashMap<u32, &'a str>,
     /// A generator repeats the declaration of a variable to assign it.
     repeated: HashSet<u32>,
     assigned: HashSet<u32>,
-    read: HashSet<u32>,
-    /// The variable that holds a closure, by the ID of the closure.
-    holders: HashMap<u32, u32>,
-    captures: Vec<Captured>,
+    captured: HashSet<u32>,
+    /// The variables that a closure captures before their declaration.
+    early: HashSet<u32>,
+    /// The lexical variables among them. An access before the declaration throws.
+    guarded: HashSet<u32>,
 }
 
-struct Captured {
-    variable: u32,
-    closure: u32,
-    /// Whether the closure precedes the declaration of the variable.
-    early: bool,
-}
-
-impl Locals {
-    fn declare(&mut self, stmt: &Stmt) {
-        let Stmt::Let { id, init, .. } = stmt else {
-            return;
-        };
-        if !self.declared.insert(*id) {
-            self.repeated.insert(*id);
-        }
-        if let Some(ir::Expr::Closure { func_id, .. }) = init {
-            self.holders.insert(*func_id, *id);
+impl<'a> Locals<'a> {
+    fn declare(&mut self, stmt: &'a Stmt) {
+        match stmt {
+            Stmt::Let { id, name, .. } => {
+                if self.declared.insert(*id, name).is_some() {
+                    self.repeated.insert(*id);
+                }
+            }
+            Stmt::PreallocateTdzBoxes(ids) => self.guarded.extend(ids),
+            _ => {}
         }
     }
 
-    fn declare_nested(&mut self, stmt: &Stmt) {
+    fn declare_nested(&mut self, stmt: &'a Stmt) {
         stmt_for_each_child(stmt, &mut |child| {
             self.declare(child);
             self.declare_nested(child);
         });
     }
 
-    fn capture(&mut self, closure: u32, captures: &[u32]) {
-        self.captures
-            .extend(captures.iter().map(|&variable| Captured {
-                variable,
-                closure,
-                early: !self.declared.contains(&variable),
-            }));
+    fn capture(&mut self, captures: &[u32]) {
+        self.captured.extend(captures);
+        let undeclared = |id: &&u32| !self.declared.contains_key(id);
+        self.early.extend(captures.iter().filter(undeclared));
     }
 
     fn changes(&self, id: u32) -> bool {
         self.assigned.contains(&id) || self.repeated.contains(&id)
     }
 
-    /// Nothing calls a closure if no code reads the variable that holds it.
-    fn called(&self, closure: u32) -> bool {
-        let holder = self.holders.get(&closure);
-        holder.is_none_or(|id| self.read.contains(id))
+    fn cells(&self) -> HashSet<u32> {
+        let changing = self.captured.iter().filter(|id| self.changes(**id));
+        let early = (self.early.iter()).filter(|id| self.declared.contains_key(id));
+        (changing.chain(early).chain(&self.guarded))
+            .copied()
+            .collect()
     }
 
-    fn cells(&self) -> HashSet<u32> {
-        let early = |c: &Captured| c.early && self.declared.contains(&c.variable);
-        let shared = (self.captures.iter())
-            .filter(|c| self.called(c.closure) && (self.changes(c.variable) || early(c)));
-        shared.map(|c| c.variable).collect()
+    /// What an access to the variable before its declaration throws.
+    fn guard(&self, id: u32) -> Option<String> {
+        let guarded = self.guarded.contains(&id);
+        let name = self.declared.get(&id).filter(|_| guarded)?;
+        Some(tdz_message(strip_module_prefix(name)))
     }
 }
 
@@ -221,12 +218,6 @@ impl<'a> Module<'a> {
             *uses.entry(code.id).or_insert(0) += 1;
         }
         module.interfaces.codes.retain(|id, _| uses[id] == 1);
-        let bodies = (bodies.functions.iter()).flat_map(|f| &f.body);
-        module.locals.read = referenced(&[], bodies.chain(&program.source.bodies.init));
-        // Other modules can read a variable of this module.
-        let (codes, globals) = (&module.interfaces.codes, &module.globals);
-        (module.locals.holders)
-            .retain(|closure, id| codes.contains_key(closure) && !globals.contains_key(id));
         module.interfaces.cells = module.locals.cells();
         for (id, value) in &mut module.globals {
             let Some(code) = value.function() else {
@@ -302,7 +293,7 @@ impl<'a> Module<'a> {
             ..
         } = expr
         {
-            self.locals.capture(*func_id, captures);
+            self.locals.capture(captures);
             let code = Code {
                 id: *func_id,
                 offset: *byte_offset,
@@ -342,20 +333,14 @@ fn converted(p: &Param) -> Option<Kind> {
     }
 }
 
-/// The variables that default values and statements refer to.
-fn referenced<'a>(params: &[Param], body: impl IntoIterator<Item = &'a Stmt>) -> HashSet<u32> {
-    let (mut referenced, mut visited) = (Vec::new(), HashSet::new());
+fn reads(params: &[Param], body: &[Stmt]) -> Option<Vec<bool>> {
+    let (mut read, mut visited) = (Vec::new(), HashSet::new());
     for default in params.iter().filter_map(default) {
-        collect_local_refs_expr(default, &mut referenced, &mut visited);
+        collect_local_refs_expr(default, &mut read, &mut visited);
     }
     for stmt in body {
-        collect_local_refs_stmt(stmt, &mut referenced, &mut visited);
+        collect_local_refs_stmt(stmt, &mut read, &mut visited);
     }
-    referenced.into_iter().collect()
-}
-
-fn reads(params: &[Param], body: &[Stmt]) -> Option<Vec<bool>> {
-    let read = referenced(params, body);
     let matters = |p: &Param| default(p).is_some() || read.contains(&p.id);
     (!params.iter().any(counts)).then(|| params.iter().map(matters).collect())
 }
@@ -463,6 +448,7 @@ struct Capture<'a> {
     names: &'a mut Names,
     temporaries: usize,
     statements: usize,
+    cells: Vec<usize>,
 }
 
 impl Capture<'_> {
@@ -494,10 +480,34 @@ impl Capture<'_> {
             }
             Some(Global::Variable) => operate(Operator::Get(self.name(Name::Variable(id))), []),
             None if self.module.interfaces.cell(id) => {
-                operate(Operator::Get(self.property(CELL)), [local])
+                let read = operate(Operator::Read, [local]);
+                self.access(id, read)
             }
             None => local,
         }
+    }
+
+    /// Access a cell once its variable is initialized.
+    fn access(&mut self, id: u32, access: Expr) -> Expr {
+        match self.module.locals.guard(id) {
+            Some(message) => {
+                let ready = operate(Operator::Ready, [Expr::Local(id as usize)]);
+                choose(ready, access, self.reference_error(message))
+            }
+            None => access,
+        }
+    }
+
+    fn reference_error(&mut self, message: String) -> Expr {
+        let message = Expr::Atom(Leaf::Text(self.name(Name::Text(message))));
+        let error = Operator::Named(self.name(Name::Operator("new ReferenceError")));
+        Expr::Throw(Box::new(operate(error, [message])))
+    }
+
+    /// A fresh cell for a variable. Without a value the variable is uninitialized.
+    fn cell(&mut self, id: u32, value: Option<Expr>) -> Expr {
+        self.cells.push(id as usize);
+        Expr::Cell(id as usize, row(value.into_iter().enumerate()))
     }
 
     fn assign(&mut self, id: u32, value: Expr) -> Expr {
@@ -509,20 +519,24 @@ impl Capture<'_> {
                 self.store(value, |value| operate(set, [value]))
             }
             None if self.module.interfaces.cell(id) => {
-                let set = Operator::Set(self.property(CELL));
-                self.store(value, |value| {
-                    operate(set, [Expr::Local(id as usize), value])
-                })
+                let written = self.temporary();
+                let cell = Expr::Local(id as usize);
+                let write = operate(Operator::Write, [cell, Expr::Local(written)]);
+                let write = self.access(id, write);
+                self.written(written, value, write)
             }
             None => Expr::Assign(id as usize, Box::new(value)),
         }
     }
 
-    /// An assignment results in the value that it writes.
     fn store(&mut self, value: Expr, write: impl FnOnce(Expr) -> Expr) -> Expr {
-        let (written, done) = (self.temporary(), self.temporary());
-        let write = write(Expr::Local(written));
-        bind(written, value, bind(done, write, Expr::Local(written)))
+        let written = self.temporary();
+        self.written(written, value, write(Expr::Local(written)))
+    }
+
+    /// An assignment results in the value that it writes.
+    fn written(&mut self, written: usize, value: Expr, write: Expr) -> Expr {
+        bind(written, value, bind(self.temporary(), write, Expr::Local(written)))
     }
 
     fn set(&mut self, object: &ir::Expr, property: &str, value: &ir::Expr) -> Option<Expr> {
@@ -582,11 +596,6 @@ impl Capture<'_> {
         Some(operate(Operator::Apply, operands))
     }
 
-    fn create(&mut self, operands: Vec<(usize, Expr)>) -> Expr {
-        let shape = operands.iter().map(|(name, _)| *name).collect();
-        Expr::Operate(Operator::New(self.name(Name::Object(shape))), row(operands))
-    }
-
     fn object<'e>(
         &mut self,
         fields: impl Iterator<Item = Option<(&'e str, &'e ir::Expr)>>,
@@ -597,7 +606,9 @@ impl Capture<'_> {
             keys.insert(key).then_some(())?;
             operands.push((self.data(key)?, self.expr(value)?));
         }
-        Some(self.create(operands))
+        let shape = operands.iter().map(|(name, _)| *name).collect();
+        let new = Operator::New(self.name(Name::Object(shape)));
+        Some(Expr::Operate(new, row(operands)))
     }
 
     fn logical(&mut self, op: LogicalOp, left: &ir::Expr, right: &ir::Expr) -> Option<Expr> {
@@ -614,7 +625,21 @@ impl Capture<'_> {
         Some(bind(id, left, body))
     }
 
+    /// The value of an expression that first checks whether a variable is initialized.
+    fn checked(&mut self, local: u32, value: Option<&ir::Expr>) -> Option<Expr> {
+        self.module.locals.guard(local)?;
+        let value = match value {
+            Some(value) => self.expr(value)?,
+            None => Expr::Atom(Leaf::Undefined),
+        };
+        let id = self.temporary();
+        Some(bind(id, value, self.access(local, Expr::Local(id))))
+    }
+
     fn expr(&mut self, expr: &ir::Expr) -> Option<Expr> {
+        if let Some((local, _, value)) = checked_local(expr) {
+            return self.checked(local, value);
+        }
         Some(match expr {
             ir::Expr::LocalGet(id) => self.read(*id),
             ir::Expr::LocalSet(id, value) => {
@@ -660,7 +685,12 @@ impl Capture<'_> {
                 let last = self.expr(last)?;
                 (first.into_iter().rev()).fold(last, |body, e| bind(self.temporary(), e, body))
             }
-            ir::Expr::Call { callee, args, .. } => self.call(callee, args)?,
+            ir::Expr::Call { callee, args, .. } => match runtime_call(callee, args) {
+                Some(RuntimeCall::Throw(ErrorKind::ReferenceError, message)) => {
+                    self.reference_error(message.into())
+                }
+                _ => self.call(callee, args)?,
+            },
             ir::Expr::Closure {
                 func_id,
                 captures_this: false,
@@ -758,14 +788,29 @@ impl Capture<'_> {
                     Some(init) => self.expr(init)?,
                     None => Expr::Atom(Leaf::Undefined),
                 };
-                Block::Let(*id as usize, Box::new(self.stored(*id, value)), rest)
+                let local = *id as usize;
+                if self.module.locals.guarded.contains(id) {
+                    let write = operate(Operator::Write, [Expr::Local(local), value]);
+                    let initialize = operate(Operator::Initialize, [Expr::Local(local)]);
+                    let rest = Box::new(Block::Evaluate(Box::new(initialize), rest));
+                    Block::Evaluate(Box::new(write), rest)
+                } else {
+                    Block::Let(local, Box::new(self.stored(*id, value)), rest)
+                }
             }
+            Stmt::PreallocateTdzBoxes(ids) => ids.iter().rev().fold(*rest, |rest, &id| {
+                let cell = self.cell(id, None);
+                Block::Let(id as usize, Box::new(cell), Box::new(rest))
+            }),
             Stmt::Expr(expr) => Block::Evaluate(Box::new(self.expr(expr)?), rest),
             Stmt::Return(value, _) => Block::Return(Box::new(match value {
                 Some(value) => self.expr(value)?,
                 None => Expr::Atom(Leaf::Undefined),
             })),
-            Stmt::Throw(value) => Block::Throw(Box::new(self.expr(value)?)),
+            Stmt::Throw(value) => {
+                let value = Box::new(self.expr(value)?);
+                Block::Evaluate(Box::new(Expr::Throw(value)), rest)
+            }
             Stmt::If {
                 condition,
                 then_branch,
@@ -783,8 +828,7 @@ impl Capture<'_> {
     /// The initial value of a variable or a fresh cell that holds it.
     fn stored(&mut self, id: u32, value: Expr) -> Expr {
         if self.module.interfaces.cell(id) {
-            let property = self.property(CELL);
-            self.create(vec![(property, value)])
+            self.cell(id, Some(value))
         } else {
             value
         }
@@ -838,6 +882,7 @@ pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -
         names,
         temporaries: 0,
         statements: 0,
+        cells: Vec::new(),
     };
     let interface = module.interfaces.get(&code.id);
     let captures = interface.map_or(&[][..], |interface| &interface.captures);
@@ -848,6 +893,7 @@ pub(super) fn extract(module: &Module<'_>, code: &Code<'_>, names: &mut Names) -
         symbol,
         captures: captures.iter().map(|&id| id as usize).collect(),
         params: code.params.iter().map(|p| p.id as usize).collect(),
+        private: capture.cells,
         body: body.unwrap_or(Block::Unsupported),
     }
 }

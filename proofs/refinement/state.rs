@@ -111,19 +111,28 @@ impl State {
         Self { live: FALSE, history: START, values }
     }
 
-    pub fn leave(&self, g: &Terms, exit: Exit, x: Term) -> (out: Result<Self, Stop>)
-        requires g.valid(), self.known(*g), x < g.count()
-        ensures out matches Ok(out) ==> {
-            &&& out.live == self.live && out.values.len() == 2 && out.known(*g)
-            &&& forall|c: Context| admits(g.facts, c) ==>
-                leave(exit, g.value(x, c), self.at(*g, c).history) == Some(#[trigger] out.at(*g, c))
-        },
+    pub fn leave(&self, g: &mut Terms, exit: Exit, x: Term) -> (out: Result<Self, Stop>)
+        requires old(g).valid(), self.known(*old(g)), x < old(g).count()
+        ensures
+            final(g).extends(*old(g)),
+            out matches Ok(out) ==> {
+                &&& out.live == self.live && out.values.len() == 2 && out.known(*final(g))
+                &&& forall|c: Context| admits(old(g).facts, c) && self.reached(*old(g), c) ==>
+                    leave(exit, old(g).value(x, c), self.at(*old(g), c).history)
+                        == Some(#[trigger] out.at(*final(g), c))
+            },
     {
+        broadcast use {State::lasts, State::keeps};
+        let ghost before = x;
+        if self.live == FALSE { return Ok(Self { values: vec![END, END], ..*self }); }
+        let x = g.restrict(x, self.live)?;
         g.published(x)?;
         let thrown = if matches!(exit, Exit::Throw) { TRUE } else { FALSE };
         let out = Self { values: vec![thrown, x], ..*self };
-        assert forall|c: Context| admits(g.facts, c) implies
-            leave(exit, g.value(x, c), self.at(*g, c).history) == Some(#[trigger] out.at(*g, c)) by {
+        assert forall|c: Context| admits(old(g).facts, c) && self.reached(*old(g), c) implies
+            leave(exit, old(g).value(before, c), self.at(*old(g), c).history)
+                == Some(#[trigger] out.at(*g, c)) by {
+            assert(g.at(x, c) == old(g).at(before, c));
             assert(out.at(*g, c).values =~= seq![g.value(thrown, c), g.value(x, c)]);
         }
         Ok(out)
@@ -248,6 +257,8 @@ impl State {
         hide(perform);
         hide(access);
         broadcast use {State::keeps, public_part};
+        // What follows an exit cannot pass a cell on.
+        if self.live == FALSE { return Ok(END); }
         if !matches!(operator, Operator::Closure(_)) {
             if let Ok(first) = g.part(x, 0) {
                 proof { g.unfolds(first); }
