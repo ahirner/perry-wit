@@ -21,8 +21,8 @@ release_compiler() {
 }
 
 model() {
-  nix shell --inputs-from . nixpkgs#python3 -c python3 proofs/model/inventory.py >/dev/null
-  nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/model/verify.rs
+  nix shell --inputs-from . nixpkgs#python3 -c python3 proofs/inventory.py >/dev/null
+  nix shell .#verus -c rust_verify --no-cheating --rlimit 30 --edition=2024 -D warnings --crate-type lib proofs/model/verify.rs
 }
 
 refinement() {

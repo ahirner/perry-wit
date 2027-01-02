@@ -11,11 +11,10 @@ in `rust-verify-with-verus`.
 
 ## Choose the endpoint
 
-- **Module semantics (R1).** Start at the [acceptance criteria](../../../proofs/model/README.md#acceptance-criteria)
-  and work back from [`optimal::module`](../../../proofs/model/optimal.rs).
-  The [model root](../../../proofs/model/verify.rs) has no production adapters.
-  Check the [syntax map](../../../proofs/model/COVERAGE.md) for a direct rule,
-  a derivation or a gap.
+- **Structural laws (R1).** Start at the [structural model](../../../proofs/model/README.md).
+  Keep the [model root](../../../proofs/model/verify.rs) independent of evaluation
+  strategy and compiler data structures. Check the [syntax map](../../../proofs/COVERAGE.md)
+  for a direct rule, a derivation or a gap.
 - **Executable operation (R2) or producer and consumer (R3).** Find the
   [guarantee and remaining obligation](../../../proofs/README.md).
   Read [the architecture](../../../ARCHITECTURE.md) and trace the HIR or WIT
@@ -28,13 +27,12 @@ and prove any semantic correspondence inside the validator.
 
 ## Challenge the claim
 
-Use a reachable history with an independent expected result. For example,
-[overlapping captures](../../../proofs/model/examples/make_counter.rs) must
-expose a shared write and leave private bindings alone. A source and target
-that share the same faulty action can agree on the wrong answer.
+Use a reachable example with an independent expected result. For example,
+the [wrong field](../../../proofs/refinement/examples.rs) has the right type
+but returns the other Boolean. Two interpretations can share the same mistake.
 
 - Run `scripts/check.sh model refinement` for both roots. For the [model alone](../../../proofs/model/README.md#verification)
-  change one transition in a scratch copy and keep its oracle fixed.
+  change one structural decision in a scratch copy and keep its oracle fixed.
 - Use `scripts/check.sh witnesses mutants` for real compilations. Every
   mutation needs a positive witness and must fail at the intended boundary.
   Let CI report a failing law before pushing a

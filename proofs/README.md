@@ -17,9 +17,8 @@ claim. Work and space bounds need separate evidence.
 
 | Endpoint | Status | Scope |
 | --- | --- | --- |
-| [Module histories](model/optimal.rs) | Modeled | An eligible connector preserves observable behavior for all legal histories. The [examples](model/examples.rs) exercise a storage connector. |
-| [Structural specialization](model/structure.rs) | Modeled | Typed named projections agree with positional loads on K1 values. |
-| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted programs performs the same operations in the same order and returns the same K1 value for every admitted input. |
+| [Structural specialization](model/README.md) | Modeled | Typed specialization preserves values, shapes and membership in logical types. |
+| [Translation validation](#translation-validation) | Proven | An accepted pair of extracted programs performs the same operations in the same order and returns the same structural value for every admitted input. |
 | [Frontend capture](refinement/extract/mod.rs) | Witnessed | The test harness checks actual compilations. The extraction boundary is unchecked Rust. |
 | Production contracts in the old Verus root | Superseded | Retiring the harness also retires its trusted adapters and mutation baseline. |
 | Whole compiler | Open | No source-to-host theorem. |
@@ -133,7 +132,7 @@ facts about arguments and rejects this. The list contains one such function.
 | P2 Target well-formedness | Proven | [SSA interpretation](refinement/target.rs) checks fresh definitions, dominance, labels, edge and return types, and block arguments for structured acyclic control flow. |
 | P3 Environments | Proven | [Binding lookup](refinement/env.rs) resolves source and target identities independently. The [entry](refinement/target.rs) binds each MIR argument to the source parameter that it holds. |
 | P4 Allocation | Proven | [`initializer` and `operand`](refinement/correspondence.rs) give the value and insertion rank behind every source name and every physical slot. |
-| P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [K1 projection](model/structure.rs) gives the shape of the result. |
+| P5 Projection | Proven | [Layout checks](refinement/layout.rs) use the receiver's declaration. MIR projects by name, and [structural projection](model/structure.rs) gives the shape of the result. |
 | P6 Structural expressions | Proven | [`preservation`](refinement/trace.rs) covers nested records and both choices at each typed join. |
 | P7 Soundness | Proven | A pair that [`validate`](refinement/validator.rs) accepts agrees on every input in every [world](refinement/trace.rs), and its verdict lists every operation that an execution performs. |
 | P8 Executable validation | Proven | Verus checks termination of the executable decision procedure. [Compilation witnesses](refinement/extract/mod.rs) and random programs exercise the fragment. |
@@ -143,7 +142,7 @@ facts about arguments and rejects this. The list contains one such function.
 
 ### Extraction assumptions
 
-The [standalone Verus root](refinement/verify.rs) imports K1 directly.
+The [standalone Verus root](refinement/verify.rs) imports [structural values and projection](model/structure.rs) directly.
 The compiler has no dependency on Verus or on the model. The guarantee
 starts at the [plain data](refinement/data.rs) supplied to the validator.
 The following reads and transport steps are outside the proof.
@@ -183,8 +182,8 @@ later MIR optimizations, code generation, runtime and host execution.
 These 49 former R2 and R3 claims and the two runtime time bounds have lost
 their production proofs. The R1 column records the modeled part. Every
 full production obligation remains open, including the ones with executable
-[defect witnesses](#defect-audit). The [syntax map](model/COVERAGE.md)
-accounts separately for HIR and MIR coverage.
+[defect witnesses](#defect-audit). The [syntax map](COVERAGE.md)
+records where the structural laws apply to Perry HIR and MIR.
 
 ### Types and values
 
@@ -192,17 +191,17 @@ accounts separately for HIR and MIR coverage.
 | --- | --- | --- | --- | --- |
 | Type queries | R2 | Atomic predicates | A reported class holds for every admitted value. Queries can miss a class hidden by the type. | Open |
 | Joins and union reduction | R2 | Exact union and least upper bound | Joins retain every input value and prefer the primitive least upper bound when one exists. Union reduction can widen to dynamic only past the member limit. | Open |
-| Object identity | R2 | Cell identity | Merging two layouts of the same object joins corresponding slots. | Open |
-| Operators | R2 | Number and BigInt arithmetic | The result type covers every modeled primitive conversion. Only addition can yield text. | Witnessed D25 |
-| Ranges | R2 | BigInt intervals, addition and guards | Monotonicity justifies endpoint bounds. A comparison is constant exactly when all pairs in the supplied ranges agree. | Witnessed D16, D18 |
-| Integer operations | R2 | Exact and low-bit addition, rounding, signed zero | Specialization preserves the exact result or the demanded low bits. Rounding and observable negative zero rule out exact integer lowering. | Witnessed D11, D19 |
-| Registers and carriers | R2 | Unsigned 32-bit round trip for bounded BigInts | The register covers the supplied range. Integer casts preserve the demanded low bits. | Witnessed D09, D10, D17 |
-| Union words | R3 | Abstract word decoding | Reading a packed word recovers its class and payload up to NaN equivalence. Host signaling NaNs must be quieted first. | Open |
-| Numbers and union layouts | R2 | Floating classes and signed zero | JSON maps negative zero to zero and nonfinite numbers to null. Unboxed objects in one union share a layout. | Open |
+| Object identity | R2 | — | Merging two layouts of the same object joins corresponding slots. | Open |
+| Operators | R2 | — | The result type covers every modeled primitive conversion. Only addition can yield text. | Witnessed D25 |
+| Ranges | R2 | — | Monotonicity justifies endpoint bounds. A comparison is constant exactly when all pairs in the supplied ranges agree. | Witnessed D16, D18 |
+| Integer operations | R2 | — | Specialization preserves the exact result or the demanded low bits. Rounding and observable negative zero rule out exact integer lowering. | Witnessed D11, D19 |
+| Registers and carriers | R2 | — | The register covers the supplied range. Integer casts preserve the demanded low bits. | Witnessed D09, D10, D17 |
+| Union words | R3 | — | Reading a packed word recovers its class and payload up to NaN equivalence. Host signaling NaNs must be quieted first. | Open |
+| Numbers and union layouts | R2 | — | JSON maps negative zero to zero and nonfinite numbers to null. Unboxed objects in one union share a layout. | Open |
 | Optional values | R2 | Logical presence | The carrier represents every admitted absence. If selection succeeds, the selected cases agree on the present type. | Open |
-| Structured clone | R2 | Independent cells | Only scalars may retain identity. The selected copy method fits the carrier. Opaque values require a graph copy. | Witnessed D26 |
-| Conversions | R2 | Numeric conversion | The native path requires a conversion the program cannot override. | Open |
-| Function IDs and helper selection | R2 | [Function object identity](model/functions.rs) and closure code addresses | Each issued ID is fresh. Calls to a specialized helper agree on one implementation. | Open |
+| Structured clone | R2 | — | Only scalars may retain identity. The selected copy method fits the carrier. Opaque values require a graph copy. | Witnessed D26 |
+| Conversions | R2 | — | The native path requires a conversion the program cannot override. | Open |
+| Function IDs and helper selection | R2 | — | Each issued ID is fresh. Calls to a specialized helper agree on one implementation. | Open |
 
 ### Property access
 
@@ -212,48 +211,48 @@ accounts separately for HIR and MIR coverage.
 | Members and items | R2 | Named lookup and tuple slots | Reads include matching values and `undefined` for missing fields. Writes select exactly the matching slots, including tuple indices and dictionary entries. | Witnessed D06 |
 | Optional fields | R3 | Optional versus required members | Normalization and joins preserve presence, mutability and possible reads. Only optional fields can move `undefined` out of the payload. | Open |
 | List elements | R3 | Sequence membership by actual length | The list query returns an element type exactly for arrays, tuples and sequences. It covers every position. | Open |
-| Property edits | R3 | Direct write provenance | Published edits wake affected readers. Each edit restricts the allowed tuple widths and dictionary layouts. An undeclared element rules out fixed width. | Witnessed D05, D28, D30 |
-| Receivers and throws | R2 | Cells and explicit throw continuations | Receiver sets include carried objects. A throw keeps the object’s identity unless a dynamic reader can receive it. | Open |
+| Property edits | R3 | — | Published edits wake affected readers. Each edit restricts the allowed tuple widths and dictionary layouts. An undeclared element rules out fixed width. | Witnessed D05, D28, D30 |
+| Receivers and throws | R2 | — | Receiver sets include carried objects. A throw keeps the object’s identity unless a dynamic reader can receive it. | Open |
 | Lengths, keys and indices | R2 | Tuple positions | Backward bounds preserve index safety. A dense write requires room for every possible index. Array keys use canonical decimal spelling. | Witnessed D15 |
 
 ### JSON conversion
 
 | Decision | Endpoint | Modeled at R1 | Production obligation | Status |
 | --- | --- | --- | --- | --- |
-| Input classes | R2 | Preclassified numbers and single-field records | The first token and the parsed node agree on the input class for valid JSON. | Open |
+| Input classes | R2 | — | The first token and the parsed node agree on the input class for valid JSON. | Open |
 | Descriptor fields | R3 | Field presence | Rows preserve the field name, slot offset and absence flags. Optional fields and bare JSON allow omission. Boxing a required field keeps it required. | Open |
-| Field and case lookup | R3 | Field lookup and [variant payloads](model/examples/values.rs) | For distinct sorted keys and a consistent comparator, lookup returns the matching row exactly when present. Field lookup yields its stored slot or the table length on a miss. | Open |
-| Scalar matches | R3 | Fixed-width token acceptance | A match requires the declared input kind and any string literal. Accepted values fit the descriptor’s slot. A 64-bit conversion records the exact bits and signedness. | Open |
+| Field and case lookup | R3 | Field lookup and [variant payloads](model/verify.rs) | For distinct sorted keys and a consistent comparator, lookup returns the matching row exactly when present. Field lookup yields its stored slot or the table length on a miss. | Open |
+| Scalar matches | R3 | — | A match requires the declared input kind and any string literal. Accepted values fit the descriptor’s slot. A 64-bit conversion records the exact bits and signedness. | Open |
 | Union selection | R3 | — | Given correct input classes and member checks, the selector rejects exactly when no member matches. A match needing no conversion always wins. Otherwise it minimizes any ranking consistent with conversion path order. | Witnessed D12 |
 | Integer conversion paths | R3 | — | For edits on the same input, the comparison finds the first differing key recursively and accounts for later conversions on both sides, regardless of key insertion order. | Witnessed D13 |
-| Array elements | R2 | Abstract numeric carriers | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. | Witnessed D14 |
+| Array elements | R2 | — | For a validated JSON node and a compatible slot, packing preserves the reference, scalar payload or null marker. | Witnessed D14 |
 | Open record unions | R2 | Open field constraints | With extra fields allowed, a selected record accepts exactly what the union accepts. Replacing the union also requires an identity conversion. | Open |
 | Record projections | R3 | Projection by name or position | Copies match names or tuple indices and preserve both field types. A missing optional field may be omitted. Only a boundary may supply null for a missing field. | Open |
 | Sequence headers | R3 | Sequence shape | Reading a projected array header recovers its declared width, required count and rest position. | Open |
 | Sequence positions | R2 | Prefix, optional slots, rest and suffix | For any element decoder, arrays select the declared slot at the actual length, including after a rest. Fixed slots agree at exact width. | Open |
-| Tuple storage and slot joins | R3 | Exact union and mixed numeric storage | Mixed slots that can hold objects use dynamic elements for computed reads and iteration. Joining fixed slots keeps a raw 64-bit integer’s type or uses dynamic storage. Converting a tuple of 64-bit integers to an array uses dynamic elements. | Witnessed D32 |
-| Absence markers | R3 | Absent, undefined and null | An absence-only descriptor preserves null, undefined and omission in every carrier with markers. | Witnessed D31 |
-| Wide integers | R2 | [Declared and dynamic id decoding](model/examples/replayed.rs) and integer round trips | An exact magnitude and sign convert to two’s complement bits precisely in the declared 64-bit range. Decimal parsing is outside this proof. | Open |
+| Tuple storage and slot joins | R3 | Tuple positions and logical unions | Mixed slots that can hold objects use dynamic elements for computed reads and iteration. Joining fixed slots keeps a raw 64-bit integer’s type or uses dynamic storage. Converting a tuple of 64-bit integers to an array uses dynamic elements. | Witnessed D32 |
+| Absence markers | R3 | Field presence | An absence-only descriptor preserves null, undefined and omission in every carrier with markers. | Witnessed D31 |
+| Wide integers | R2 | — | An exact magnitude and sign convert to two’s complement bits precisely in the declared 64-bit range. Decimal parsing is outside this proof. | Open |
 | JSON absence | R3 | Logical presence | MIR checks whether the target admits each serialized absence. Null survives. Undefined becomes null in arrays and disappears from objects. | Open |
 
 ### Bindings and calls
 
 | Decision | Endpoint | Modeled at R1 | Production obligation | Status |
 | --- | --- | --- | --- | --- |
-| Arguments, slots and locations | R2 | Spread positions and typed writes | Given the prefix before a spread, parameters admit all arguments that can reach them. Writes preserve prior types and notify readers. | Witnessed D08 |
-| Variable aliases | R3 | [Overlapping captures](model/allocation.rs) and retained handles across frame growth | Module addresses stay fixed. Nested functions read the declaring activation’s slot or its shared replacement. Reads admit earlier writes. | Witnessed D23 |
-| Activations | R3 | [Arbitrary frame widths and repeated calls at one site](model/examples/make_counter.rs) | Each activation gets fresh slots. Parameter initialization checks the owner, index and capacity and changes only the assigned slot. | Open |
-| Loop variables | R2 | Fresh captured cells | Each iteration preserves test and body writes and gives known captures fresh bindings. | Witnessed D20–22 |
+| Arguments, slots and locations | R2 | Spread positions | Given the prefix before a spread, parameters admit all arguments that can reach them. Writes preserve prior types and notify readers. | Witnessed D08 |
+| Variable aliases | R3 | — | Module addresses stay fixed. Nested functions read the declaring activation’s slot or its shared replacement. Reads admit earlier writes. | Witnessed D23 |
+| Activations | R3 | — | Each activation gets fresh slots. Parameter initialization checks the owner, index and capacity and changes only the assigned slot. | Open |
+| Loop variables | R2 | — | Each iteration preserves test and body writes and gives known captures fresh bindings. | Witnessed D20–22 |
 | Block functions | R2 | Lexical shadowing | A block function adds a `var` binding exactly when a replacement `var` is legal and no parameter has that name. | Witnessed D01 |
-| Call effects | R3 | [Persistent signed zero and explicit handlers](model/examples/replayed.rs) | One argument binding determines the receiver, key, value and phase of each edit, including through a catch. A dynamic receiver requires list storage. | Witnessed D02, D27, D29 |
+| Call effects | R3 | — | One argument binding determines the receiver, key, value and phase of each edit, including through a catch. A dynamic receiver requires list storage. | Witnessed D02, D27, D29 |
 
 ### Scheduling
 
 | Decision | Endpoint | Modeled at R1 | Production obligation | Status |
 | --- | --- | --- | --- | --- |
-| Effect delivery | R3 | [Write provenance](model/effects.rs) across calls | Callers receive earlier and later writes unless an existing effect covers them. | Open |
-| Subscriptions | R3 | Guard invalidation example | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. | Open |
-| MIR demand | R3 | Numeric observation demands | Changes reach registered dependents. Unfixed demands grow by least joins. Ordinary jobs precede deferred calls. | Open |
+| Effect delivery | R3 | — | Callers receive earlier and later writes unless an existing effect covers them. | Open |
+| Subscriptions | R3 | — | After announced changes and restarts, a reader outside the worklist has seen the current facts it read. Nested evaluation restores the saved site. | Open |
+| MIR demand | R3 | — | Changes reach registered dependents. Unfixed demands grow by least joins. Ordinary jobs precede deferred calls. | Open |
 | MIR revisits | R2 | — | A change can reschedule only dependent operations before the first-pass cursor. | Open |
 
 ### Space complexity

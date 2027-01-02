@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parent
 PIN = "4e79645595e0be1a29b476090f5f1ba56be190d5"
 
 
